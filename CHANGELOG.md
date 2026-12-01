@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The output of a hook shows hidden text, double underline and overline as a terminal does, and a color for the underline no longer turns the text after it dim, italic or underlined.
+
 ## 1.1 (build-149, 2026-12-01)
 
 ### Added
