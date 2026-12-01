@@ -81,13 +81,18 @@ function TAskpassTest.Started(const AArgs: array of string;
   const AEnv: array of string): TProcess;
 var
   i: integer;
+  Line: string;
 begin
   Result := TProcess.Create(nil);
   Result.Executable := AArgs[0];
   for i := 1 to High(AArgs) do
     Result.Parameters.Add(AArgs[i]);
-  for i := 0 to GetEnvironmentVariableCount - 1 do
-    Result.Environment.Add(GetEnvironmentString(i));
+  { EnvironmentStrings, not GetEnvironmentString: that counts once and
+    keeps the number, so it missed the variables set since (the last of
+    GIT_CONFIG_KEY_0 and GIT_CONFIG_VALUE_0 the submodule tests add, and
+    git refused a count without its value). }
+  for Line in EnvironmentStrings do
+    Result.Environment.Add(Line);
   for i := 0 to High(AEnv) do
     Result.Environment.Add(AEnv[i]);
   Result.Options := [poUsePipes];
