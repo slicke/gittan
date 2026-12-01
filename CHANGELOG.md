@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1 (build-149, 2026-12-01)
 
 ### Added
 
