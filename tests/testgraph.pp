@@ -257,6 +257,14 @@ begin
   L := GroupGraphRefs(ParseGraphRefs('tag: refs/tags/main, refs/remotes/origin/main'));
   AssertEquals('a tag takes no branch', 2, Length(L));
   AssertEquals(0, Length(GroupGraphRefs(nil)));
+  { team/fork's main is main, not the local fork/main. }
+  L := GroupGraphRefs(ParseGraphRefs('refs/heads/fork/main, refs/heads/main, ' +
+    'refs/remotes/team/fork/main'), TStringArray.Create('origin', 'team', 'team/fork'));
+  AssertEquals(2, Length(L));
+  AssertEquals('fork/main', L[0].Name);
+  AssertFalse('fork/main has no remote', L[0].Remote);
+  AssertEquals('main', L[1].Name);
+  AssertTrue('main has team/fork''s', L[1].Remote);
 end;
 
 procedure TGraphTest.TestUncommitted;

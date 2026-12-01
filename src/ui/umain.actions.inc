@@ -383,8 +383,12 @@ begin
 end;
 
 { The zoom follows the pinch from where it began, in the steps of
-  Zoom In and Out (a tenth), no smaller than DoScaleFontDelta goes. }
-procedure TRepoFrame.PinchZoom(AOver: TControl; AMagnification: double; ABegan: boolean);
+  Zoom In and Out (a tenth), no smaller than DoScaleFontDelta goes.
+  False when the pinch is over no editor; the window then passes ABegan
+  on to the next call, so a pinch begun elsewhere starts afresh in the
+  editor it reaches. One that moves to the other editor starts afresh
+  there too. }
+function TRepoFrame.PinchZoom(AOver: TControl; AMagnification: double; ABegan: boolean): boolean;
 const
   MinScale = 60;
   MaxScale = 400;
@@ -395,10 +399,12 @@ begin
   while (AOver <> nil) and not (AOver is TATSynEdit) do
     AOver := AOver.Parent;
   if (AOver = nil) or ((AOver <> Edit) and (AOver <> FEditOld)) then
-    Exit;
+    Exit(False);
+  Result := True;
   Ed := TATSynEdit(AOver);
-  if ABegan or (FPinchBase = 0) then
+  if ABegan or (FPinchBase = 0) or (Ed <> FPinchEdit) then
   begin
+    FPinchEdit := Ed;
     FPinchBase := Ed.OptScaleFont;
     if FPinchBase = 0 then
       FPinchBase := ATEditorScaleFontPercents;
@@ -609,7 +615,6 @@ begin
       App.Settings.AutoFetch := V.AutoFetch;
       App.Settings.AutoFetchMinutes := V.AutoFetchMinutes;
       App.Settings.AuthorPictures := V.AuthorPictures;
-      FGraph.AuthorPictures := V.AuthorPictures;
       App.Settings.AIEnabled := V.AIEnabled;
       App.Settings.AIAgent := AgentCommands[V.Agent];
       App.Settings.ClaudePath := V.AgentPaths[gaClaude];
@@ -690,6 +695,8 @@ procedure TRepoFrame.SettingsChanged(AFont: TFont; ATheme, ATabSize: integer;
   ATools: boolean);
 begin
   PreviewSettings(AFont, ATheme, ATabSize);
+  { In every tab, so none asks for a picture once that is turned off. }
+  FGraph.AuthorPictures := App.Settings.AuthorPictures;
   FindAI;
   if not AIAvailable then
   begin
@@ -2244,6 +2251,13 @@ begin
   end;
   FGraph.BranchFilter := GraphBranchFilterText;
   FGraph.AuthorPictures := App.Settings.AuthorPictures;
+  Refs := TStringList.Create;
+  try
+    FRepo.Remotes(Refs);
+    FGraph.RemoteNames := Refs.ToStringArray;
+  finally
+    Refs.Free;
+  end;
   Result := FRepo.GraphCommits(ACommits, ALimit, App.Settings.GraphFirstParent,
     App.Settings.GraphNoMerges);
   if not Result and (FRepo.CommitId('HEAD') <> '') then

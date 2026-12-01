@@ -235,18 +235,35 @@ resourcestring
 
 
 {$IFDEF LCLCocoa}
+var
+  { A pinch has begun and no editor has taken it yet; the frame that
+    took it last, compared only. }
+  PinchFresh: boolean = False;
+  PinchFrame: TControl = nil;
+
 { A pinch on the trackpad goes to the frame under the mouse, which zooms
-  the editor it is over. }
+  the editor it is over; its beginning is kept for the first editor it
+  reaches. }
 procedure WindowPinch(AMagnification: double; ABegan: boolean);
 var
   Over, C: TControl;
 begin
+  if ABegan then
+    PinchFresh := True;
   Over := FindControlAtPosition(Mouse.CursorPos, False);
   C := Over;
   while (C <> nil) and not (C is TRepoFrame) do
     C := C.Parent;
-  if C <> nil then
-    TRepoFrame(C).PinchZoom(Over, AMagnification, ABegan);
+  if C = nil then
+    Exit;
+  { One that moves to another tab's frame starts afresh there. }
+  if C <> PinchFrame then
+    PinchFresh := True;
+  if TRepoFrame(C).PinchZoom(Over, AMagnification, PinchFresh) then
+  begin
+    PinchFresh := False;
+    PinchFrame := C;
+  end;
 end;
 {$ENDIF}
 

@@ -112,9 +112,11 @@ function ParseGraphRefs(const ADecoration: string): TGittanGraphRefs;
 
 {** The labels of ARefs, in their order: origin/main is told by the label
   of main when both are there, and has one of its own otherwise. The
-  remote's name is what comes before the first slash, so a branch of a
-  remote with a slash in its name keeps its own label. }
-function GroupGraphRefs(const ARefs: TGittanGraphRefs): TGittanRefLabels;
+  remote's name is the longest of ARemotes a remote branch begins with
+  (team/fork, whose main is not the local fork/main), else what comes
+  before the first slash. }
+function GroupGraphRefs(const ARefs: TGittanGraphRefs;
+  const ARemotes: TStringArray = nil): TGittanRefLabels;
 
 const
   {** The Hash of the row for the uncommitted changes, which no commit
@@ -336,10 +338,27 @@ begin
   end;
 end;
 
-function GroupGraphRefs(const ARefs: TGittanGraphRefs): TGittanRefLabels;
+{ AName, a remote branch, without its remote's name. }
+function RemoteBranchPart(const AName: string; const ARemotes: TStringArray): string;
+var
+  i, Best: integer;
+begin
+  Best := 0;
+  for i := 0 to High(ARemotes) do
+    if (Length(ARemotes[i]) > Best) and (Length(AName) > Length(ARemotes[i]) + 1) and
+      (Copy(AName, 1, Length(ARemotes[i]) + 1) = ARemotes[i] + '/') then
+      Best := Length(ARemotes[i]);
+  if Best = 0 then
+    Best := Pos('/', AName) - 1;
+  Result := Copy(AName, Best + 2, MaxInt);
+end;
+
+function GroupGraphRefs(const ARefs: TGittanGraphRefs;
+  const ARemotes: TStringArray): TGittanRefLabels;
 var
   i, j, n: integer;
   Found: boolean;
+  Branch: string;
 begin
   Result := nil;
   SetLength(Result, Length(ARefs));
@@ -357,9 +376,9 @@ begin
     if ARefs[i].Kind = grRemote then
     begin
       Found := False;
+      Branch := RemoteBranchPart(ARefs[i].Name, ARemotes);
       for j := 0 to n - 1 do
-        if Result[j].Local and (Copy(ARefs[i].Name, Pos('/', ARefs[i].Name) + 1, MaxInt) =
-          Result[j].Name) then
+        if Result[j].Local and (Branch = Result[j].Name) then
         begin
           Result[j].Remote := True;
           Found := True;

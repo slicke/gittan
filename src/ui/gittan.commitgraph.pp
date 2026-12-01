@@ -183,6 +183,7 @@ type
     FPictureJob: TGittanAuthorPictureJob;
     FPictureZombies: TGittanJobReaper;
     FAuthorPictures: boolean;
+    FRemoteNames: TStringArray;
     FAuthorHues: TIntegerDynArray;
     { The width of the labels' column, -1 until it is measured. }
     FLabelWidth: integer;
@@ -423,6 +424,9 @@ type
     property NoMerges: boolean read FNoMerges write SetNoMerges;
     {** Whether the authors' pictures are fetched and drawn. }
     property AuthorPictures: boolean read FAuthorPictures write SetAuthorPictures;
+    {** The repository's remotes, set before Load, so origin/main and
+      main share a label (GroupGraphRefs). }
+    property RemoteNames: TStringArray read FRemoteNames write FRemoteNames;
     {** What the owner leaves out of the log, for the chip; '' for none. }
     property BranchFilter: string read FBranchFilter write SetBranchFilter;
     {** A click on the chip: the owner shows every branch again. }
@@ -1061,7 +1065,7 @@ begin
     { As the statistics count authors (NameKey): case, accents and the
       two forms of an ö alike, on every system. }
     FAuthorKeys[r] := NameKey(FCommits[r].Author);
-    FLabels[r] := GroupGraphRefs(FCommits[r].Refs);
+    FLabels[r] := GroupGraphRefs(FCommits[r].Refs, FRemoteNames);
     FInitials[r] := Initials(FCommits[r].Author);
     FEmailKeys[r] := LowerCase(Trim(FCommits[r].AuthorEmail));
     FAuthorHues[r] := 0;
@@ -1095,7 +1099,15 @@ begin
     Exit;
   FAuthorPictures := AValue;
   if FAuthorPictures then
-    RequestPictures;
+    RequestPictures
+  else if FPictureJob <> nil then
+  begin
+    { No more asked once it is off; turned on again, what this job did
+      not get is asked for anew. }
+    FPictureJob.Stop;
+    FPictureZombies.Add(FPictureJob);
+    FPictureJob := nil;
+  end;
   if FRows <> nil then
     FRows.Invalidate;
 end;
@@ -2576,6 +2588,8 @@ begin
   if FStatsOn = AValue then
     Exit;
   FStatsOn := AValue;
+  { A label clicked just before picks no commit after the switch. }
+  FClickTimer.Enabled := False;
   FStatsWeek := -1;
   FStatsAuthor := -1;
   FRows.Cursor := crDefault;

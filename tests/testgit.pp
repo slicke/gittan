@@ -1900,6 +1900,7 @@ begin
   AssertFalse('origin/HEAD hidden with origin/side', Has('on side'));
   AssertTrue(Has('on main'));
   AssertTrue(FRepo.SetGraphHidden(nil));
+  AssertTrue('nothing to clear is no failure', FRepo.SetGraphHidden(nil));
   Git(['symbolic-ref', '-d', 'refs/remotes/origin/HEAD']);
   Git(['update-ref', '-d', 'refs/remotes/origin/side']);
 

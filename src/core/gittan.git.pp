@@ -5154,8 +5154,12 @@ begin
     for i := 0 to High(Ask) do
       if OwnAskpass and (Pos('GIT_ASKPASS=', Ask[i]) = 1) then
         Continue
-      else if (EnvironmentVariable('SSH_ASKPASS') <> '') and (Pos('SSH_ASKPASS', Ask[i]) = 1) then
-        { The desktop's own (ksshaskpass, say). }
+      else if (EnvironmentVariable('SSH_ASKPASS') <> '') and (Pos('SSH_ASKPASS=', Ask[i]) = 1) then
+        { The desktop's own (ksshaskpass, say), still forced, since
+          there may be no display; unless the user says otherwise. }
+        Continue
+      else if (EnvironmentVariable('SSH_ASKPASS_REQUIRE') <> '') and
+        (Pos('SSH_ASKPASS_REQUIRE=', Ask[i]) = 1) then
         Continue
       else
         Result := Concat(Result, [Ask[i]]);
@@ -8854,16 +8858,18 @@ begin
   Result := Trim(Result);
 end;
 
-{ --unset-all fails when the key is not there, which is no failure. }
+{ --unset-all fails when the key is not there, which is no failure, so
+  it runs only when there is one to remove. }
 function TGittanRepo.SetGraphHidden(const ARefs: TStringArray): boolean;
 var
-  Output, Err: string;
+  Output: string;
   i: integer;
 begin
   if FRoot = '' then
     Exit(False);
-  RunGitIn(FRoot, ['config', '--local', '--unset-all', 'gittan.graphHide'], Output, Err);
   Result := True;
+  if Length(GraphHidden) > 0 then
+    Result := RunGit(FRoot, ['config', '--local', '--unset-all', 'gittan.graphHide'], Output);
   for i := 0 to High(ARefs) do
     if ARefs[i] <> '' then
       Result := RunGit(FRoot, ['config', '--local', '--add', '--end-of-options',

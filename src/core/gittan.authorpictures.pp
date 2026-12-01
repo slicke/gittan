@@ -71,11 +71,15 @@ type
 implementation
 
 uses
-  DateUtils, gittan.sha256, gittan.http, gittan.forge;
+  DateUtils, gittan.sha256, gittan.http, gittan.forge, gittan.git;
 
 const
   NoreplyDomain = '@users.noreply.github.com';
   MaxPictureBytes = 1024 * 1024;
+
+var
+  { Numbers the files written beside their place (WriteBytes). }
+  PartCount: longint = 0;
 
 function AuthorPictureUrl(const AEmail: string; ASide: integer): string;
 var
@@ -118,11 +122,11 @@ begin
   Base := IncludeTrailingPathDelimiter(GetUserDir) + 'Library/Caches';
   {$ELSE}
   {$IFDEF WINDOWS}
-  Base := GetEnvironmentVariable('LOCALAPPDATA');
+  Base := EnvironmentVariable('LOCALAPPDATA');
   if Base = '' then
-    Base := GetEnvironmentVariable('APPDATA');
+    Base := EnvironmentVariable('APPDATA');
   {$ELSE}
-  Base := GetEnvironmentVariable('XDG_CACHE_HOME');
+  Base := EnvironmentVariable('XDG_CACHE_HOME');
   if Base = '' then
     Base := IncludeTrailingPathDelimiter(GetUserDir) + '.cache';
   {$ENDIF}
@@ -161,7 +165,9 @@ var
   Stream: TFileStream;
   Temp: string;
 begin
-  Temp := AFileName + '.' + IntToStr(GetProcessID) + '.part';
+  { Two tabs may write the same picture at once. }
+  Temp := AFileName + '.' + IntToStr(GetProcessID) + '-' +
+    IntToStr(InterLockedIncrement(PartCount)) + '.part';
   try
     Stream := TFileStream.Create(Temp, fmCreate);
     try

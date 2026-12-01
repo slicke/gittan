@@ -1131,6 +1131,7 @@ type
       began, in percent, and how much larger it has made them since. }
     FPinchBase: integer;
     FPinchScale: double;
+    FPinchEdit: TATSynEdit;
     { The hidden editor that parses another changed file for Go to
       Definition, with its adapter; made on the first lookup. }
     FScratch: TATSynEdit;
@@ -2591,7 +2592,7 @@ type
     {** A pinch on the trackpad over AOver (macOS, gittan.pinch): zooms
       the editors when it is one of them, as View > Zoom In and Out do
       but in proportion to the pinch. }
-    procedure PinchZoom(AOver: TControl; AMagnification: double; ABegan: boolean);
+    function PinchZoom(AOver: TControl; AMagnification: double; ABegan: boolean): boolean;
     procedure ExtSetStatus(const AText: string; ASeconds: integer);
     procedure ExtOpenFile(const APath: string; ALine: integer);
     {** A banner from an extension: an error's, which stays, or a note. }
