@@ -7,6 +7,7 @@
 - The commit graph starts with a row for the uncommitted changes, joined to the commit you are on by a dashed line, which says how many files are included in the commit and how many are left out. A click on it shows them.
 - The commit graph shows every author's initials in a colored disc.
 - The commit graph shows each stash as a row with a box right above the commit it was made on. A click shows what it holds, and a right click applies, pops, drops it or makes a branch from it.
+- On macOS, Linux and the BSDs, a fetch, pull, push or clone that needs a password, a user name, a key's passphrase or a yes to an unknown host asks for it in a dialog. Before, it failed at once. The background fetch still asks nothing.
 
 ### Changed
 

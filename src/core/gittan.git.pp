@@ -10,7 +10,8 @@ unit gittan.git;
 interface
 
 uses
-  Classes, SysUtils, Process, gittan.graph, gittan.rebase, gittan.undo, gittan.issuelinks;
+  Classes, SysUtils, Process, gittan.graph, gittan.rebase, gittan.undo, gittan.issuelinks,
+  gittan.askpass;
 
 const
   {** Bits added to the kind in the Objects of ChangedPaths: the index
@@ -307,7 +308,7 @@ type
     FIndexPass: integer;
     FIndexAdded: boolean;
     FIgnoreWhitespace: boolean;
-    FNoVerify: boolean;
+    FNoVerify, FAsk: boolean;
     { Fingerprint's content hashes: the paths, sorted, with the index in
       FHashValues ("time<TAB>size<TAB>hash") as their object, so a file
       is hashed while its time is fresh, not on every poll. }
@@ -1249,6 +1250,11 @@ type
     {** Pushes, the deletions on a remote among them, without the
       pre-push hook (`git push --no-verify`). }
     property NoVerify: boolean read FNoVerify write FNoVerify;
+    {** Whether git and ssh may ask in the window for a password, a
+      passphrase or whether to trust a host during a fetch, pull or push
+      (see RemoteEnvironmentIn): only in a thread, since the main thread
+      answers. Off by default. }
+    property Ask: boolean read FAsk write FAsk;
   end;
 
 {** The PATH Gittan looks for its tools on and runs git and gh with,
@@ -1562,9 +1568,13 @@ function RunGitEnv(const ADir: string; const AArgs, AEnv: array of string;
   to connect and keepalives, unless the environment or the config read
   in ADir (the repository's, else the user's) says how to run ssh, and
   a lowest speed over HTTP, unless they set one or it is for a push
-  (APush) (see TGittanRepo.RemoteEnvironment). }
+  (APush) (see TGittanRepo.RemoteEnvironment). With AAsk, for a command
+  the user started in a thread, git and ssh ask for what they need in
+  Gittan's window (gittan.askpass) while the app has an askpass: ssh then
+  runs without batch mode, and GIT_ASKPASS and SSH_ASKPASS are set
+  unless the user has their own (the environment's, or core.askPass). }
 function RemoteEnvironmentIn(const ADir: string; AConnectTimeout: integer = 0;
-  APush: boolean = False): TStringArray;
+  APush: boolean = False; AAsk: boolean = False): TStringArray;
 
 {** Clones the repository at AUrl into the folder ATarget (`git clone
   --progress`, with --recurse-submodules when ASubmodules is set), which
@@ -5050,24 +5060,28 @@ end;
   RemoteEnvironment, and their output on stderr (progress, "To ...") is
   no failure. }
 function RemoteEnvironmentIn(const ADir: string; AConnectTimeout: integer;
-  APush: boolean): TStringArray;
+  APush: boolean; AAsk: boolean): TStringArray;
 var
-  Output, Err, Line, Key: string;
-  OwnSsh, OwnSpeed: boolean;
-  Lines: TStringArray;
-  Sp: integer;
+  Output, Err, Line, Key, Batch: string;
+  OwnSsh, OwnSpeed, OwnAskpass: boolean;
+  Lines, Ask: TStringArray;
+  Sp, i: integer;
 begin
   Result := nil;
   if AConnectTimeout <= 0 then
     AConnectTimeout := RemoteConnectTimeout;
+  Ask := nil;
+  if AAsk then
+    Ask := AskpassEnvironment;
+  OwnAskpass := EnvironmentVariable('GIT_ASKPASS') <> '';
   OwnSsh := (EnvironmentVariable('GIT_SSH_COMMAND') <> '') or
     (EnvironmentVariable('GIT_SSH') <> '');
   OwnSpeed := APush or (EnvironmentVariable('GIT_HTTP_LOW_SPEED_LIMIT') <> '') or
     (EnvironmentVariable('GIT_HTTP_LOW_SPEED_TIME') <> '');
   { One git for both: the keys come lowercased but for a URL's part. }
-  if (ADir <> '') and not (OwnSsh and OwnSpeed) and RunGitIn(ADir,
-    ['config', '--get-regexp', '^(core\.sshcommand|http\..*lowspeed(limit|time))$'],
-    Output, Err) then
+  if (ADir <> '') and not (OwnSsh and OwnSpeed and (OwnAskpass or (Length(Ask) = 0))) and
+    RunGitIn(ADir, ['config', '--get-regexp',
+    '^(core\.sshcommand|core\.askpass|http\..*lowspeed(limit|time))$'], Output, Err) then
   begin
     Lines := Output.Split([#10]);
     for Line in Lines do
@@ -5082,12 +5096,32 @@ begin
         if (Sp > 0) and (Trim(Copy(Line, Sp + 1, MaxInt)) <> '') then
           OwnSsh := True;
       end
+      else if Key = 'core.askpass' then
+      begin
+        if (Sp > 0) and (Trim(Copy(Line, Sp + 1, MaxInt)) <> '') then
+          OwnAskpass := True;
+      end
       else if Key <> '' then
         OwnSpeed := True;
     end;
   end;
+  { What ssh would ask goes to the window; without one it fails at once
+    rather than wait at a terminal nobody sees. }
+  Batch := '-o BatchMode=yes ';
+  if Length(Ask) > 0 then
+  begin
+    Batch := '';
+    for i := 0 to High(Ask) do
+      if OwnAskpass and (Pos('GIT_ASKPASS=', Ask[i]) = 1) then
+        Continue
+      else if (EnvironmentVariable('SSH_ASKPASS') <> '') and (Pos('SSH_ASKPASS', Ask[i]) = 1) then
+        { The desktop's own (ksshaskpass, say). }
+        Continue
+      else
+        Result := Concat(Result, [Ask[i]]);
+  end;
   if not OwnSsh then
-    Result := Concat(Result, ['GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=' +
+    Result := Concat(Result, ['GIT_SSH_COMMAND=ssh ' + Batch + '-o ConnectTimeout=' +
       IntToStr(AConnectTimeout) + ' -o ServerAliveInterval=' +
       IntToStr(RemoteAliveInterval) + ' -o ServerAliveCountMax=' +
       IntToStr(RemoteAliveCount)]);
@@ -5098,11 +5132,12 @@ end;
 
 function TGittanRepo.RemoteEnvironment(APush: boolean): TStringArray;
 begin
-  Result := RemoteEnvironmentIn(FRoot, 0, APush);
+  Result := RemoteEnvironmentIn(FRoot, 0, APush, FAsk);
 end;
 
 { git clone runs in the parent, so a relative URL means what it says
-  there, and the config read for ssh is the user's. }
+  there, and the config read for ssh is the user's. It runs in a thread
+  the user started, so git and ssh may ask in the window. }
 function CloneRepository(const AUrl, ATarget: string; ASubmodules: boolean;
   out AError: string; AOnOutput: TGittanOutputEvent): boolean;
 var
@@ -5116,10 +5151,12 @@ begin
   end;
   if ASubmodules then
     Result := RunGitEnv(Parent, ['clone', '--progress', '--recurse-submodules', '--', AUrl,
-      ATarget], RemoteEnvironmentIn(Parent), Output, AError, '', AOnOutput)
+      ATarget], RemoteEnvironmentIn(Parent, 0, False, True), Output, AError, '', AOnOutput)
   else
     Result := RunGitEnv(Parent, ['clone', '--progress', '--', AUrl, ATarget],
-      RemoteEnvironmentIn(Parent), Output, AError, '', AOnOutput);
+      RemoteEnvironmentIn(Parent, 0, False, True), Output, AError, '', AOnOutput);
+  if not Result then
+    AError := AskpassError(AError);
 end;
 
 function InitRepository(const ADir: string; out AError: string): boolean;
@@ -5230,7 +5267,7 @@ begin
   Result := (FRoot <> '') and RunGitEnv(FRoot, Args, RemoteEnvironment(IsPush), Output, Err, '',
     FOnOutput, Asked);
   if not Result then
-    FError := Err;
+    FError := AskpassError(Err);
 end;
 
 { --progress: git reports its progress ("Writing objects: 33%") only at

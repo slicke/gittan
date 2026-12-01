@@ -926,6 +926,8 @@ begin
     Exit;
   end;
   FAutoFetchJob := TGittanRemoteJob.Create(FRepo.Root, rkFetch);
+  { Nobody asked for it, so nothing is asked either. }
+  FAutoFetchJob.Ask := False;
   FAutoFetchJob.OnDone := @AutoFetchDone;
   FAutoFetchJob.Start;
 end;

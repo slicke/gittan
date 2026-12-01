@@ -50,7 +50,7 @@ type
     FRoot, FArg, FRemote, FPath, FBranch, FPullRef: string;
     FKind: TGittanRemoteKind;
     FMode: TGittanPullMode;
-    FOk, FDiverged, FRejected, FStale, FUnseen, FSubmodules, FNoVerify: boolean;
+    FOk, FDiverged, FRejected, FStale, FUnseen, FSubmodules, FNoVerify, FAsk: boolean;
     FHeadRef: string;
     FRefs: TStringArray;
     FOnOutput: TNotifyEvent;
@@ -104,6 +104,10 @@ type
     {** Whether a push, or a deletion on a remote, skips the pre-push
       hook (`--no-verify`); set before Start. }
     property NoVerify: boolean read FNoVerify write FNoVerify;
+    {** Whether git and ssh may ask in the window for what they need
+      (TGittanRepo.Ask); on unless the job runs unasked, as the
+      background fetch does. }
+    property Ask: boolean read FAsk write FAsk;
     {** Whether a clone brings the submodules too; set before Start. }
     property Submodules: boolean read FSubmodules write FSubmodules;
     {** Where a submodule add puts the submodule, relative to the root;
@@ -218,6 +222,7 @@ begin
   FRemote := ARemote;
   FKind := AKind;
   FMode := AMode;
+  FAsk := True;
   FLastOutput := GetTickCount64;
 end;
 
@@ -346,6 +351,7 @@ begin
   try
     Repo.OnOutput := @Output;
     Repo.NoVerify := FNoVerify;
+    Repo.Ask := FAsk;
     if Abortable or Stoppable then
       Repo.Cancel := @Aborted;
     if Repo.Open(FRoot) then
