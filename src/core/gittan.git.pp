@@ -10,7 +10,8 @@ unit gittan.git;
 interface
 
 uses
-  Classes, SysUtils, Process, gittan.graph, gittan.rebase, gittan.undo, gittan.issuelinks;
+  Classes, SysUtils, Process, gittan.graph, gittan.rebase, gittan.undo, gittan.issuelinks,
+  gittan.askpass;
 
 const
   {** Bits added to the kind in the Objects of ChangedPaths: the index
@@ -87,12 +88,12 @@ type
     whole. Ok is false when git failed, with the message in Error. }
   {** A stash: the commit it is (Id), its place in the list (Index, the
     n of the stash@ n git names it by, which shifts as stashes come and
-    go, so the id names it here), the branch
-    it was made on, its message (the user's, or for one made without
+    go, so the id names it here), the commit it was made on (Base, its
+    first parent), the branch it was made on, its message (the user's, or for one made without
     the short id and subject of the commit it was made on), when it was
     made in Unix seconds, and whether it holds untracked files. }
   TGittanStash = record
-    Id: string;
+    Id, Base: string;
     Index: integer;
     Branch, Message: string;
     Time: int64;
@@ -307,7 +308,7 @@ type
     FIndexPass: integer;
     FIndexAdded: boolean;
     FIgnoreWhitespace: boolean;
-    FNoVerify: boolean;
+    FNoVerify, FAsk: boolean;
     { Fingerprint's content hashes: the paths, sorted, with the index in
       FHashValues ("time<TAB>size<TAB>hash") as their object, so a file
       is hashed while its time is fresh, not on every poll. }
@@ -731,6 +732,12 @@ type
       forward to ARef with no merge commit. }
     function CommitsToMerge(const ARef: string; out ACount: integer;
       out AFastForward: boolean): boolean;
+    {** Moves the branch HEAD is on forward to ARef with no merge commit
+      (`git merge --ff-only --autostash`, so local changes are stashed and
+      put back). False when git refused, as it does when the branch has
+      commits ARef lacks; AConflicts is then set when the changes could
+      not be put back cleanly. }
+    function FastForward(const ARef: string; out AConflicts: boolean): boolean;
     {** Replays the commits the branch HEAD is on made since it left AOnto
       (a branch, tag or commit) on top of AOnto (`git rebase --autostash`,
       so local changes are stashed and put back). False when git refused;
@@ -1008,13 +1015,28 @@ type
       to the upstream marked; false before the first commit. }
     function RecentCommits(out ACommits: TGittanCommitLines;
       AMax: integer = 10): boolean;
-    {** The newest AMax commits of every local and remote branch, every
-      tag and HEAD, in topological order, newest first, with their
+    {** The newest AMax commits of every local and remote branch (but
+      those GraphHidden names, or GraphOnly's alone), every tag and HEAD,
+      in topological order, newest first, with their
       parents and refs, those not pushed and not pulled marked, laid out
       with LayoutGraph; false before the first commit. }
     function GraphCommits(out ACommits: TGittanGraphCommits;
       AMax: integer = 500; AFirstParent: boolean = False;
       ANoMerges: boolean = False): boolean;
+    {** The branches the graph leaves out, by full ref name (refs/heads/
+      or refs/remotes/), kept in the repository's own config, one
+      gittan.graphHide value each. GraphCommits leaves them out but for
+      the branch HEAD is on, and their chips with them. }
+    function GraphHidden: TStringArray;
+    {** The one branch the graph shows alone (gittan.graphOnly), by full
+      ref name; '' for every branch. GraphCommits shows them all when it
+      is gone. }
+    function GraphOnly: string;
+    {** Sets the branches GraphHidden gives; an empty list removes the
+      key. }
+    function SetGraphHidden(const ARefs: TStringArray): boolean;
+    {** Sets the branch GraphOnly gives; '' removes the key. }
+    function SetGraphOnly(const ARef: string): boolean;
     {** Writes the files of ARef as an archive at AFile, in the format
       the file's extension names (.zip, .tar, .tar.gz, .tgz), every path
       under the folder APrefix when it is given ("name/"). }
@@ -1249,6 +1271,11 @@ type
     {** Pushes, the deletions on a remote among them, without the
       pre-push hook (`git push --no-verify`). }
     property NoVerify: boolean read FNoVerify write FNoVerify;
+    {** Whether git and ssh may ask in the window for a password, a
+      passphrase or whether to trust a host during a fetch, pull or push
+      (see RemoteEnvironmentIn): only in a thread, since the main thread
+      answers. Off by default. }
+    property Ask: boolean read FAsk write FAsk;
   end;
 
 {** The PATH Gittan looks for its tools on and runs git and gh with,
@@ -1314,6 +1341,11 @@ const
     --autostash could not put the work tree's changes back cleanly. }
   StashClashMessage = 'Done, but putting back the changes the work tree had ' +
     'gave conflicts; git keeps them in the stash too.';
+
+{** The other comparison of a range's two ends: `a...b` (what b did
+  since it left a, through their merge base) as `a..b` (everything
+  between a and b) and the other way round; anything else as it is. }
+function ToggleRangeDots(const ARange: string): string;
 
 {** Reads what `git --version` prints ("git version 2.39.5 (Apple
   Git-154)", "git version 2.30.1.windows.1") into AVersion (2.39.5),
@@ -1562,9 +1594,13 @@ function RunGitEnv(const ADir: string; const AArgs, AEnv: array of string;
   to connect and keepalives, unless the environment or the config read
   in ADir (the repository's, else the user's) says how to run ssh, and
   a lowest speed over HTTP, unless they set one or it is for a push
-  (APush) (see TGittanRepo.RemoteEnvironment). }
+  (APush) (see TGittanRepo.RemoteEnvironment). With AAsk, for a command
+  the user started in a thread, git and ssh ask for what they need in
+  Gittan's window (gittan.askpass) while the app has an askpass: ssh then
+  runs without batch mode, and GIT_ASKPASS and SSH_ASKPASS are set
+  unless the user has their own (the environment's, or core.askPass). }
 function RemoteEnvironmentIn(const ADir: string; AConnectTimeout: integer = 0;
-  APush: boolean = False): TStringArray;
+  APush: boolean = False; AAsk: boolean = False): TStringArray;
 
 {** Clones the repository at AUrl into the folder ATarget (`git clone
   --progress`, with --recurse-submodules when ASubmodules is set), which
@@ -1791,6 +1827,20 @@ var
 function ToolSearchPath: string;
 begin
   Result := GToolPath;
+end;
+
+function ToggleRangeDots(const ARange: string): string;
+var
+  p: integer;
+begin
+  Result := ARange;
+  p := Pos('..', ARange);
+  if p = 0 then
+    Exit;
+  if Copy(ARange, p + 2, 1) = '.' then
+    Delete(Result, p + 2, 1)
+  else
+    Insert('.', Result, p + 2);
 end;
 
 function ParseGitVersion(const AText: string; out AVersion: string;
@@ -4604,6 +4654,7 @@ begin
         Continue;
       Fields[3] := Line;
       AList[n].Id := Fields[0];
+      AList[n].Base := ExtractWord(1, Fields[1], [' ']);
       AList[n].Index := n;
       AList[n].Time := StrToInt64Def(Fields[2], 0);
       ParseStashSubject(Fields[3], AList[n].Branch, AList[n].Message);
@@ -5049,24 +5100,28 @@ end;
   RemoteEnvironment, and their output on stderr (progress, "To ...") is
   no failure. }
 function RemoteEnvironmentIn(const ADir: string; AConnectTimeout: integer;
-  APush: boolean): TStringArray;
+  APush: boolean; AAsk: boolean): TStringArray;
 var
-  Output, Err, Line, Key: string;
-  OwnSsh, OwnSpeed: boolean;
-  Lines: TStringArray;
-  Sp: integer;
+  Output, Err, Line, Key, Batch: string;
+  OwnSsh, OwnSpeed, OwnAskpass: boolean;
+  Lines, Ask: TStringArray;
+  Sp, i: integer;
 begin
   Result := nil;
   if AConnectTimeout <= 0 then
     AConnectTimeout := RemoteConnectTimeout;
+  Ask := nil;
+  if AAsk then
+    Ask := AskpassEnvironment;
+  OwnAskpass := EnvironmentVariable('GIT_ASKPASS') <> '';
   OwnSsh := (EnvironmentVariable('GIT_SSH_COMMAND') <> '') or
     (EnvironmentVariable('GIT_SSH') <> '');
   OwnSpeed := APush or (EnvironmentVariable('GIT_HTTP_LOW_SPEED_LIMIT') <> '') or
     (EnvironmentVariable('GIT_HTTP_LOW_SPEED_TIME') <> '');
   { One git for both: the keys come lowercased but for a URL's part. }
-  if (ADir <> '') and not (OwnSsh and OwnSpeed) and RunGitIn(ADir,
-    ['config', '--get-regexp', '^(core\.sshcommand|http\..*lowspeed(limit|time))$'],
-    Output, Err) then
+  if (ADir <> '') and not (OwnSsh and OwnSpeed and (OwnAskpass or (Length(Ask) = 0))) and
+    RunGitIn(ADir, ['config', '--get-regexp',
+    '^(core\.sshcommand|core\.askpass|http\..*lowspeed(limit|time))$'], Output, Err) then
   begin
     Lines := Output.Split([#10]);
     for Line in Lines do
@@ -5081,12 +5136,36 @@ begin
         if (Sp > 0) and (Trim(Copy(Line, Sp + 1, MaxInt)) <> '') then
           OwnSsh := True;
       end
+      else if Key = 'core.askpass' then
+      begin
+        if (Sp > 0) and (Trim(Copy(Line, Sp + 1, MaxInt)) <> '') then
+          OwnAskpass := True;
+      end
       else if Key <> '' then
         OwnSpeed := True;
     end;
   end;
+  { What ssh would ask goes to the window; without one it fails at once
+    rather than wait at a terminal nobody sees. }
+  Batch := '-o BatchMode=yes ';
+  if Length(Ask) > 0 then
+  begin
+    Batch := '';
+    for i := 0 to High(Ask) do
+      if OwnAskpass and (Pos('GIT_ASKPASS=', Ask[i]) = 1) then
+        Continue
+      else if (EnvironmentVariable('SSH_ASKPASS') <> '') and (Pos('SSH_ASKPASS=', Ask[i]) = 1) then
+        { The desktop's own (ksshaskpass, say), still forced, since
+          there may be no display; unless the user says otherwise. }
+        Continue
+      else if (EnvironmentVariable('SSH_ASKPASS_REQUIRE') <> '') and
+        (Pos('SSH_ASKPASS_REQUIRE=', Ask[i]) = 1) then
+        Continue
+      else
+        Result := Concat(Result, [Ask[i]]);
+  end;
   if not OwnSsh then
-    Result := Concat(Result, ['GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=' +
+    Result := Concat(Result, ['GIT_SSH_COMMAND=ssh ' + Batch + '-o ConnectTimeout=' +
       IntToStr(AConnectTimeout) + ' -o ServerAliveInterval=' +
       IntToStr(RemoteAliveInterval) + ' -o ServerAliveCountMax=' +
       IntToStr(RemoteAliveCount)]);
@@ -5097,11 +5176,12 @@ end;
 
 function TGittanRepo.RemoteEnvironment(APush: boolean): TStringArray;
 begin
-  Result := RemoteEnvironmentIn(FRoot, 0, APush);
+  Result := RemoteEnvironmentIn(FRoot, 0, APush, FAsk);
 end;
 
 { git clone runs in the parent, so a relative URL means what it says
-  there, and the config read for ssh is the user's. }
+  there, and the config read for ssh is the user's. It runs in a thread
+  the user started, so git and ssh may ask in the window. }
 function CloneRepository(const AUrl, ATarget: string; ASubmodules: boolean;
   out AError: string; AOnOutput: TGittanOutputEvent): boolean;
 var
@@ -5115,10 +5195,12 @@ begin
   end;
   if ASubmodules then
     Result := RunGitEnv(Parent, ['clone', '--progress', '--recurse-submodules', '--', AUrl,
-      ATarget], RemoteEnvironmentIn(Parent), Output, AError, '', AOnOutput)
+      ATarget], RemoteEnvironmentIn(Parent, 0, False, True), Output, AError, '', AOnOutput)
   else
     Result := RunGitEnv(Parent, ['clone', '--progress', '--', AUrl, ATarget],
-      RemoteEnvironmentIn(Parent), Output, AError, '', AOnOutput);
+      RemoteEnvironmentIn(Parent, 0, False, True), Output, AError, '', AOnOutput);
+  if not Result then
+    AError := AskpassError(AError);
 end;
 
 function InitRepository(const ADir: string; out AError: string): boolean;
@@ -5229,7 +5311,7 @@ begin
   Result := (FRoot <> '') and RunGitEnv(FRoot, Args, RemoteEnvironment(IsPush), Output, Err, '',
     FOnOutput, Asked);
   if not Result then
-    FError := Err;
+    FError := AskpassError(Err);
 end;
 
 { --progress: git reports its progress ("Writing objects: 33%") only at
@@ -6622,6 +6704,24 @@ begin
     (Trim(Output) <> '');
   if Result then
     FError := StashClashMessage;
+end;
+
+function TGittanRepo.FastForward(const ARef: string; out AConflicts: boolean): boolean;
+var
+  Err: string;
+begin
+  AConflicts := False;
+  if FRoot = '' then
+    Exit(False);
+  Result := RunCommitting(Self, FRoot, ['merge', '--ff-only', '--autostash', ARef],
+    AConflicts, Err);
+  if not Result then
+    FError := Err
+  else if StashClashed then
+  begin
+    AConflicts := True;
+    Result := False;
+  end;
 end;
 
 function TGittanRepo.RebaseOnto(const AOnto: string; out AConflicts: boolean): boolean;
@@ -8564,7 +8664,7 @@ const
   GraphLogArgs: array[0..9] of string = ('log', '--no-color', '--decorate=full',
     '--decorate-refs=HEAD', '--decorate-refs=refs/heads/', '--decorate-refs=refs/remotes/',
     '--decorate-refs=refs/tags/', '--decorate-refs=refs/bisect/', '-z',
-    '--format=%H%x1f%P%x1f%h%x1f%an%x1f%ct%x1f%D%x1f%s%x1f%b%x1e%N');
+    '--format=%H%x1f%P%x1f%h%x1f%an%x1f%ae%x1f%ct%x1f%D%x1f%s%x1f%b%x1e%N');
 
 { S cut at its first ACount - 1 unit separators, the last field the
   rest with any separators in it: SysUtils' Split with a count drops
@@ -8601,8 +8701,8 @@ begin
     Cut := LastDelimiter(#30, Records[i]);
     if Cut = 0 then
       Cut := Length(Records[i]) + 1;
-    Fields := SplitFields(Copy(Records[i], 1, Cut - 1), 8);
-    if Length(Fields) < 8 then
+    Fields := SplitFields(Copy(Records[i], 1, Cut - 1), 9);
+    if Length(Fields) < 9 then
       Continue;
     SetLength(Result, Length(Result) + 1);
     with Result[High(Result)] do
@@ -8614,13 +8714,14 @@ begin
         Parents := Fields[1].Split([' ']);
       Short := Fields[2];
       Author := Fields[3];
-      if TryStrToInt64(Fields[4], Seconds) then
+      AuthorEmail := Fields[4];
+      if TryStrToInt64(Fields[5], Seconds) then
         Date := UnixToDateTime(Seconds)
       else
         Date := 0;
-      Refs := ParseGraphRefs(Fields[5]);
-      Subject := Fields[6];
-      Body := TrimRight(Fields[7]);
+      Refs := ParseGraphRefs(Fields[6]);
+      Subject := Fields[7];
+      Body := TrimRight(Fields[8]);
       Note := Trim(AdjustLineBreaks(Copy(Records[i], Cut + 1, MaxInt), tlbsLF));
       Unpushed := Pos(Hash, AAhead) > 0;
       Unpulled := Pos(Hash, ABehind) > 0;
@@ -8640,10 +8741,11 @@ end;
 function TGittanRepo.GraphCommits(out ACommits: TGittanGraphCommits;
   AMax: integer; AFirstParent: boolean; ANoMerges: boolean): boolean;
 var
-  Output, Ahead, Behind: string;
-  Args: array of string;
+  Output, Ahead, Behind, Only, Current, Symrefs: string;
+  Args, Hidden, Heads, RemoteRefs: array of string;
+  Lines: TStringArray;
   Kept: array of TStringArray;
-  i: integer;
+  i, Tab: integer;
   Born: boolean;
 begin
   ACommits := nil;
@@ -8656,12 +8758,56 @@ begin
     Args := Concat(Args, ['--first-parent']);
   if ANoMerges then
     Args := Concat(Args, ['--no-merges']);
-  Args := Concat(Args, ['--branches', '--remotes', '--tags']);
-  { An unborn HEAD (an orphan branch beside others) is no revision; with
-    no other branch either there is no history, as git log says. }
   Born := CommitId('HEAD') <> '';
-  if Born then
-    Args := Concat(Args, ['HEAD']);
+  { One branch alone while it is there; else every branch but the hidden
+    ones, git's --exclude naming them without refs/heads/ or
+    refs/remotes/ before the option it holds for. }
+  Only := GraphOnly;
+  if (Only <> '') and (CommitId(Only) <> '') then
+    Args := Concat(Args, ['--end-of-options', Only])
+  else
+  begin
+    Hidden := GraphHidden;
+    Current := 'refs/heads/' + Branch;
+    Heads := nil;
+    RemoteRefs := nil;
+    for i := 0 to High(Hidden) do
+      if Hidden[i] <> Current then
+        if StartsStr('refs/heads/', Hidden[i]) then
+        begin
+          Heads := Concat(Heads, ['--exclude=' + Copy(Hidden[i], Length('refs/heads/') + 1, MaxInt)]);
+          Args := Concat(Args, ['--decorate-refs-exclude=' + Hidden[i]]);
+        end
+        else if StartsStr('refs/remotes/', Hidden[i]) then
+        begin
+          RemoteRefs := Concat(RemoteRefs, ['--exclude=' + Copy(Hidden[i], Length('refs/remotes/') + 1,
+            MaxInt)]);
+          Args := Concat(Args, ['--decorate-refs-exclude=' + Hidden[i]]);
+        end;
+    { A remote's HEAD (origin/HEAD) is a symbolic ref that --remotes takes
+      too: hidden with the branch it points at, or that branch's commits
+      stay. }
+    if (RemoteRefs <> nil) and RunGit(FRoot, ['for-each-ref', '--format=%(refname)%09%(symref)',
+      'refs/remotes'], Symrefs) then
+    begin
+      Lines := Symrefs.Split([#10]);
+      for i := 0 to High(Lines) do
+      begin
+        Tab := Pos(#9, Lines[i]);
+        if (Tab > 0) and (IndexStr(Trim(Copy(Lines[i], Tab + 1, MaxInt)), Hidden) >= 0) then
+        begin
+          RemoteRefs := Concat(RemoteRefs, ['--exclude=' + Copy(Lines[i],
+            Length('refs/remotes/') + 1, Tab - Length('refs/remotes/') - 1)]);
+          Args := Concat(Args, ['--decorate-refs-exclude=' + Copy(Lines[i], 1, Tab - 1)]);
+        end;
+      end;
+    end;
+    Args := Concat(Args, Heads, ['--branches'], RemoteRefs, ['--remotes', '--tags']);
+    { An unborn HEAD (an orphan branch beside others) is no revision; with
+      no other branch either there is no history, as git log says. }
+    if Born then
+      Args := Concat(Args, ['HEAD']);
+  end;
   Result := (FRoot <> '') and RunGit(FRoot, Args, Output) and (Born or (Output <> ''));
   if not Result then
     Exit;
@@ -8686,6 +8832,61 @@ begin
   if ANoMerges then
     for i := 0 to High(ACommits) do
       ACommits[i].Parents := Kept[i];
+end;
+
+{ git config exits with 1 for a key that is not set. }
+function TGittanRepo.GraphHidden: TStringArray;
+var
+  Output: string;
+  Lines: TStringArray;
+  i: integer;
+begin
+  Result := nil;
+  if (FRoot = '') or not RunGit(FRoot, ['config', '--local', '--get-all', 'gittan.graphHide'],
+    Output) then
+    Exit;
+  Lines := AdjustLineBreaks(Output, tlbsLF).Split([#10]);
+  for i := 0 to High(Lines) do
+    if Trim(Lines[i]) <> '' then
+      Result := Concat(Result, [Trim(Lines[i])]);
+end;
+
+function TGittanRepo.GraphOnly: string;
+begin
+  if (FRoot = '') or not RunGit(FRoot, ['config', '--local', '--get', 'gittan.graphOnly'], Result) then
+    Result := '';
+  Result := Trim(Result);
+end;
+
+{ --unset-all fails when the key is not there, which is no failure, so
+  it runs only when there is one to remove. }
+function TGittanRepo.SetGraphHidden(const ARefs: TStringArray): boolean;
+var
+  Output: string;
+  i: integer;
+begin
+  if FRoot = '' then
+    Exit(False);
+  Result := True;
+  if Length(GraphHidden) > 0 then
+    Result := RunGit(FRoot, ['config', '--local', '--unset-all', 'gittan.graphHide'], Output);
+  for i := 0 to High(ARefs) do
+    if ARefs[i] <> '' then
+      Result := RunGit(FRoot, ['config', '--local', '--add', '--end-of-options',
+        'gittan.graphHide', ARefs[i]], Output) and Result;
+end;
+
+function TGittanRepo.SetGraphOnly(const ARef: string): boolean;
+var
+  Output, Err: string;
+begin
+  if FRoot = '' then
+    Exit(False);
+  if ARef <> '' then
+    Exit(RunGit(FRoot, ['config', '--local', '--replace-all', '--end-of-options',
+      'gittan.graphOnly', ARef], Output));
+  RunGitIn(FRoot, ['config', '--local', '--unset-all', 'gittan.graphOnly'], Output, Err);
+  Result := GraphOnly = '';
 end;
 
 { git names the format after the extension of -o's file. }

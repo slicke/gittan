@@ -23,6 +23,9 @@ type
     procedure TestDropMissingParents;
     procedure TestRefs;
     procedure TestFilter;
+    procedure TestLabels;
+    procedure TestUncommitted;
+    procedure TestStashes;
   end;
 
 implementation
@@ -236,6 +239,98 @@ begin
   AssertFalse('a longer name', MatchesGraphFilter(F, '', 'ann ba', D));
   AssertFalse('a name around it', MatchesGraphFilter(F, '', 'joann b', D));
   AssertTrue('nothing asked', MatchesGraphFilter(ParseGraphFilter(''), '', '', 0));
+end;
+
+procedure TGraphTest.TestLabels;
+var
+  L: TGittanRefLabels;
+begin
+  L := GroupGraphRefs(ParseGraphRefs('HEAD -> refs/heads/main, tag: refs/tags/v1, ' +
+    'refs/remotes/origin/main, refs/remotes/fork/main, refs/remotes/origin/x/main'));
+  AssertEquals(3, Length(L));
+  AssertEquals('main', L[0].Name);
+  AssertTrue('both', L[0].Local and L[0].Remote);
+  AssertEquals('v1', L[1].Name);
+  AssertFalse('a tag is no branch', L[1].Local or L[1].Remote);
+  AssertEquals('a longer name ending alike', 'origin/x/main', L[2].Name);
+  AssertTrue('remote alone', L[2].Remote and not L[2].Local);
+  L := GroupGraphRefs(ParseGraphRefs('tag: refs/tags/main, refs/remotes/origin/main'));
+  AssertEquals('a tag takes no branch', 2, Length(L));
+  AssertEquals(0, Length(GroupGraphRefs(nil)));
+  { team/fork's main is main, not the local fork/main. }
+  L := GroupGraphRefs(ParseGraphRefs('refs/heads/fork/main, refs/heads/main, ' +
+    'refs/remotes/team/fork/main'), TStringArray.Create('origin', 'team', 'team/fork'));
+  AssertEquals(2, Length(L));
+  AssertEquals('fork/main', L[0].Name);
+  AssertFalse('fork/main has no remote', L[0].Remote);
+  AssertEquals('main', L[1].Name);
+  AssertTrue('main has team/fork''s', L[1].Remote);
+end;
+
+procedure TGraphTest.TestUncommitted;
+begin
+  FCommits := nil;
+  Add('c', 'b');
+  Add('b', 'a');
+  Add('a', '');
+  AssertFalse('no HEAD', AddUncommitted(FCommits));
+  AssertEquals(3, Length(FCommits));
+  FCommits[1].Refs := ParseGraphRefs('HEAD -> refs/heads/main');
+  AssertTrue(AddUncommitted(FCommits));
+  AssertEquals(4, Length(FCommits));
+  AssertEquals(UncommittedHash, FCommits[0].Hash);
+  AssertEquals(0, FCommits[0].Lane);
+  AssertEquals('a tip beside it', 1, FCommits[1].Lane);
+  AssertEquals('HEAD under it', 0, FCommits[2].Lane);
+  AssertTrue('c joins', HasEdge(FCommits[1].BottomEdges, 1, 0));
+  AssertEquals(1, UncommittedEnd(FCommits));
+  FCommits := nil;
+  Add('b', 'a');
+  Add('a', '');
+  FCommits[0].Refs := ParseGraphRefs('HEAD');
+  AssertTrue('detached', AddUncommitted(FCommits));
+  AssertEquals(1, UncommittedEnd(FCommits));
+end;
+
+{ Two stashes made on b and one on a commit not loaded: the two go right
+  above b, the newer on top, each a tip of its own joining b; the third
+  is left out. The row for the changes still finds HEAD under them. }
+procedure TGraphTest.TestStashes;
+var
+  Stashes: TGittanGraphCommits;
+
+  procedure AddStash(const AHash, ABase: string);
+  begin
+    SetLength(Stashes, Length(Stashes) + 1);
+    Stashes[High(Stashes)].Hash := AHash;
+    Stashes[High(Stashes)].Parents := [ABase, 'index'];
+  end;
+
+begin
+  FCommits := nil;
+  Stashes := nil;
+  Add('c', 'b');
+  Add('b', 'a');
+  Add('a', '');
+  AssertEquals('none', 0, AddStashes(FCommits, Stashes));
+  AddStash('s0', 'b');
+  AddStash('s1', 'b');
+  AddStash('s2', 'gone');
+  AssertEquals(2, AddStashes(FCommits, Stashes));
+  AssertEquals(5, Length(FCommits));
+  AssertEquals('c', FCommits[0].Hash);
+  AssertEquals('newest on top', 's0', FCommits[1].Hash);
+  AssertEquals('s1', FCommits[2].Hash);
+  AssertEquals('b', FCommits[3].Hash);
+  AssertTrue(FCommits[1].Stash and FCommits[2].Stash and not FCommits[3].Stash);
+  AssertEquals('one parent', 1, Length(FCommits[1].Parents));
+  AssertEquals('the input kept', 2, Length(Stashes[0].Parents));
+  AssertTrue('beside the line', FCommits[1].Lane <> FCommits[0].Lane);
+  AssertTrue('s0 joins b''s line', HasEdge(FCommits[1].BottomEdges, FCommits[1].Lane, FCommits[3].Lane));
+  AssertTrue('s1 joins b''s line', HasEdge(FCommits[2].BottomEdges, FCommits[2].Lane, FCommits[3].Lane));
+  FCommits[3].Refs := ParseGraphRefs('HEAD -> refs/heads/main');
+  AssertTrue(AddUncommitted(FCommits));
+  AssertEquals('b under the stashes', 'b', FCommits[4].Hash);
 end;
 
 initialization

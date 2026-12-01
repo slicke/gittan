@@ -382,6 +382,48 @@ begin
   EditChangeZoom(Edit);
 end;
 
+{ The zoom follows the pinch from where it began, in the steps of
+  Zoom In and Out (a tenth), no smaller than DoScaleFontDelta goes.
+  False when the pinch is over no editor; the window then passes ABegan
+  on to the next call, so a pinch begun elsewhere starts afresh in the
+  editor it reaches. One that moves to the other editor starts afresh
+  there too. }
+function TRepoFrame.PinchZoom(AOver: TControl; AMagnification: double; ABegan: boolean): boolean;
+const
+  MinScale = 60;
+  MaxScale = 400;
+var
+  Ed: TATSynEdit;
+  Scale: integer;
+begin
+  while (AOver <> nil) and not (AOver is TATSynEdit) do
+    AOver := AOver.Parent;
+  if (AOver = nil) or ((AOver <> Edit) and (AOver <> FEditOld)) then
+    Exit(False);
+  Result := True;
+  Ed := TATSynEdit(AOver);
+  if ABegan or (FPinchBase = 0) or (Ed <> FPinchEdit) then
+  begin
+    FPinchEdit := Ed;
+    FPinchBase := Ed.OptScaleFont;
+    if FPinchBase = 0 then
+      FPinchBase := ATEditorScaleFontPercents;
+    if FPinchBase = 0 then
+      FPinchBase := ATEditorScalePercents;
+    FPinchScale := 1;
+  end;
+  { Held within the limits, so a pinch back from beyond one turns at
+    once. }
+  FPinchScale := EnsureRange(FPinchScale * (1 + AMagnification),
+    MinScale / FPinchBase, MaxScale / FPinchBase);
+  Scale := EnsureRange(Round(FPinchBase * FPinchScale / 10) * 10, MinScale, MaxScale);
+  if Scale = Ed.OptScaleFont then
+    Exit;
+  Ed.OptScaleFont := Scale;
+  Ed.Update;
+  EditChangeZoom(Ed);
+end;
+
 procedure TRepoFrame.MenuZoomResetClick(Sender: TObject);
 begin
   Edit.OptScaleFont := 0;
@@ -517,6 +559,7 @@ begin
     V.GitPath := App.Settings.GitPath;
     V.AutoFetch := App.Settings.AutoFetch;
     V.AutoFetchMinutes := App.Settings.AutoFetchMinutes;
+    V.AuthorPictures := App.Settings.AuthorPictures;
     Forges := RegisteredForges;
     SetLength(V.ForgePaths, Length(Forges));
     for i := 0 to High(Forges) do
@@ -571,6 +614,7 @@ begin
       App.Settings.ChecksNeedAttention := V.ChecksNeedAttention;
       App.Settings.AutoFetch := V.AutoFetch;
       App.Settings.AutoFetchMinutes := V.AutoFetchMinutes;
+      App.Settings.AuthorPictures := V.AuthorPictures;
       App.Settings.AIEnabled := V.AIEnabled;
       App.Settings.AIAgent := AgentCommands[V.Agent];
       App.Settings.ClaudePath := V.AgentPaths[gaClaude];
@@ -651,6 +695,8 @@ procedure TRepoFrame.SettingsChanged(AFont: TFont; ATheme, ATabSize: integer;
   ATools: boolean);
 begin
   PreviewSettings(AFont, ATheme, ATabSize);
+  { In every tab, so none asks for a picture once that is turned off. }
+  FGraph.AuthorPictures := App.Settings.AuthorPictures;
   FindAI;
   if not AIAvailable then
   begin
@@ -2169,12 +2215,81 @@ end;
   kept for a reload. A failure is told in a banner, with git's reason,
   but for the one before the first commit, when there is no log. }
 function TRepoFrame.LoadGraphCommits(ALimit: integer; out ACommits: TGittanGraphCommits): boolean;
+var
+  Hidden, Kept: TStringArray;
+  Output, Err: string;
+  Refs: TStringList;
+  i: integer;
 begin
   FGraphLoadLimit := ALimit;
+  SetGraphPending;
+  SetGraphStashes;
+  { A branch to show alone that is gone shows them all, and says so. }
+  if (FRepo.GraphOnly <> '') and (FRepo.CommitId(FRepo.GraphOnly) = '') then
+    FRepo.SetGraphOnly('');
+  { A hidden branch that is gone (merged and deleted, renamed) is no
+    longer counted as hidden, nor hidden again when one of its name comes
+    back. }
+  Hidden := FRepo.GraphHidden;
+  if (Hidden <> nil) and RunGitIn(FRepo.Root, ['for-each-ref', '--format=%(refname)',
+    'refs/heads', 'refs/remotes'], Output, Err) then
+  begin
+    Refs := TStringList.Create;
+    try
+      Refs.Text := Output;
+      Refs.Sorted := True;
+      Refs.CaseSensitive := True;
+      Kept := nil;
+      for i := 0 to High(Hidden) do
+        if Refs.IndexOf(Hidden[i]) >= 0 then
+          Kept := Concat(Kept, [Hidden[i]]);
+    finally
+      Refs.Free;
+    end;
+    if Length(Kept) < Length(Hidden) then
+      FRepo.SetGraphHidden(Kept);
+  end;
+  FGraph.BranchFilter := GraphBranchFilterText;
+  FGraph.AuthorPictures := App.Settings.AuthorPictures;
+  Refs := TStringList.Create;
+  try
+    FRepo.Remotes(Refs);
+    FGraph.RemoteNames := Refs.ToStringArray;
+  finally
+    Refs.Free;
+  end;
   Result := FRepo.GraphCommits(ACommits, ALimit, App.Settings.GraphFirstParent,
     App.Settings.GraphNoMerges);
   if not Result and (FRepo.CommitId('HEAD') <> '') then
     BannerError(rsGraphLoadFailed, FRepo.Error);
+end;
+
+{ How many files are changed and, while files are picked for the commit,
+  how many go into it. With something else than HEAD compared with the
+  files listed are not the uncommitted ones, so git counts those. }
+procedure TRepoFrame.SetGraphPending;
+var
+  Output, Err: string;
+  i, Files, Included: integer;
+begin
+  Files := 0;
+  Included := -1;
+  if FRepo.Base = '' then
+  begin
+    Files := Length(FStats);
+    if CommitChoosing then
+    begin
+      Included := 0;
+      for i := 0 to High(FStats) do
+        if (FStats[i].Kind <> ckConflict) and CommitChosen(i) then
+          Inc(Included);
+    end;
+  end
+  else if RunGitIn(FRepo.Root, ['status', '--porcelain', '-z', '--no-renames'], Output, Err) then
+    for i := 1 to Length(Output) do
+      if Output[i] = #0 then
+        Inc(Files);
+  FGraph.SetPending(Files, Included);
 end;
 
 procedure TRepoFrame.GraphMore(Sender: TObject);
@@ -2201,6 +2316,70 @@ end;
 { A toggle of the graph's header was clicked, or a note changed: the
   log is read again with as many commits as before, and the toggles are
   kept in the settings. }
+{ The chip's caption: the branch shown alone, or how many are hidden;
+  '' while every branch is shown. }
+function TRepoFrame.GraphBranchFilterText: string;
+var
+  Only: string;
+  Hidden: TStringArray;
+  Count, i: integer;
+begin
+  Result := '';
+  if (FRepo = nil) or (FRepo.Root = '') then
+    Exit;
+  Only := FRepo.GraphOnly;
+  if Only <> '' then
+  begin
+    if AnsiStartsStr('refs/heads/', Only) then
+      Delete(Only, 1, Length('refs/heads/'))
+    else if AnsiStartsStr('refs/remotes/', Only) then
+      Delete(Only, 1, Length('refs/remotes/'));
+    Exit(Format(rsGraphOnlyChip, [Only]));
+  end;
+  { A local branch and its remote ones, hidden together, count once. }
+  Hidden := FRepo.GraphHidden;
+  Count := 0;
+  for i := 0 to High(Hidden) do
+    if AnsiStartsStr('refs/heads/', Hidden[i]) or not (AnsiStartsStr('refs/remotes/', Hidden[i]) and
+      AnsiMatchStr('refs/heads/' + Copy(Hidden[i], PosEx('/', Hidden[i], Length('refs/remotes/') + 1) + 1,
+      MaxInt), Hidden)) then
+      Inc(Count);
+  if Count > 0 then
+    Result := Format(rsGraphHiddenChip, [Count]);
+end;
+
+{ The hidden branches without doubles; the graph read again when open. }
+procedure TRepoFrame.SetGraphBranchFilter(const AHidden: TStringArray; const AOnly: string);
+var
+  Kept: TStringList;
+  Hidden: TStringArray;
+  i: integer;
+begin
+  Kept := TStringList.Create;
+  try
+    Kept.Sorted := True;
+    Kept.Duplicates := dupIgnore;
+    Kept.CaseSensitive := True;
+    for i := 0 to High(AHidden) do
+      if AHidden[i] <> '' then
+        Kept.Add(AHidden[i]);
+    Hidden := Kept.ToStringArray;
+  finally
+    Kept.Free;
+  end;
+  if not (FRepo.SetGraphHidden(Hidden) and FRepo.SetGraphOnly(AOnly)) then
+    BannerError(rsGraphFilterFailed, FRepo.Error);
+  if FGraph.Visible then
+    GraphReload(FGraph)
+  else
+    FGraph.BranchFilter := GraphBranchFilterText;
+end;
+
+procedure TRepoFrame.GraphBranchFilterClear(Sender: TObject);
+begin
+  SetGraphBranchFilter(nil, '');
+end;
+
 procedure TRepoFrame.GraphReload(Sender: TObject);
 var
   Commits: TGittanGraphCommits;
@@ -2567,6 +2746,14 @@ begin
   ShowSummary;
 end;
 
+{ The row of the uncommitted changes: the working tree's summary. }
+procedure TRepoFrame.GraphPickChanges(Sender: TObject);
+begin
+  if FRepo.Base <> '' then
+    SetBase('');
+  MenuSummaryClick(Sender);
+end;
+
 { Where a list a menu item (or the palette, or its shortcut) drops opens:
   centered at the top of the frame under the title bar, as the command
   palette does, rather than from a part of the status bar far from the
@@ -2900,6 +3087,17 @@ begin
   finally
     Refs.Free;
   end;
+  { A range compared through the merge base (a...b) or from end to end
+    (a..b), one click to the other. }
+  if FRepo.IsRange and not FRepo.WholeTree and (FRepo.Base <> FStashRange) then
+  begin
+    FCompareMenu.Add(NewLine);
+    Item := TMenuItem.Create(FCompareMenu);
+    Item.Caption := rsCompareSinceParted;
+    Item.Checked := Pos('...', FRepo.Base) > 0;
+    Item.OnClick := @MenuCompareDotsClick;
+    FCompareMenu.Add(Item);
+  end;
   if FSnapshots.Count > 0 then
     FCompareMenu.Add(NewLine);
   for i := 0 to FSnapshots.Count - 1 do
@@ -2929,6 +3127,12 @@ end;
 procedure TRepoFrame.MenuCompareClick(Sender: TObject);
 begin
   SetBase(TMenuItem(Sender).Hint, TMenuItem(Sender).Tag = 1);
+end;
+
+procedure TRepoFrame.MenuCompareDotsClick(Sender: TObject);
+begin
+  if FRepo.IsRange then
+    SetBase(ToggleRangeDots(FRepo.Base));
 end;
 
 { A commit git can find, or a range (a..b, a...b) of them; nothing

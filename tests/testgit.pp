@@ -81,6 +81,7 @@ type
     procedure TestRecentCommits;
     procedure TestGraphCommits;
     procedure TestGraphOptions;
+    procedure TestGraphBranchFilter;
     procedure TestNotes;
     procedure TestArchive;
     procedure TestIssueTracker;
@@ -119,6 +120,7 @@ type
     procedure TestCommitActions;
     procedure TestCommitActionConflicts;
     procedure TestMergeWays;
+    procedure TestFastForward;
     procedure TestCoAuthors;
     procedure TestBranchManagement;
     procedure TestMoveToBranch;
@@ -142,6 +144,7 @@ type
     procedure TestRebaseInteractiveMissing;
     procedure TestRebaseInteractiveEdit;
     procedure TestRebaseInteractiveFixup;
+    procedure TestRebaseOneCommit;
     procedure TestRebaseInteractiveConflicts;
     procedure TestStashes;
     procedure TestStashConflicts;
@@ -607,6 +610,11 @@ var
   Lines: TStringList;
   Main: string;
 begin
+  AssertEquals('main..feature', ToggleRangeDots('main...feature'));
+  AssertEquals('main...feature', ToggleRangeDots('main..feature'));
+  AssertEquals('...HEAD~2', ToggleRangeDots('..HEAD~2'));
+  AssertEquals('v1..', ToggleRangeDots('v1...'));
+  AssertEquals('not a range', 'main', ToggleRangeDots('main'));
   MakeHistory;
   AssertTrue(FRepo.Open(FDir));
   Main := FRepo.Branch;
@@ -1739,6 +1747,7 @@ begin
   AssertEquals(0, Length(Commits[3].Parents));
   AssertEquals('files', Commits[3].Subject);
   AssertEquals(Trim(Git(['log', '-1', '--format=%an'])), Commits[0].Author);
+  AssertEquals(Trim(Git(['log', '-1', '--format=%ae'])), Commits[0].AuthorEmail);
   AssertTrue(Commits[0].Date > 0);
   AssertEquals(2, Length(Commits[0].Refs));
   AssertEquals(Branch, Commits[0].Refs[0].Name);
@@ -1825,6 +1834,86 @@ begin
   AssertEquals('after the merge', Commits[0].Subject);
   AssertEquals(Trim(Git(['rev-parse', 'HEAD~1'])), Commits[0].Parents[0]);
   AssertEquals('no lane kept open for the merge', 0, Length(Commits[0].BottomEdges));
+end;
+
+{ A hidden branch's commits and chip go, but for the branch HEAD is on;
+  a branch alone shows only its history; a gone one shows them all. }
+procedure TGitRepoTest.TestGraphBranchFilter;
+var
+  Branch: string;
+  Commits: TGittanGraphCommits;
+
+  function Has(const ASubject: string): boolean;
+  var
+    i: integer;
+  begin
+    Result := False;
+    for i := 0 to High(Commits) do
+      if Commits[i].Subject = ASubject then
+        Exit(True);
+  end;
+
+  function HasChip(const AName: string): boolean;
+  var
+    i, k: integer;
+  begin
+    Result := False;
+    for i := 0 to High(Commits) do
+      for k := 0 to High(Commits[i].Refs) do
+        if Commits[i].Refs[k].Name = AName then
+          Exit(True);
+  end;
+
+begin
+  MakeHistory;
+  Branch := Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD']));
+  Git(['branch', 'level']);
+  Git(['checkout', '-q', '-b', 'side']);
+  WriteFile('b.txt', 'side'#10);
+  Commit('on side');
+  Git(['checkout', '-q', Branch]);
+  WriteFile('a.txt', 'main'#10);
+  Commit('on main');
+  AssertTrue(FRepo.Open(FDir));
+  AssertEquals(0, Length(FRepo.GraphHidden));
+  AssertEquals('', FRepo.GraphOnly);
+
+  AssertTrue(FRepo.SetGraphHidden(TStringArray.Create('refs/heads/side', 'refs/heads/level')));
+  AssertEquals(2, Length(FRepo.GraphHidden));
+  AssertTrue(FRepo.GraphCommits(Commits, 500));
+  AssertFalse('side hidden', Has('on side'));
+  AssertTrue(Has('on main'));
+  AssertFalse('level''s chip hidden', HasChip('level'));
+  { HEAD's branch stays, hidden or not. }
+  AssertTrue(FRepo.SetGraphHidden(TStringArray.Create('refs/heads/' + Branch)));
+  AssertTrue(FRepo.GraphCommits(Commits, 500));
+  AssertTrue(Has('on main'));
+  AssertTrue(Has('on side'));
+  AssertTrue(HasChip(Branch));
+  AssertTrue(FRepo.SetGraphHidden(nil));
+  AssertEquals(0, Length(FRepo.GraphHidden));
+  { A remote's HEAD pointing at a hidden remote branch goes with it. }
+  Git(['update-ref', 'refs/remotes/origin/side', 'side']);
+  Git(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/side']);
+  AssertTrue(FRepo.SetGraphHidden(TStringArray.Create('refs/heads/side', 'refs/remotes/origin/side')));
+  AssertTrue(FRepo.GraphCommits(Commits, 500));
+  AssertFalse('origin/HEAD hidden with origin/side', Has('on side'));
+  AssertTrue(Has('on main'));
+  AssertTrue(FRepo.SetGraphHidden(nil));
+  AssertTrue('nothing to clear is no failure', FRepo.SetGraphHidden(nil));
+  Git(['symbolic-ref', '-d', 'refs/remotes/origin/HEAD']);
+  Git(['update-ref', '-d', 'refs/remotes/origin/side']);
+
+  AssertTrue(FRepo.SetGraphOnly('refs/heads/side'));
+  AssertEquals('refs/heads/side', FRepo.GraphOnly);
+  AssertTrue(FRepo.GraphCommits(Commits, 500));
+  AssertTrue(Has('on side'));
+  AssertFalse('main left out', Has('on main'));
+  Git(['branch', '-D', 'side']);
+  AssertTrue(FRepo.GraphCommits(Commits, 500));
+  AssertTrue('a gone branch shows them all', Has('on main'));
+  AssertTrue(FRepo.SetGraphOnly(''));
+  AssertEquals('', FRepo.GraphOnly);
 end;
 
 { A note is set, read by the graph and the details, replaced and
@@ -3847,6 +3936,53 @@ begin
   AssertEquals(4, Length(Steps));
 end;
 
+{ The commit menu's Reword and Drop: a rebase onto the commit's parent
+  with only that commit changed, the newest one too, uncommitted
+  changes kept. }
+procedure TGitRepoTest.TestRebaseOneCommit;
+var
+  First, Second: string;
+  Steps: TGittanRebaseSteps;
+  Merges, Conflicts, Stopped: boolean;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  First := Trim(Git(['rev-parse', 'HEAD']));
+  WriteFile('b.txt', 'b'#10);
+  Commit('second');
+  Second := Trim(Git(['rev-parse', 'HEAD']));
+  WriteFile('c.txt', 'c'#10);
+  Commit('third');
+  WriteFile('a.txt', 'dirty'#10);
+  AssertTrue(FRepo.Open(FDir));
+
+  AssertTrue(FRepo.Error, FRepo.RebaseSteps(Second + '^', Steps, Merges));
+  AssertEquals(2, Length(Steps));
+  Steps[0].Action := raReword;
+  Steps[0].Message := 'second, reworded';
+  AssertTrue(FRepo.Error, FRepo.RebaseInteractive(Second + '^', Steps, Conflicts, Stopped));
+  AssertEquals('third|second, reworded', Trim(Git(['log', '--format=%s', '-n', '2'])).Replace(#10, '|'));
+  AssertEquals('dirty kept', 'a.txt', Trim(Git(['diff', '--name-only'])));
+
+  { The newest commit alone. }
+  AssertTrue(FRepo.Error, FRepo.RebaseSteps('HEAD^', Steps, Merges));
+  AssertEquals(1, Length(Steps));
+  Steps[0].Action := raReword;
+  Steps[0].Message := 'third, reworded';
+  AssertTrue(FRepo.Error, FRepo.RebaseInteractive('HEAD^', Steps, Conflicts, Stopped));
+  AssertEquals('third, reworded', Trim(Git(['log', '-1', '--format=%s'])));
+
+  AssertTrue(FRepo.Error, FRepo.RebaseSteps('HEAD^', Steps, Merges));
+  Steps[0].Action := raDrop;
+  AssertTrue(FRepo.Error, FRepo.RebaseInteractive('HEAD^', Steps, Conflicts, Stopped));
+  AssertFalse(Conflicts);
+  AssertEquals('second, reworded', Trim(Git(['log', '-1', '--format=%s'])));
+  AssertFalse(FileExists(FDir + PathDelim + 'c.txt'));
+  AssertEquals('dirty kept', 'a.txt', Trim(Git(['diff', '--name-only'])));
+  AssertEquals(First, Trim(Git(['rev-parse', 'HEAD^'])));
+end;
+
 { A fixup! commit, named as Fixup with the Ticked Files names it,
   folds into the commit it names through AutosquashSteps and the
   rebase. }
@@ -4048,6 +4184,42 @@ end;
   forward, or take a merge commit anyway; a squash stages the changes
   with git's message and no commit; a diverged branch cannot fast-forward
   and a squash of it stops on the conflicts as a merge does. }
+{ The branch moves forward to the ref with the work tree's changes kept,
+  and git refuses once the branch has a commit of its own. }
+procedure TGitRepoTest.TestFastForward;
+var
+  Main, Side: string;
+  Conflicts: boolean;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Main := FRepo.Branch;
+  Git(['checkout', '-q', '-b', 'side']);
+  WriteFile('b.txt', 'b'#10);
+  Commit('side one');
+  Side := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['checkout', '-q', Main]);
+
+  WriteFile('a.txt', 'edited'#10);
+  AssertTrue(FRepo.Error, FRepo.FastForward('side', Conflicts));
+  AssertFalse(Conflicts);
+  AssertEquals(Main, FRepo.Branch);
+  AssertEquals('moved to side', Side, Trim(Git(['rev-parse', 'HEAD'])));
+  AssertEquals('the local change came back', 'edited'#10,
+    FileText(IncludeTrailingPathDelimiter(FDir) + 'a.txt'));
+  AssertEquals('no stash left', '', Trim(Git(['stash', 'list'])));
+
+  Git(['checkout', '-q', '-b', 'apart', 'HEAD~1']);
+  Git(['checkout', '-q', 'a.txt']);
+  WriteFile('d.txt', 'd'#10);
+  Commit('apart');
+  AssertFalse('gone apart', FRepo.FastForward('side', Conflicts));
+  AssertFalse(Conflicts);
+  AssertTrue('git says why', FRepo.Error <> '');
+end;
+
 procedure TGitRepoTest.TestMergeWays;
 var
   Main, First, Side: string;
@@ -4984,6 +5156,7 @@ begin
   AssertEquals(0, FRepo.StashIndex(List[0].Id));
   AssertEquals(-1, FRepo.StashIndex('0000000000000000000000000000000000000000'));
   AssertTrue('made on HEAD', FRepo.CommitId(List[0].Id + '^') = FRepo.CommitId('HEAD'));
+  AssertEquals('its base', FRepo.CommitId('HEAD'), List[0].Base);
   { The range of a stash with untracked files runs to a commit that
     holds them too. }
   AssertTrue(FRepo.StashRange(List[0].Id, Branch));

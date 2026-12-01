@@ -10,6 +10,7 @@
 [submodule "vendor/BGRABitmap"]
 	path = vendor/BGRABitmap
 	url = https://github.com/bgrabitmap/bgrabitmap.git
+	ignore = dirty
 [submodule "vendor/EControl"]
 	path = vendor/EControl
 	url = https://github.com/Alexey-T/EControl.git

@@ -31,7 +31,7 @@ uses
   gittan.forge, gittan.lfslocks, gittan.askdlg,
   gittan.discard, gittan.keep, gittan.leaveout, gittan.absorb, gittan.hoverpills, gittan.submodules, gittan.reviews, gittan.imagediff, gittan.graph,
   fpjson, gittan.ext.engine, gittan.ext.registry, gittan.ext.api, gittan.ext.loader,
-  gittan.app, gittan.smooth, gittan.searchbox, gittan.commitgraph, gittan.notice, gittan.banner, gittan.pofile, gittan.binaryview, gittan.commitjob, gittan.ai, gittan.remotejob, gittan.mdpreview,
+  gittan.app, gittan.smooth, gittan.searchbox, gittan.commitgraph, gittan.notice, gittan.banner, gittan.pofile, gittan.binaryview, gittan.commitjob, gittan.ai, gittan.remotejob, gittan.askpass, gittan.mdpreview,
   gittan.rebase, gittan.worktrees, gittan.gitflow, gittan.repolist, gittan.rebasedlg, gittan.cleandlg, gittan.absorbdlg, gittan.patchdlg, gittan.filespage, gittan.pullpage, gittan.clonedlg,
   gittan.remotesdlg, gittan.submoduledlg, gittan.identitydlg, gittan.coauthorsdlg, gittan.merge, gittan.mergeview,
   gittan.notedlg, gittan.issuelinks,
@@ -1127,6 +1127,11 @@ type
     FActionPull: TGittanPullRequest;
     FPullCardPopup: TPopupMenu;
     FEditOld: TATSynEdit;
+    { A pinch on the trackpad (PinchZoom): the editors' zoom when it
+      began, in percent, and how much larger it has made them since. }
+    FPinchBase: integer;
+    FPinchScale: double;
+    FPinchEdit: TATSynEdit;
     { The hidden editor that parses another changed file for Go to
       Definition, with its adapter; made on the first lookup. }
     FScratch: TATSynEdit;
@@ -2041,6 +2046,9 @@ type
     function LoadGraphCommits(ALimit: integer; out ACommits: TGittanGraphCommits): boolean;
     procedure GraphMore(Sender: TObject);
     procedure GraphReload(Sender: TObject);
+    procedure GraphBranchFilterClear(Sender: TObject);
+    function GraphBranchFilterText: string;
+    procedure SetGraphBranchFilter(const AHidden: TStringArray; const AOnly: string);
     procedure GraphPathCommits(Sender: TObject; const APath: string; AHashes: TStrings);
     procedure GraphChangeCommits(Sender: TObject; const AChanges: TStringArray);
     procedure ChangeJobDone(Sender: TObject);
@@ -2056,6 +2064,8 @@ type
     procedure SummaryTrustClick(Sender: TObject);
     procedure MenuCommitGraphClick(Sender: TObject);
     procedure GraphPick(Sender: TObject; const AHash: string);
+    procedure GraphPickChanges(Sender: TObject);
+    procedure SetGraphPending;
     function MenuListAnchor: TRect;
     function CommitStepHash(AOlder: boolean): string;
     procedure GoToCommitStep(AOlder: boolean);
@@ -2223,6 +2233,9 @@ type
       for. }
     procedure AfterFetch;
     procedure RebaseInteractiveAsk(const AOnto, AName: string; AFromGraph: boolean);
+    procedure RunRebaseSteps(const AOnto: string; const ASteps: TGittanRebaseSteps;
+      AFromGraph: boolean);
+    procedure RewriteCommitAsk(const ACommit: TGittanGraphCommit; AAction: TGittanRebaseAction);
     procedure CompareSince(const ARef: string);
     procedure CompareCurrentSince(const ARef: string);
     procedure SummarizeCurrentSince(const ARef: string);
@@ -2268,6 +2281,10 @@ type
     procedure StashPopupPick(Sender: TObject; AIndex: integer);
     procedure StashContext(Sender: TObject; AIndex: integer; const AScreenPos: TPoint);
     procedure StashMenuClick(Sender: TObject);
+    procedure PopupStashMenu(const AStash: TGittanStash; const AScreenPos: TPoint);
+    procedure SetGraphStashes;
+    function StashById(const AId: string): integer;
+    procedure GraphPickStash(Sender: TObject; const AHash: string);
     function IsThisWorktree(const AWorktree: TGittanWorktree): boolean;
     function OtherWorktreeBranches(out ABranches: TStringArray; out AError: string): boolean;
     procedure MenuWorktreesClick(Sender: TObject);
@@ -2344,6 +2361,9 @@ type
     procedure GraphContext(Sender: TObject; const ACommit: TGittanGraphCommit;
       const AScreenPos: TPoint);
     procedure CommitMenuClick(Sender: TObject);
+    procedure GraphRefOpen(Sender: TObject; const ALabel: TGittanRefLabel);
+    procedure BringRemoteBranch(const ARef: string);
+    procedure MenuCompareDotsClick(Sender: TObject);
     procedure ExportArchive(const AHash, AName: string);
     procedure EditNoteAsk(const ACommit: TGittanGraphCommit);
     procedure RevealFile(const AFile: string);
@@ -2569,6 +2589,10 @@ type
     property Stats: TGittanFileStats read FStats;
     {** What an extension puts in the status bar (ASeconds 0 keeps it
       until cleared, an empty text clears it) and shows in the editor. }
+    {** A pinch on the trackpad over AOver (macOS, gittan.pinch): zooms
+      the editors when it is one of them, as View > Zoom In and Out do
+      but in proportion to the pinch. }
+    function PinchZoom(AOver: TControl; AMagnification: double; ABegan: boolean): boolean;
     procedure ExtSetStatus(const AText: string; ASeconds: integer);
     procedure ExtOpenFile(const APath: string; ALine: integer);
     {** A banner from an extension: an error's, which stays, or a note. }
@@ -3260,6 +3284,22 @@ resourcestring
   rsNoRemote = 'The repository has no remote';
   rsCaShow = 'Show Commit';
   rsCaCompare = 'Compare with Working Tree';
+  rsCaCompareAdds = 'Show What %s Adds to %s';
+  rsCaGraphBranches = 'Branches in the Graph';
+  rsCaGraphHide = 'Hide %s';
+  rsCaGraphOnly = 'Show Only %s';
+  rsCaGraphAll = 'Show Every Branch';
+  rsGraphOnlyChip = 'Only %s';
+  rsGraphHiddenChip = '%d Hidden';
+  rsGraphFilterFailed = 'The graph''s branches could not be set';
+  rsGraphRefBusy = 'Finish what git is in the middle of, or wait for the job, first';
+  rsGraphRefUpToDate = '%s already has every commit of %s';
+  rsGraphRefForwarded = 'Moved %s forward to %s';
+  rsGraphRefApartTitle = 'Branches Gone Apart';
+  rsGraphRefApart = '%s and %s have gone apart: each has commits the other lacks. ' +
+    'Rebase %s onto %s, or merge %s into it?';
+  rsGraphRefRebase = 'Rebase...';
+  rsGraphRefMerge = 'Merge...';
   rsCaBrowse = 'Browse Files...';
   rsCaPatch = 'Create Patch...';
   rsCaArchive = 'Export Files as Archive...';
@@ -3363,6 +3403,16 @@ resourcestring
   rsCaWasReset = 'Reset %s to %s';
   rsCaConflicts = 'Stopped with conflicts: resolve them, then continue';
   rsCaRebase = 'Rebase Interactively from Here...';
+  rsCaReword = 'Reword Message...';
+  rsCaDrop = 'Drop Commit...';
+  rsRwHint = 'The commit gets this message, and it and every commit after it on %s are made ' +
+    'again with new ids. Uncommitted changes are put aside and back.';
+  rsRwPushed = 'It is already pushed, so the next push must be forced.';
+  rsDcTitle = 'Drop Commit';
+  rsDcAsk = 'Drop %s "%s" from %s? What it changed goes from every commit after it too, ' +
+    'and they are made again with new ids. Uncommitted changes stay.';
+  rsDcAskLast = 'Drop %s "%s" from %s? What it changed goes with it; uncommitted changes stay.';
+  rsDcAction = 'Drop';
   rsCaFixup = 'Fixup with the Included Files';
   rsFixupCommitted = 'Committed a fixup of %s';
   rsFixupFold = 'Fold It In...';
@@ -4159,6 +4209,7 @@ const
   rsForgeFailed = '%s: %s';
   rsFilterFiles = 'Fi&lter Files';
   rsMergeBase = '%s (Merge Base)';
+  rsCompareSinceParted = 'Only What Changed Since They Parted';
   rsVsMergeBase = '%s (merge base)';
   rsConflictedFiles = '%d conflicted files';
   rsOneConflictedFile = '1 conflicted file';
@@ -4787,6 +4838,10 @@ begin
   FGraph := TGittanCommitGraph.Create(Self);
   FGraph.Parent := Self;
   FGraph.OnPick := @GraphPick;
+  FGraph.OnPickChanges := @GraphPickChanges;
+  FGraph.OnPickStash := @GraphPickStash;
+  FGraph.OnRefOpen := @GraphRefOpen;
+  FGraph.OnBranchFilterClear := @GraphBranchFilterClear;
   FGraph.OnContext := @GraphContext;
   FGraph.OnTipDismiss := @GraphTipDismiss;
   FGraph.OnDrop := @GraphDrop;

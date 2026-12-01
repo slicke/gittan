@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### Added
+
+- The commit graph starts with a row for the uncommitted changes, joined to the commit you are on by a dashed line, which says how many files are included in the commit and how many are left out. A click on it shows them.
+- The commit graph shows every author's initials in a colored disc.
+- The commit graph shows an author's picture in place of their initials: from GitHub for a GitHub noreply address, else from Gravatar. Pictures are kept a week. Settings > Tools turns this off.
+- The commit graph shows each stash as a row with a box right above the commit it was made on. A click shows what it holds, and a right click applies, pops, drops it or makes a branch from it.
+- On macOS, Linux and the BSDs, a fetch, pull, push or clone that needs a password, a user name, a key's passphrase or a yes to an unknown host asks for it in a dialog. Before, it failed at once. The background fetch still asks nothing.
+- A double click on a branch's label in the commit graph switches to it. On a remote branch it makes a local branch that tracks it, or switches to the one there is and moves it forward to the remote one, with your uncommitted changes stashed and put back. When the two have gone apart it asks whether to rebase or merge.
+- A commit's menu in the commit graph has Show What … Adds to origin/main, which shows only what the branch changed since it left the default branch, as a pull request would. View > Compare With > Only What Changed Since They Parted switches a range between that and the full comparison of its two ends.
+- A commit's menu in the commit graph can hide a branch from the graph or show it alone, under Branches in the Graph. The choice is kept per repository, and a chip in the graph's header says what is left out; a click on it shows every branch again.
+- A commit's menu has Reword Message... and Drop Commit..., which rewrite that one commit of your branch without the interactive rebase's list. Uncommitted changes are put aside and back.
+- In the commit graph, the hint over an author's picture or initials gives their name and e-mail, over ↑ or ↓ says not pushed or not pulled, over the shield what the signature is, and over the short id the whole one.
+
+### Changed
+
+- The lines of the commit graph turn in rounded corners where a branch leaves or joins another, instead of slanting.
+- Branches and tags in the commit graph have a column of their own left of the lines, in the color of their line. A branch and its remote branch on the same commit share one label, with a laptop and a cloud; labels that do not fit become a +N, where they were left out without a word, and the hint over them lists them all. The graph is wider to make room.
+
+### Fixed
+
+- The Markdown preview scrolls smoothly with a touchpad or the mouse wheel on Linux (GTK 3); it was slow.
+
+## 1.0 (build-148, 2026-11-25)
+
 ### Changed
 
 - The Project page's dependency table shows a locked version as a badge when the lock file has moved past the version the manifest asks for, with a hint that names both; before, it looked like one still at the version asked for.

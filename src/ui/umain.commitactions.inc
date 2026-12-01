@@ -61,6 +61,12 @@ const
   caNote = 28;
   caTrust = 29;
   caSummarize = 30;
+  caCompareAdds = 31;
+  caGraphHide = 32;
+  caGraphOnly = 33;
+  caGraphAll = 34;
+  caReword = 35;
+  caDrop = 36;
 
 { The commit by the name a person knows it by: a local branch on it,
   else a remote one, else a tag, else its short id. }
@@ -109,11 +115,115 @@ end;
 
 procedure TRepoFrame.GraphContext(Sender: TObject; const ACommit: TGittanGraphCommit;
   const AScreenPos: TPoint);
+var
+  i: integer;
 begin
   if FRepo.Root = '' then
     Exit;
+  if ACommit.Stash then
+  begin
+    i := StashById(ACommit.Hash);
+    if i >= 0 then
+      PopupStashMenu(FStashes[i], AScreenPos);
+    Exit;
+  end;
   FillCommitMenu(FCommitPopup.Items, ACommit);
   FCommitPopup.PopUp(AScreenPos.X, AScreenPos.Y);
+end;
+
+{ A double click on a branch's label in the graph: a local branch is
+  switched to (local changes in the way asked about, as by Switch to);
+  a remote one brings its branch here, made to track it when there is
+  none, else switched to and moved forward to it, or, when the two have
+  gone apart, rebased onto it or merged with it as the user picks. The
+  graph opens again when HEAD moved, so the result is in view. }
+procedure TRepoFrame.GraphRefOpen(Sender: TObject; const ALabel: TGittanRefLabel);
+var
+  Head, Branch: string;
+begin
+  if FRepo.Root = '' then
+    Exit;
+  if RepoBusy then
+  begin
+    StatusNote(rsGraphRefBusy, True);
+    Exit;
+  end;
+  Head := FRepo.CommitId('HEAD');
+  Branch := FRepo.Branch;
+  if ALabel.Kind = grRemote then
+    BringRemoteBranch(ALabel.Name)
+  else if (ALabel.Kind = grBranch) and (ALabel.Name <> Branch) then
+    SwitchBranch(ALabel.Name);
+  if (FRepo.Branch <> Branch) or (FRepo.CommitId('HEAD') <> Head) then
+    ShowCommitGraph;
+end;
+
+procedure TRepoFrame.BringRemoteBranch(const ARef: string);
+var
+  Remote, Local, Err: string;
+  Behind: integer;
+  Forward, Ok, Conflicts: boolean;
+begin
+  if not FRepo.SplitRemoteRef(ARef, Remote, Local) or (Local = '') then
+    Exit;
+  if not FRepo.HasCommit('refs/heads/' + Local) then
+  begin
+    SwitchBranch(Local, False, ARef);
+    Exit;
+  end;
+  if Local <> FRepo.Branch then
+  begin
+    SwitchBranch(Local);
+    if Local <> FRepo.Branch then
+      Exit;
+  end;
+  { A branch of that name that follows another leaves it at the switch. }
+  if FRepo.Upstream(Local) <> ARef then
+    Exit;
+  if not FRepo.CommitsToMerge(ARef, Behind, Forward) then
+  begin
+    BannerError(rsCaFailed, FRepo.Error);
+    Exit;
+  end;
+  if Behind = 0 then
+  begin
+    StatusNote(Format(rsGraphRefUpToDate, [Local, ARef]));
+    Exit;
+  end;
+  { The rebase and the merge ask on with their counts. }
+  if not Forward then
+  begin
+    case AskDlg(rsGraphRefApartTitle, Format(rsGraphRefApart, [Local, ARef, Local, ARef,
+        ARef]), mtConfirmation,
+        [mrYes, rsGraphRefRebase, 'IsDefault', mrNo, rsGraphRefMerge,
+        mrCancel, rsCancelButton, 'IsCancel'], 0) of
+      mrYes: RebaseOntoAsk(ARef);
+      mrNo: MergeIntoCurrent(ARef);
+    end;
+    Exit;
+  end;
+  { Local changes are stashed and put back, as the pull does. }
+  StopWatcher;
+  try
+    Screen.Cursor := crHourGlass;
+    try
+      Ok := FRepo.FastForward(ARef, Conflicts);
+    finally
+      Screen.Cursor := crDefault;
+    end;
+    Err := FRepo.Error;
+    FLoadError := '';
+    FSummary.Notice := '';
+    RefreshRepository;
+  finally
+    StartWatcher;
+  end;
+  if Ok then
+    StatusNote(Format(rsGraphRefForwarded, [Local, ARef]))
+  else if Conflicts then
+    StatusNote(rsCaConflicts, True)
+  else
+    BannerError(rsCaFailed, Err);
 end;
 
 { The commit menu's items for ACommit, under ARoot: the graph's popup,
@@ -121,9 +231,10 @@ end;
 procedure TRepoFrame.FillCommitMenu(ARoot: TMenuItem; const ACommit: TGittanGraphCommit);
 var
   Busy, Jobs, InHead, IsHead, IsMerge: boolean;
-  Known, Host, RepoOwner, RepoName: string;
+  Known, Host, RepoOwner, RepoName, Refs: string;
   Signature: TGittanSignature;
-  i: integer;
+  Labels: TGittanRefLabels;
+  i, k: integer;
   Item, Sub: TMenuItem;
 
   { A name in a caption, its ampersands doubled so none is taken for an
@@ -162,6 +273,9 @@ begin
   ARoot.Clear;
   Add(nil, rsCaShow, caShow);
   Add(nil, rsCaCompare, caCompare);
+  { What a pull request from it to the default branch would hold. }
+  if (FDefaultBranch <> '') and not FRepo.IsAncestor(ACommit.Hash, FDefaultBranch) then
+    Add(nil, Format(rsCaCompareAdds, [Amp(Known), Amp(FDefaultBranch)]), caCompareAdds);
   Add(nil, rsCaBrowse, caBrowse);
   Add(nil, rsCaArchive, caArchive);
   if FMarkHash = ACommit.Hash then
@@ -190,12 +304,56 @@ begin
     end;
   Add(nil, rsCaBranch, caBranch, not Busy);
   Add(nil, rsCaTag, caTag);
+  { The branches on the commit, to leave out of the graph or show alone:
+    a local branch with the remote ones of its name, as its chip shows
+    them. The branch HEAD is on stays. }
+  Labels := GroupGraphRefs(ACommit.Refs, FGraph.RemoteNames);
+  Sub := nil;
+  for i := 0 to High(Labels) do
+    if (Labels[i].Kind in [grBranch, grRemote]) and not AnsiEndsStr('/HEAD', Labels[i].Name) then
+    begin
+      if Sub = nil then
+      begin
+        Sub := Add(nil, rsCaGraphBranches, 0);
+        Sub.OnClick := nil;
+      end;
+      if Labels[i].Kind = grBranch then
+      begin
+        Refs := 'refs/heads/' + Labels[i].Name;
+        for k := 0 to High(ACommit.Refs) do
+          if (ACommit.Refs[k].Kind = grRemote) and (Copy(ACommit.Refs[k].Name,
+            Pos('/', ACommit.Refs[k].Name) + 1, MaxInt) = Labels[i].Name) then
+            Refs := Refs + #10'refs/remotes/' + ACommit.Refs[k].Name;
+      end
+      else
+        Refs := 'refs/remotes/' + Labels[i].Name;
+      Item := Add(Sub, Format(rsCaGraphHide, [Amp(Labels[i].Name)]), caGraphHide);
+      Item.Hint := Refs;
+      Item := Add(Sub, Format(rsCaGraphOnly, [Amp(Labels[i].Name)]), caGraphOnly);
+      Item.Hint := Copy(Refs + #10, 1, Pos(#10, Refs + #10) - 1);
+    end;
+  if GraphBranchFilterText <> '' then
+  begin
+    if Sub = nil then
+    begin
+      Sub := Add(nil, rsCaGraphBranches, 0);
+      Sub.OnClick := nil;
+    end
+    else
+      Sub.Add(NewLine);
+    Add(Sub, rsCaGraphAll, caGraphAll);
+  end;
   Line;
   Add(nil, Format(rsCaMerge, [Amp(Known), Amp(FBranch)]), caMerge, not Busy and not InHead);
   Add(nil, Format(rsCaCherryPick, [Amp(FBranch)]), caCherryPick,
     not Busy and not InHead and not IsMerge);
   Add(nil, rsCaRevert, caRevert, not Busy and InHead and not IsMerge);
   Add(nil, rsCaRebase, caRebase, not Busy and InHead and not IsHead);
+  { One commit of the branch rewritten through the same rebase. }
+  Add(nil, rsCaReword, caReword, not Busy and (FBranch <> '') and InHead and
+    (Length(ACommit.Parents) = 1));
+  Add(nil, rsCaDrop, caDrop, not Busy and (FBranch <> '') and InHead and
+    (Length(ACommit.Parents) = 1));
   { The ticked files as a fixup of this commit, for the rebase to fold
     in; of a commit on the branch, while the tree chooses a commit
     without Amend and no file is in conflict. }
@@ -357,6 +515,25 @@ begin
     TrustForgeKeys(Hash);
     Exit;
   end;
+  { The graph stays open, read again. }
+  case (Sender as TMenuItem).Tag of
+    caGraphHide:
+      begin
+        Ref := (Sender as TMenuItem).Hint;
+        SetGraphBranchFilter(Concat(FRepo.GraphHidden, Ref.Split([#10])), '');
+        Exit;
+      end;
+    caGraphOnly:
+      begin
+        SetGraphBranchFilter(FRepo.GraphHidden, (Sender as TMenuItem).Hint);
+        Exit;
+      end;
+    caGraphAll:
+      begin
+        SetGraphBranchFilter(nil, '');
+        Exit;
+      end;
+  end;
   if (Sender as TMenuItem).Tag = caPatchSeries then
   begin
     if FRepo.IsAncestor(FMarkHash, Hash) then
@@ -373,6 +550,11 @@ begin
       SetBase(Hash);
     caCompareMarked:
       SetBase(MarkedRange);
+    caCompareAdds:
+      if FRepo.CommitId(FActionName) = Hash then
+        SetBase(FDefaultBranch + '...' + FActionName)
+      else
+        SetBase(FDefaultBranch + '...' + Hash);
     caSummarize:
       if AIAvailable then
       begin
@@ -398,6 +580,10 @@ begin
       RebaseInteractiveAsk(Hash, Short, True);
     caFixup:
       StartFixupCommit(FActionCommit);
+    caReword:
+      RewriteCommitAsk(FActionCommit, raReword);
+    caDrop:
+      RewriteCommitAsk(FActionCommit, raDrop);
     caBisectStartGood, caBisectStartBad, caBisectGood, caBisectBad, caBisectSkip:
     begin
       case (Sender as TMenuItem).Tag of

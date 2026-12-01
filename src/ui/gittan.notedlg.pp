@@ -1,7 +1,8 @@
 unit gittan.notedlg;
 
 {** The dialog of a commit's note (git notes): a hint, the text in a
-  memo and Save; an emptied text removes the note, which the hint says. }
+  memo and Save; an emptied text removes the note, which the hint says.
+  The same dialog asks for a commit's new message (EditCommitMessage). }
 
 {$mode objfpc}{$H+}
 
@@ -15,6 +16,12 @@ uses
   AText as typed (trimmed of its blank ends). }
 function EditCommitNote(const ACommitLabel: string; var AText: string): boolean;
 
+{** Asks for a new message of the commit ACommitLabel, starting with
+  AText, its own; True when Reword was pressed with a message that is
+  not empty, in AText (trimmed of its blank ends). AHint says what the
+  rewrite does. }
+function EditCommitMessage(const ACommitLabel, AHint: string; var AText: string): boolean;
+
 implementation
 
 uses
@@ -25,6 +32,8 @@ resourcestring
   rsNoteHint = 'A note is kept beside the commit (git notes), not in it, so adding one ' +
     'rewrites no history. Leave the text empty to remove the note.';
   rsNoteSave = 'Save';
+  rsMessageTitle = 'Message of %s';
+  rsMessageSave = 'Reword';
   rsNoteCancel = 'Cancel';
 
 const
@@ -42,10 +51,10 @@ type
   protected
     procedure DoShow; override;
   public
-    constructor CreateFor(AOwner: TComponent; const ATitle: string);
+    constructor CreateFor(AOwner: TComponent; const ATitle, AHint, ASave: string);
   end;
 
-constructor TNoteForm.CreateFor(AOwner: TComponent; const ATitle: string);
+constructor TNoteForm.CreateFor(AOwner: TComponent; const ATitle, AHint, ASave: string);
 var
   Lbl: TLabel;
   Row: TPanel;
@@ -63,7 +72,7 @@ begin
   Lbl := TLabel.Create(Self);
   Lbl.WordWrap := True;
   Lbl.Align := alTop;
-  Lbl.Caption := rsNoteHint;
+  Lbl.Caption := AHint;
   Lbl.BorderSpacing.Around := Scale96ToForm(Margin);
   Lbl.Parent := Self;
 
@@ -76,7 +85,7 @@ begin
   Row.BorderSpacing.Bottom := Scale96ToForm(Margin);
   Row.Parent := Self;
   FOkButton := TButton.Create(Self);
-  FOkButton.Caption := rsNoteSave;
+  FOkButton.Caption := ASave;
   FOkButton.ModalResult := mrOK;
   FOkButton.Default := True;
   FOkButton.AutoSize := True;
@@ -137,10 +146,31 @@ function EditCommitNote(const ACommitLabel: string; var AText: string): boolean;
 var
   F: TNoteForm;
 begin
-  F := TNoteForm.CreateFor(Screen.ActiveForm, Format(rsNoteTitle, [ACommitLabel]));
+  F := TNoteForm.CreateFor(Screen.ActiveForm, Format(rsNoteTitle, [ACommitLabel]), rsNoteHint,
+    rsNoteSave);
   try
     F.FMemo.Text := AText;
     Result := F.ShowModal = mrOK;
+    if Result then
+      AText := Trim(AdjustLineBreaks(F.FMemo.Text, tlbsLF));
+  finally
+    F.Free;
+  end;
+end;
+
+{ An empty message is asked again rather than taken: git would refuse
+  it in the middle of the rebase. }
+function EditCommitMessage(const ACommitLabel, AHint: string; var AText: string): boolean;
+var
+  F: TNoteForm;
+begin
+  F := TNoteForm.CreateFor(Screen.ActiveForm, Format(rsMessageTitle, [ACommitLabel]), AHint,
+    rsMessageSave);
+  try
+    F.FMemo.Text := AText;
+    repeat
+      Result := F.ShowModal = mrOK;
+    until not Result or (Trim(F.FMemo.Text) <> '');
     if Result then
       AText := Trim(AdjustLineBreaks(F.FMemo.Text, tlbsLF));
   finally

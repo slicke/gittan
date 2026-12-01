@@ -14,7 +14,7 @@ unit gittan.graph;
 
   A row is drawn as two halves: the top half from the top of the row to
   the commit's center, the bottom half from there to the bottom of the
-  row, each a list of straight lines from one lane to another. No LCL,
+  row, each a list of lines from one lane to another. No LCL,
   so it is tested on its own. }
 
 {$mode objfpc}{$H+}
@@ -36,6 +36,16 @@ type
   end;
   TGittanGraphRefs = array of TGittanGraphRef;
 
+  {** A label of a commit's row: a ref, or a local branch together with
+    the remote branches of its name on the same commit. Local and Remote
+    say which of the two a branch is, both for such a pair. }
+  TGittanRefLabel = record
+    Name: string;
+    Kind: TGittanRefKind;
+    Local, Remote: boolean;
+  end;
+  TGittanRefLabels = array of TGittanRefLabel;
+
   {** A line within half a row, from lane FromLane to lane ToLane, in
     the lane color Color. }
   TGittanGraphEdge = record
@@ -50,12 +60,17 @@ type
     LayoutGraph its lane, its color and the lines of its row. }
   TGittanGraphCommit = record
     Hash, Short, Author, Subject, Body: string;
+    {** The author's email, for their picture. }
+    AuthorEmail: string;
     {** The commit's note (git notes), trimmed; '' without one. }
     Note: string;
     Parents: TStringArray;
     Date: TDateTime;
     Refs: TGittanGraphRefs;
     Unpushed, Unpulled: boolean;
+    {** A row AddStashes made for a stash: Hash is the stash's commit and
+      its one parent the commit the stash was made on. }
+    Stash: boolean;
     Lane, Color: integer;
     TopEdges, BottomEdges: TGittanGraphEdges;
   end;
@@ -94,6 +109,37 @@ function GraphWidth(const ACommits: TGittanGraphCommits): integer;
   refs/heads/main, refs/remotes/origin/main, tag: refs/tags/v1"), short
   names and kinds, in that order; a remote's HEAD is left out. }
 function ParseGraphRefs(const ADecoration: string): TGittanGraphRefs;
+
+{** The labels of ARefs, in their order: origin/main is told by the label
+  of main when both are there, and has one of its own otherwise. The
+  remote's name is the longest of ARemotes a remote branch begins with
+  (team/fork, whose main is not the local fork/main), else what comes
+  before the first slash. }
+function GroupGraphRefs(const ARefs: TGittanGraphRefs;
+  const ARemotes: TStringArray = nil): TGittanRefLabels;
+
+const
+  {** The Hash of the row for the uncommitted changes, which no commit
+    has. }
+  UncommittedHash = 'uncommitted';
+
+{** Puts a row for the uncommitted changes on top of ACommits, a child of
+  the commit HEAD is on, and lays them out again; false, with ACommits
+  as they were, when HEAD's commit is not among them. }
+function AddUncommitted(var ACommits: TGittanGraphCommits): boolean;
+
+{** Puts a row for each of AStashes (newest first, each with its Hash,
+  its Subject, its Date and the commit it was made on as its one parent)
+  right above the row of that commit, the newest on top, marked Stash,
+  and lays ACommits out again when any was put in. A stash whose commit
+  is not among ACommits is left out. The number put in. }
+function AddStashes(var ACommits: TGittanGraphCommits;
+  const AStashes: TGittanGraphCommits): integer;
+
+{** The row down to whose commit the line of the uncommitted changes
+  (the first row) is theirs alone: HEAD's, or the first one a branch
+  off HEAD joins the line from, if that is above it. }
+function UncommittedEnd(const ACommits: TGittanGraphCommits): integer;
 
 {** Reads AText as words separated by spaces, double quotes keeping a
   phrase together ("path:my file.txt", or path:"my file.txt"), with
@@ -290,6 +336,142 @@ begin
       Result := Max(Result, Max(ACommits[r].BottomEdges[i].FromLane,
         ACommits[r].BottomEdges[i].ToLane) + 1);
   end;
+end;
+
+{ AName, a remote branch, without its remote's name. }
+function RemoteBranchPart(const AName: string; const ARemotes: TStringArray): string;
+var
+  i, Best: integer;
+begin
+  Best := 0;
+  for i := 0 to High(ARemotes) do
+    if (Length(ARemotes[i]) > Best) and (Length(AName) > Length(ARemotes[i]) + 1) and
+      (Copy(AName, 1, Length(ARemotes[i]) + 1) = ARemotes[i] + '/') then
+      Best := Length(ARemotes[i]);
+  if Best = 0 then
+    Best := Pos('/', AName) - 1;
+  Result := Copy(AName, Best + 2, MaxInt);
+end;
+
+function GroupGraphRefs(const ARefs: TGittanGraphRefs;
+  const ARemotes: TStringArray): TGittanRefLabels;
+var
+  i, j, n: integer;
+  Found: boolean;
+  Branch: string;
+begin
+  Result := nil;
+  SetLength(Result, Length(ARefs));
+  n := 0;
+  for i := 0 to High(ARefs) do
+    if ARefs[i].Kind <> grRemote then
+    begin
+      Result[n].Name := ARefs[i].Name;
+      Result[n].Kind := ARefs[i].Kind;
+      Result[n].Local := ARefs[i].Kind in [grHead, grBranch];
+      Result[n].Remote := False;
+      Inc(n);
+    end;
+  for i := 0 to High(ARefs) do
+    if ARefs[i].Kind = grRemote then
+    begin
+      Found := False;
+      Branch := RemoteBranchPart(ARefs[i].Name, ARemotes);
+      for j := 0 to n - 1 do
+        if Result[j].Local and (Branch = Result[j].Name) then
+        begin
+          Result[j].Remote := True;
+          Found := True;
+        end;
+      if Found then
+        Continue;
+      Result[n].Name := ARefs[i].Name;
+      Result[n].Kind := grRemote;
+      Result[n].Local := False;
+      Result[n].Remote := True;
+      Inc(n);
+    end;
+  SetLength(Result, n);
+end;
+
+function HeadRow(const ACommits: TGittanGraphCommits): integer;
+var
+  i, j: integer;
+begin
+  for i := 0 to High(ACommits) do
+    for j := 0 to High(ACommits[i].Refs) do
+      if ACommits[i].Refs[j].Kind = grHead then
+        Exit(i);
+  Result := -1;
+end;
+
+function AddUncommitted(var ACommits: TGittanGraphCommits): boolean;
+var
+  Row: TGittanGraphCommit;
+  Head: integer;
+begin
+  Head := HeadRow(ACommits);
+  Result := Head >= 0;
+  if not Result then
+    Exit;
+  Row := Default(TGittanGraphCommit);
+  Row.Hash := UncommittedHash;
+  SetLength(Row.Parents, 1);
+  Row.Parents[0] := ACommits[Head].Hash;
+  Insert(Row, ACommits, 0);
+  LayoutGraph(ACommits);
+end;
+
+function AddStashes(var ACommits: TGittanGraphCommits;
+  const AStashes: TGittanGraphCommits): integer;
+var
+  Rows: TStringList;
+  Row: TGittanGraphCommit;
+  i, k, At: integer;
+begin
+  Result := 0;
+  if Length(AStashes) = 0 then
+    Exit;
+  { The row of each commit, by its id; the rows below a stash put in move
+    down one. }
+  Rows := TStringList.Create;
+  try
+    Rows.Sorted := True;
+    Rows.Duplicates := dupIgnore;
+    for i := 0 to High(ACommits) do
+      Rows.AddObject(ACommits[i].Hash, TObject(PtrInt(i)));
+    for i := 0 to High(AStashes) do
+    begin
+      if (Length(AStashes[i].Parents) < 1) or not Rows.Find(AStashes[i].Parents[0], k) then
+        Continue;
+      At := PtrInt(Rows.Objects[k]);
+      Row := AStashes[i];
+      SetLength(Row.Parents, 1);
+      Row.Refs := nil;
+      Row.Stash := True;
+      Insert(Row, ACommits, At);
+      for k := 0 to Rows.Count - 1 do
+        if PtrInt(Rows.Objects[k]) >= At then
+          Rows.Objects[k] := TObject(PtrInt(Rows.Objects[k]) + 1);
+      Inc(Result);
+    end;
+  finally
+    Rows.Free;
+  end;
+  if Result > 0 then
+    LayoutGraph(ACommits);
+end;
+
+function UncommittedEnd(const ACommits: TGittanGraphCommits): integer;
+var
+  i, j, Head: integer;
+begin
+  Head := HeadRow(ACommits);
+  for i := 1 to Head - 1 do
+    for j := 0 to High(ACommits[i].BottomEdges) do
+      if (ACommits[i].BottomEdges[j].ToLane = 0) and (ACommits[i].BottomEdges[j].FromLane <> 0) then
+        Exit(i);
+  Result := Head;
 end;
 
 function ParseGraphRefs(const ADecoration: string): TGittanGraphRefs;

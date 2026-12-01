@@ -13,13 +13,17 @@
   rebase that stops with conflicts, or at a commit to edit, is left to
   the Commit section, whose Continue goes on with it; the stop at an
   edit is said in the status bar and under the Commit button. The
-  watcher is stopped meanwhile, as for a switch. }
+  watcher is stopped meanwhile, as for a switch.
+
+  Reword Message... and Drop Commit... in the commit menu
+  (RewriteCommitAsk) are the same rebase onto the commit's parent with
+  that one commit changed, asked without the list. }
 procedure TRepoFrame.RebaseInteractiveAsk(const AOnto, AName: string; AFromGraph: boolean);
 var
   Steps: TGittanRebaseSteps;
-  Merges, Ok, Conflicts, Stopped: boolean;
+  Merges: boolean;
   Pushed, i: integer;
-  Title, Note, StoppedAt, Err, Head, Branch: string;
+  Title, Note, Head, Branch: string;
 begin
   if not RepoReady or (FBranch = '') then
     Exit;
@@ -61,11 +65,21 @@ begin
     Title := Format(rsBmRebase, [FBranch, AName]);
   if not EditRebase(Steps, Title, Note) or MovedWhileAsked(Head, Branch, rsRiMoved) then
     Exit;
+  RunRebaseSteps(AOnto, Steps, AFromGraph);
+end;
+
+{ The rebase the list or the commit menu asked for, and what came of it. }
+procedure TRepoFrame.RunRebaseSteps(const AOnto: string; const ASteps: TGittanRebaseSteps;
+  AFromGraph: boolean);
+var
+  Ok, Conflicts, Stopped: boolean;
+  StoppedAt, Err: string;
+begin
   StopWatcher;
   try
     Screen.Cursor := crHourGlass;
     try
-      Ok := FRepo.RebaseInteractive(AOnto, Steps, Conflicts, Stopped);
+      Ok := FRepo.RebaseInteractive(AOnto, ASteps, Conflicts, Stopped);
     finally
       Screen.Cursor := crDefault;
     end;
@@ -99,3 +113,69 @@ begin
   else
     BannerError(rsCaFailed, Err);
 end;
+
+{ The commit is one of the branch's with a parent and not a merge (the
+  menu sees to that); the rebase replays the commits after it as they
+  are. A merge among those would be flattened, so it is refused as the
+  list refuses it. }
+procedure TRepoFrame.RewriteCommitAsk(const ACommit: TGittanGraphCommit; AAction: TGittanRebaseAction);
+var
+  Steps: TGittanRebaseSteps;
+  Merges: boolean;
+  Onto, Head, Branch, Msg, Ask: string;
+  i, Index: integer;
+begin
+  if not RepoReady or (FBranch = '') or (Length(ACommit.Parents) <> 1) then
+    Exit;
+  Head := FRepo.CommitId('HEAD');
+  Branch := FRepo.Branch;
+  Onto := ACommit.Parents[0];
+  if not FRepo.RebaseSteps(Onto, Steps, Merges) then
+  begin
+    BannerError(rsCaFailed, FRepo.Error);
+    Exit;
+  end;
+  if Merges then
+  begin
+    BannerError(rsBmRebaseTitle, Format(rsRiMerges, [FBranch, ACommit.Short]));
+    Exit;
+  end;
+  Index := -1;
+  for i := 0 to High(Steps) do
+    if Steps[i].Hash = ACommit.Hash then
+      Index := i;
+  if Index < 0 then
+  begin
+    StatusNote(Format(rsRiNothing, [FBranch, ACommit.Short]));
+    Exit;
+  end;
+  if AAction = raReword then
+  begin
+    Msg := OriginalMessage(Steps[Index]);
+    if Steps[Index].Pushed then
+      Ask := Format(rsRwHint, [FBranch]) + ' ' + rsRwPushed
+    else
+      Ask := Format(rsRwHint, [FBranch]);
+    if not EditCommitMessage(ACommit.Short, Ask, Msg) or
+      (Msg = Trim(AdjustLineBreaks(OriginalMessage(Steps[Index]), tlbsLF))) then
+      Exit;
+    Steps[Index].Message := Msg;
+  end
+  else
+  begin
+    if Index = High(Steps) then
+      Ask := Format(rsDcAskLast, [ACommit.Short, ACommit.Subject, FBranch])
+    else
+      Ask := Format(rsDcAsk, [ACommit.Short, ACommit.Subject, FBranch]);
+    if Steps[Index].Pushed then
+      Ask := Ask + LineEnding + LineEnding + rsRwPushed;
+    if AskDlg(rsDcTitle, Ask, mtWarning, [mrYes, rsDcAction, mrCancel,
+      rsCancelButton, 'IsCancel', 'IsDefault']) <> mrYes then
+      Exit;
+  end;
+  Steps[Index].Action := AAction;
+  if MovedWhileAsked(Head, Branch, rsRiMoved) then
+    Exit;
+  RunRebaseSteps(Onto, Steps, True);
+end;
+

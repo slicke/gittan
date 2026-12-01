@@ -1,8 +1,8 @@
 unit gittan.app;
 
 {** What every repository Gittan shows shares, one of each per process:
-  the settings, the repository list, the lexers, the application icon and the check for a
-  newer build. The window creates it first thing (CreateApp) and frees it
+  the settings, the repository list, the lexers, the application icon, the check for a
+  newer build and the dialog for what git and ssh ask (gittan.askpassdlg). The window creates it first thing (CreateApp) and frees it
   last (FreeApp); everything else reaches it through App.
 
   The settings are read as it is created, and the git they name is the
@@ -25,7 +25,7 @@ interface
 uses
   Classes, SysUtils, Graphics, ExtCtrls, gittan.settings, gittan.lexers,
   gittan.update, gittan.git, gittan.forge, gittan.ext.loader, gittan.ext.engine,
-  gittan.ext.api, gittan.repolist;
+  gittan.ext.api, gittan.repolist, gittan.askpassdlg;
 
 const
   {** A check for a newer build a little after start, then this far
@@ -47,6 +47,9 @@ type
     FLexers: TGittanLexers;
     FIcon: TIcon;
     FExtensions: TGittanExtLoader;
+    { What git and ssh ask during a fetch, pull, push or clone, answered
+      in a dialog (gittan.askpassdlg). }
+    FAskpass: TGittanAskpassWatch;
     { The check under way, the last one done (freed by the next or on
       the way out, since it is still in its thread as it reports), the
       timer that starts the next, whether the menu asked for the one
@@ -139,6 +142,7 @@ begin
   FExtensions := TGittanExtLoader.Create(FSettings);
   FExtensions.OnProvision := @ProvisionExtension;
   FLexers := TGittanLexers.Create;
+  FAskpass := TGittanAskpassWatch.Create;
   FIcon := TIcon.Create;
   try
     FIcon.LoadFromResourceName(HInstance, 'MAINICON');
@@ -162,6 +166,7 @@ begin
   FreeAndNil(FUpdateJob);
   FreeAndNil(FDoneUpdateJob);
   FreeAndNil(FIcon);
+  FreeAndNil(FAskpass);
   FreeAndNil(FLexers);
   { The extensions and their engine before the settings, which keep
     what they granted. }
