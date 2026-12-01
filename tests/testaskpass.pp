@@ -209,6 +209,30 @@ begin
   finally
     P.Free;
   end;
+  { Every question given up, this one before it was taken. }
+  P := Started([FAsk.Script, 'Password: '], ['SSH_ASKPASS_PROMPT=']);
+  try
+    while P.Running and not FileExists(ExtractFilePath(FAsk.Script) + IntToStr(P.ProcessID) +
+      '.ask') do
+      Sleep(10);
+    FAsk.CancelAll;
+    AssertEquals('', OutputOf(P));
+    AssertEquals(1, P.ExitStatus);
+    AssertFalse('nothing left to ask', FAsk.Next(Id, Prompt, Kind));
+  finally
+    P.Free;
+  end;
+  { Once the askpass is closing, a script asks nothing. }
+  FileClose(FileCreate(ExtractFilePath(FAsk.Script) + 'closed'));
+  P := Started([FAsk.Script, 'Password: '], ['SSH_ASKPASS_PROMPT=']);
+  try
+    AssertEquals('', OutputOf(P));
+    AssertEquals(1, P.ExitStatus);
+    AssertFalse(FAsk.Next(Id, Prompt, Kind));
+  finally
+    P.Free;
+  end;
+  DeleteFile(ExtractFilePath(FAsk.Script) + 'closed');
   { Freed with a question waiting: the script ends. }
   P := Started([FAsk.Script, 'Password: '], ['SSH_ASKPASS_PROMPT=']);
   try

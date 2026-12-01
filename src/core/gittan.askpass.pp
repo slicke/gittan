@@ -60,6 +60,8 @@ type
     {** Gives the question AId up: the script ends with a failure, and git
       or ssh with it. }
     procedure Cancel(const AId: string);
+    {** Gives up every question waiting, taken or not. }
+    procedure CancelAll;
   end;
 
 {** Whether APrompt asks for something that may be shown as it is typed
@@ -84,6 +86,11 @@ function AskpassEnvironment: TStringArray;
 {** Makes AAskpass the app's, nil for none. Set it in the main thread
   before any job runs, and to nil before freeing it. }
 procedure SetAskpass(AAskpass: TGittanAskpass);
+
+{** Gives up every question of the app's askpass (CancelAll), for a wait
+  in the main thread on a job whose git may be asking: nobody can answer
+  while it waits. Main thread only. }
+procedure CancelAskpassQuestions;
 
 implementation
 
@@ -165,15 +172,18 @@ begin
   Result := '''' + StringReplace(AText, '''', '''\''''', [rfReplaceAll]) + '''';
 end;
 
-{ Writes AData into the FIFO of the question AId. The script opens it
-  for reading right after it wrote the question: ATries tries 50 ms
-  apart, without blocking on a reader that is gone. }
+{ Writes AData and a line break into the FIFO of the question AId. The
+  script holds it open from before it puts the question out, so the
+  FIFO of a question always has a reader; one without (a script that
+  has made its FIFO but not yet opened it, or was killed) is tried
+  ATries times 50 ms apart, never blocking. }
 function WriteAnswer(const ADir, AId, AData: string; ATries: integer): boolean;
 {$IFDEF UNIX}
 var
   Fd: cint;
   i: integer;
   Done: TSsize;
+  Data: string;
 {$ENDIF}
 begin
   Result := False;
@@ -191,10 +201,9 @@ begin
   if Fd < 0 then
     Exit;
   try
-    Done := 0;
-    if AData <> '' then
-      Done := FpWrite(Fd, AData[1], Length(AData));
-    Result := Done = Length(AData);
+    Data := AData + #10;
+    Done := FpWrite(Fd, Data[1], Length(Data));
+    Result := Done = Length(Data);
   finally
     FpClose(Fd);
   end;
@@ -273,8 +282,12 @@ const
     'trap ''rm -f "$f" "$d/$$.ask" "$d/$$.tmp"'' EXIT' + LineEnding +
     'trap ''exit 1'' HUP INT TERM' + LineEnding +
     'mkfifo -m 600 "$f" || exit 1' + LineEnding +
+    '# Open for reading and writing, which does not wait for Gittan: from' + LineEnding +
+    '# here an answer written into the FIFO is kept until it is read.' + LineEnding +
+    'exec 3<>"$f" || exit 1' + LineEnding +
+    '[ -e "$d/closed" ] && exit 1' + LineEnding +
     'printf ''%%s\n%%s'' "$k" "$1" > "$d/$$.tmp" && mv "$d/$$.tmp" "$d/$$.ask" || exit 1' + LineEnding +
-    'r=$(cat "$f")' + LineEnding +
+    'IFS= read -r r <&3 || exit 1' + LineEnding +
     'case "$r" in' + LineEnding +
     '  1*) printf ''%%s\n'' "${r#1}" ;;' + LineEnding +
     '  *) exit 1 ;;' + LineEnding +
@@ -330,31 +343,39 @@ begin
 end;
 
 destructor TGittanAskpass.Destroy;
-{$IFDEF UNIX}
-var
-  Info: TSearchRec;
-  Id: string;
-{$ENDIF}
 begin
   if GAskpass = Self then
     GAskpass := nil;
   {$IFDEF UNIX}
   if FDir <> '' then
   begin
-    { Every script still waiting, asked or not, ends now. }
-    if FindFirst(FDir + '/*.answer', faAnyFile, Info) = 0 then
-    begin
-      repeat
-        Id := ChangeFileExt(Info.Name, '');
-        { Once: a FIFO left by a script that was killed has no reader. }
-        WriteAnswer(FDir, Id, '0', 1);
-      until FindNext(Info) <> 0;
-      FindClose(Info);
-    end;
+    { First the word for the scripts that have not put their question
+      out yet; one that has holds its FIFO open, so CancelAll reaches
+      it. }
+    FileClose(FileCreate(FDir + '/closed'));
+    CancelAll;
     RemoveFolder(FDir);
   end;
   {$ENDIF}
   inherited Destroy;
+end;
+
+procedure TGittanAskpass.CancelAll;
+{$IFDEF UNIX}
+var
+  Info: TSearchRec;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  if (FDir = '') or (FindFirst(FDir + '/*.answer', faAnyFile, Info) <> 0) then
+    Exit;
+  repeat
+    { Once: a FIFO left by a script that was killed has no reader. }
+    WriteAnswer(FDir, ChangeFileExt(Info.Name, ''), '0', 1);
+    DeleteFile(FDir + '/' + ChangeFileExt(Info.Name, '.ask'));
+  until FindNext(Info) <> 0;
+  FindClose(Info);
+  {$ENDIF}
 end;
 
 function TGittanAskpass.Ok: boolean;
@@ -412,6 +433,12 @@ begin
   { One line: a line break would end the answer there anyway. }
   Result := WriteAnswer(FDir, AId, '1' + StringReplace(StringReplace(AText, #13, '',
     [rfReplaceAll]), #10, '', [rfReplaceAll]), 40);
+end;
+
+procedure CancelAskpassQuestions;
+begin
+  if GAskpass <> nil then
+    GAskpass.CancelAll;
 end;
 
 procedure TGittanAskpass.Cancel(const AId: string);
