@@ -2356,6 +2356,7 @@ type
     procedure CommitMenuClick(Sender: TObject);
     procedure GraphRefOpen(Sender: TObject; const ALabel: TGittanRefLabel);
     procedure BringRemoteBranch(const ARef: string);
+    procedure MenuCompareDotsClick(Sender: TObject);
     procedure ExportArchive(const AHash, AName: string);
     procedure EditNoteAsk(const ACommit: TGittanGraphCommit);
     procedure RevealFile(const AFile: string);
@@ -3276,6 +3277,7 @@ resourcestring
   rsNoRemote = 'The repository has no remote';
   rsCaShow = 'Show Commit';
   rsCaCompare = 'Compare with Working Tree';
+  rsCaCompareAdds = 'Show What %s Adds to %s';
   rsGraphRefBusy = 'Finish what git is in the middle of, or wait for the job, first';
   rsGraphRefUpToDate = '%s already has every commit of %s';
   rsGraphRefForwarded = 'Moved %s forward to %s';
@@ -4183,6 +4185,7 @@ const
   rsForgeFailed = '%s: %s';
   rsFilterFiles = 'Fi&lter Files';
   rsMergeBase = '%s (Merge Base)';
+  rsCompareSinceParted = 'Only What Changed Since They Parted';
   rsVsMergeBase = '%s (merge base)';
   rsConflictedFiles = '%d conflicted files';
   rsOneConflictedFile = '1 conflicted file';

@@ -1327,6 +1327,11 @@ const
   StashClashMessage = 'Done, but putting back the changes the work tree had ' +
     'gave conflicts; git keeps them in the stash too.';
 
+{** The other comparison of a range's two ends: `a...b` (what b did
+  since it left a, through their merge base) as `a..b` (everything
+  between a and b) and the other way round; anything else as it is. }
+function ToggleRangeDots(const ARange: string): string;
+
 {** Reads what `git --version` prints ("git version 2.39.5 (Apple
   Git-154)", "git version 2.30.1.windows.1") into AVersion (2.39.5),
   AMajor and AMinor; false when it names no version. }
@@ -1807,6 +1812,20 @@ var
 function ToolSearchPath: string;
 begin
   Result := GToolPath;
+end;
+
+function ToggleRangeDots(const ARange: string): string;
+var
+  p: integer;
+begin
+  Result := ARange;
+  p := Pos('..', ARange);
+  if p = 0 then
+    Exit;
+  if Copy(ARange, p + 2, 1) = '.' then
+    Delete(Result, p + 2, 1)
+  else
+    Insert('.', Result, p + 2);
 end;
 
 function ParseGitVersion(const AText: string; out AVersion: string;

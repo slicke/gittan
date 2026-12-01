@@ -608,6 +608,11 @@ var
   Lines: TStringList;
   Main: string;
 begin
+  AssertEquals('main..feature', ToggleRangeDots('main...feature'));
+  AssertEquals('main...feature', ToggleRangeDots('main..feature'));
+  AssertEquals('...HEAD~2', ToggleRangeDots('..HEAD~2'));
+  AssertEquals('v1..', ToggleRangeDots('v1...'));
+  AssertEquals('not a range', 'main', ToggleRangeDots('main'));
   MakeHistory;
   AssertTrue(FRepo.Open(FDir));
   Main := FRepo.Branch;

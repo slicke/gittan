@@ -2974,6 +2974,17 @@ begin
   finally
     Refs.Free;
   end;
+  { A range compared through the merge base (a...b) or from end to end
+    (a..b), one click to the other. }
+  if FRepo.IsRange and not FRepo.WholeTree and (FRepo.Base <> FStashRange) then
+  begin
+    FCompareMenu.Add(NewLine);
+    Item := TMenuItem.Create(FCompareMenu);
+    Item.Caption := rsCompareSinceParted;
+    Item.Checked := Pos('...', FRepo.Base) > 0;
+    Item.OnClick := @MenuCompareDotsClick;
+    FCompareMenu.Add(Item);
+  end;
   if FSnapshots.Count > 0 then
     FCompareMenu.Add(NewLine);
   for i := 0 to FSnapshots.Count - 1 do
@@ -3003,6 +3014,12 @@ end;
 procedure TRepoFrame.MenuCompareClick(Sender: TObject);
 begin
   SetBase(TMenuItem(Sender).Hint, TMenuItem(Sender).Tag = 1);
+end;
+
+procedure TRepoFrame.MenuCompareDotsClick(Sender: TObject);
+begin
+  if FRepo.IsRange then
+    SetBase(ToggleRangeDots(FRepo.Base));
 end;
 
 { A commit git can find, or a range (a..b, a...b) of them; nothing

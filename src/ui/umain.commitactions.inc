@@ -61,6 +61,7 @@ const
   caNote = 28;
   caTrust = 29;
   caSummarize = 30;
+  caCompareAdds = 31;
 
 { The commit by the name a person knows it by: a local branch on it,
   else a remote one, else a tag, else its short id. }
@@ -266,6 +267,9 @@ begin
   ARoot.Clear;
   Add(nil, rsCaShow, caShow);
   Add(nil, rsCaCompare, caCompare);
+  { What a pull request from it to the default branch would hold. }
+  if (FDefaultBranch <> '') and not FRepo.IsAncestor(ACommit.Hash, FDefaultBranch) then
+    Add(nil, Format(rsCaCompareAdds, [Amp(Known), Amp(FDefaultBranch)]), caCompareAdds);
   Add(nil, rsCaBrowse, caBrowse);
   Add(nil, rsCaArchive, caArchive);
   if FMarkHash = ACommit.Hash then
@@ -477,6 +481,11 @@ begin
       SetBase(Hash);
     caCompareMarked:
       SetBase(MarkedRange);
+    caCompareAdds:
+      if FRepo.CommitId(FActionName) = Hash then
+        SetBase(FDefaultBranch + '...' + FActionName)
+      else
+        SetBase(FDefaultBranch + '...' + Hash);
     caSummarize:
       if AIAvailable then
       begin
