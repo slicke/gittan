@@ -318,6 +318,7 @@ type
     function LabelExtra(const ALabel: TGittanRefLabel): integer;
     function LabelColumn: integer;
     function LabelHint(ARow: integer): string;
+    function MarkHint(ARow, AX: integer; out ALeft, ARight: integer): string;
     function CommitTotal: integer;
     function IsPendingRow(ARow: integer): boolean;
     function ShownCommits: TIntegerDynArray;
@@ -491,6 +492,9 @@ resourcestring
   rsGraphIncluded = '%d included';
   rsGraphLeftOut = '%d left out';
   rsGraphTipDismiss = 'Don''t Show Again';
+  rsGraphHintUnpushed = 'Not pushed to the upstream yet';
+  rsGraphHintUnpulled = 'On the upstream, not pulled yet';
+  rsGraphHintMarked = 'Marked for a comparison';
   rsStatsSummary = '%s commits by %s authors';
   rsStatsSummaryOne = '%s commits by one author';
   rsStatsCut = 'the newest %d';
@@ -700,19 +704,27 @@ begin
 end;
 
 { Every ref of a row's labels, which may be cut short or left to the
-  count after them; a new hint for every row. }
+  count after them; past the labels, what the mark under the mouse
+  means (MarkHint). A new hint for every row and mark. }
 procedure TGittanGraphRows.DoOnShowHint(HintInfo: PHintInfo);
 var
-  Row: integer;
+  Row, L, R: integer;
 begin
   inherited DoOnShowHint(HintInfo);
   Row := FGraph.RowAt(HintInfo^.CursorPos.Y);
   HintInfo^.HintStr := '';
-  if (Row < 0) or (HintInfo^.CursorPos.X >= FGraph.LabelColumn) then
+  if (Row < 0) or FGraph.FStatsOn then
     Exit;
-  HintInfo^.HintStr := FGraph.LabelHint(Row);
-  HintInfo^.CursorRect := Rect(0, Row * Px(RowHeight) - FGraph.RowShift,
-    FGraph.LabelColumn, (Row + 1) * Px(RowHeight) - FGraph.RowShift);
+  if HintInfo^.CursorPos.X < FGraph.LabelColumn then
+  begin
+    HintInfo^.HintStr := FGraph.LabelHint(Row);
+    HintInfo^.CursorRect := Rect(0, Row * Px(RowHeight) - FGraph.RowShift,
+      FGraph.LabelColumn, (Row + 1) * Px(RowHeight) - FGraph.RowShift);
+    Exit;
+  end;
+  HintInfo^.HintStr := FGraph.MarkHint(Row, HintInfo^.CursorPos.X, L, R);
+  HintInfo^.CursorRect := Rect(L, Row * Px(RowHeight) - FGraph.RowShift, R,
+    (Row + 1) * Px(RowHeight) - FGraph.RowShift);
 end;
 
 { TGittanCommitGraph }
@@ -2941,6 +2953,68 @@ begin
       Result := Result + LineEnding;
     Result := Result + FCommits[FShown[ARow]].Refs[i].Name;
   end;
+end;
+
+{ What the mark of row ARow at AX means, where PaintRow draws it: the
+  author's picture or initials name the author and e-mail, the arrow
+  says not pushed or not pulled, the shield the signature, the short id
+  the whole one (and that it is marked); '' elsewhere. ALeft and ARight
+  bound the mark, or the space between two, so the hint is asked again
+  past them. }
+function TGittanCommitGraph.MarkHint(ARow, AX: integer; out ALeft, ARight: integer): string;
+var
+  C: TGittanGraphCommit;
+  Index, Right, W: integer;
+  Cv: TCanvas;
+
+  function Zone(AFrom, ATo: integer; const AText: string): boolean;
+  begin
+    Result := (AX >= AFrom) and (AX < ATo);
+    if not Result then
+      Exit;
+    ALeft := AFrom;
+    ARight := ATo;
+    MarkHint := AText;
+  end;
+
+begin
+  Result := '';
+  ALeft := AX;
+  ARight := AX + 1;
+  if (ARow < 0) or (ARow > High(FShown)) or IsPendingRow(ARow) then
+    Exit;
+  Index := FShown[ARow];
+  C := FCommits[Index];
+  Cv := FRows.Canvas;
+  Cv.Font := Font;
+  Right := FRows.Width - Px(Pad) - Px(ScrollRoom);
+  W := Cv.TextWidth(StringOfChar('0', FIdChars));
+  if (FMarked <> '') and (C.Hash = FMarked) then
+  begin
+    if Zone(Right - W, Right + Px(Gap), C.Hash + LineEnding + rsGraphHintMarked) then
+      Exit;
+  end
+  else if Zone(Right - W, Right + Px(Gap), C.Hash) then
+    Exit;
+  Dec(Right, W + 4);
+  W := Cv.TextWidth('↑');
+  if C.Unpushed and Zone(Right - W - Px(Gap) div 2, Right, rsGraphHintUnpushed) then
+    Exit;
+  if C.Unpulled and Zone(Right - W - Px(Gap) div 2, Right, rsGraphHintUnpulled) then
+    Exit;
+  Dec(Right, W + Px(Gap) + Px(Gap) div 2);
+  if FAnySigned then
+  begin
+    if (FSigns[Index].State <> ssNone) and Zone(Right - Px(ShieldSize) - Px(Gap) div 4,
+      Right + Px(Gap) div 4, SignatureText(FSigns[Index])) then
+      Exit;
+    Dec(Right, Px(ShieldSize) + Px(Gap) div 2);
+  end;
+  if not C.Stash and ((PictureOf(Index) <> nil) or (FInitials[Index] <> '')) then
+    if C.AuthorEmail <> '' then
+      Zone(GraphRight, GraphRight + Px(DiscSize), C.Author + ' <' + C.AuthorEmail + '>')
+    else
+      Zone(GraphRight, GraphRight + Px(DiscSize), C.Author);
 end;
 
 { The labels of a commit in their column: a branch in its lane's color

@@ -13,6 +13,7 @@
 - A commit's menu in the commit graph has Show What … Adds to origin/main, which shows only what the branch changed since it left the default branch, as a pull request would. View > Compare With > Only What Changed Since They Parted switches a range between that and the full comparison of its two ends.
 - A commit's menu in the commit graph can hide a branch from the graph or show it alone, under Branches in the Graph. The choice is kept per repository, and a chip in the graph's header says what is left out; a click on it shows every branch again.
 - A commit's menu has Reword Message... and Drop Commit..., which rewrite that one commit of your branch without the interactive rebase's list. Uncommitted changes are put aside and back.
+- In the commit graph, the hint over an author's picture or initials gives their name and e-mail, over ↑ or ↓ says not pushed or not pulled, over the shield what the signature is, and over the short id the whole one.
 
 ### Changed
 
