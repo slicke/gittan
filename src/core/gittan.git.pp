@@ -1015,13 +1015,28 @@ type
       to the upstream marked; false before the first commit. }
     function RecentCommits(out ACommits: TGittanCommitLines;
       AMax: integer = 10): boolean;
-    {** The newest AMax commits of every local and remote branch, every
-      tag and HEAD, in topological order, newest first, with their
+    {** The newest AMax commits of every local and remote branch (but
+      those GraphHidden names, or GraphOnly's alone), every tag and HEAD,
+      in topological order, newest first, with their
       parents and refs, those not pushed and not pulled marked, laid out
       with LayoutGraph; false before the first commit. }
     function GraphCommits(out ACommits: TGittanGraphCommits;
       AMax: integer = 500; AFirstParent: boolean = False;
       ANoMerges: boolean = False): boolean;
+    {** The branches the graph leaves out, by full ref name (refs/heads/
+      or refs/remotes/), kept in the repository's own config, one
+      gittan.graphHide value each. GraphCommits leaves them out but for
+      the branch HEAD is on, and their chips with them. }
+    function GraphHidden: TStringArray;
+    {** The one branch the graph shows alone (gittan.graphOnly), by full
+      ref name; '' for every branch. GraphCommits shows them all when it
+      is gone. }
+    function GraphOnly: string;
+    {** Sets the branches GraphHidden gives; an empty list removes the
+      key. }
+    function SetGraphHidden(const ARefs: TStringArray): boolean;
+    {** Sets the branch GraphOnly gives; '' removes the key. }
+    function SetGraphOnly(const ARef: string): boolean;
     {** Writes the files of ARef as an archive at AFile, in the format
       the file's extension names (.zip, .tar, .tar.gz, .tgz), every path
       under the folder APrefix when it is given ("name/"). }
@@ -8721,8 +8736,8 @@ end;
 function TGittanRepo.GraphCommits(out ACommits: TGittanGraphCommits;
   AMax: integer; AFirstParent: boolean; ANoMerges: boolean): boolean;
 var
-  Output, Ahead, Behind: string;
-  Args: array of string;
+  Output, Ahead, Behind, Only, Current: string;
+  Args, Hidden, Heads, RemoteRefs: array of string;
   Kept: array of TStringArray;
   i: integer;
   Born: boolean;
@@ -8737,12 +8752,38 @@ begin
     Args := Concat(Args, ['--first-parent']);
   if ANoMerges then
     Args := Concat(Args, ['--no-merges']);
-  Args := Concat(Args, ['--branches', '--remotes', '--tags']);
-  { An unborn HEAD (an orphan branch beside others) is no revision; with
-    no other branch either there is no history, as git log says. }
   Born := CommitId('HEAD') <> '';
-  if Born then
-    Args := Concat(Args, ['HEAD']);
+  { One branch alone while it is there; else every branch but the hidden
+    ones, git's --exclude naming them without refs/heads/ or
+    refs/remotes/ before the option it holds for. }
+  Only := GraphOnly;
+  if (Only <> '') and (CommitId(Only) <> '') then
+    Args := Concat(Args, ['--end-of-options', Only])
+  else
+  begin
+    Hidden := GraphHidden;
+    Current := 'refs/heads/' + Branch;
+    Heads := nil;
+    RemoteRefs := nil;
+    for i := 0 to High(Hidden) do
+      if Hidden[i] <> Current then
+        if StartsStr('refs/heads/', Hidden[i]) then
+        begin
+          Heads := Concat(Heads, ['--exclude=' + Copy(Hidden[i], Length('refs/heads/') + 1, MaxInt)]);
+          Args := Concat(Args, ['--decorate-refs-exclude=' + Hidden[i]]);
+        end
+        else if StartsStr('refs/remotes/', Hidden[i]) then
+        begin
+          RemoteRefs := Concat(RemoteRefs, ['--exclude=' + Copy(Hidden[i], Length('refs/remotes/') + 1,
+            MaxInt)]);
+          Args := Concat(Args, ['--decorate-refs-exclude=' + Hidden[i]]);
+        end;
+    Args := Concat(Args, Heads, ['--branches'], RemoteRefs, ['--remotes', '--tags']);
+    { An unborn HEAD (an orphan branch beside others) is no revision; with
+      no other branch either there is no history, as git log says. }
+    if Born then
+      Args := Concat(Args, ['HEAD']);
+  end;
   Result := (FRoot <> '') and RunGit(FRoot, Args, Output) and (Born or (Output <> ''));
   if not Result then
     Exit;
@@ -8767,6 +8808,59 @@ begin
   if ANoMerges then
     for i := 0 to High(ACommits) do
       ACommits[i].Parents := Kept[i];
+end;
+
+{ git config exits with 1 for a key that is not set. }
+function TGittanRepo.GraphHidden: TStringArray;
+var
+  Output: string;
+  Lines: TStringArray;
+  i: integer;
+begin
+  Result := nil;
+  if (FRoot = '') or not RunGit(FRoot, ['config', '--local', '--get-all', 'gittan.graphHide'],
+    Output) then
+    Exit;
+  Lines := AdjustLineBreaks(Output, tlbsLF).Split([#10]);
+  for i := 0 to High(Lines) do
+    if Trim(Lines[i]) <> '' then
+      Result := Concat(Result, [Trim(Lines[i])]);
+end;
+
+function TGittanRepo.GraphOnly: string;
+begin
+  if (FRoot = '') or not RunGit(FRoot, ['config', '--local', '--get', 'gittan.graphOnly'], Result) then
+    Result := '';
+  Result := Trim(Result);
+end;
+
+{ --unset-all fails when the key is not there, which is no failure. }
+function TGittanRepo.SetGraphHidden(const ARefs: TStringArray): boolean;
+var
+  Output, Err: string;
+  i: integer;
+begin
+  if FRoot = '' then
+    Exit(False);
+  RunGitIn(FRoot, ['config', '--local', '--unset-all', 'gittan.graphHide'], Output, Err);
+  Result := True;
+  for i := 0 to High(ARefs) do
+    if ARefs[i] <> '' then
+      Result := RunGit(FRoot, ['config', '--local', '--add', '--end-of-options',
+        'gittan.graphHide', ARefs[i]], Output) and Result;
+end;
+
+function TGittanRepo.SetGraphOnly(const ARef: string): boolean;
+var
+  Output, Err: string;
+begin
+  if FRoot = '' then
+    Exit(False);
+  if ARef <> '' then
+    Exit(RunGit(FRoot, ['config', '--local', '--replace-all', '--end-of-options',
+      'gittan.graphOnly', ARef], Output));
+  RunGitIn(FRoot, ['config', '--local', '--unset-all', 'gittan.graphOnly'], Output, Err);
+  Result := GraphOnly = '';
 end;
 
 { git names the format after the extension of -o's file. }

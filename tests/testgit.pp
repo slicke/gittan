@@ -81,6 +81,7 @@ type
     procedure TestRecentCommits;
     procedure TestGraphCommits;
     procedure TestGraphOptions;
+    procedure TestGraphBranchFilter;
     procedure TestNotes;
     procedure TestArchive;
     procedure TestIssueTracker;
@@ -1831,6 +1832,75 @@ begin
   AssertEquals('after the merge', Commits[0].Subject);
   AssertEquals(Trim(Git(['rev-parse', 'HEAD~1'])), Commits[0].Parents[0]);
   AssertEquals('no lane kept open for the merge', 0, Length(Commits[0].BottomEdges));
+end;
+
+{ A hidden branch's commits and chip go, but for the branch HEAD is on;
+  a branch alone shows only its history; a gone one shows them all. }
+procedure TGitRepoTest.TestGraphBranchFilter;
+var
+  Branch: string;
+  Commits: TGittanGraphCommits;
+
+  function Has(const ASubject: string): boolean;
+  var
+    i: integer;
+  begin
+    Result := False;
+    for i := 0 to High(Commits) do
+      if Commits[i].Subject = ASubject then
+        Exit(True);
+  end;
+
+  function HasChip(const AName: string): boolean;
+  var
+    i, k: integer;
+  begin
+    Result := False;
+    for i := 0 to High(Commits) do
+      for k := 0 to High(Commits[i].Refs) do
+        if Commits[i].Refs[k].Name = AName then
+          Exit(True);
+  end;
+
+begin
+  MakeHistory;
+  Branch := Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD']));
+  Git(['branch', 'level']);
+  Git(['checkout', '-q', '-b', 'side']);
+  WriteFile('b.txt', 'side'#10);
+  Commit('on side');
+  Git(['checkout', '-q', Branch]);
+  WriteFile('a.txt', 'main'#10);
+  Commit('on main');
+  AssertTrue(FRepo.Open(FDir));
+  AssertEquals(0, Length(FRepo.GraphHidden));
+  AssertEquals('', FRepo.GraphOnly);
+
+  AssertTrue(FRepo.SetGraphHidden(TStringArray.Create('refs/heads/side', 'refs/heads/level')));
+  AssertEquals(2, Length(FRepo.GraphHidden));
+  AssertTrue(FRepo.GraphCommits(Commits, 500));
+  AssertFalse('side hidden', Has('on side'));
+  AssertTrue(Has('on main'));
+  AssertFalse('level''s chip hidden', HasChip('level'));
+  { HEAD's branch stays, hidden or not. }
+  AssertTrue(FRepo.SetGraphHidden(TStringArray.Create('refs/heads/' + Branch)));
+  AssertTrue(FRepo.GraphCommits(Commits, 500));
+  AssertTrue(Has('on main'));
+  AssertTrue(Has('on side'));
+  AssertTrue(HasChip(Branch));
+  AssertTrue(FRepo.SetGraphHidden(nil));
+  AssertEquals(0, Length(FRepo.GraphHidden));
+
+  AssertTrue(FRepo.SetGraphOnly('refs/heads/side'));
+  AssertEquals('refs/heads/side', FRepo.GraphOnly);
+  AssertTrue(FRepo.GraphCommits(Commits, 500));
+  AssertTrue(Has('on side'));
+  AssertFalse('main left out', Has('on main'));
+  Git(['branch', '-D', 'side']);
+  AssertTrue(FRepo.GraphCommits(Commits, 500));
+  AssertTrue('a gone branch shows them all', Has('on main'));
+  AssertTrue(FRepo.SetGraphOnly(''));
+  AssertEquals('', FRepo.GraphOnly);
 end;
 
 { A note is set, read by the graph and the details, replaced and

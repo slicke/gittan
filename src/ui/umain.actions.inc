@@ -2209,6 +2209,10 @@ begin
   FGraphLoadLimit := ALimit;
   SetGraphPending;
   SetGraphStashes;
+  { A branch to show alone that is gone shows them all, and says so. }
+  if (FRepo.GraphOnly <> '') and (FRepo.CommitId(FRepo.GraphOnly) = '') then
+    FRepo.SetGraphOnly('');
+  FGraph.BranchFilter := GraphBranchFilterText;
   Result := FRepo.GraphCommits(ACommits, ALimit, App.Settings.GraphFirstParent,
     App.Settings.GraphNoMerges);
   if not Result and (FRepo.CommitId('HEAD') <> '') then
@@ -2267,6 +2271,70 @@ end;
 { A toggle of the graph's header was clicked, or a note changed: the
   log is read again with as many commits as before, and the toggles are
   kept in the settings. }
+{ The chip's caption: the branch shown alone, or how many are hidden;
+  '' while every branch is shown. }
+function TRepoFrame.GraphBranchFilterText: string;
+var
+  Only: string;
+  Hidden: TStringArray;
+  Count, i: integer;
+begin
+  Result := '';
+  if (FRepo = nil) or (FRepo.Root = '') then
+    Exit;
+  Only := FRepo.GraphOnly;
+  if Only <> '' then
+  begin
+    if AnsiStartsStr('refs/heads/', Only) then
+      Delete(Only, 1, Length('refs/heads/'))
+    else if AnsiStartsStr('refs/remotes/', Only) then
+      Delete(Only, 1, Length('refs/remotes/'));
+    Exit(Format(rsGraphOnlyChip, [Only]));
+  end;
+  { A local branch and its remote ones, hidden together, count once. }
+  Hidden := FRepo.GraphHidden;
+  Count := 0;
+  for i := 0 to High(Hidden) do
+    if AnsiStartsStr('refs/heads/', Hidden[i]) or not (AnsiStartsStr('refs/remotes/', Hidden[i]) and
+      AnsiMatchStr('refs/heads/' + Copy(Hidden[i], PosEx('/', Hidden[i], Length('refs/remotes/') + 1) + 1,
+      MaxInt), Hidden)) then
+      Inc(Count);
+  if Count > 0 then
+    Result := Format(rsGraphHiddenChip, [Count]);
+end;
+
+{ The hidden branches without doubles; the graph read again when open. }
+procedure TRepoFrame.SetGraphBranchFilter(const AHidden: TStringArray; const AOnly: string);
+var
+  Kept: TStringList;
+  Hidden: TStringArray;
+  i: integer;
+begin
+  Kept := TStringList.Create;
+  try
+    Kept.Sorted := True;
+    Kept.Duplicates := dupIgnore;
+    Kept.CaseSensitive := True;
+    for i := 0 to High(AHidden) do
+      if AHidden[i] <> '' then
+        Kept.Add(AHidden[i]);
+    Hidden := Kept.ToStringArray;
+  finally
+    Kept.Free;
+  end;
+  if not (FRepo.SetGraphHidden(Hidden) and FRepo.SetGraphOnly(AOnly)) then
+    BannerError(rsGraphFilterFailed, FRepo.Error);
+  if FGraph.Visible then
+    GraphReload(FGraph)
+  else
+    FGraph.BranchFilter := GraphBranchFilterText;
+end;
+
+procedure TRepoFrame.GraphBranchFilterClear(Sender: TObject);
+begin
+  SetGraphBranchFilter(nil, '');
+end;
+
 procedure TRepoFrame.GraphReload(Sender: TObject);
 var
   Commits: TGittanGraphCommits;

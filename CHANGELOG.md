@@ -10,6 +10,7 @@
 - On macOS, Linux and the BSDs, a fetch, pull, push or clone that needs a password, a user name, a key's passphrase or a yes to an unknown host asks for it in a dialog. Before, it failed at once. The background fetch still asks nothing.
 - A double click on a branch's label in the commit graph switches to it. On a remote branch it makes a local branch that tracks it, or switches to the one there is and moves it forward to the remote one, with your uncommitted changes stashed and put back. When the two have gone apart it asks whether to rebase or merge.
 - A commit's menu in the commit graph has Show What … Adds to origin/main, which shows only what the branch changed since it left the default branch, as a pull request would. View > Compare With > Only What Changed Since They Parted switches a range between that and the full comparison of its two ends.
+- A commit's menu in the commit graph can hide a branch from the graph or show it alone, under Branches in the Graph. The choice is kept per repository, and a chip in the graph's header says what is left out; a click on it shows every branch again.
 
 ### Changed
 

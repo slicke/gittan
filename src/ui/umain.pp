@@ -2045,6 +2045,9 @@ type
     function LoadGraphCommits(ALimit: integer; out ACommits: TGittanGraphCommits): boolean;
     procedure GraphMore(Sender: TObject);
     procedure GraphReload(Sender: TObject);
+    procedure GraphBranchFilterClear(Sender: TObject);
+    function GraphBranchFilterText: string;
+    procedure SetGraphBranchFilter(const AHidden: TStringArray; const AOnly: string);
     procedure GraphPathCommits(Sender: TObject; const APath: string; AHashes: TStrings);
     procedure GraphChangeCommits(Sender: TObject; const AChanges: TStringArray);
     procedure ChangeJobDone(Sender: TObject);
@@ -3278,6 +3281,13 @@ resourcestring
   rsCaShow = 'Show Commit';
   rsCaCompare = 'Compare with Working Tree';
   rsCaCompareAdds = 'Show What %s Adds to %s';
+  rsCaGraphBranches = 'Branches in the Graph';
+  rsCaGraphHide = 'Hide %s';
+  rsCaGraphOnly = 'Show Only %s';
+  rsCaGraphAll = 'Show Every Branch';
+  rsGraphOnlyChip = 'Only %s';
+  rsGraphHiddenChip = '%d Hidden';
+  rsGraphFilterFailed = 'The graph''s branches could not be set';
   rsGraphRefBusy = 'Finish what git is in the middle of, or wait for the job, first';
   rsGraphRefUpToDate = '%s already has every commit of %s';
   rsGraphRefForwarded = 'Moved %s forward to %s';
@@ -4817,6 +4827,7 @@ begin
   FGraph.OnPickChanges := @GraphPickChanges;
   FGraph.OnPickStash := @GraphPickStash;
   FGraph.OnRefOpen := @GraphRefOpen;
+  FGraph.OnBranchFilterClear := @GraphBranchFilterClear;
   FGraph.OnContext := @GraphContext;
   FGraph.OnTipDismiss := @GraphTipDismiss;
   FGraph.OnDrop := @GraphDrop;

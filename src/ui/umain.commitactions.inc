@@ -62,6 +62,9 @@ const
   caTrust = 29;
   caSummarize = 30;
   caCompareAdds = 31;
+  caGraphHide = 32;
+  caGraphOnly = 33;
+  caGraphAll = 34;
 
 { The commit by the name a person knows it by: a local branch on it,
   else a remote one, else a tag, else its short id. }
@@ -226,9 +229,10 @@ end;
 procedure TRepoFrame.FillCommitMenu(ARoot: TMenuItem; const ACommit: TGittanGraphCommit);
 var
   Busy, Jobs, InHead, IsHead, IsMerge: boolean;
-  Known, Host, RepoOwner, RepoName: string;
+  Known, Host, RepoOwner, RepoName, Refs: string;
   Signature: TGittanSignature;
-  i: integer;
+  Labels: TGittanRefLabels;
+  i, k: integer;
   Item, Sub: TMenuItem;
 
   { A name in a caption, its ampersands doubled so none is taken for an
@@ -298,6 +302,45 @@ begin
     end;
   Add(nil, rsCaBranch, caBranch, not Busy);
   Add(nil, rsCaTag, caTag);
+  { The branches on the commit, to leave out of the graph or show alone:
+    a local branch with the remote ones of its name, as its chip shows
+    them. The branch HEAD is on stays. }
+  Labels := GroupGraphRefs(ACommit.Refs);
+  Sub := nil;
+  for i := 0 to High(Labels) do
+    if (Labels[i].Kind in [grBranch, grRemote]) and not AnsiEndsStr('/HEAD', Labels[i].Name) then
+    begin
+      if Sub = nil then
+      begin
+        Sub := Add(nil, rsCaGraphBranches, 0);
+        Sub.OnClick := nil;
+      end;
+      if Labels[i].Kind = grBranch then
+      begin
+        Refs := 'refs/heads/' + Labels[i].Name;
+        for k := 0 to High(ACommit.Refs) do
+          if (ACommit.Refs[k].Kind = grRemote) and (Copy(ACommit.Refs[k].Name,
+            Pos('/', ACommit.Refs[k].Name) + 1, MaxInt) = Labels[i].Name) then
+            Refs := Refs + #10'refs/remotes/' + ACommit.Refs[k].Name;
+      end
+      else
+        Refs := 'refs/remotes/' + Labels[i].Name;
+      Item := Add(Sub, Format(rsCaGraphHide, [Amp(Labels[i].Name)]), caGraphHide);
+      Item.Hint := Refs;
+      Item := Add(Sub, Format(rsCaGraphOnly, [Amp(Labels[i].Name)]), caGraphOnly);
+      Item.Hint := Copy(Refs + #10, 1, Pos(#10, Refs + #10) - 1);
+    end;
+  if GraphBranchFilterText <> '' then
+  begin
+    if Sub = nil then
+    begin
+      Sub := Add(nil, rsCaGraphBranches, 0);
+      Sub.OnClick := nil;
+    end
+    else
+      Sub.Add(NewLine);
+    Add(Sub, rsCaGraphAll, caGraphAll);
+  end;
   Line;
   Add(nil, Format(rsCaMerge, [Amp(Known), Amp(FBranch)]), caMerge, not Busy and not InHead);
   Add(nil, Format(rsCaCherryPick, [Amp(FBranch)]), caCherryPick,
@@ -464,6 +507,25 @@ begin
   begin
     TrustForgeKeys(Hash);
     Exit;
+  end;
+  { The graph stays open, read again. }
+  case (Sender as TMenuItem).Tag of
+    caGraphHide:
+      begin
+        Ref := (Sender as TMenuItem).Hint;
+        SetGraphBranchFilter(Concat(FRepo.GraphHidden, Ref.Split([#10])), '');
+        Exit;
+      end;
+    caGraphOnly:
+      begin
+        SetGraphBranchFilter(FRepo.GraphHidden, (Sender as TMenuItem).Hint);
+        Exit;
+      end;
+    caGraphAll:
+      begin
+        SetGraphBranchFilter(nil, '');
+        Exit;
+      end;
   end;
   if (Sender as TMenuItem).Tag = caPatchSeries then
   begin

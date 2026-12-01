@@ -45,7 +45,11 @@ unit gittan.commitgraph;
   and a row for every author with their count and their weeks; a click
   on an author's row filters the log to them (CommitStats in
   gittan.commitstats). Turned on while the log shown was cut, it asks
-  for the whole log first, as a filter does. }
+  for the whole log first, as a filter does.
+
+  While the owner leaves branches out of the log (BranchFilter, what it
+  says: "Only main", "2 Hidden"), a chip left of the toggles says so,
+  and a click on it raises OnBranchFilterClear. }
 
 {$mode objfpc}{$H+}
 
@@ -204,9 +208,13 @@ type
       the log was read with, their places, and the one under the mouse
       (-1 for none). The owner reads the log again on OnReload. }
     FFirstParent, FNoMerges: boolean;
-    FOptionRects: array[0..1] of TRect;
+    FOptionRects: array[0..2] of TRect;
     FOptionHot: integer;
     FOnReload: TNotifyEvent;
+    { The chip of the branches left out (2 in FOptionRects): its caption,
+      '' while there is none. }
+    FBranchFilter: string;
+    FOnBranchFilterClear: TNotifyEvent;
     FTip: string;
     FTipRect, FTipLinkRect: TRect;
     FTipHot: boolean;
@@ -269,6 +277,8 @@ type
     procedure SetOptionHot(AValue: integer);
     procedure SetFirstParent(AValue: boolean);
     procedure SetNoMerges(AValue: boolean);
+    procedure SetBranchFilter(const AValue: string);
+    function BranchFilterCaption: string;
     procedure PaintChip(const ARect: TRect; const ACaption: string; AOn, AHot: boolean);
     procedure SetTip(const AValue: string);
     function TipHeight: integer;
@@ -387,6 +397,11 @@ type
       with Replace. }
     property FirstParent: boolean read FFirstParent write SetFirstParent;
     property NoMerges: boolean read FNoMerges write SetNoMerges;
+    {** What the owner leaves out of the log, for the chip; '' for none. }
+    property BranchFilter: string read FBranchFilter write SetBranchFilter;
+    {** A click on the chip: the owner shows every branch again. }
+    property OnBranchFilterClear: TNotifyEvent read FOnBranchFilterClear
+      write FOnBranchFilterClear;
     property OnReload: TNotifyEvent read FOnReload write FOnReload;
     property OnPick: TGittanGraphPickEvent read FOnPick write FOnPick;
     {** A double click on the label of a local or remote branch: the
@@ -1413,6 +1428,31 @@ begin
     W := 90;
   FOptionRects[0] := Rect(FOptionRects[1].Left - Px(Gap) - W, FEdit.Top,
     FOptionRects[1].Left - Px(Gap), FEdit.Top + FEdit.Height);
+  if FBranchFilter = '' then
+    FOptionRects[2] := Rect(FOptionRects[0].Left, FEdit.Top, FOptionRects[0].Left, FEdit.Top)
+  else
+  begin
+    if HandleAllocated then
+      W := Canvas.TextWidth(BranchFilterCaption) + 4 * Px(ChipPadX)
+    else
+      W := 120;
+    FOptionRects[2] := Rect(FOptionRects[0].Left - Px(Gap) - W, FEdit.Top,
+      FOptionRects[0].Left - Px(Gap), FEdit.Top + FEdit.Height);
+  end;
+end;
+
+function TGittanCommitGraph.BranchFilterCaption: string;
+begin
+  Result := FBranchFilter + '  ×';
+end;
+
+procedure TGittanCommitGraph.SetBranchFilter(const AValue: string);
+begin
+  if FBranchFilter = AValue then
+    Exit;
+  FBranchFilter := AValue;
+  Arrange;
+  Invalidate;
 end;
 
 function TGittanCommitGraph.TipHeight: integer;
@@ -1818,6 +1858,11 @@ begin
     Close
   else if (Button = mbLeft) and PtInRect(FStatsRect, Point(X, Y)) then
     SetStatsOn(not FStatsOn)
+  else if (Button = mbLeft) and (OptionAt(X, Y) = 2) then
+  begin
+    if Assigned(FOnBranchFilterClear) then
+      FOnBranchFilterClear(Self);
+  end
   else if (Button = mbLeft) and (OptionAt(X, Y) >= 0) then
   begin
     if OptionAt(X, Y) = 0 then
@@ -1884,7 +1929,7 @@ begin
   { The branch and how far it is from its upstream end before the
     Statistics toggle: a long name is cut, and the upstream goes when
     it leaves the name too little room. }
-  Room := FOptionRects[0].Left - Px(Gap) - (X + BodyHeight - 4 + 5);
+  Room := FOptionRects[2].Left - Px(Gap) - (X + BodyHeight - 4 + 5);
   if (FBranch <> '') and (Room > Canvas.TextWidth('…')) then
   begin
     NParts := 0;
@@ -1941,6 +1986,8 @@ begin
   { The toggles: outlined, filled in the accent while on. }
   PaintChip(FOptionRects[0], rsGraphFirstParent, FFirstParent, FOptionHot = 0);
   PaintChip(FOptionRects[1], rsGraphNoMerges, FNoMerges, FOptionHot = 1);
+  if FBranchFilter <> '' then
+    PaintChip(FOptionRects[2], BranchFilterCaption, not (FOptionHot = 2), False);
   PaintChip(FStatsRect, rsGraphStats, FStatsOn, FStatsHot);
 
   Canvas.Pen.Color := FDim;
@@ -2320,6 +2367,8 @@ begin
   for k := 0 to 1 do
     if PtInRect(FOptionRects[k], Point(X, Y)) then
       Exit(k);
+  if (FBranchFilter <> '') and PtInRect(FOptionRects[2], Point(X, Y)) then
+    Result := 2;
 end;
 
 procedure TGittanCommitGraph.SetOptionHot(AValue: integer);
