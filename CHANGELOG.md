@@ -12,6 +12,10 @@
 - The lines of the commit graph turn in rounded corners where a branch leaves or joins another, instead of slanting.
 - Branches and tags in the commit graph have a column of their own left of the lines, in the color of their line. A branch and its remote branch on the same commit share one label, with a laptop and a cloud; labels that do not fit become a +N, where they were left out without a word, and the hint over them lists them all. The graph is wider to make room.
 
+### Fixed
+
+- The Markdown preview scrolls smoothly with a touchpad or the mouse wheel on Linux (GTK 3); it was slow.
+
 ## 1.0 (build-148, 2026-11-25)
 
 ### Changed
