@@ -1747,6 +1747,7 @@ begin
   AssertEquals(0, Length(Commits[3].Parents));
   AssertEquals('files', Commits[3].Subject);
   AssertEquals(Trim(Git(['log', '-1', '--format=%an'])), Commits[0].Author);
+  AssertEquals(Trim(Git(['log', '-1', '--format=%ae'])), Commits[0].AuthorEmail);
   AssertTrue(Commits[0].Date > 0);
   AssertEquals(2, Length(Commits[0].Refs));
   AssertEquals(Branch, Commits[0].Refs[0].Name);

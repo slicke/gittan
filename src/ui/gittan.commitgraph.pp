@@ -49,7 +49,13 @@ unit gittan.commitgraph;
 
   While the owner leaves branches out of the log (BranchFilter, what it
   says: "Only main", "2 Hidden"), a chip left of the toggles says so,
-  and a click on it raises OnBranchFilterClear. }
+  and a click on it raises OnBranchFilterClear.
+
+  With AuthorPictures on, each author's picture (gittan.authorpictures)
+  is drawn in the place of their initials once it has come, fetched by a
+  job a few authors at a time, from the top row down, and kept for as
+  long as the graph is; an author without a picture keeps the
+  initials. }
 
 {$mode objfpc}{$H+}
 
@@ -57,7 +63,8 @@ interface
 
 uses
   Classes, SysUtils, Types, Controls, Graphics, Forms, StdCtrls, ExtCtrls,
-  LCLType, LMessages, gittan.graph, gittan.commitstats, gittan.popuphook, gittan.signing;
+  LCLType, LMessages, gittan.graph, gittan.commitstats, gittan.popuphook, gittan.signing,
+  gittan.job, gittan.avatar, gittan.authorpictures;
 
 type
   TGittanGraphPickEvent = procedure(Sender: TObject; const AHash: string) of object;
@@ -164,6 +171,15 @@ type
     FSwallowUp: boolean;
     FOnRefOpen: TGittanGraphRefEvent;
     FInitials: array of string;
+    { Each row's author's email, trimmed and in lower case; the pictures
+      by those (an avatar without an image for one asked for that has
+      none), the job fetching more, the jobs done with, and whether to
+      fetch them at all. }
+    FEmailKeys: array of string;
+    FPictures: TStringList;
+    FPictureJob: TGittanAuthorPictureJob;
+    FPictureZombies: TGittanJobReaper;
+    FAuthorPictures: boolean;
     FAuthorHues: TIntegerDynArray;
     { The width of the labels' column, -1 until it is measured. }
     FLabelWidth: integer;
@@ -278,6 +294,10 @@ type
     procedure SetFirstParent(AValue: boolean);
     procedure SetNoMerges(AValue: boolean);
     procedure SetBranchFilter(const AValue: string);
+    procedure SetAuthorPictures(AValue: boolean);
+    procedure RequestPictures;
+    procedure PicturesDone(Sender: TObject);
+    function PictureOf(ARow: integer): TGittanAvatar;
     function BranchFilterCaption: string;
     procedure PaintChip(const ARect: TRect; const ACaption: string; AOn, AHot: boolean);
     procedure SetTip(const AValue: string);
@@ -397,6 +417,8 @@ type
       with Replace. }
     property FirstParent: boolean read FFirstParent write SetFirstParent;
     property NoMerges: boolean read FNoMerges write SetNoMerges;
+    {** Whether the authors' pictures are fetched and drawn. }
+    property AuthorPictures: boolean read FAuthorPictures write SetAuthorPictures;
     {** What the owner leaves out of the log, for the chip; '' for none. }
     property BranchFilter: string read FBranchFilter write SetBranchFilter;
     {** A click on the chip: the owner shows every branch again. }
@@ -703,6 +725,11 @@ begin
   FSignIndex.Sorted := True;
   FSignIndex.CaseSensitive := True;
   FSignIndex.Duplicates := dupIgnore;
+  FPictures := TStringList.Create;
+  FPictures.Sorted := True;
+  FPictures.CaseSensitive := True;
+  FPictures.OwnsObjects := True;
+  FPictureZombies := TGittanJobReaper.Create;
   ControlStyle := ControlStyle + [csOpaque];
   Visible := False;
   FCurrent := -1;
@@ -757,6 +784,14 @@ end;
 
 destructor TGittanCommitGraph.Destroy;
 begin
+  if FPictureJob <> nil then
+  begin
+    FPictureJob.Stop;
+    FPictureZombies.Add(FPictureJob);
+    FPictureJob := nil;
+  end;
+  FPictureZombies.Free;
+  FPictures.Free;
   Application.RemoveAsyncCalls(Self);
   FHook.Hook(False);
   FPathHashes.Free;
@@ -975,6 +1010,7 @@ begin
   FLabelSpans := nil;
   SetLength(FLabelSpans, Length(FCommits));
   SetLength(FInitials, Length(FCommits));
+  SetLength(FEmailKeys, Length(FCommits));
   SetLength(FAuthorHues, Length(FCommits));
   FMore := AMore;
   SetLength(FMetaFull, Length(FCommits));
@@ -1006,6 +1042,7 @@ begin
     FAuthorKeys[r] := NameKey(FCommits[r].Author);
     FLabels[r] := GroupGraphRefs(FCommits[r].Refs);
     FInitials[r] := Initials(FCommits[r].Author);
+    FEmailKeys[r] := LowerCase(Trim(FCommits[r].AuthorEmail));
     FAuthorHues[r] := 0;
     for i := 1 to Length(FAuthorKeys[r]) do
       FAuthorHues[r] := (FAuthorHues[r] * 31 + Ord(FAuthorKeys[r][i])) and $FFFF;
@@ -1027,6 +1064,89 @@ begin
   end;
   if (FCurrent < 0) and (Length(FCommits) > 0) then
     FCurrent := 0;
+  RequestPictures;
+end;
+
+procedure TGittanCommitGraph.SetAuthorPictures(AValue: boolean);
+begin
+  if FAuthorPictures = AValue then
+    Exit;
+  FAuthorPictures := AValue;
+  if FAuthorPictures then
+    RequestPictures;
+  if FRows <> nil then
+    FRows.Invalidate;
+end;
+
+{ The authors not asked for yet, from the top row down, a batch at a
+  time: the rows on screen get theirs first, and each batch is drawn
+  when it comes. One job at a time; PicturesDone asks for the next. }
+procedure TGittanCommitGraph.RequestPictures;
+const
+  Batch = 16;
+var
+  Wanted: TStringList;
+  r: integer;
+begin
+  FPictureZombies.FreeFinished(False);
+  if not FAuthorPictures or (FPictureJob <> nil) then
+    Exit;
+  Wanted := TStringList.Create;
+  try
+    Wanted.Sorted := True;
+    Wanted.Duplicates := dupIgnore;
+    for r := 0 to High(FCommits) do
+    begin
+      if Wanted.Count >= Batch then
+        Break;
+      if (FEmailKeys[r] <> '') and not FCommits[r].Stash and
+        (FPictures.IndexOf(FEmailKeys[r]) < 0) then
+        Wanted.Add(FEmailKeys[r]);
+    end;
+    if Wanted.Count = 0 then
+      Exit;
+    FPictureJob := TGittanAuthorPictureJob.Create(Wanted.ToStringArray);
+  finally
+    Wanted.Free;
+  end;
+  FPictureJob.OnDone := @PicturesDone;
+  FPictureJob.Start;
+end;
+
+procedure TGittanCommitGraph.PicturesDone(Sender: TObject);
+var
+  Job: TGittanAuthorPictureJob;
+  Avatar: TGittanAvatar;
+  i: integer;
+begin
+  Job := Sender as TGittanAuthorPictureJob;
+  if Job <> FPictureJob then
+    Exit;
+  FPictureJob := nil;
+  FPictureZombies.Add(Job);
+  for i := 0 to High(Job.Emails) do
+    if FPictures.IndexOf(Job.Emails[i]) < 0 then
+    begin
+      Avatar := TGittanAvatar.Create;
+      Avatar.SetData(Job.Pictures[i]);
+      FPictures.AddObject(Job.Emails[i], Avatar);
+    end;
+  FRows.Invalidate;
+  RequestPictures;
+end;
+
+function TGittanCommitGraph.PictureOf(ARow: integer): TGittanAvatar;
+var
+  i: integer;
+begin
+  Result := nil;
+  if not FAuthorPictures or (ARow < 0) or (ARow > High(FEmailKeys)) then
+    Exit;
+  i := FPictures.IndexOf(FEmailKeys[ARow]);
+  if i >= 0 then
+    Result := TGittanAvatar(FPictures.Objects[i]);
+  if (Result <> nil) and not Result.HasImage then
+    Result := nil;
 end;
 
 function TGittanCommitGraph.CurrentHash: string;
@@ -2282,6 +2402,13 @@ begin
   if C.Stash then
     { No author: the subject lines up with the others'. }
     Inc(X, Px(DiscSize) + Px(Gap) - Px(Gap) div 4)
+  else if PictureOf(Index) <> nil then
+  begin
+    PictureOf(Index).Draw(ACanvas, X, CenterY - Px(DiscSize) div 2, Px(DiscSize),
+      GetCanvasScaleFactor);
+    ACanvas.Font := Font;
+    Inc(X, Px(DiscSize) + Px(Gap) - Px(Gap) div 4);
+  end
   else if FInitials[Index] <> '' then
   begin
     PaintInitials(ACanvas, X, CenterY - Px(DiscSize) div 2, Px(DiscSize), FInitials[Index],

@@ -179,6 +179,10 @@ type
       the user turns it off. }
     AutoFetch: boolean;
     AutoFetchMinutes: integer;
+    {** Whether the commit graph fetches its authors' pictures
+      (gittan.authorpictures: GitHub and Gravatar); on unless the user
+      turns it off. }
+    AuthorPictures: boolean;
     {** What makes one of the user's pull requests need attention on the
       GitHub page (its filter and its order): changes asked for, checks
       failing; both on by default. }
@@ -677,6 +681,7 @@ begin
   SubmodulesOpen := True;
   AutoFetch := True;
   AutoFetchMinutes := DefaultAutoFetchMinutes;
+  AuthorPictures := True;
   ChangesNeedAttention := True;
   ChecksNeedAttention := True;
   CommitOpen := True;
@@ -823,6 +828,7 @@ begin
   AutoFetch := BoolOf(O, 'autoFetch', True);
   AutoFetchMinutes := EnsureRange(IntOf(O, 'autoFetchMinutes', DefaultAutoFetchMinutes),
     MinAutoFetchMinutes, MaxAutoFetchMinutes);
+  AuthorPictures := BoolOf(O, 'authorPictures', True);
   O := ObjOf(FSettingsDoc, 'hosting');
   HostingEnabled := BoolOf(O, 'enabled', True);
   CloneSiblings := BoolOf(O, 'cloneSiblings', False);
@@ -912,6 +918,7 @@ begin
   O.Strings['terminal'] := TerminalCommand;
   O.Booleans['autoFetch'] := AutoFetch;
   O.Integers['autoFetchMinutes'] := AutoFetchMinutes;
+  O.Booleans['authorPictures'] := AuthorPictures;
   O := ChildOf(FSettingsDoc, 'hosting');
   O.Booleans['enabled'] := HostingEnabled;
   O.Booleans['cloneSiblings'] := CloneSiblings;

@@ -8660,7 +8660,7 @@ const
   GraphLogArgs: array[0..9] of string = ('log', '--no-color', '--decorate=full',
     '--decorate-refs=HEAD', '--decorate-refs=refs/heads/', '--decorate-refs=refs/remotes/',
     '--decorate-refs=refs/tags/', '--decorate-refs=refs/bisect/', '-z',
-    '--format=%H%x1f%P%x1f%h%x1f%an%x1f%ct%x1f%D%x1f%s%x1f%b%x1e%N');
+    '--format=%H%x1f%P%x1f%h%x1f%an%x1f%ae%x1f%ct%x1f%D%x1f%s%x1f%b%x1e%N');
 
 { S cut at its first ACount - 1 unit separators, the last field the
   rest with any separators in it: SysUtils' Split with a count drops
@@ -8697,8 +8697,8 @@ begin
     Cut := LastDelimiter(#30, Records[i]);
     if Cut = 0 then
       Cut := Length(Records[i]) + 1;
-    Fields := SplitFields(Copy(Records[i], 1, Cut - 1), 8);
-    if Length(Fields) < 8 then
+    Fields := SplitFields(Copy(Records[i], 1, Cut - 1), 9);
+    if Length(Fields) < 9 then
       Continue;
     SetLength(Result, Length(Result) + 1);
     with Result[High(Result)] do
@@ -8710,13 +8710,14 @@ begin
         Parents := Fields[1].Split([' ']);
       Short := Fields[2];
       Author := Fields[3];
-      if TryStrToInt64(Fields[4], Seconds) then
+      AuthorEmail := Fields[4];
+      if TryStrToInt64(Fields[5], Seconds) then
         Date := UnixToDateTime(Seconds)
       else
         Date := 0;
-      Refs := ParseGraphRefs(Fields[5]);
-      Subject := Fields[6];
-      Body := TrimRight(Fields[7]);
+      Refs := ParseGraphRefs(Fields[6]);
+      Subject := Fields[7];
+      Body := TrimRight(Fields[8]);
       Note := Trim(AdjustLineBreaks(Copy(Records[i], Cut + 1, MaxInt), tlbsLF));
       Unpushed := Pos(Hash, AAhead) > 0;
       Unpulled := Pos(Hash, ABehind) > 0;

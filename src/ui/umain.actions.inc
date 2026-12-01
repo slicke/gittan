@@ -553,6 +553,7 @@ begin
     V.GitPath := App.Settings.GitPath;
     V.AutoFetch := App.Settings.AutoFetch;
     V.AutoFetchMinutes := App.Settings.AutoFetchMinutes;
+    V.AuthorPictures := App.Settings.AuthorPictures;
     Forges := RegisteredForges;
     SetLength(V.ForgePaths, Length(Forges));
     for i := 0 to High(Forges) do
@@ -607,6 +608,8 @@ begin
       App.Settings.ChecksNeedAttention := V.ChecksNeedAttention;
       App.Settings.AutoFetch := V.AutoFetch;
       App.Settings.AutoFetchMinutes := V.AutoFetchMinutes;
+      App.Settings.AuthorPictures := V.AuthorPictures;
+      FGraph.AuthorPictures := V.AuthorPictures;
       App.Settings.AIEnabled := V.AIEnabled;
       App.Settings.AIAgent := AgentCommands[V.Agent];
       App.Settings.ClaudePath := V.AgentPaths[gaClaude];
@@ -2213,6 +2216,7 @@ begin
   if (FRepo.GraphOnly <> '') and (FRepo.CommitId(FRepo.GraphOnly) = '') then
     FRepo.SetGraphOnly('');
   FGraph.BranchFilter := GraphBranchFilterText;
+  FGraph.AuthorPictures := App.Settings.AuthorPictures;
   Result := FRepo.GraphCommits(ACommits, ALimit, App.Settings.GraphFirstParent,
     App.Settings.GraphNoMerges);
   if not Result and (FRepo.CommitId('HEAD') <> '') then

@@ -60,6 +60,8 @@ type
     LayoutGraph its lane, its color and the lines of its row. }
   TGittanGraphCommit = record
     Hash, Short, Author, Subject, Body: string;
+    {** The author's email, for their picture. }
+    AuthorEmail: string;
     {** The commit's note (git notes), trimmed; '' without one. }
     Note: string;
     Parents: TStringArray;

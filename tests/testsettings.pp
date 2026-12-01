@@ -113,6 +113,7 @@ begin
     AssertTrue('the sidebar''s rows start shown', S.NavOpen);
     AssertFalse('all of the graph''s parents', S.GraphFirstParent);
     AssertFalse('the graph''s merges', S.GraphNoMerges);
+    AssertTrue('the authors'' pictures', S.AuthorPictures);
     AssertEquals('', S.CommitDraftFor('/a'));
     AssertEquals('no tab width picked', 0, S.TabSize);
     AssertEquals('', S.GitPath);
@@ -160,6 +161,7 @@ begin
     S.GraphTipHidden := True;
     S.GraphFirstParent := True;
     S.GraphNoMerges := True;
+    S.AuthorPictures := False;
     S.CommitOpen := False;
     S.SetCommitDraft('/tmp/a', 'Subject = x'#10#10'C:\new\nope\\'#10);
     S.SetCommitDraft('/tmp/b', 'another tab''s');
@@ -222,6 +224,7 @@ begin
     AssertTrue(S.GraphTipHidden);
     AssertTrue(S.GraphFirstParent);
     AssertTrue(S.GraphNoMerges);
+    AssertFalse(S.AuthorPictures);
     AssertFalse(S.CommitOpen);
     AssertEquals('Subject = x'#10#10'C:\new\nope\\'#10, S.CommitDraftFor('/tmp/a'));
     AssertEquals('one per repository', 'another tab''s', S.CommitDraftFor('/tmp/b'));

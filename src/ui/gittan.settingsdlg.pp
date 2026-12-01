@@ -74,6 +74,8 @@ type
       how many minutes apart. }
     AutoFetch: boolean;
     AutoFetchMinutes: integer;
+    {** Whether the commit graph fetches its authors' pictures. }
+    AuthorPictures: boolean;
     {** Whether the forge view looks for clones beside the recent
       repositories. }
     CloneSiblings: boolean;
@@ -190,6 +192,10 @@ resourcestring
   rsGitDefault = 'The git on PATH';
   rsAutoFetch = 'Fetch in the background every';
   rsAutoFetchMinutes = 'minutes';
+  rsAuthorPictures = 'Show authors'' pictures in the commit graph';
+  rsAuthorPicturesNote = 'Asks GitHub for the picture of an author with a GitHub noreply ' +
+    'address, and Gravatar for any other by a hash of the address. Pictures are kept a week; ' +
+    'an author without one keeps their initials.';
   rsAutoFetchNote = 'Brings in what is new on the remotes of the open repository, so the ' +
     'counts of what to pull stay current. It shows nothing, and waits for the time to pass ' +
     'since the last fetch, from Gittan or anywhere else.';
@@ -369,7 +375,7 @@ type
     FThemeBox: TComboBox;
     FEditorEdit, FTerminalEdit, FGitEdit, FAgentEdit, FKeyEdit, FModelEdit: TEdit;
     FGitNote, FAgentLabel, FAgentNote, FKeyLabel, FKeyNote, FModelNote: TLabel;
-    FAIBox, FSiblingsBox, FAutoFetchBox, FChangesBox, FChecksBox: TCheckBox;
+    FAIBox, FSiblingsBox, FAutoFetchBox, FChangesBox, FChecksBox, FPicturesBox: TCheckBox;
     { The Hosting page's switch, and the block of each registered forge
       (FForges, in their order): its tool's field and the note under it. }
     FHostingBox: TCheckBox;
@@ -696,6 +702,13 @@ begin
   Lbl.BorderSpacing.Left := Scale96ToForm(6);
   Lbl.Parent := Row;
   Lbl := AddLabel(rsAutoFetchNote, 4);
+  Lbl.Font.Color := clGrayText;
+  Lbl.WordWrap := True;
+
+  FPicturesBox := TCheckBox.Create(Self);
+  FPicturesBox.Caption := rsAuthorPictures;
+  Place(FPicturesBox, 16);
+  Lbl := AddLabel(rsAuthorPicturesNote, 4);
   Lbl.Font.Color := clGrayText;
   Lbl.WordWrap := True;
 
@@ -2066,6 +2079,7 @@ begin
     F.FAutoFetchBox.Checked := AValues.AutoFetch;
     F.FAutoFetchEdit.Value := AValues.AutoFetchMinutes;
     F.AutoFetchChange(nil);
+    F.FPicturesBox.Checked := AValues.AuthorPictures;
     F.ToolChange(F.FGitEdit);
     for i := 0 to High(F.FForges) do
     begin
@@ -2112,6 +2126,7 @@ begin
       AValues.GitPath := Trim(F.FGitEdit.Text);
       AValues.AutoFetch := F.FAutoFetchBox.Checked;
       AValues.AutoFetchMinutes := F.FAutoFetchEdit.Value;
+      AValues.AuthorPictures := F.FPicturesBox.Checked;
       SetLength(AValues.ForgePaths, Length(F.FForges));
       for i := 0 to High(F.FForges) do
         AValues.ForgePaths[i] := Trim(F.FForgeEdits[i].Text);
