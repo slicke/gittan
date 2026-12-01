@@ -2208,6 +2208,11 @@ end;
   kept for a reload. A failure is told in a banner, with git's reason,
   but for the one before the first commit, when there is no log. }
 function TRepoFrame.LoadGraphCommits(ALimit: integer; out ACommits: TGittanGraphCommits): boolean;
+var
+  Hidden, Kept: TStringArray;
+  Output, Err: string;
+  Refs: TStringList;
+  i: integer;
 begin
   FGraphLoadLimit := ALimit;
   SetGraphPending;
@@ -2215,6 +2220,28 @@ begin
   { A branch to show alone that is gone shows them all, and says so. }
   if (FRepo.GraphOnly <> '') and (FRepo.CommitId(FRepo.GraphOnly) = '') then
     FRepo.SetGraphOnly('');
+  { A hidden branch that is gone (merged and deleted, renamed) is no
+    longer counted as hidden, nor hidden again when one of its name comes
+    back. }
+  Hidden := FRepo.GraphHidden;
+  if (Hidden <> nil) and RunGitIn(FRepo.Root, ['for-each-ref', '--format=%(refname)',
+    'refs/heads', 'refs/remotes'], Output, Err) then
+  begin
+    Refs := TStringList.Create;
+    try
+      Refs.Text := Output;
+      Refs.Sorted := True;
+      Refs.CaseSensitive := True;
+      Kept := nil;
+      for i := 0 to High(Hidden) do
+        if Refs.IndexOf(Hidden[i]) >= 0 then
+          Kept := Concat(Kept, [Hidden[i]]);
+    finally
+      Refs.Free;
+    end;
+    if Length(Kept) < Length(Hidden) then
+      FRepo.SetGraphHidden(Kept);
+  end;
   FGraph.BranchFilter := GraphBranchFilterText;
   FGraph.AuthorPictures := App.Settings.AuthorPictures;
   Result := FRepo.GraphCommits(ACommits, ALimit, App.Settings.GraphFirstParent,

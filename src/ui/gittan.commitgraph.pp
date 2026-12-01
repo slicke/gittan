@@ -163,20 +163,23 @@ type
       labels that had room. }
     FLabelSpans: array of array of TPoint;
     { A click on a branch's label waits a double click's time for the
-      second (FClickTimer); FClickRef is the label, FClickRow its row,
-      and FSwallowUp drops the release of the second click. }
+      second (FClickTimer); FClickRef is the label, FClickRow its row and
+      FClickHash that row's commit (a reload or a filter meanwhile moves
+      it), and FSwallowUp drops the release of the second click. }
     FClickTimer: TTimer;
     FClickRow: integer;
+    FClickHash: string;
     FClickRef: TGittanRefLabel;
     FSwallowUp: boolean;
     FOnRefOpen: TGittanGraphRefEvent;
     FInitials: array of string;
     { Each row's author's email, trimmed and in lower case; the pictures
       by those (an avatar without an image for one asked for that has
-      none), the job fetching more, the jobs done with, and whether to
-      fetch them at all. }
+      none), those whose request got no answer (asked again after the
+      next Load), the job fetching more, the jobs done with, and whether
+      to fetch them at all. }
     FEmailKeys: array of string;
-    FPictures: TStringList;
+    FPictures, FPicturesMissed: TStringList;
     FPictureJob: TGittanAuthorPictureJob;
     FPictureZombies: TGittanJobReaper;
     FAuthorPictures: boolean;
@@ -669,6 +672,7 @@ begin
   begin
     FGraph.SetCurrent(Row);
     FGraph.FClickRow := Row;
+    FGraph.FClickHash := FGraph.FCommits[FGraph.FShown[Row]].Hash;
     FGraph.FClickRef := Ref;
     FGraph.FClickTimer.Enabled := False;
     FGraph.FClickTimer.Enabled := True;
@@ -741,6 +745,10 @@ begin
   FPictures.Sorted := True;
   FPictures.CaseSensitive := True;
   FPictures.OwnsObjects := True;
+  FPicturesMissed := TStringList.Create;
+  FPicturesMissed.Sorted := True;
+  FPicturesMissed.CaseSensitive := True;
+  FPicturesMissed.Duplicates := dupIgnore;
   FPictureZombies := TGittanJobReaper.Create;
   ControlStyle := ControlStyle + [csOpaque];
   Visible := False;
@@ -804,6 +812,7 @@ begin
   end;
   FPictureZombies.Free;
   FPictures.Free;
+  FPicturesMissed.Free;
   Application.RemoveAsyncCalls(Self);
   FHook.Hook(False);
   FPathHashes.Free;
@@ -1076,6 +1085,7 @@ begin
   end;
   if (FCurrent < 0) and (Length(FCommits) > 0) then
     FCurrent := 0;
+  FPicturesMissed.Clear;
   RequestPictures;
 end;
 
@@ -1112,7 +1122,7 @@ begin
       if Wanted.Count >= Batch then
         Break;
       if (FEmailKeys[r] <> '') and not FCommits[r].Stash and
-        (FPictures.IndexOf(FEmailKeys[r]) < 0) then
+        (FPictures.IndexOf(FEmailKeys[r]) < 0) and (FPicturesMissed.IndexOf(FEmailKeys[r]) < 0) then
         Wanted.Add(FEmailKeys[r]);
     end;
     if Wanted.Count = 0 then
@@ -1137,7 +1147,9 @@ begin
   FPictureJob := nil;
   FPictureZombies.Add(Job);
   for i := 0 to High(Job.Emails) do
-    if FPictures.IndexOf(Job.Emails[i]) < 0 then
+    if not Job.Answered[i] then
+      FPicturesMissed.Add(Job.Emails[i])
+    else if FPictures.IndexOf(Job.Emails[i]) < 0 then
     begin
       Avatar := TGittanAvatar.Create;
       Avatar.SetData(Job.Pictures[i]);
@@ -1232,6 +1244,9 @@ begin
   if Parent = nil then
     Exit;
   Dismiss;
+  { The release of a double click whose first press hid the graph never
+    came. }
+  FSwallowUp := False;
   FBranch := ABranch;
   FAhead := AAhead;
   FBehind := ABehind;
@@ -1691,10 +1706,26 @@ end;
 
 { No second click came: the first picks its row, as any click does. }
 procedure TGittanCommitGraph.ClickTimerTick(Sender: TObject);
+var
+  r: integer;
 begin
   FClickTimer.Enabled := False;
-  if not Visible or (FClickRow < 0) or (FClickRow > High(FShown)) then
+  if not Visible or (FClickHash = '') then
     Exit;
+  { The commit clicked, where it is now; none when it is gone. }
+  if (FClickRow < 0) or (FClickRow > High(FShown)) or
+    (FCommits[FShown[FClickRow]].Hash <> FClickHash) then
+  begin
+    FClickRow := -1;
+    for r := 0 to High(FShown) do
+      if FCommits[FShown[r]].Hash = FClickHash then
+      begin
+        FClickRow := r;
+        Break;
+      end;
+    if FClickRow < 0 then
+      Exit;
+  end;
   SetCurrent(FClickRow);
   Pick;
 end;

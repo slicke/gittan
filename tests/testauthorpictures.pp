@@ -77,6 +77,9 @@ begin
     AssertEquals('the kept picture', Png, Job.Pictures[0]);
     AssertEquals('kept as none', '', Job.Pictures[1]);
     AssertEquals('no address', '', Job.Pictures[2]);
+    AssertTrue('a kept picture is an answer', Job.Answered[0]);
+    AssertTrue('a kept none is an answer', Job.Answered[1]);
+    AssertTrue('no address is an answer', Job.Answered[2]);
   finally
     Job.Free;
     DeleteFile(Dir + LowerCase(SHA256Print(SHA256String(AuthorPictureUrl('ann@example.com')))));

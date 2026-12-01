@@ -10,9 +10,11 @@ unit gittan.authorpictures;
   the address trimmed and in lower case, with d=404 so an address
   without a picture answers 404 instead of a made-up one. The answers
   are kept on disk (AuthorPictureCacheDir) a week, an address without a
-  picture as an empty file, so the graph asks again at most once a week
-  for each; a request that got no answer (no network) is not kept. No
-  LCL; tested in tests/testauthorpictures.pp. }
+  picture (a 404) as an empty file, so the graph asks again at most once
+  a week for each; any other answer (no network, a server's trouble, a
+  rate limit, a page that is no picture) is not kept, and Answered says
+  so, for the graph to ask again later. No LCL; tested in
+  tests/testauthorpictures.pp. }
 
 {$mode objfpc}{$H+}
 
@@ -44,13 +46,17 @@ type
   {** Fetches the pictures of Emails, each from the disk while it is
     fresh, else from its URL, which is then kept. Pictures holds the
     bytes for each address in Emails' order, '' for one without a
-    picture or whose request failed. }
+    picture or whose request failed; Answered whether the address got an
+    answer (a picture, or the word that there is none), False for a
+    failed request, worth asking again. }
   TGittanAuthorPictureJob = class(TGittanJob)
   private
     FEmails, FPictures: TStringArray;
+    FAnswered: array of boolean;
     FCacheDir: string;
     function Cancelled: boolean;
-    function Fetch(const AEmail: string): string;
+    function Fetch(const AEmail: string; out AAnswered: boolean): string;
+    function GetAnswered(AIndex: integer): boolean;
   protected
     procedure Execute; override;
   public
@@ -59,6 +65,7 @@ type
     constructor Create(const AEmails: TStringArray; const ACacheDir: string = '');
     property Emails: TStringArray read FEmails;
     property Pictures: TStringArray read FPictures;
+    property Answered[AIndex: integer]: boolean read GetAnswered;
   end;
 
 implementation
@@ -181,6 +188,7 @@ begin
   inherited Create(True);
   FEmails := Copy(AEmails, 0, MaxAuthorPictures);
   SetLength(FPictures, Length(FEmails));
+  SetLength(FAnswered, Length(FEmails));
   if ACacheDir = '' then
     FCacheDir := AuthorPictureCacheDir
   else
@@ -194,13 +202,14 @@ end;
 
 { The file is named by the URL's hash, so a picture asked at another
   size is another file, and the address is not in the name. }
-function TGittanAuthorPictureJob.Fetch(const AEmail: string): string;
+function TGittanAuthorPictureJob.Fetch(const AEmail: string; out AAnswered: boolean): string;
 var
   Url, FileName: string;
   Age: TDateTime;
   Response: TGittanHttpResponse;
 begin
   Result := '';
+  AAnswered := True;
   Url := AuthorPictureUrl(AEmail);
   if Url = '' then
     Exit;
@@ -213,14 +222,23 @@ begin
     Exit;
   end;
   Response := HttpGet(Url, [], 15, @Cancelled);
-  { No answer, or the server's own trouble: asked again next time. }
-  if (Response.Status = 0) or (Response.Status >= 500) or Terminated then
-    Exit;
-  if HttpOk(Response) and (Length(Response.Body) <= MaxPictureBytes) and
+  { A picture, or a 404 for an address without one, is kept; anything
+    else (no answer, the server's trouble, a rate limit, a proxy's page)
+    is asked again next time. }
+  if Terminated then
+    AAnswered := False
+  else if HttpOk(Response) and (Length(Response.Body) <= MaxPictureBytes) and
     PictureFits(Response.Body) then
-    Result := Response.Body;
-  if ForceDirectories(FCacheDir) then
+    Result := Response.Body
+  else
+    AAnswered := Response.Status = 404;
+  if AAnswered and ForceDirectories(FCacheDir) then
     WriteBytes(FileName, Result);
+end;
+
+function TGittanAuthorPictureJob.GetAnswered(AIndex: integer): boolean;
+begin
+  Result := (AIndex >= 0) and (AIndex <= High(FAnswered)) and FAnswered[AIndex];
 end;
 
 procedure TGittanAuthorPictureJob.Execute;
@@ -231,7 +249,7 @@ begin
   begin
     if Terminated then
       Exit;
-    FPictures[i] := Fetch(FEmails[i]);
+    FPictures[i] := Fetch(FEmails[i], FAnswered[i]);
   end;
   Done;
 end;

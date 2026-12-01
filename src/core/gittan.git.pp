@@ -8737,10 +8737,11 @@ end;
 function TGittanRepo.GraphCommits(out ACommits: TGittanGraphCommits;
   AMax: integer; AFirstParent: boolean; ANoMerges: boolean): boolean;
 var
-  Output, Ahead, Behind, Only, Current: string;
+  Output, Ahead, Behind, Only, Current, Symrefs: string;
   Args, Hidden, Heads, RemoteRefs: array of string;
+  Lines: TStringArray;
   Kept: array of TStringArray;
-  i: integer;
+  i, Tab: integer;
   Born: boolean;
 begin
   ACommits := nil;
@@ -8779,6 +8780,24 @@ begin
             MaxInt)]);
           Args := Concat(Args, ['--decorate-refs-exclude=' + Hidden[i]]);
         end;
+    { A remote's HEAD (origin/HEAD) is a symbolic ref that --remotes takes
+      too: hidden with the branch it points at, or that branch's commits
+      stay. }
+    if (RemoteRefs <> nil) and RunGit(FRoot, ['for-each-ref', '--format=%(refname)%09%(symref)',
+      'refs/remotes'], Symrefs) then
+    begin
+      Lines := Symrefs.Split([#10]);
+      for i := 0 to High(Lines) do
+      begin
+        Tab := Pos(#9, Lines[i]);
+        if (Tab > 0) and (IndexStr(Trim(Copy(Lines[i], Tab + 1, MaxInt)), Hidden) >= 0) then
+        begin
+          RemoteRefs := Concat(RemoteRefs, ['--exclude=' + Copy(Lines[i],
+            Length('refs/remotes/') + 1, Tab - Length('refs/remotes/') - 1)]);
+          Args := Concat(Args, ['--decorate-refs-exclude=' + Copy(Lines[i], 1, Tab - 1)]);
+        end;
+      end;
+    end;
     Args := Concat(Args, Heads, ['--branches'], RemoteRefs, ['--remotes', '--tags']);
     { An unborn HEAD (an orphan branch beside others) is no revision; with
       no other branch either there is no history, as git log says. }

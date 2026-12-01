@@ -27,9 +27,29 @@ type
     procedure TestCancel;
     procedure TestGitAsks;
     procedure TestRemoteEnvironment;
+    procedure TestStaleLeavesOthers;
+    procedure TestUnreadableQuestion;
   end;
 
 implementation
+
+{$IFDEF UNIX}
+uses
+  BaseUnix;
+
+procedure WriteText(const APath, AText: string);
+var
+  S: TFileStream;
+begin
+  S := TFileStream.Create(APath, fmCreate);
+  try
+    if AText <> '' then
+      S.WriteBuffer(AText[1], Length(AText));
+  finally
+    S.Free;
+  end;
+end;
+{$ENDIF}
 
 procedure TAskpassTest.SetUp;
 begin
@@ -269,6 +289,65 @@ begin
   finally
     RemoveTree(Dir);
   end;
+end;
+
+{ A link named as a stale folder (a dead process id) in the temporary
+  folder, as another user could put in a shared /tmp, is not followed:
+  what it points at stays. }
+procedure TAskpassTest.TestStaleLeavesOthers;
+{$IFDEF UNIX}
+var
+  Target, Link: string;
+  Ask: TGittanAskpass;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  Target := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'gittan-stale-target-' +
+    IntToStr(GetProcessID);
+  Link := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'gittan-askpass-999999999-' +
+    IntToStr(GetProcessID);
+  ForceDirectories(Target);
+  WriteText(Target + '/keep', 'keep');
+  AssertEquals(0, FpSymlink(PChar(Target), PChar(Link)));
+  try
+    Ask := TGittanAskpass.Create;
+    Ask.Free;
+    AssertTrue('the file the link points at stays', FileExists(Target + '/keep'));
+  finally
+    DeleteFile(Link);
+    DeleteFile(Target + '/keep');
+    RemoveDir(Target);
+  end;
+  {$ENDIF}
+end;
+
+{ A question that cannot be read is given up, and the next one is
+  reached. }
+procedure TAskpassTest.TestUnreadableQuestion;
+{$IFDEF UNIX}
+var
+  Dir, Id, Prompt, Kind: string;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  if not FAsk.Ok then
+    Fail('no askpass');
+  { root reads a file of mode 000 (Haiku, the FreeBSD VM). }
+  if FpGetuid = 0 then
+    Exit;
+  Dir := ExtractFileDir(FAsk.Script);
+  { A question no one may read, and one after it. }
+  WriteText(Dir + '/1.ask', #10'Lost: ');
+  AssertEquals(0, FpChmod(Dir + '/1.ask', 0));
+  WriteText(Dir + '/2.ask', #10'Password: ');
+  AssertTrue('the next question is reached', FAsk.Next(Id, Prompt, Kind));
+  AssertEquals('2', Id);
+  AssertEquals('Password:', Prompt);
+  { The folder's order is the file system's: the unreadable one is given
+    up by this call or the one before. }
+  AssertFalse(FAsk.Next(Id, Prompt, Kind));
+  AssertFalse('the unreadable one is gone', FileExists(Dir + '/1.ask'));
+  {$ENDIF}
 end;
 
 initialization

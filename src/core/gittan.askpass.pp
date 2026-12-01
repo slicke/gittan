@@ -217,6 +217,22 @@ begin
   RemoveDir(ADir);
 end;
 
+{ Whether APath is a folder of the user's own, not a link to one: the
+  temporary folder may be shared (/tmp), and another user's entry there,
+  or a link to a folder of this user's, is never removed. }
+function OwnFolder(const APath: string): boolean;
+{$IFDEF UNIX}
+var
+  St: Stat;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  Result := (FpLstat(APath, St) = 0) and FpS_ISDIR(St.st_mode) and (St.st_uid = FpGetuid);
+  {$ELSE}
+  Result := False;
+  {$ENDIF}
+end;
+
 { The folders a Gittan left in ATemp when it was killed: their name holds
   its process id, and no process has it now. }
 procedure RemoveStale(const ATemp: string);
@@ -233,7 +249,8 @@ begin
   repeat
     Rest := Copy(Info.Name, Length('gittan-askpass-') + 1, MaxInt);
     if (Pos('-', Rest) > 1) and TryStrToInt(Copy(Rest, 1, Pos('-', Rest) - 1), Pid) and
-      (Pid <> FpGetpid) and (FpKill(Pid, 0) <> 0) and (FpGetErrno = ESysESRCH) then
+      (Pid <> FpGetpid) and (FpKill(Pid, 0) <> 0) and (FpGetErrno = ESysESRCH) and
+      OwnFolder(ATemp + Info.Name) then
       RemoveFolder(ATemp + Info.Name);
   until FindNext(Info) <> 0;
   FindClose(Info);
@@ -349,7 +366,7 @@ function TGittanAskpass.Next(out AId, APrompt, AKind: string): boolean;
 var
   Info: TSearchRec;
   Text: TStringList;
-  Path: string;
+  Path, Id: string;
 begin
   AId := '';
   APrompt := '';
@@ -359,31 +376,35 @@ begin
     Exit;
   if FindFirst(FDir + '/*.ask', faAnyFile, Info) <> 0 then
     Exit;
-  try
-    Path := FDir + '/' + Info.Name;
-    AId := ChangeFileExt(Info.Name, '');
-  finally
-    FindClose(Info);
-  end;
   Text := TStringList.Create;
   try
-    try
-      Text.LoadFromFile(Path);
-    except
-      Exit;
-    end;
-    { Taken: the script waits on its FIFO from here. }
-    DeleteFile(Path);
-    if Text.Count > 0 then
-    begin
-      AKind := Text[0];
-      Text.Delete(0);
-    end;
-    APrompt := TrimRight(Text.Text);
+    repeat
+      Path := FDir + '/' + Info.Name;
+      Id := ChangeFileExt(Info.Name, '');
+      try
+        Text.LoadFromFile(Path);
+      except
+        { Given up, and the next one tried, so it does not stand before
+          every later question. }
+        DeleteFile(Path);
+        WriteAnswer(FDir, Id, '0', 1);
+        Continue;
+      end;
+      { Taken: the script waits on its FIFO from here. }
+      DeleteFile(Path);
+      AId := Id;
+      if Text.Count > 0 then
+      begin
+        AKind := Text[0];
+        Text.Delete(0);
+      end;
+      APrompt := TrimRight(Text.Text);
+      Result := True;
+    until Result or (FindNext(Info) <> 0);
   finally
+    FindClose(Info);
     Text.Free;
   end;
-  Result := True;
 end;
 
 function TGittanAskpass.Answer(const AId, AText: string): boolean;

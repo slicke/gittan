@@ -1892,6 +1892,16 @@ begin
   AssertTrue(HasChip(Branch));
   AssertTrue(FRepo.SetGraphHidden(nil));
   AssertEquals(0, Length(FRepo.GraphHidden));
+  { A remote's HEAD pointing at a hidden remote branch goes with it. }
+  Git(['update-ref', 'refs/remotes/origin/side', 'side']);
+  Git(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/side']);
+  AssertTrue(FRepo.SetGraphHidden(TStringArray.Create('refs/heads/side', 'refs/remotes/origin/side')));
+  AssertTrue(FRepo.GraphCommits(Commits, 500));
+  AssertFalse('origin/HEAD hidden with origin/side', Has('on side'));
+  AssertTrue(Has('on main'));
+  AssertTrue(FRepo.SetGraphHidden(nil));
+  Git(['symbolic-ref', '-d', 'refs/remotes/origin/HEAD']);
+  Git(['update-ref', '-d', 'refs/remotes/origin/side']);
 
   AssertTrue(FRepo.SetGraphOnly('refs/heads/side'));
   AssertEquals('refs/heads/side', FRepo.GraphOnly);
