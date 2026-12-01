@@ -57,7 +57,7 @@ uses
   Classes, SysUtils, Types, Math, LCLType, Forms, Controls, Graphics, ExtCtrls, Menus,
   gittan.app, gittan.git, gittan.forge, gittan.forgepage, gittan.tabnames, umain, uforge,
   gittan.ext.host, gittan.exthost
-  {$IFDEF LCLCocoa}, gittan.toolbar, gittan.titlebar, CocoaConfig{$ENDIF}
+  {$IFDEF LCLCocoa}, gittan.toolbar, gittan.titlebar, gittan.pinch, CocoaConfig{$ENDIF}
   {$IFDEF OWNBAR}, gittan.owntitlebar{$ENDIF}
   {$IFDEF LCLWin32}, gittan.wintitlebar{$ENDIF}
   {$IFDEF LCLGtk3}, gittan.gtktitlebar{$ENDIF};
@@ -234,6 +234,22 @@ resourcestring
   {$ENDIF}
 
 
+{$IFDEF LCLCocoa}
+{ A pinch on the trackpad goes to the frame under the mouse, which zooms
+  the editor it is over. }
+procedure WindowPinch(AMagnification: double; ABegan: boolean);
+var
+  Over, C: TControl;
+begin
+  Over := FindControlAtPosition(Mouse.CursorPos, False);
+  C := Over;
+  while (C <> nil) and not (C is TRepoFrame) do
+    C := C.Parent;
+  if C <> nil then
+    TRepoFrame(C).PinchZoom(Over, AMagnification, ABegan);
+end;
+{$ENDIF}
+
 procedure TGittanWindow.FormCreate(Sender: TObject);
 var
   Lexers: boolean;
@@ -389,6 +405,7 @@ end;
 procedure TGittanWindow.SetupChrome;
 begin
   {$IFDEF LCLCocoa}
+  InstallPinch(Handle, @WindowPinch);
   FToolbar := TGittanToolbar.Install(Handle);
   if FToolbar <> nil then
   begin

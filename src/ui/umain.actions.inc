@@ -382,6 +382,42 @@ begin
   EditChangeZoom(Edit);
 end;
 
+{ The zoom follows the pinch from where it began, in the steps of
+  Zoom In and Out (a tenth), no smaller than DoScaleFontDelta goes. }
+procedure TRepoFrame.PinchZoom(AOver: TControl; AMagnification: double; ABegan: boolean);
+const
+  MinScale = 60;
+  MaxScale = 400;
+var
+  Ed: TATSynEdit;
+  Scale: integer;
+begin
+  while (AOver <> nil) and not (AOver is TATSynEdit) do
+    AOver := AOver.Parent;
+  if (AOver = nil) or ((AOver <> Edit) and (AOver <> FEditOld)) then
+    Exit;
+  Ed := TATSynEdit(AOver);
+  if ABegan or (FPinchBase = 0) then
+  begin
+    FPinchBase := Ed.OptScaleFont;
+    if FPinchBase = 0 then
+      FPinchBase := ATEditorScaleFontPercents;
+    if FPinchBase = 0 then
+      FPinchBase := ATEditorScalePercents;
+    FPinchScale := 1;
+  end;
+  { Held within the limits, so a pinch back from beyond one turns at
+    once. }
+  FPinchScale := EnsureRange(FPinchScale * (1 + AMagnification),
+    MinScale / FPinchBase, MaxScale / FPinchBase);
+  Scale := EnsureRange(Round(FPinchBase * FPinchScale / 10) * 10, MinScale, MaxScale);
+  if Scale = Ed.OptScaleFont then
+    Exit;
+  Ed.OptScaleFont := Scale;
+  Ed.Update;
+  EditChangeZoom(Ed);
+end;
+
 procedure TRepoFrame.MenuZoomResetClick(Sender: TObject);
 begin
   Edit.OptScaleFont := 0;
