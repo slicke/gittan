@@ -732,6 +732,12 @@ type
       forward to ARef with no merge commit. }
     function CommitsToMerge(const ARef: string; out ACount: integer;
       out AFastForward: boolean): boolean;
+    {** Moves the branch HEAD is on forward to ARef with no merge commit
+      (`git merge --ff-only --autostash`, so local changes are stashed and
+      put back). False when git refused, as it does when the branch has
+      commits ARef lacks; AConflicts is then set when the changes could
+      not be put back cleanly. }
+    function FastForward(const ARef: string; out AConflicts: boolean): boolean;
     {** Replays the commits the branch HEAD is on made since it left AOnto
       (a branch, tag or commit) on top of AOnto (`git rebase --autostash`,
       so local changes are stashed and put back). False when git refused;
@@ -6660,6 +6666,24 @@ begin
     (Trim(Output) <> '');
   if Result then
     FError := StashClashMessage;
+end;
+
+function TGittanRepo.FastForward(const ARef: string; out AConflicts: boolean): boolean;
+var
+  Err: string;
+begin
+  AConflicts := False;
+  if FRoot = '' then
+    Exit(False);
+  Result := RunCommitting(Self, FRoot, ['merge', '--ff-only', '--autostash', ARef],
+    AConflicts, Err);
+  if not Result then
+    FError := Err
+  else if StashClashed then
+  begin
+    AConflicts := True;
+    Result := False;
+  end;
 end;
 
 function TGittanRepo.RebaseOnto(const AOnto: string; out AConflicts: boolean): boolean;

@@ -119,6 +119,7 @@ type
     procedure TestCommitActions;
     procedure TestCommitActionConflicts;
     procedure TestMergeWays;
+    procedure TestFastForward;
     procedure TestCoAuthors;
     procedure TestBranchManagement;
     procedure TestMoveToBranch;
@@ -4048,6 +4049,42 @@ end;
   forward, or take a merge commit anyway; a squash stages the changes
   with git's message and no commit; a diverged branch cannot fast-forward
   and a squash of it stops on the conflicts as a merge does. }
+{ The branch moves forward to the ref with the work tree's changes kept,
+  and git refuses once the branch has a commit of its own. }
+procedure TGitRepoTest.TestFastForward;
+var
+  Main, Side: string;
+  Conflicts: boolean;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Main := FRepo.Branch;
+  Git(['checkout', '-q', '-b', 'side']);
+  WriteFile('b.txt', 'b'#10);
+  Commit('side one');
+  Side := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['checkout', '-q', Main]);
+
+  WriteFile('a.txt', 'edited'#10);
+  AssertTrue(FRepo.Error, FRepo.FastForward('side', Conflicts));
+  AssertFalse(Conflicts);
+  AssertEquals(Main, FRepo.Branch);
+  AssertEquals('moved to side', Side, Trim(Git(['rev-parse', 'HEAD'])));
+  AssertEquals('the local change came back', 'edited'#10,
+    FileText(IncludeTrailingPathDelimiter(FDir) + 'a.txt'));
+  AssertEquals('no stash left', '', Trim(Git(['stash', 'list'])));
+
+  Git(['checkout', '-q', '-b', 'apart', 'HEAD~1']);
+  Git(['checkout', '-q', 'a.txt']);
+  WriteFile('d.txt', 'd'#10);
+  Commit('apart');
+  AssertFalse('gone apart', FRepo.FastForward('side', Conflicts));
+  AssertFalse(Conflicts);
+  AssertTrue('git says why', FRepo.Error <> '');
+end;
+
 procedure TGitRepoTest.TestMergeWays;
 var
   Main, First, Side: string;

@@ -69,6 +69,8 @@ type
     AHashes: TStrings) of object;
   TGittanGraphChangeEvent = procedure(Sender: TObject;
     const AChanges: TStringArray) of object;
+  {** A double click on a branch's label: ALabel is the ref it names. }
+  TGittanGraphRefEvent = procedure(Sender: TObject; const ALabel: TGittanRefLabel) of object;
 
   TGittanCommitGraph = class;
 
@@ -145,6 +147,18 @@ type
     { By FCommits' index too: the labels of the refs, and the author's
       initials and the number that picks the disc's color. }
     FLabels: array of TGittanRefLabels;
+    { Where PaintRefs drew each label of a row, left (X) to right (Y),
+      for a click on one; by FCommits' index as FLabels, and only for the
+      labels that had room. }
+    FLabelSpans: array of array of TPoint;
+    { A click on a branch's label waits a double click's time for the
+      second (FClickTimer); FClickRef is the label, FClickRow its row,
+      and FSwallowUp drops the release of the second click. }
+    FClickTimer: TTimer;
+    FClickRow: integer;
+    FClickRef: TGittanRefLabel;
+    FSwallowUp: boolean;
+    FOnRefOpen: TGittanGraphRefEvent;
     FInitials: array of string;
     FAuthorHues: TIntegerDynArray;
     { The width of the labels' column, -1 until it is measured. }
@@ -288,6 +302,8 @@ type
     procedure EndDrag;
     procedure GiveUpDrag;
     procedure DragTimerTick(Sender: TObject);
+    function LabelAt(ARow, X: integer; out ALabel: TGittanRefLabel): boolean;
+    procedure ClickTimerTick(Sender: TObject);
     procedure KeyInput(var Key: word);
     procedure EditChange(Sender: TObject);
     procedure EditKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
@@ -373,6 +389,10 @@ type
     property NoMerges: boolean read FNoMerges write SetNoMerges;
     property OnReload: TNotifyEvent read FOnReload write FOnReload;
     property OnPick: TGittanGraphPickEvent read FOnPick write FOnPick;
+    {** A double click on the label of a local or remote branch: the
+      panel is closed first, as for a pick. A single click there picks
+      the row once a double click's time has gone by. }
+    property OnRefOpen: TGittanGraphRefEvent read FOnRefOpen write FOnRefOpen;
     {** A right click on a commit, or the Menu key on the highlighted one:
       the panel stays open under the menu the handler shows at
       AScreenPos. }
@@ -512,10 +532,30 @@ end;
 
 procedure TGittanGraphRows.MouseDown(Button: TMouseButton; Shift: TShiftState;
   X, Y: integer);
+var
+  Ref: TGittanRefLabel;
 begin
   inherited MouseDown(Button, Shift, X, Y);
   if Button = mbLeft then
     FGraph.FDragGivenUp := False;
+  { The second click on a branch's label: the ref is opened, not the
+    commit picked. }
+  if (Button = mbLeft) and (ssDouble in Shift) and FGraph.FClickTimer.Enabled then
+  begin
+    FGraph.FClickTimer.Enabled := False;
+    FGraph.FSwallowUp := True;
+    if (FGraph.RowAt(Y) = FGraph.FClickRow) and
+      FGraph.LabelAt(FGraph.FClickRow, X, Ref) and (Ref.Name = FGraph.FClickRef.Name) and
+      (Ref.Kind = FGraph.FClickRef.Kind) then
+    begin
+      FGraph.Dismiss;
+      if Assigned(FGraph.FOnRefOpen) then
+        FGraph.FOnRefOpen(FGraph, Ref);
+    end
+    else
+      FGraph.Pick;
+    Exit;
+  end;
   if (Button = mbLeft) and not FGraph.FStatsOn then
   begin
     FGraph.FPressRow := FGraph.RowAt(Y);
@@ -555,8 +595,15 @@ procedure TGittanGraphRows.MouseUp(Button: TMouseButton; Shift: TShiftState;
   X, Y: integer);
 var
   Row: integer;
+  Ref: TGittanRefLabel;
 begin
   inherited MouseUp(Button, Shift, X, Y);
+  if (Button = mbLeft) and FGraph.FSwallowUp then
+  begin
+    FGraph.FSwallowUp := False;
+    FGraph.EndDrag;
+    Exit;
+  end;
   if FGraph.FStatsOn then
   begin
     if Button = mbLeft then
@@ -576,7 +623,16 @@ begin
   if Button = mbLeft then
     FGraph.EndDrag;
   Row := FGraph.RowAt(Y);
-  if (Button = mbLeft) and (Row >= 0) then
+  if (Button = mbLeft) and (Row >= 0) and Assigned(FGraph.FOnRefOpen) and
+    FGraph.LabelAt(Row, X, Ref) and (Ref.Kind in [grBranch, grRemote]) then
+  begin
+    FGraph.SetCurrent(Row);
+    FGraph.FClickRow := Row;
+    FGraph.FClickRef := Ref;
+    FGraph.FClickTimer.Enabled := False;
+    FGraph.FClickTimer.Enabled := True;
+  end
+  else if (Button = mbLeft) and (Row >= 0) then
   begin
     FGraph.SetCurrent(Row);
     FGraph.Pick;
@@ -674,6 +730,11 @@ begin
   FDragTimer.Enabled := False;
   FDragTimer.Interval := DragScrollInterval;
   FDragTimer.OnTimer := @DragTimerTick;
+  FClickTimer := TTimer.Create(Self);
+  FClickTimer.Enabled := False;
+  FClickTimer.Interval := Max(200, Min(800, integer(GetDoubleClickTime)));
+  FClickTimer.OnTimer := @ClickTimerTick;
+  FClickRow := -1;
   SetColors(clWindow, clWindowText, clGrayText, clBtnFace, clBtnShadow,
     clHighlight, clMaroon, clGreen, clRed);
   SetLaneColors([clHighlight]);
@@ -896,6 +957,8 @@ begin
   FLanes := GraphWidth(FCommits);
   FLabelWidth := -1;
   SetLength(FLabels, Length(FCommits));
+  FLabelSpans := nil;
+  SetLength(FLabelSpans, Length(FCommits));
   SetLength(FInitials, Length(FCommits));
   SetLength(FAuthorHues, Length(FCommits));
   FMore := AMore;
@@ -1384,10 +1447,14 @@ end;
 procedure TGittanCommitGraph.Dismiss;
 begin
   FTimer.Enabled := False;
+  FClickTimer.Enabled := False;
   EndDrag;
   if not Visible then
     Exit;
   FHook.Hook(False);
+  { A label's hint, up while a click waited for a second one, would
+    stay over what the panel leaves. }
+  Application.CancelHint;
   Visible := False;
   FHook.RestoreFocus;
   if Assigned(FOnClose) then
@@ -1428,6 +1495,36 @@ begin
   end
   else if Assigned(FOnPick) then
     FOnPick(Self, Hash);
+end;
+
+{ The label of row ARow at X, of those PaintRefs drew. }
+function TGittanCommitGraph.LabelAt(ARow, X: integer; out ALabel: TGittanRefLabel): boolean;
+var
+  Index, i: integer;
+begin
+  Result := False;
+  ALabel := Default(TGittanRefLabel);
+  if (ARow < 0) or (ARow > High(FShown)) or (X >= LabelColumn) then
+    Exit;
+  Index := FShown[ARow];
+  if (Index > High(FLabelSpans)) or (Index > High(FLabels)) then
+    Exit;
+  for i := 0 to Min(High(FLabelSpans[Index]), High(FLabels[Index])) do
+    if (X >= FLabelSpans[Index][i].X) and (X < FLabelSpans[Index][i].Y) then
+    begin
+      ALabel := FLabels[Index][i];
+      Exit(True);
+    end;
+end;
+
+{ No second click came: the first picks its row, as any click does. }
+procedure TGittanCommitGraph.ClickTimerTick(Sender: TObject);
+begin
+  FClickTimer.Enabled := False;
+  if not Visible or (FClickRow < 0) or (FClickRow > High(FShown)) then
+    Exit;
+  SetCurrent(FClickRow);
+  Pick;
 end;
 
 { ---------------------------------------------------------------------------
@@ -2717,6 +2814,8 @@ var
 begin
   Result := 0;
   Refs := FLabels[AIndex];
+  if AIndex <= High(FLabelSpans) then
+    SetLength(FLabelSpans[AIndex], 0);
   if Length(Refs) = 0 then
     Exit;
   ACanvas.Font := Font;
@@ -2773,6 +2872,11 @@ begin
       Fill := MixColor(FBack, Hue, 0.35);
     Pill(W, Fill);
     Names;
+    if AIndex <= High(FLabelSpans) then
+    begin
+      SetLength(FLabelSpans[AIndex], i + 1);
+      FLabelSpans[AIndex][i] := Point(X, X + W);
+    end;
     Inc(X, W + Px(ChipGap));
     Inc(i);
   end;

@@ -125,6 +125,101 @@ begin
   FCommitPopup.PopUp(AScreenPos.X, AScreenPos.Y);
 end;
 
+{ A double click on a branch's label in the graph: a local branch is
+  switched to (local changes in the way asked about, as by Switch to);
+  a remote one brings its branch here, made to track it when there is
+  none, else switched to and moved forward to it, or, when the two have
+  gone apart, rebased onto it or merged with it as the user picks. The
+  graph opens again when HEAD moved, so the result is in view. }
+procedure TRepoFrame.GraphRefOpen(Sender: TObject; const ALabel: TGittanRefLabel);
+var
+  Head, Branch: string;
+begin
+  if FRepo.Root = '' then
+    Exit;
+  if RepoBusy then
+  begin
+    StatusNote(rsGraphRefBusy, True);
+    Exit;
+  end;
+  Head := FRepo.CommitId('HEAD');
+  Branch := FRepo.Branch;
+  if ALabel.Kind = grRemote then
+    BringRemoteBranch(ALabel.Name)
+  else if (ALabel.Kind = grBranch) and (ALabel.Name <> Branch) then
+    SwitchBranch(ALabel.Name);
+  if (FRepo.Branch <> Branch) or (FRepo.CommitId('HEAD') <> Head) then
+    ShowCommitGraph;
+end;
+
+procedure TRepoFrame.BringRemoteBranch(const ARef: string);
+var
+  Remote, Local, Err: string;
+  Behind: integer;
+  Forward, Ok, Conflicts: boolean;
+begin
+  if not FRepo.SplitRemoteRef(ARef, Remote, Local) or (Local = '') then
+    Exit;
+  if not FRepo.HasCommit('refs/heads/' + Local) then
+  begin
+    SwitchBranch(Local, False, ARef);
+    Exit;
+  end;
+  if Local <> FRepo.Branch then
+  begin
+    SwitchBranch(Local);
+    if Local <> FRepo.Branch then
+      Exit;
+  end;
+  { A branch of that name that follows another leaves it at the switch. }
+  if FRepo.Upstream(Local) <> ARef then
+    Exit;
+  if not FRepo.CommitsToMerge(ARef, Behind, Forward) then
+  begin
+    BannerError(rsCaFailed, FRepo.Error);
+    Exit;
+  end;
+  if Behind = 0 then
+  begin
+    StatusNote(Format(rsGraphRefUpToDate, [Local, ARef]));
+    Exit;
+  end;
+  { The rebase and the merge ask on with their counts. }
+  if not Forward then
+  begin
+    case AskDlg(rsGraphRefApartTitle, Format(rsGraphRefApart, [Local, ARef, Local, ARef,
+        ARef]), mtConfirmation,
+        [mrYes, rsGraphRefRebase, 'IsDefault', mrNo, rsGraphRefMerge,
+        mrCancel, rsCancelButton, 'IsCancel'], 0) of
+      mrYes: RebaseOntoAsk(ARef);
+      mrNo: MergeIntoCurrent(ARef);
+    end;
+    Exit;
+  end;
+  { Local changes are stashed and put back, as the pull does. }
+  StopWatcher;
+  try
+    Screen.Cursor := crHourGlass;
+    try
+      Ok := FRepo.FastForward(ARef, Conflicts);
+    finally
+      Screen.Cursor := crDefault;
+    end;
+    Err := FRepo.Error;
+    FLoadError := '';
+    FSummary.Notice := '';
+    RefreshRepository;
+  finally
+    StartWatcher;
+  end;
+  if Ok then
+    StatusNote(Format(rsGraphRefForwarded, [Local, ARef]))
+  else if Conflicts then
+    StatusNote(rsCaConflicts, True)
+  else
+    BannerError(rsCaFailed, Err);
+end;
+
 { The commit menu's items for ACommit, under ARoot: the graph's popup,
   or Commit > Commit abc1234 for the commit shown (FillBranchCommitMenu). }
 procedure TRepoFrame.FillCommitMenu(ARoot: TMenuItem; const ACommit: TGittanGraphCommit);

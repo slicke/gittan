@@ -2354,6 +2354,8 @@ type
     procedure GraphContext(Sender: TObject; const ACommit: TGittanGraphCommit;
       const AScreenPos: TPoint);
     procedure CommitMenuClick(Sender: TObject);
+    procedure GraphRefOpen(Sender: TObject; const ALabel: TGittanRefLabel);
+    procedure BringRemoteBranch(const ARef: string);
     procedure ExportArchive(const AHash, AName: string);
     procedure EditNoteAsk(const ACommit: TGittanGraphCommit);
     procedure RevealFile(const AFile: string);
@@ -3274,6 +3276,14 @@ resourcestring
   rsNoRemote = 'The repository has no remote';
   rsCaShow = 'Show Commit';
   rsCaCompare = 'Compare with Working Tree';
+  rsGraphRefBusy = 'Finish what git is in the middle of, or wait for the job, first';
+  rsGraphRefUpToDate = '%s already has every commit of %s';
+  rsGraphRefForwarded = 'Moved %s forward to %s';
+  rsGraphRefApartTitle = 'Branches Gone Apart';
+  rsGraphRefApart = '%s and %s have gone apart: each has commits the other lacks. ' +
+    'Rebase %s onto %s, or merge %s into it?';
+  rsGraphRefRebase = 'Rebase...';
+  rsGraphRefMerge = 'Merge...';
   rsCaBrowse = 'Browse Files...';
   rsCaPatch = 'Create Patch...';
   rsCaArchive = 'Export Files as Archive...';
@@ -4803,6 +4813,7 @@ begin
   FGraph.OnPick := @GraphPick;
   FGraph.OnPickChanges := @GraphPickChanges;
   FGraph.OnPickStash := @GraphPickStash;
+  FGraph.OnRefOpen := @GraphRefOpen;
   FGraph.OnContext := @GraphContext;
   FGraph.OnTipDismiss := @GraphTipDismiss;
   FGraph.OnDrop := @GraphDrop;
