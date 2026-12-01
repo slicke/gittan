@@ -144,6 +144,7 @@ type
     procedure TestRebaseInteractiveMissing;
     procedure TestRebaseInteractiveEdit;
     procedure TestRebaseInteractiveFixup;
+    procedure TestRebaseOneCommit;
     procedure TestRebaseInteractiveConflicts;
     procedure TestStashes;
     procedure TestStashConflicts;
@@ -3921,6 +3922,53 @@ begin
   AssertTrue(FRepo.Error, FRepo.RebaseSteps(First, Steps, Merges));
   AssertTrue('merges', Merges);
   AssertEquals(4, Length(Steps));
+end;
+
+{ The commit menu's Reword and Drop: a rebase onto the commit's parent
+  with only that commit changed, the newest one too, uncommitted
+  changes kept. }
+procedure TGitRepoTest.TestRebaseOneCommit;
+var
+  First, Second: string;
+  Steps: TGittanRebaseSteps;
+  Merges, Conflicts, Stopped: boolean;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  First := Trim(Git(['rev-parse', 'HEAD']));
+  WriteFile('b.txt', 'b'#10);
+  Commit('second');
+  Second := Trim(Git(['rev-parse', 'HEAD']));
+  WriteFile('c.txt', 'c'#10);
+  Commit('third');
+  WriteFile('a.txt', 'dirty'#10);
+  AssertTrue(FRepo.Open(FDir));
+
+  AssertTrue(FRepo.Error, FRepo.RebaseSteps(Second + '^', Steps, Merges));
+  AssertEquals(2, Length(Steps));
+  Steps[0].Action := raReword;
+  Steps[0].Message := 'second, reworded';
+  AssertTrue(FRepo.Error, FRepo.RebaseInteractive(Second + '^', Steps, Conflicts, Stopped));
+  AssertEquals('third|second, reworded', Trim(Git(['log', '--format=%s', '-n', '2'])).Replace(#10, '|'));
+  AssertEquals('dirty kept', 'a.txt', Trim(Git(['diff', '--name-only'])));
+
+  { The newest commit alone. }
+  AssertTrue(FRepo.Error, FRepo.RebaseSteps('HEAD^', Steps, Merges));
+  AssertEquals(1, Length(Steps));
+  Steps[0].Action := raReword;
+  Steps[0].Message := 'third, reworded';
+  AssertTrue(FRepo.Error, FRepo.RebaseInteractive('HEAD^', Steps, Conflicts, Stopped));
+  AssertEquals('third, reworded', Trim(Git(['log', '-1', '--format=%s'])));
+
+  AssertTrue(FRepo.Error, FRepo.RebaseSteps('HEAD^', Steps, Merges));
+  Steps[0].Action := raDrop;
+  AssertTrue(FRepo.Error, FRepo.RebaseInteractive('HEAD^', Steps, Conflicts, Stopped));
+  AssertFalse(Conflicts);
+  AssertEquals('second, reworded', Trim(Git(['log', '-1', '--format=%s'])));
+  AssertFalse(FileExists(FDir + PathDelim + 'c.txt'));
+  AssertEquals('dirty kept', 'a.txt', Trim(Git(['diff', '--name-only'])));
+  AssertEquals(First, Trim(Git(['rev-parse', 'HEAD^'])));
 end;
 
 { A fixup! commit, named as Fixup with the Ticked Files names it,

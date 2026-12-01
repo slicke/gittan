@@ -65,6 +65,8 @@ const
   caGraphHide = 32;
   caGraphOnly = 33;
   caGraphAll = 34;
+  caReword = 35;
+  caDrop = 36;
 
 { The commit by the name a person knows it by: a local branch on it,
   else a remote one, else a tag, else its short id. }
@@ -347,6 +349,11 @@ begin
     not Busy and not InHead and not IsMerge);
   Add(nil, rsCaRevert, caRevert, not Busy and InHead and not IsMerge);
   Add(nil, rsCaRebase, caRebase, not Busy and InHead and not IsHead);
+  { One commit of the branch rewritten through the same rebase. }
+  Add(nil, rsCaReword, caReword, not Busy and (FBranch <> '') and InHead and
+    (Length(ACommit.Parents) = 1));
+  Add(nil, rsCaDrop, caDrop, not Busy and (FBranch <> '') and InHead and
+    (Length(ACommit.Parents) = 1));
   { The ticked files as a fixup of this commit, for the rebase to fold
     in; of a commit on the branch, while the tree chooses a commit
     without Amend and no file is in conflict. }
@@ -573,6 +580,10 @@ begin
       RebaseInteractiveAsk(Hash, Short, True);
     caFixup:
       StartFixupCommit(FActionCommit);
+    caReword:
+      RewriteCommitAsk(FActionCommit, raReword);
+    caDrop:
+      RewriteCommitAsk(FActionCommit, raDrop);
     caBisectStartGood, caBisectStartBad, caBisectGood, caBisectBad, caBisectSkip:
     begin
       case (Sender as TMenuItem).Tag of

@@ -2232,6 +2232,9 @@ type
       for. }
     procedure AfterFetch;
     procedure RebaseInteractiveAsk(const AOnto, AName: string; AFromGraph: boolean);
+    procedure RunRebaseSteps(const AOnto: string; const ASteps: TGittanRebaseSteps;
+      AFromGraph: boolean);
+    procedure RewriteCommitAsk(const ACommit: TGittanGraphCommit; AAction: TGittanRebaseAction);
     procedure CompareSince(const ARef: string);
     procedure CompareCurrentSince(const ARef: string);
     procedure SummarizeCurrentSince(const ARef: string);
@@ -3399,6 +3402,16 @@ resourcestring
   rsCaWasReset = 'Reset %s to %s';
   rsCaConflicts = 'Stopped with conflicts: resolve them, then continue';
   rsCaRebase = 'Rebase Interactively from Here...';
+  rsCaReword = 'Reword Message...';
+  rsCaDrop = 'Drop Commit...';
+  rsRwHint = 'The commit gets this message, and it and every commit after it on %s are made ' +
+    'again with new ids. Uncommitted changes are put aside and back.';
+  rsRwPushed = 'It is already pushed, so the next push must be forced.';
+  rsDcTitle = 'Drop Commit';
+  rsDcAsk = 'Drop %s "%s" from %s? What it changed goes from every commit after it too, ' +
+    'and they are made again with new ids. Uncommitted changes stay.';
+  rsDcAskLast = 'Drop %s "%s" from %s? What it changed goes with it; uncommitted changes stay.';
+  rsDcAction = 'Drop';
   rsCaFixup = 'Fixup with the Included Files';
   rsFixupCommitted = 'Committed a fixup of %s';
   rsFixupFold = 'Fold It In...';
