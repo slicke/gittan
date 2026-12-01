@@ -10,8 +10,10 @@ unit gittan.terminal;
   a tab goes to the next column that is a multiple of 8 and a backspace
   takes the character before it away. SGR sequences (ESC [ ... m) set
   the style: the 16 colors, the 256 of xterm, 24-bit ones (with ";" or
-  ":" between the numbers), bold, dim, italic, underline, inverse and
-  strike. Every other CSI sequence (cursor moves, erasing), OSC strings
+  ":" between the numbers), bold, dim, italic, underline (double, 21,
+  as single), inverse, hidden, strike and overline; the underline's
+  color (58) is read past and left out, as are blink, fonts and
+  frames. Every other CSI sequence (cursor moves, erasing), OSC strings
   (titles, hyperlinks), the other ESC sequences and control characters
   are left out. Text comes in pieces with Append, and a sequence cut
   between two pieces is read on in the next. }
@@ -34,7 +36,8 @@ const
   TermRGB = $1000000;
 
 type
-  TGittanTermAttr = (taBold, taDim, taItalic, taUnderline, taInverse, taStrike);
+  TGittanTermAttr = (taBold, taDim, taItalic, taUnderline, taInverse, taStrike,
+    taHidden, taOverline);
   TGittanTermAttrs = set of TGittanTermAttr;
 
   TGittanTermStyle = record
@@ -351,11 +354,14 @@ begin
       3: Include(FStyle.Attrs, taItalic);
       4: Include(FStyle.Attrs, taUnderline);
       7: Include(FStyle.Attrs, taInverse);
+      8: Include(FStyle.Attrs, taHidden);
       9: Include(FStyle.Attrs, taStrike);
+      21: Include(FStyle.Attrs, taUnderline);
       22: FStyle.Attrs := FStyle.Attrs - [taBold, taDim];
       23: Exclude(FStyle.Attrs, taItalic);
       24: Exclude(FStyle.Attrs, taUnderline);
       27: Exclude(FStyle.Attrs, taInverse);
+      28: Exclude(FStyle.Attrs, taHidden);
       29: Exclude(FStyle.Attrs, taStrike);
       30..37: FStyle.Fore := Code - 30;
       38: FStyle.Fore := Extended;
@@ -363,6 +369,10 @@ begin
       40..47: FStyle.Back := Code - 40;
       48: FStyle.Back := Extended;
       49: FStyle.Back := TermDefault;
+      53: Include(FStyle.Attrs, taOverline);
+      55: Exclude(FStyle.Attrs, taOverline);
+      { The underline's color: its numbers must not be read as codes. }
+      58: Extended;
       90..97: FStyle.Fore := Code - 90 + 8;
       100..107: FStyle.Back := Code - 100 + 8;
     end;

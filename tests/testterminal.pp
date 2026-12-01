@@ -104,6 +104,18 @@ begin
     taStrike]);
   CheckSpan(0, 1, 'b', TermDefault, [taUnderline, taInverse, taStrike]);
   CheckSpan(0, 2, 'c', TermDefault);
+  { Hidden, double underline and overline, and their ends. }
+  FTerminal.Clear;
+  FTerminal.Append(#27'[8;21;53ma'#27'[28;55mb'#27'[24mc');
+  CheckSpan(0, 0, 'a', TermDefault, [taHidden, taUnderline, taOverline]);
+  CheckSpan(0, 1, 'b', TermDefault, [taUnderline]);
+  CheckSpan(0, 2, 'c', TermDefault);
+  { The underline's color, with ";", is read past whole: its numbers
+    are not dim (2), italic (3) or underline (4). }
+  FTerminal.Clear;
+  FTerminal.Append(#27'[58;2;255;2;3;1ma'#27'[58;5;4;59mb'#27'[58:2::1:3:4mc');
+  AssertEquals(1, Length(FTerminal[0].Spans));
+  CheckSpan(0, 0, 'abc', TermDefault, [taBold]);
 end;
 
 procedure TTerminalTest.TestSplitSequence;

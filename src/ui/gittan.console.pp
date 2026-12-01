@@ -265,6 +265,9 @@ begin
         end;
         if taDim in Style.Attrs then
           Fore := MixColor(Fore, Back, 0.5);
+        { Hidden text is there to select and copy, as in a terminal. }
+        if taHidden in Style.Attrs then
+          Fore := Back;
         Styles := [];
         if taBold in Style.Attrs then
           Include(Styles, fsBold);
@@ -285,6 +288,12 @@ begin
         end;
         Canvas.Brush.Style := bsClear;
         Canvas.TextRect(Rect(X, Y, Right, Y + LH), X, Y, S);
+        if taOverline in Style.Attrs then
+        begin
+          Canvas.Pen.Style := psSolid;
+          Canvas.Pen.Color := Fore;
+          Canvas.Line(X, Y, Min(X + W, Right), Y);
+        end;
         Inc(X, W);
       end;
     end;
