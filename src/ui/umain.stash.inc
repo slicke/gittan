@@ -90,8 +90,18 @@ end;
 
 procedure TRepoFrame.StashContext(Sender: TObject; AIndex: integer; const AScreenPos: TPoint);
 var
-  Busy: boolean;
   Row: PtrInt;
+begin
+  Row := FStashPopup.TagOf(AIndex);
+  if (Row < 0) or (Row > High(FListedStashes)) then
+    Exit;
+  PopupStashMenu(FListedStashes[Row], AScreenPos);
+end;
+
+{ What can be done with AStash, from its row in the list or in the graph. }
+procedure TRepoFrame.PopupStashMenu(const AStash: TGittanStash; const AScreenPos: TPoint);
+var
+  Busy: boolean;
 
   procedure Add(const ACaption: string; ATag: integer; AEnabled: boolean);
   begin
@@ -99,10 +109,7 @@ var
   end;
 
 begin
-  Row := FStashPopup.TagOf(AIndex);
-  if (Row < 0) or (Row > High(FListedStashes)) then
-    Exit;
-  FMenuStash := FListedStashes[Row];
+  FMenuStash := AStash;
   Busy := not RepoReady;
   FStashMenu.Items.Clear;
   Add(rsSmApply, smApply, not Busy);
@@ -123,6 +130,9 @@ begin
   if (FRepo.Root = '') or (Stash.Id = '') then
     Exit;
   FStashPopup.Close;
+  { The graph's rows would be out of date. }
+  if FGraph.Visible then
+    FGraph.Close;
   case (Sender as TMenuItem).Tag of
     smApply: ApplyStash(Stash, False);
     smPop: ApplyStash(Stash, True);
@@ -402,4 +412,43 @@ procedure TRepoFrame.MenuStashListClick(Sender: TObject);
 begin
   if FRepo.Root <> '' then
     ShowStashList(MenuListAnchor);
+end;
+
+{ The stashes for the graph, each a row above the commit it was made on. }
+procedure TRepoFrame.SetGraphStashes;
+var
+  Rows: TGittanGraphCommits;
+  i: integer;
+begin
+  Rows := nil;
+  SetLength(Rows, Length(FStashes));
+  for i := 0 to High(FStashes) do
+  begin
+    Rows[i].Hash := FStashes[i].Id;
+    Rows[i].Parents := [FStashes[i].Base];
+    Rows[i].Subject := FStashes[i].Message;
+    Rows[i].Date := UnixToDateTime(FStashes[i].Time);
+  end;
+  FGraph.SetStashes(Rows);
+end;
+
+{ The stash of the id AId in FStashes, -1 when it is gone. }
+function TRepoFrame.StashById(const AId: string): integer;
+var
+  i: integer;
+begin
+  for i := 0 to High(FStashes) do
+    if FStashes[i].Id = AId then
+      Exit(i);
+  Result := -1;
+end;
+
+{ A stash's row in the graph: what it holds, as a pick in the list shows. }
+procedure TRepoFrame.GraphPickStash(Sender: TObject; const AHash: string);
+var
+  i: integer;
+begin
+  i := StashById(AHash);
+  if i >= 0 then
+    CompareStash(FStashes[i]);
 end;

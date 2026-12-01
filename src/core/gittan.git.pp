@@ -87,12 +87,12 @@ type
     whole. Ok is false when git failed, with the message in Error. }
   {** A stash: the commit it is (Id), its place in the list (Index, the
     n of the stash@ n git names it by, which shifts as stashes come and
-    go, so the id names it here), the branch
-    it was made on, its message (the user's, or for one made without
+    go, so the id names it here), the commit it was made on (Base, its
+    first parent), the branch it was made on, its message (the user's, or for one made without
     the short id and subject of the commit it was made on), when it was
     made in Unix seconds, and whether it holds untracked files. }
   TGittanStash = record
-    Id: string;
+    Id, Base: string;
     Index: integer;
     Branch, Message: string;
     Time: int64;
@@ -4604,6 +4604,7 @@ begin
         Continue;
       Fields[3] := Line;
       AList[n].Id := Fields[0];
+      AList[n].Base := ExtractWord(1, Fields[1], [' ']);
       AList[n].Index := n;
       AList[n].Time := StrToInt64Def(Fields[2], 0);
       ParseStashSubject(Fields[3], AList[n].Branch, AList[n].Message);

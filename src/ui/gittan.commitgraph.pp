@@ -155,6 +155,11 @@ type
     FPendingFiles, FPendingIncluded, FPendingEnd: integer;
     FPending: boolean;
     FOnPickChanges: TNotifyEvent;
+    { The stashes the owner gave (SetStashes), and how many of them got a
+      row above the commit they were made on. }
+    FStashRows: TGittanGraphCommits;
+    FStashCount: integer;
+    FOnPickStash: TGittanGraphPickEvent;
     FLanes: integer;
     FMore, FAskedMore: boolean;
     FBranch: string;
@@ -341,6 +346,13 @@ type
       Replace. }
     procedure SetPending(AFiles, AIncluded: integer);
     property OnPickChanges: TNotifyEvent read FOnPickChanges write FOnPickChanges;
+    {** The stashes, newest first, each a row right above the commit it
+      was made on (its first parent; see AddStashes) while that commit is
+      loaded and no filter is typed. A pick of one raises OnPickStash
+      with the stash's commit, and its menu is the owner's through
+      OnContext (the commit's Stash set). Set before Popup or Replace. }
+    procedure SetStashes(const AStashes: TGittanGraphCommits);
+    property OnPickStash: TGittanGraphPickEvent read FOnPickStash write FOnPickStash;
     {** The ids of the commits loaded, in their order. }
     function CommitHashes: TStringArray;
     {** What the owner found of the commits' signatures, those of
@@ -507,8 +519,9 @@ begin
   if (Button = mbLeft) and not FGraph.FStatsOn then
   begin
     FGraph.FPressRow := FGraph.RowAt(Y);
-    { The uncommitted changes cannot be merged. }
-    if FGraph.IsPendingRow(FGraph.FPressRow) then
+    { The uncommitted changes and a stash cannot be merged. }
+    if FGraph.IsPendingRow(FGraph.FPressRow) or ((FGraph.FPressRow >= 0) and
+      FGraph.FCommits[FGraph.FShown[FGraph.FPressRow]].Stash) then
       FGraph.FPressRow := -1;
     FGraph.FPressPoint := Point(X, Y);
   end;
@@ -870,8 +883,12 @@ procedure TGittanCommitGraph.Load(const ACommits: TGittanGraphCommits;
 var
   i, r: integer;
 begin
-  { A copy: the row for the changes lays the commits out anew. }
+  { A copy: the rows for the stashes and the changes lay the commits out
+    anew. Not in the flat list of No Merges, which draws no lines. }
   FCommits := Copy(ACommits);
+  FStashCount := 0;
+  if not FNoMerges then
+    FStashCount := AddStashes(FCommits, FStashRows);
   FPending := (FPendingFiles > 0) and not FNoMerges and AddUncommitted(FCommits);
   FPendingEnd := -1;
   if FPending then
@@ -959,10 +976,16 @@ begin
   FPendingIncluded := AIncluded;
 end;
 
-{ How many commits are loaded, without the row for the changes. }
+procedure TGittanCommitGraph.SetStashes(const AStashes: TGittanGraphCommits);
+begin
+  FStashRows := Copy(AStashes);
+end;
+
+{ How many commits are loaded, without the rows for the changes and the
+  stashes. }
 function TGittanCommitGraph.CommitTotal: integer;
 begin
-  Result := Length(FCommits) - Ord(FPending);
+  Result := Length(FCommits) - Ord(FPending) - FStashCount;
 end;
 
 function TGittanCommitGraph.IsPendingRow(ARow: integer): boolean;
@@ -970,10 +993,21 @@ begin
   Result := FPending and (ARow >= 0) and (ARow <= High(FShown)) and (FShown[ARow] = 0);
 end;
 
-{ FShown without the row for the changes. }
+{ FShown without the rows for the changes and the stashes. }
 function TGittanCommitGraph.ShownCommits: TIntegerDynArray;
+var
+  i, n: integer;
 begin
-  Result := Copy(FShown, Ord(IsPendingRow(0)), Length(FShown));
+  Result := nil;
+  SetLength(Result, Length(FShown));
+  n := 0;
+  for i := 0 to High(FShown) do
+    if not IsPendingRow(i) and not FCommits[FShown[i]].Stash then
+    begin
+      Result[n] := FShown[i];
+      Inc(n);
+    end;
+  SetLength(Result, n);
 end;
 
 function TGittanCommitGraph.FilterText: string;
@@ -1022,12 +1056,17 @@ end;
 
 function TGittanCommitGraph.CommitHashes: TStringArray;
 var
-  r: integer;
+  r, n: integer;
 begin
   Result := nil;
   SetLength(Result, CommitTotal);
-  for r := 0 to High(Result) do
-    Result[r] := FCommits[r + Ord(FPending)].Hash;
+  n := 0;
+  for r := Ord(FPending) to High(FCommits) do
+    if not FCommits[r].Stash and (n <= High(Result)) then
+    begin
+      Result[n] := FCommits[r].Hash;
+      Inc(n);
+    end;
 end;
 
 procedure TGittanCommitGraph.SetSignatures(const ACommits: TGittanSignedCommits; ACount: integer;
@@ -1169,7 +1208,7 @@ begin
   n := 0;
   if not ChangePending then
     for i := 0 to High(FCommits) do
-      if not FFiltered or ((not FPending or (i > 0)) and MatchesGraphFilter(FFilter, FSearch[i], FAuthorKeys[i],
+      if not FFiltered or ((not FPending or (i > 0)) and not FCommits[i].Stash and MatchesGraphFilter(FFilter, FSearch[i], FAuthorKeys[i],
         FCommits[i].Date) and ((Length(FFilter.Paths) = 0) or
         (FPathHashes.IndexOf(FCommits[i].Hash) >= 0)) and ((FChangeKey = '') or
         (FChangeHashes.IndexOf(FCommits[i].Hash) >= 0))) then
@@ -1370,15 +1409,22 @@ end;
 procedure TGittanCommitGraph.Pick;
 var
   Hash: string;
+  IsStash: boolean;
 begin
   Hash := CurrentHash;
   if Hash = '' then
     Exit;
+  IsStash := FCommits[FShown[FCurrent]].Stash;
   Dismiss;
   if Hash = UncommittedHash then
   begin
     if Assigned(FOnPickChanges) then
       FOnPickChanges(Self);
+  end
+  else if IsStash then
+  begin
+    if Assigned(FOnPickStash) then
+      FOnPickStash(Self, Hash);
   end
   else if Assigned(FOnPick) then
     FOnPick(Self, Hash);
@@ -2021,12 +2067,32 @@ begin
       CenterY + Px(HeadRadius) + 1);
     ACanvas.Pen.Width := 1;
   end;
-  ACanvas.Pen.Style := psClear;
-  ACanvas.Brush.Style := bsSolid;
-  ACanvas.Brush.Color := LaneColor(C.Color);
-  ACanvas.Ellipse(X - Px(DotRadius), CenterY - Px(DotRadius), X + Px(DotRadius) + 1,
-    CenterY + Px(DotRadius) + 1);
-  ACanvas.Pen.Style := psSolid;
+  if C.Stash then
+  begin
+    { A stash is a box, as in the status bar, on the row's color so the
+      line under it does not show through. }
+    ACanvas.Pen.Style := psClear;
+    ACanvas.Brush.Style := bsSolid;
+    if ARow = FCurrent then
+      ACanvas.Brush.Color := FHover
+    else
+      ACanvas.Brush.Color := FBack;
+    ACanvas.FillRect(X - Px(HeadRadius), CenterY - Px(HeadRadius), X + Px(HeadRadius) + 1,
+      CenterY + Px(HeadRadius) + 1);
+    ACanvas.Pen.Style := psSolid;
+    DrawStatusIcon(ACanvas, HintStash, X - Px(HeadRadius) + 1, CenterY - Px(HeadRadius) - 1,
+      2 * Px(HeadRadius) + 2, LaneColor(C.Color));
+    ACanvas.Pen.Width := 1;
+  end
+  else
+  begin
+    ACanvas.Pen.Style := psClear;
+    ACanvas.Brush.Style := bsSolid;
+    ACanvas.Brush.Color := LaneColor(C.Color);
+    ACanvas.Ellipse(X - Px(DotRadius), CenterY - Px(DotRadius), X + Px(DotRadius) + 1,
+      CenterY + Px(DotRadius) + 1);
+    ACanvas.Pen.Style := psSolid;
+  end;
   ACanvas.Brush.Style := bsClear;
 
   ACanvas.Font := Font;
@@ -2069,7 +2135,10 @@ begin
   end;
 
   X := GraphRight;
-  if FInitials[Index] <> '' then
+  if C.Stash then
+    { No author: the subject lines up with the others'. }
+    Inc(X, Px(DiscSize) + Px(Gap) - Px(Gap) div 4)
+  else if FInitials[Index] <> '' then
   begin
     PaintInitials(ACanvas, X, CenterY - Px(DiscSize) div 2, Px(DiscSize), FInitials[Index],
       LaneColor(FAuthorHues[Index]), GetCanvasScaleFactor);
@@ -2094,7 +2163,10 @@ begin
     FSubjects[Index] := FitText(ACanvas, C.Subject, Room);
     FSubjectRoom[Index] := Room;
   end;
-  ACanvas.Font.Color := FText;
+  if C.Stash then
+    ACanvas.Font.Color := FDim
+  else
+    ACanvas.Font.Color := FText;
   ACanvas.TextOut(X, TextY, FSubjects[Index]);
 end;
 

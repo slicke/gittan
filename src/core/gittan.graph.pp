@@ -66,6 +66,9 @@ type
     Date: TDateTime;
     Refs: TGittanGraphRefs;
     Unpushed, Unpulled: boolean;
+    {** A row AddStashes made for a stash: Hash is the stash's commit and
+      its one parent the commit the stash was made on. }
+    Stash: boolean;
     Lane, Color: integer;
     TopEdges, BottomEdges: TGittanGraphEdges;
   end;
@@ -120,6 +123,14 @@ const
   the commit HEAD is on, and lays them out again; false, with ACommits
   as they were, when HEAD's commit is not among them. }
 function AddUncommitted(var ACommits: TGittanGraphCommits): boolean;
+
+{** Puts a row for each of AStashes (newest first, each with its Hash,
+  its Subject, its Date and the commit it was made on as its one parent)
+  right above the row of that commit, the newest on top, marked Stash,
+  and lays ACommits out again when any was put in. A stash whose commit
+  is not among ACommits is left out. The number put in. }
+function AddStashes(var ACommits: TGittanGraphCommits;
+  const AStashes: TGittanGraphCommits): integer;
 
 {** The row down to whose commit the line of the uncommitted changes
   (the first row) is theirs alone: HEAD's, or the first one a branch
@@ -388,6 +399,46 @@ begin
   Row.Parents[0] := ACommits[Head].Hash;
   Insert(Row, ACommits, 0);
   LayoutGraph(ACommits);
+end;
+
+function AddStashes(var ACommits: TGittanGraphCommits;
+  const AStashes: TGittanGraphCommits): integer;
+var
+  Rows: TStringList;
+  Row: TGittanGraphCommit;
+  i, k, At: integer;
+begin
+  Result := 0;
+  if Length(AStashes) = 0 then
+    Exit;
+  { The row of each commit, by its id; the rows below a stash put in move
+    down one. }
+  Rows := TStringList.Create;
+  try
+    Rows.Sorted := True;
+    Rows.Duplicates := dupIgnore;
+    for i := 0 to High(ACommits) do
+      Rows.AddObject(ACommits[i].Hash, TObject(PtrInt(i)));
+    for i := 0 to High(AStashes) do
+    begin
+      if (Length(AStashes[i].Parents) < 1) or not Rows.Find(AStashes[i].Parents[0], k) then
+        Continue;
+      At := PtrInt(Rows.Objects[k]);
+      Row := AStashes[i];
+      SetLength(Row.Parents, 1);
+      Row.Refs := nil;
+      Row.Stash := True;
+      Insert(Row, ACommits, At);
+      for k := 0 to Rows.Count - 1 do
+        if PtrInt(Rows.Objects[k]) >= At then
+          Rows.Objects[k] := TObject(PtrInt(Rows.Objects[k]) + 1);
+      Inc(Result);
+    end;
+  finally
+    Rows.Free;
+  end;
+  if Result > 0 then
+    LayoutGraph(ACommits);
 end;
 
 function UncommittedEnd(const ACommits: TGittanGraphCommits): integer;

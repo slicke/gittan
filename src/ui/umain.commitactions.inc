@@ -109,9 +109,18 @@ end;
 
 procedure TRepoFrame.GraphContext(Sender: TObject; const ACommit: TGittanGraphCommit;
   const AScreenPos: TPoint);
+var
+  i: integer;
 begin
   if FRepo.Root = '' then
     Exit;
+  if ACommit.Stash then
+  begin
+    i := StashById(ACommit.Hash);
+    if i >= 0 then
+      PopupStashMenu(FStashes[i], AScreenPos);
+    Exit;
+  end;
   FillCommitMenu(FCommitPopup.Items, ACommit);
   FCommitPopup.PopUp(AScreenPos.X, AScreenPos.Y);
 end;

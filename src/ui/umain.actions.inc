@@ -2208,6 +2208,7 @@ function TRepoFrame.LoadGraphCommits(ALimit: integer; out ACommits: TGittanGraph
 begin
   FGraphLoadLimit := ALimit;
   SetGraphPending;
+  SetGraphStashes;
   Result := FRepo.GraphCommits(ACommits, ALimit, App.Settings.GraphFirstParent,
     App.Settings.GraphNoMerges);
   if not Result and (FRepo.CommitId('HEAD') <> '') then

@@ -4984,6 +4984,7 @@ begin
   AssertEquals(0, FRepo.StashIndex(List[0].Id));
   AssertEquals(-1, FRepo.StashIndex('0000000000000000000000000000000000000000'));
   AssertTrue('made on HEAD', FRepo.CommitId(List[0].Id + '^') = FRepo.CommitId('HEAD'));
+  AssertEquals('its base', FRepo.CommitId('HEAD'), List[0].Base);
   { The range of a stash with untracked files runs to a commit that
     holds them too. }
   AssertTrue(FRepo.StashRange(List[0].Id, Branch));

@@ -2274,6 +2274,10 @@ type
     procedure StashPopupPick(Sender: TObject; AIndex: integer);
     procedure StashContext(Sender: TObject; AIndex: integer; const AScreenPos: TPoint);
     procedure StashMenuClick(Sender: TObject);
+    procedure PopupStashMenu(const AStash: TGittanStash; const AScreenPos: TPoint);
+    procedure SetGraphStashes;
+    function StashById(const AId: string): integer;
+    procedure GraphPickStash(Sender: TObject; const AHash: string);
     function IsThisWorktree(const AWorktree: TGittanWorktree): boolean;
     function OtherWorktreeBranches(out ABranches: TStringArray; out AError: string): boolean;
     procedure MenuWorktreesClick(Sender: TObject);
@@ -4798,6 +4802,7 @@ begin
   FGraph.Parent := Self;
   FGraph.OnPick := @GraphPick;
   FGraph.OnPickChanges := @GraphPickChanges;
+  FGraph.OnPickStash := @GraphPickStash;
   FGraph.OnContext := @GraphContext;
   FGraph.OnTipDismiss := @GraphTipDismiss;
   FGraph.OnDrop := @GraphDrop;

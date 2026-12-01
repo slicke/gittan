@@ -25,6 +25,7 @@ type
     procedure TestFilter;
     procedure TestLabels;
     procedure TestUncommitted;
+    procedure TestStashes;
   end;
 
 implementation
@@ -281,6 +282,47 @@ begin
   FCommits[0].Refs := ParseGraphRefs('HEAD');
   AssertTrue('detached', AddUncommitted(FCommits));
   AssertEquals(1, UncommittedEnd(FCommits));
+end;
+
+{ Two stashes made on b and one on a commit not loaded: the two go right
+  above b, the newer on top, each a tip of its own joining b; the third
+  is left out. The row for the changes still finds HEAD under them. }
+procedure TGraphTest.TestStashes;
+var
+  Stashes: TGittanGraphCommits;
+
+  procedure AddStash(const AHash, ABase: string);
+  begin
+    SetLength(Stashes, Length(Stashes) + 1);
+    Stashes[High(Stashes)].Hash := AHash;
+    Stashes[High(Stashes)].Parents := [ABase, 'index'];
+  end;
+
+begin
+  FCommits := nil;
+  Stashes := nil;
+  Add('c', 'b');
+  Add('b', 'a');
+  Add('a', '');
+  AssertEquals('none', 0, AddStashes(FCommits, Stashes));
+  AddStash('s0', 'b');
+  AddStash('s1', 'b');
+  AddStash('s2', 'gone');
+  AssertEquals(2, AddStashes(FCommits, Stashes));
+  AssertEquals(5, Length(FCommits));
+  AssertEquals('c', FCommits[0].Hash);
+  AssertEquals('newest on top', 's0', FCommits[1].Hash);
+  AssertEquals('s1', FCommits[2].Hash);
+  AssertEquals('b', FCommits[3].Hash);
+  AssertTrue(FCommits[1].Stash and FCommits[2].Stash and not FCommits[3].Stash);
+  AssertEquals('one parent', 1, Length(FCommits[1].Parents));
+  AssertEquals('the input kept', 2, Length(Stashes[0].Parents));
+  AssertTrue('beside the line', FCommits[1].Lane <> FCommits[0].Lane);
+  AssertTrue('s0 joins b''s line', HasEdge(FCommits[1].BottomEdges, FCommits[1].Lane, FCommits[3].Lane));
+  AssertTrue('s1 joins b''s line', HasEdge(FCommits[2].BottomEdges, FCommits[2].Lane, FCommits[3].Lane));
+  FCommits[3].Refs := ParseGraphRefs('HEAD -> refs/heads/main');
+  AssertTrue(AddUncommitted(FCommits));
+  AssertEquals('b under the stashes', 'b', FCommits[4].Hash);
 end;
 
 initialization
