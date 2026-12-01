@@ -94,6 +94,22 @@ begin
   Result.Execute;
 end;
 
+{ What is left in AStream, a pipe of a process that ended. }
+function StreamText(AStream: TStream): string;
+var
+  Buf: array[0..1023] of char;
+  n: integer;
+begin
+  Result := '';
+  if AStream = nil then
+    Exit;
+  repeat
+    n := AStream.Read(Buf, SizeOf(Buf));
+    if n > 0 then
+      Result := Result + Copy(Buf, 0, n);
+  until n <= 0;
+end;
+
 { What AProcess wrote, once it ended. }
 function TAskpassTest.OutputOf(AProcess: TProcess): string;
 var
@@ -221,7 +237,15 @@ begin
     Input := 'protocol=https' + #10 + 'host=example.invalid' + #10 + #10;
     P.Input.Write(Input[1], Length(Input));
     P.CloseInput;
-    AssertTrue('user name', WaitNext(Id, Prompt, Kind));
+    if not WaitNext(Id, Prompt, Kind) then
+    begin
+      { What git said, for a failure on a machine of CI's. }
+      if P.Running then
+        P.Terminate(1);
+      P.WaitOnExit;
+      Fail('no question for the user name; git exited ' + IntToStr(P.ExitStatus) + ': ' +
+        StreamText(P.Stderr) + ' / ' + StreamText(P.Output));
+    end;
     AssertTrue(Prompt, Pos('Username for ''https://example.invalid''', Prompt) = 1);
     AssertTrue(AskpassEchoes(Prompt));
     AssertTrue(FAsk.Answer(Id, 'ann'));
