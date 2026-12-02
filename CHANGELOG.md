@@ -7,8 +7,13 @@
 - A terminal under the editor on macOS, Linux and Windows (PowerShell): View > Terminal (Cmd+J on macOS, Ctrl+J elsewhere) opens your shell in the repository's folder, with colors, full-screen programs such as vim and less, scrollback, selection and copy and paste.
 - The color themes of VS Code, VS Code Insiders, VSCodium and Cursor, those that come with the program and those you installed, are listed under View > Syntax Theme and in the settings beside Gittan's own. A theme colors the code in the appearance it is made for, a dark one in dark mode, and Gittan's default theme colors it in the other; the menu greys out the themes that do not fit the current appearance.
 
+### Changed
+
+- A review comment in the change view is easier to read: each author has a colored tile with their letter, the name stands apart from the dimmed age, the text is indented under the name, an app's name has a "bot" label in place of "[bot]", and a code block or a suggested change is a box of its own, the suggestion in green. Resolved and Outdated are labels, and an outdated comment at the top of the file says which line it was on.
+
 ### Fixed
 
+- Two review comments at the top of a file, or two on one line from a pull request and an AI review, no longer paint over each other.
 - The editor's zoom is kept for the next start. A zoom applies to every tab, so a tab left at another zoom no longer puts that one back when Gittan closes.
 - The output of a hook shows hidden text, double underline and overline as a terminal does, and a color for the underline no longer turns the text after it dim, italic or underlined.
 

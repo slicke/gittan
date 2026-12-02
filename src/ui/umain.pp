@@ -1753,6 +1753,8 @@ type
     function ThreadOpen(AThread: integer): boolean;
     procedure ReviewFont(C: TCanvas; AKind: integer);
     function ReviewLineHeight(AKind: integer): integer;
+    function ReviewAvatarSize: integer;
+    function ReviewRowIndent(AObject: TObject): integer;
     function DetailsKey(AThread, AComment, ADetail: integer): string;
     function ReviewSegments(const ABody: string): TStrings;
     function ReviewInkOptions: THTMLOptions;
@@ -4160,6 +4162,9 @@ resourcestring
   rsReviewLine = 'On line %d';
   rsReviewLines = 'Lines %d–%d';
   rsReviewRemovedLine = 'On removed line %d';
+  rsReviewWasLine = 'Was on line %d';
+  rsReviewWasRemovedLine = 'Was on removed line %d';
+  rsReviewBot = 'bot';
   rsReviewReplies = ' (+%d)';
   rsReviewSuggestion = 'Suggested change:';
   rsReviewLink = '%s ↗';

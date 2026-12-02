@@ -79,6 +79,19 @@ function RelativeAge(AThen, ANow: TDateTime): string;
 {** The threads that are neither resolved nor outdated. }
 function OpenThreads(const AThreads: TGittanReviewThreads): integer;
 
+{** The name a card shows for the author ALogin: an app's login without
+  the "[bot]" GitHub ends it with, AIsBot set for one. }
+function AuthorName(const ALogin: string; out AIsBot: boolean): string;
+
+{** The letter on the tile of the author AName: its first letter or
+  digit (a UTF-8 sequence kept whole), in upper case when it is ASCII;
+  "?" when the name has none. }
+function AuthorInitial(const AName: string): string;
+
+{** Which of ACount colors the tile of the author AName has, from 0: the
+  same for the same name, whatever its case. }
+function AuthorColorIndex(const AName: string; ACount: integer): integer;
+
 type
   {** What a part of a comment's body is: Markdown, or a <details> block
     (its summary). }
@@ -303,6 +316,49 @@ begin
   for i := 0 to High(AThreads) do
     if not AThreads[i].Resolved and not AThreads[i].Outdated then
       Inc(Result);
+end;
+
+function AuthorName(const ALogin: string; out AIsBot: boolean): string;
+const
+  BotEnd = '[bot]';
+begin
+  Result := ALogin;
+  AIsBot := (Length(ALogin) > Length(BotEnd)) and
+    (CompareText(Copy(ALogin, Length(ALogin) - Length(BotEnd) + 1, MaxInt), BotEnd) = 0);
+  if AIsBot then
+    SetLength(Result, Length(ALogin) - Length(BotEnd));
+end;
+
+function AuthorInitial(const AName: string): string;
+var
+  i, n: integer;
+begin
+  i := 1;
+  while (i <= Length(AName)) and (Ord(AName[i]) < $80) and
+    not (AName[i] in ['A'..'Z', 'a'..'z', '0'..'9']) do
+    Inc(i);
+  if i > Length(AName) then
+    Exit('?');
+  n := 1;
+  while (i + n <= Length(AName)) and (Ord(AName[i + n]) and $C0 = $80) do
+    Inc(n);
+  Result := UpperCase(Copy(AName, i, n));
+end;
+
+function AuthorColorIndex(const AName: string; ACount: integer): integer;
+var
+  Hash: cardinal;
+  S: string;
+  i: integer;
+begin
+  if ACount <= 0 then
+    Exit(0);
+  { FNV-1a, which spreads names that differ in one letter. }
+  S := LowerCase(AName);
+  Hash := 2166136261;
+  for i := 1 to Length(S) do
+    Hash := cardinal((Hash xor Ord(S[i])) * QWord(16777619));
+  Result := Hash mod cardinal(ACount);
 end;
 
 { ---------------------------------------------------------------------------
