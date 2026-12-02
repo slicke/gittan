@@ -96,6 +96,9 @@ function DefaultTermStyle: TGittanTermStyle;
 
 function SameTermStyle(const A, B: TGittanTermStyle): boolean;
 
+{** Changes AStyle as an SGR sequence (ESC [ AParams m) asks. }
+procedure ApplyTermSgr(var AStyle: TGittanTermStyle; const AParams: string);
+
 {** AText as a terminal shows it, without its escape sequences. }
 function TerminalPlainText(const AText: string): string;
 
@@ -258,7 +261,7 @@ begin
   Dec(FColumn);
 end;
 
-procedure TGittanTerminal.ApplySgr(const AParams: string);
+procedure ApplyTermSgr(var AStyle: TGittanTermStyle; const AParams: string);
 var
   Parts, Subs: TStringArray;
   i: integer;
@@ -326,7 +329,7 @@ begin
   Parts := AParams.Split([';']);
   if Length(Parts) = 0 then
   begin
-    FStyle := DefaultTermStyle;
+    AStyle := DefaultTermStyle;
     Exit;
   end;
   i := 0;
@@ -336,48 +339,53 @@ begin
     begin
       Subs := Parts[i].Split([':']);
       case Num(Subs[0]) of
-        38: FStyle.Fore := ExtendedSubs;
-        48: FStyle.Back := ExtendedSubs;
+        38: AStyle.Fore := ExtendedSubs;
+        48: AStyle.Back := ExtendedSubs;
         4: if (Length(Subs) > 1) and (Num(Subs[1]) = 0) then
-            Exclude(FStyle.Attrs, taUnderline)
+            Exclude(AStyle.Attrs, taUnderline)
           else
-            Include(FStyle.Attrs, taUnderline);
+            Include(AStyle.Attrs, taUnderline);
       end;
       Inc(i);
       Continue;
     end;
     Code := Num(Parts[i]);
     case Code of
-      0: FStyle := DefaultTermStyle;
-      1: Include(FStyle.Attrs, taBold);
-      2: Include(FStyle.Attrs, taDim);
-      3: Include(FStyle.Attrs, taItalic);
-      4: Include(FStyle.Attrs, taUnderline);
-      7: Include(FStyle.Attrs, taInverse);
-      8: Include(FStyle.Attrs, taHidden);
-      9: Include(FStyle.Attrs, taStrike);
-      21: Include(FStyle.Attrs, taUnderline);
-      22: FStyle.Attrs := FStyle.Attrs - [taBold, taDim];
-      23: Exclude(FStyle.Attrs, taItalic);
-      24: Exclude(FStyle.Attrs, taUnderline);
-      27: Exclude(FStyle.Attrs, taInverse);
-      28: Exclude(FStyle.Attrs, taHidden);
-      29: Exclude(FStyle.Attrs, taStrike);
-      30..37: FStyle.Fore := Code - 30;
-      38: FStyle.Fore := Extended;
-      39: FStyle.Fore := TermDefault;
-      40..47: FStyle.Back := Code - 40;
-      48: FStyle.Back := Extended;
-      49: FStyle.Back := TermDefault;
-      53: Include(FStyle.Attrs, taOverline);
-      55: Exclude(FStyle.Attrs, taOverline);
+      0: AStyle := DefaultTermStyle;
+      1: Include(AStyle.Attrs, taBold);
+      2: Include(AStyle.Attrs, taDim);
+      3: Include(AStyle.Attrs, taItalic);
+      4: Include(AStyle.Attrs, taUnderline);
+      7: Include(AStyle.Attrs, taInverse);
+      8: Include(AStyle.Attrs, taHidden);
+      9: Include(AStyle.Attrs, taStrike);
+      21: Include(AStyle.Attrs, taUnderline);
+      22: AStyle.Attrs := AStyle.Attrs - [taBold, taDim];
+      23: Exclude(AStyle.Attrs, taItalic);
+      24: Exclude(AStyle.Attrs, taUnderline);
+      27: Exclude(AStyle.Attrs, taInverse);
+      28: Exclude(AStyle.Attrs, taHidden);
+      29: Exclude(AStyle.Attrs, taStrike);
+      30..37: AStyle.Fore := Code - 30;
+      38: AStyle.Fore := Extended;
+      39: AStyle.Fore := TermDefault;
+      40..47: AStyle.Back := Code - 40;
+      48: AStyle.Back := Extended;
+      49: AStyle.Back := TermDefault;
+      53: Include(AStyle.Attrs, taOverline);
+      55: Exclude(AStyle.Attrs, taOverline);
       { The underline's color: its numbers must not be read as codes. }
       58: Extended;
-      90..97: FStyle.Fore := Code - 90 + 8;
-      100..107: FStyle.Back := Code - 100 + 8;
+      90..97: AStyle.Fore := Code - 90 + 8;
+      100..107: AStyle.Back := Code - 100 + 8;
     end;
     Inc(i);
   end;
+end;
+
+procedure TGittanTerminal.ApplySgr(const AParams: string);
+begin
+  ApplyTermSgr(FStyle, AParams);
 end;
 
 procedure TGittanTerminal.Append(const AChunk: string);

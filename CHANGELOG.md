@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- A terminal under the editor on macOS, Linux and Windows (PowerShell): View > Terminal (Cmd+J on macOS, Ctrl+J elsewhere) opens your shell in the repository's folder, with colors, full-screen programs such as vim and less, scrollback, selection and copy and paste.
+
 ### Fixed
 
 - The output of a hook shows hidden text, double underline and overline as a terminal does, and a color for the underline no longer turns the text after it dim, italic or underlined.

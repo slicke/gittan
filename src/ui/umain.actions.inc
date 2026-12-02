@@ -451,6 +451,8 @@ begin
   FEditOld.Font.Assign(AFont);
   if FCommandPage <> nil then
     FCommandPage.Console.Font.Assign(AFont);
+  if FTermView <> nil then
+    FTermView.Font.Assign(AFont);
   Edit.Update(True);
   FEditOld.Update(True);
   EditorMetricsChanged;

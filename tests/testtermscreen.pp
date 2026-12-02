@@ -1,0 +1,518 @@
+unit testtermscreen;
+
+{** Tests of gittan.termscreen: what shells, line editors and full
+  screen programs write, read into the grid as xterm would. }
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes, SysUtils, fpcunit, testregistry, gittan.terminal, gittan.termscreen;
+
+type
+  TTermScreenTest = class(TTestCase)
+  private
+    FScreen: TGittanTermScreen;
+    procedure CheckRows(const AExpected: array of string);
+    procedure CheckCursor(AX, AY: integer);
+  protected
+    procedure SetUp; override;
+    procedure TearDown; override;
+  published
+    procedure TestTextAndWrap;
+    procedure TestCursorMoves;
+    procedure TestErase;
+    procedure TestLineEditorRedraw;
+    procedure TestScrollAndHistory;
+    procedure TestScrollRegion;
+    procedure TestAltScreen;
+    procedure TestWideAndCombining;
+    procedure TestStyles;
+    procedure TestResponses;
+    procedure TestResize;
+    procedure TestResizeAltScreen;
+    procedure TestEraseWide;
+    procedure TestWideEdits;
+    procedure TestTabsAtTheEdge;
+    procedure TestRestoreInRegion;
+    procedure TestLimits;
+    procedure TestVersion;
+    procedure TestLineDrawing;
+    procedure TestSplitInput;
+    procedure TestOsc;
+    procedure TestInsertDelete;
+    procedure TestTabs;
+    procedure TestModes;
+    procedure TestCharWidth;
+  end;
+
+implementation
+
+const
+  Esc = #27;
+
+procedure TTermScreenTest.SetUp;
+begin
+  FScreen := TGittanTermScreen.Create(10, 4, 100);
+end;
+
+procedure TTermScreenTest.TearDown;
+begin
+  FScreen.Free;
+end;
+
+procedure TTermScreenTest.CheckRows(const AExpected: array of string);
+var
+  i: integer;
+begin
+  for i := 0 to High(AExpected) do
+    AssertEquals('row ' + IntToStr(i), AExpected[i], FScreen.RowText(i));
+end;
+
+procedure TTermScreenTest.CheckCursor(AX, AY: integer);
+begin
+  AssertEquals('cursor x', AX, FScreen.CursorX);
+  AssertEquals('cursor y', AY, FScreen.CursorY);
+end;
+
+procedure TTermScreenTest.TestTextAndWrap;
+begin
+  FScreen.Write('hello'#13#10'world');
+  CheckRows(['hello', 'world', '', '']);
+  CheckCursor(5, 1);
+  { The tenth character stays in the last column, the eleventh wraps. }
+  FScreen.Write(#13#10'0123456789');
+  CheckRows(['hello', 'world', '0123456789', '']);
+  CheckCursor(9, 2);
+  AssertFalse('not wrapped yet', FScreen[2]^.Wrapped);
+  FScreen.Write('ab');
+  CheckRows(['hello', 'world', '0123456789', 'ab']);
+  AssertTrue('wrapped', FScreen[2]^.Wrapped);
+  AssertEquals('joined', 'world' + LineEnding + '0123456789ab',
+    FScreen.TextRange(1, 0, 3, 10));
+  { A line feed alone keeps the column. }
+  FScreen.Reset;
+  FScreen.Write('ab'#10'cd');
+  CheckRows(['ab', '  cd']);
+end;
+
+procedure TTermScreenTest.TestCursorMoves;
+begin
+  FScreen.Write(Esc + '[3;4Hx');
+  CheckCursor(4, 2);
+  AssertEquals('   x', FScreen.RowText(2));
+  FScreen.Write(Esc + '[2A' + Esc + '[1Cy');
+  AssertEquals('     y', FScreen.RowText(0));
+  FScreen.Write(Esc + '[10Bz');
+  CheckCursor(7, 3);
+  FScreen.Write(Esc + '[H');
+  CheckCursor(0, 0);
+  FScreen.Write(Esc + '[99;99H');
+  CheckCursor(9, 3);
+  FScreen.Write(Esc + '[2G' + Esc + '[2d');
+  CheckCursor(1, 1);
+  FScreen.Write(Esc + '7' + Esc + '[4;8H' + Esc + '8');
+  CheckCursor(1, 1);
+  FScreen.Write(Esc + '[s' + Esc + '[H' + Esc + '[u');
+  CheckCursor(1, 1);
+  { A backspace in the last column after it was written moves back one,
+    as in xterm: the wrap that was due is off. }
+  FScreen.Write(Esc + '[1;1H0123456789'#8'X');
+  AssertEquals('01234567X9', FScreen.RowText(0));
+end;
+
+procedure TTermScreenTest.TestErase;
+begin
+  FScreen.Write('aaaaaaaaaa' + 'bbbbbbbbbb' + 'cccccccccc' + 'dddddd');
+  FScreen.Write(Esc + '[2;5H' + Esc + '[K');
+  CheckRows(['aaaaaaaaaa', 'bbbb', 'cccccccccc', 'dddddd']);
+  FScreen.Write(Esc + '[1K');
+  AssertEquals('', FScreen.RowText(1));
+  FScreen.Write(Esc + '[3;3H' + Esc + '[J');
+  CheckRows(['aaaaaaaaaa', '', 'cc', '']);
+  FScreen.Write(Esc + '[1;4H' + Esc + '[3X');
+  AssertEquals('aaa   aaaa', FScreen.RowText(0));
+  FScreen.Write(Esc + '[2J');
+  CheckRows(['', '', '', '']);
+  { Erasing takes the background in use. }
+  FScreen.Write(Esc + '[41m' + Esc + '[2K');
+  AssertEquals(1, FScreen[FScreen.CursorY]^.Cells[5].Style.Back);
+end;
+
+procedure TTermScreenTest.TestLineEditorRedraw;
+begin
+  { What PSReadLine and zle do while a line is edited: back to the
+    start of the input, erase to the end, write it anew. }
+  FScreen.Write('PS> git st');
+  FScreen.Write(Esc + '[5G' + Esc + '[K' + 'git status');
+  AssertEquals('PS> git st', FScreen.RowText(0));
+  AssertEquals('atus', FScreen.RowText(1));
+  FScreen.Write(Esc + '[1A' + Esc + '[5G' + Esc + '[J' + 'ls');
+  CheckRows(['PS> ls', '']);
+  CheckCursor(6, 0);
+end;
+
+procedure TTermScreenTest.TestScrollAndHistory;
+var
+  i: integer;
+begin
+  for i := 1 to 6 do
+    FScreen.Write('line' + IntToStr(i) + #13#10);
+  CheckRows(['line4', 'line5', 'line6', '']);
+  AssertEquals(3, FScreen.HistoryCount);
+  AssertEquals('line1', FScreen.RowText(-3));
+  AssertEquals('line3', FScreen.RowText(-1));
+  { The history keeps at most Scrollback lines. }
+  for i := 7 to 200 do
+    FScreen.Write('line' + IntToStr(i) + #13#10);
+  AssertEquals(100, FScreen.HistoryCount);
+  AssertEquals('line197', FScreen.RowText(-1));
+  AssertEquals('line98', FScreen.RowText(-100));
+  FScreen.Write(Esc + '[3J');
+  AssertEquals(0, FScreen.HistoryCount);
+end;
+
+procedure TTermScreenTest.TestScrollRegion;
+begin
+  FScreen.Write('a'#13#10'b'#13#10'c'#13#10'd');
+  { Rows 2 and 3 scroll; a line leaving the region is not history. }
+  FScreen.Write(Esc + '[2;3r');
+  CheckCursor(0, 0);
+  FScreen.Write(Esc + '[3;1H'#10'x');
+  CheckRows(['a', 'c', 'x', 'd']);
+  AssertEquals(0, FScreen.HistoryCount);
+  FScreen.Write(Esc + '[2;1H' + Esc + 'M');
+  CheckRows(['a', '', 'c', 'd']);
+  FScreen.Write(Esc + '[L');
+  CheckRows(['a', '', '', 'd']);
+  FScreen.Write(Esc + '[3;1Hy' + Esc + '[2;1H' + Esc + '[M');
+  CheckRows(['a', 'y', '', 'd']);
+  FScreen.Write(Esc + '[S');
+  CheckRows(['a', '', '', 'd']);
+  { Origin mode counts from the region's top. }
+  FScreen.Write(Esc + '[?6h' + Esc + '[1;1Hq');
+  CheckRows(['a', 'q', '', 'd']);
+  FScreen.Write(Esc + '[6n');
+  AssertEquals(Esc + '[1;2R', FScreen.TakeResponse);
+  FScreen.Write(Esc + '[?6l' + Esc + '[r');
+  CheckCursor(0, 0);
+end;
+
+procedure TTermScreenTest.TestAltScreen;
+begin
+  FScreen.Write('shell$ vim');
+  FScreen.Write(Esc + '[?1049h');
+  AssertTrue(FScreen.AltScreen);
+  CheckRows(['', '', '', '']);
+  FScreen.Write(Esc + '[H~'#13#10'~'#13#10'~'#13#10'~'#13#10'~');
+  AssertEquals('the alternate screen has no history', 0, FScreen.HistoryCount);
+  FScreen.Write(Esc + '[?1049l');
+  AssertFalse(FScreen.AltScreen);
+  CheckRows(['shell$ vim', '', '', '']);
+  { The wrap still due after the tenth character comes back too. }
+  CheckCursor(9, 0);
+  FScreen.Write('x');
+  CheckRows(['shell$ vim', 'x']);
+end;
+
+procedure TTermScreenTest.TestWideAndCombining;
+begin
+  FScreen.Write('日本');
+  CheckCursor(4, 0);
+  AssertEquals('日本', FScreen.RowText(0));
+  AssertEquals(TermWideTail, FScreen[0]^.Cells[1].Ch);
+  { NFD, as macOS names files: one cell. }
+  FScreen.Write('a'#$CC#$8A'b');
+  CheckCursor(6, 0);
+  AssertEquals('日本a'#$CC#$8A'b', FScreen.RowText(0));
+  AssertEquals('a'#$CC#$8A, FScreen.CellText(FScreen[0]^.Cells[4]));
+  { Overwriting half of a wide character blanks the other half. }
+  FScreen.Write(Esc + '[1;2Hx');
+  AssertEquals(' x本a'#$CC#$8A'b', FScreen.RowText(0));
+  { A wide character does not fit in the last column: it wraps. }
+  FScreen.Write(Esc + '[2;10H字');
+  AssertEquals('', FScreen.RowText(1));
+  AssertTrue(FScreen[1]^.Wrapped);
+  AssertEquals('字', FScreen.RowText(2));
+  { An emoji joined by ZWJ stays in the first one's cells. }
+  FScreen.Write(Esc + '[4;1H👩‍💻.');
+  AssertEquals('👩‍💻.', FScreen.RowText(3));
+  CheckCursor(3, 3);
+end;
+
+procedure TTermScreenTest.TestStyles;
+var
+  C: TGittanTermCell;
+begin
+  FScreen.Write(Esc + '[1;31mA' + Esc + '[38;5;208;48;2;1;2;3mB' + Esc + '[0mC');
+  C := FScreen[0]^.Cells[0];
+  AssertEquals(1, C.Style.Fore);
+  AssertTrue(taBold in C.Style.Attrs);
+  C := FScreen[0]^.Cells[1];
+  AssertEquals(208, C.Style.Fore);
+  AssertEquals(TermRGB or $010203, C.Style.Back);
+  AssertTrue(SameTermStyle(DefaultTermStyle, FScreen[0]^.Cells[2].Style));
+end;
+
+procedure TTermScreenTest.TestResponses;
+begin
+  FScreen.Write('ab' + Esc + '[6n');
+  AssertEquals(Esc + '[1;3R', FScreen.TakeResponse);
+  AssertEquals('', FScreen.TakeResponse);
+  FScreen.Write(Esc + '[5n' + Esc + '[c');
+  AssertEquals(Esc + '[0n' + Esc + '[?62;22c', FScreen.TakeResponse);
+  FScreen.Write(Esc + '[>c');
+  AssertEquals(Esc + '[>0;10;1c', FScreen.TakeResponse);
+  FScreen.Write(Esc + '[18t');
+  AssertEquals(Esc + '[8;4;10t', FScreen.TakeResponse);
+  AssertEquals('nothing printed', 'ab', FScreen.RowText(0));
+end;
+
+procedure TTermScreenTest.TestResize;
+begin
+  FScreen.Write('1'#13#10'2'#13#10'3'#13#10'4');
+  { Smaller: the cursor's line stays, the ones over it go to history. }
+  FScreen.Resize(10, 2);
+  AssertEquals(2, FScreen.Rows);
+  CheckRows(['3', '4']);
+  CheckCursor(1, 1);
+  AssertEquals(2, FScreen.HistoryCount);
+  { Larger: they come back. }
+  FScreen.Resize(10, 5);
+  CheckRows(['1', '2', '3', '4', '']);
+  CheckCursor(1, 3);
+  AssertEquals(0, FScreen.HistoryCount);
+  { The cursor high up: blank lines under it go instead. }
+  FScreen.Write(Esc + '[H');
+  FScreen.Resize(10, 3);
+  CheckRows(['1', '2', '3']);
+  { Narrower and wider: lines are cut and padded, a cut wide character
+    goes. }
+  FScreen.Write(Esc + '[H' + 'abcd字');
+  FScreen.Resize(5, 3);
+  AssertEquals('abcd', FScreen.RowText(0));
+  FScreen.Resize(8, 3);
+  AssertEquals(8, Length(FScreen[0]^.Cells));
+  FScreen.Write(Esc + '[1;8Hz');
+  AssertEquals('abcd   z', FScreen.RowText(0));
+end;
+
+procedure TTermScreenTest.TestResizeAltScreen;
+begin
+  FScreen.Write('1'#13#10'2'#13#10'3'#13#10'4');
+  FScreen.Write(Esc + '[?1049h');
+  { Smaller while vim is up: the main screen keeps its cursor's line,
+    the lines over it go to the history, as without vim. }
+  FScreen.Resize(10, 2);
+  FScreen.Write(Esc + '[?1049l');
+  CheckRows(['3', '4']);
+  CheckCursor(1, 1);
+  AssertEquals(2, FScreen.HistoryCount);
+  { Larger again: they come back. }
+  FScreen.Write(Esc + '[?1049h');
+  FScreen.Resize(10, 4);
+  FScreen.Write(Esc + '[?1049l');
+  CheckRows(['1', '2', '3', '4']);
+  CheckCursor(1, 3);
+  AssertEquals(0, FScreen.HistoryCount);
+end;
+
+procedure TTermScreenTest.TestEraseWide;
+begin
+  { The cursor on a wide character's tail: erasing to the end takes the
+    head too. }
+  FScreen.Write('a日b' + Esc + '[3G' + Esc + '[K');
+  AssertEquals('a', FScreen.RowText(0));
+  { ECH over the tail of one and the head of another: both go whole. }
+  FScreen.Write(Esc + '[2;1Ha日本b' + Esc + '[2;3H' + Esc + '[2X');
+  AssertEquals('a    b', FScreen.RowText(1));
+end;
+
+procedure TTermScreenTest.TestWideEdits;
+begin
+  { Inserting at a wide character's head moves it whole. }
+  FScreen.Write('日a' + Esc + '[1G' + Esc + '[@');
+  AssertEquals(' 日a', FScreen.RowText(0));
+  { A wide character that wraps over the tail of another in the last
+    column takes that one's head too. }
+  FScreen.Write(Esc + '[2;1H12345678日' + Esc + '[2;10H字');
+  AssertEquals('12345678', FScreen.RowText(1));
+  AssertEquals('字', FScreen.RowText(2));
+  { VS16 widening a character onto the head of a wide one clears that
+    one's tail too. }
+  FScreen.Write(Esc + '[4;1H' + Esc + '[2K♥日' + Esc + '[4;2H'#$EF#$B8#$8F);
+  AssertEquals(2, FScreen.CursorX);
+  AssertTrue('no tail left', FScreen[3]^.Cells[2].Ch <> TermWideTail);
+end;
+
+procedure TTermScreenTest.TestTabsAtTheEdge;
+var
+  Start: QWord;
+begin
+  { A tab with a wrap due keeps it: X starts the next line. }
+  FScreen.Write('0123456789'#9'X');
+  AssertEquals('0123456789', FScreen.RowText(0));
+  AssertEquals('X', FScreen.RowText(1));
+  FScreen.Write(Esc + '[H0123456789' + Esc + '[IY');
+  AssertEquals('Y', FScreen.RowText(1));
+  { A huge count stops at the edge. }
+  Start := GetTickCount64;
+  FScreen.Write(Esc + '[999999999I' + Esc + '[999999999Z');
+  AssertTrue('at once', GetTickCount64 - Start < 100);
+  CheckCursor(0, 1);
+end;
+
+procedure TTermScreenTest.TestRestoreInRegion;
+begin
+  { Saved at the top in origin mode, restored after the region moved
+    down: inside the region, as in xterm. }
+  FScreen.Write(Esc + '[?6h' + Esc + '7' + Esc + '[2;4r' + Esc + '8');
+  CheckCursor(0, 1);
+  FScreen.Write(Esc + '[6n');
+  AssertEquals(Esc + '[1;1R', FScreen.TakeResponse);
+end;
+
+procedure TTermScreenTest.TestLimits;
+var
+  S: string;
+  i: integer;
+begin
+  { Thousands of accents on one character: a few kept, quickly. }
+  S := 'a';
+  for i := 1 to 10000 do
+    S := S + #$CC#$81;
+  FScreen.Write(S);
+  AssertTrue(Length(FScreen.CellText(FScreen[0]^.Cells[0])) <= 64);
+  AssertEquals('a'#$CC#$81, Copy(FScreen.CellText(FScreen[0]^.Cells[0]), 1, 3));
+  { A title of multibyte characters is cut at the limit too. }
+  S := '';
+  for i := 1 to 5000 do
+    S := S + 'å';
+  FScreen.Write(Esc + ']0;' + S + #7);
+  AssertTrue(Length(FScreen.Title) <= 4096);
+end;
+
+procedure TTermScreenTest.TestVersion;
+var
+  V: QWord;
+begin
+  { A cursor move alone is drawn. }
+  V := FScreen.Version;
+  FScreen.Write(Esc + '[2;1H');
+  AssertTrue('CSI', FScreen.Version <> V);
+  V := FScreen.Version;
+  FScreen.Write(Esc + 'M');
+  AssertTrue('ESC', FScreen.Version <> V);
+end;
+
+procedure TTermScreenTest.TestLineDrawing;
+begin
+  FScreen.Write(Esc + '(0lqk' + Esc + '(Bq');
+  AssertEquals('┌─┐q', FScreen.RowText(0));
+  { SO and SI switch to G1 and back. }
+  FScreen.Write(Esc + ')0'#14'x'#15'x');
+  AssertEquals('┌─┐q│x', FScreen.RowText(0));
+end;
+
+procedure TTermScreenTest.TestSplitInput;
+begin
+  FScreen.Write(Esc);
+  FScreen.Write('[3');
+  FScreen.Write('1mr');
+  AssertEquals(1, FScreen[0]^.Cells[0].Style.Fore);
+  FScreen.Write(#$E6);
+  FScreen.Write(#$97);
+  FScreen.Write(#$A5'!');
+  AssertEquals('r日!', FScreen.RowText(0));
+  { A broken character is shown as U+FFFD. }
+  FScreen.Write(#$E6'x');
+  AssertEquals('r日!'#$EF#$BF#$BD'x', FScreen.RowText(0));
+end;
+
+procedure TTermScreenTest.TestOsc;
+begin
+  FScreen.Write(Esc + ']0;my title'#7'a');
+  AssertEquals('my title', FScreen.Title);
+  FScreen.Write(Esc + ']2;åäö' + Esc + '\b');
+  AssertEquals('åäö', FScreen.Title);
+  FScreen.Write(Esc + ']7;file://host/Users/me/my%20repo' + Esc + '\');
+  AssertEquals('/Users/me/my repo', FScreen.WorkDir);
+  { Hyperlinks and DCS strings show nothing. }
+  FScreen.Write(Esc + ']8;;http://x' + Esc + '\c' + Esc + ']8;;' + Esc + '\');
+  FScreen.Write(Esc + 'P1$r0m' + Esc + '\d');
+  AssertEquals('abcd', FScreen.RowText(0));
+end;
+
+procedure TTermScreenTest.TestInsertDelete;
+begin
+  FScreen.Write('abcdef' + Esc + '[1;3H' + Esc + '[2@');
+  AssertEquals('ab  cdef', FScreen.RowText(0));
+  FScreen.Write(Esc + '[3P');
+  AssertEquals('abdef', FScreen.RowText(0));
+  FScreen.Write(Esc + '[4hXY' + Esc + '[4l');
+  AssertEquals('abXYdef', FScreen.RowText(0));
+  FScreen.Write('Z');
+  AssertEquals('abXYZef', FScreen.RowText(0));
+  { Pushed past the edge: lost. }
+  FScreen.Write(Esc + '[1;1H' + Esc + '[5@');
+  AssertEquals('     abXYZ', FScreen.RowText(0));
+  { REP repeats the last character. }
+  FScreen.Write(Esc + '[2;1H-' + Esc + '[4b');
+  AssertEquals('-----', FScreen.RowText(1));
+end;
+
+procedure TTermScreenTest.TestTabs;
+begin
+  FScreen.Write('a'#9'b');
+  CheckCursor(9, 0);
+  AssertEquals('a       b', FScreen.RowText(0));
+  FScreen.Write(Esc + '[2;1H' + Esc + '[3g' + Esc + '[1;4H' + Esc + 'H' +
+    Esc + '[2;1H'#9'x');
+  AssertEquals('   x', FScreen.RowText(1));
+  FScreen.Write(Esc + '[Z');
+  CheckCursor(3, 1);
+end;
+
+procedure TTermScreenTest.TestModes;
+begin
+  AssertTrue(FScreen.CursorVisible);
+  FScreen.Write(Esc + '[?25l' + Esc + '[?1h' + Esc + '[?2004h' + Esc + '[?1002h' +
+    Esc + '[?1006h' + Esc + '=' + Esc + '[5 q');
+  AssertFalse(FScreen.CursorVisible);
+  AssertTrue(FScreen.AppCursorKeys);
+  AssertTrue(FScreen.BracketedPaste);
+  AssertTrue(FScreen.Mouse = tmDrag);
+  AssertTrue(FScreen.MouseSgr);
+  AssertTrue(FScreen.AppKeypad);
+  AssertEquals(5, FScreen.CursorShape);
+  FScreen.Write(Esc + 'c');
+  AssertTrue(FScreen.CursorVisible);
+  AssertFalse(FScreen.AppCursorKeys);
+  AssertTrue(FScreen.Mouse = tmNone);
+  { Without autowrap the last column is written over. }
+  FScreen.Write(Esc + '[?7l0123456789ab');
+  AssertEquals('012345678b', FScreen.RowText(0));
+  CheckCursor(9, 0);
+  { The bell rings, and shows nothing. }
+  FScreen.Write(#7);
+  AssertEquals(1, FScreen.Bells);
+end;
+
+procedure TTermScreenTest.TestCharWidth;
+begin
+  AssertEquals(1, TermCharWidth(Ord('a')));
+  AssertEquals(1, TermCharWidth($E5));
+  AssertEquals(0, TermCharWidth($0301));
+  AssertEquals(2, TermCharWidth($65E5));
+  AssertEquals(2, TermCharWidth($AC00));
+  AssertEquals(2, TermCharWidth($1F600));
+  AssertEquals(0, TermCharWidth($FE0F));
+  AssertEquals(1, TermCharWidth($2500));
+  AssertEquals('日', TermUtf8($65E5));
+  AssertEquals('😀', TermUtf8($1F600));
+end;
+
+initialization
+  RegisterTest(TTermScreenTest);
+end.
