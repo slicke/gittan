@@ -218,6 +218,12 @@ uses
 const
   MaxCols = 2000;
   MaxRows = 1000;
+  { The longest OSC or DCS string kept, in bytes. }
+  MaxString = 4096;
+  { The longest cluster, in bytes: a family emoji with skin tones and a
+    flag of a region fit; more marks on one character are dropped, so a
+    base with thousands of accents cannot fill memory with its prefixes. }
+  MaxCluster = 64;
 
   { The DEC Special Graphics set for $60 to $7E. }
   DecGraphics: array[$60..$7E] of word = ($25C6, $2592, $2409, $240C, $240D,
@@ -591,11 +597,17 @@ begin
     if Cells[X].Ch = 0 then
       Exit;
     S := CellText(Cells[X]) + TermUtf8(ACode);
+    if Length(S) > MaxCluster then
+      Exit;
     Cells[X].Ch := ClusterIndex(S);
     { A variation selector 16 asks for the emoji, two cells wide. }
     if (ACode = $FE0F) and (X < FCols - 1) and (Cells[X + 1].Ch <> TermWideTail) and
       not FWrapNext and (X = FX - 1) then
     begin
+      { The cell it takes may hold the head of a wide character: its
+        tail goes too. }
+      if (X + 2 < FCols) and (Cells[X + 2].Ch = TermWideTail) then
+        Cells[X + 2] := BlankCell;
       Cells[X + 1].Ch := TermWideTail;
       Cells[X + 1].Style := Cells[X].Style;
       Inc(FX);
@@ -636,6 +648,9 @@ begin
   begin
     if not FAutoWrap then
       Exit;
+    { The last cell may be the tail of a wide character: its head goes
+      too. }
+    FixWide(FY, FX);
     FLines[FY].Cells[FX] := BlankCell;
     FLines[FY].Wrapped := True;
     CarriageReturn;
@@ -717,9 +732,15 @@ var
   Cut: boolean;
 begin
   ACount := Min(ACount, FCols - FX);
-  FixWide(FY, FX);
   with FLines[FY] do
   begin
+    { Inserting inside a wide character splits it: both halves go.
+      Inserting at its head moves it whole. }
+    if (FX > 0) and (Cells[FX].Ch = TermWideTail) then
+    begin
+      Cells[FX - 1] := BlankCell;
+      Cells[FX] := BlankCell;
+    end;
     { A wide character whose tail goes past the edge goes with it. }
     Cut := Cells[FCols - ACount].Ch = TermWideTail;
     for i := FCols - 1 downto FX + ACount do
@@ -796,10 +817,15 @@ procedure TGittanTermScreen.RestoreCursor;
 begin
   with FSaved[FAlt] do
   begin
-    FX := Min(X, FCols - 1);
-    FY := Min(Y, FRows - 1);
-    FStyle := Style;
+    { The saved origin mode first: with it the row is kept inside the
+      scroll region as it is now, as xterm does. }
     FOrigin := Origin;
+    FX := Min(X, FCols - 1);
+    if FOrigin then
+      FY := EnsureRange(Y, FTop, FBottom)
+    else
+      FY := Min(Y, FRows - 1);
+    FStyle := Style;
     FWrapNext := WrapNext;
     FCharsets[0] := Charsets[0];
     FCharsets[1] := Charsets[1];
@@ -903,7 +929,7 @@ end;
 
 procedure TGittanTermScreen.Csi(AFinal: char);
 var
-  N, i, Top, Bottom: integer;
+  N, i, Top, Bottom, Was: integer;
 begin
   { One number of 0 means 1 for the moves. }
   N := Max(1, Param(0, 1));
@@ -977,13 +1003,18 @@ begin
     'H', 'f':
       MoveTo(Max(1, Param(1, 1)) - 1, Max(1, Param(0, 1)) - 1 +
         IfThen(FOrigin, FTop, 0));
+    { As xterm: stops once a step no longer moves the cursor, so a huge
+      count costs nothing. }
     'I':
       for i := 1 to N do
       begin
+        Was := FX;
         repeat
           Inc(FX);
         until (FX >= FCols - 1) or FTabs[FX];
         FX := Min(FX, FCols - 1);
+        if FX = Was then
+          Break;
       end;
     'J': EraseDisplay(Param(0, 0));
     'K': EraseLine(Param(0, 0));
@@ -1004,10 +1035,13 @@ begin
     'Z':
       for i := 1 to N do
       begin
+        Was := FX;
         repeat
           Dec(FX);
         until (FX <= 0) or FTabs[FX];
         FX := Max(FX, 0);
+        if FX = Was then
+          Break;
       end;
     'b':
       if FLastChar <> 0 then
@@ -1054,8 +1088,13 @@ begin
       end;
     'u': RestoreCursor;
   end;
-  if AFinal in ['A'..'G', '`', 'a', 'd', 'e', 'I', 'Z'] then
+  { A tab forward keeps a wrap that is due, as in xterm: the cursor stays
+    in the last column and the next character still starts a new line. }
+  if AFinal in ['A'..'G', '`', 'a', 'd', 'e', 'Z'] then
     FWrapNext := False;
+  { The cursor may have moved with nothing else changed: it is drawn
+    anew. }
+  Inc(FVersion);
 end;
 
 function DecodeFileUrl(const AUrl: string): string;
@@ -1155,26 +1194,30 @@ begin
     '=': FAppKeypad := True;
     '>': FAppKeypad := False;
   end;
+  Inc(FVersion);
 end;
 
 procedure TGittanTermScreen.Control(C: char);
 begin
   case C of
     #7: Inc(FBells);
+    { Back one column even with a wrap due, as xterm without reverse
+      wrap. }
     #8:
       begin
-        if FWrapNext then
-          FWrapNext := False
-        else if FX > 0 then
+        FWrapNext := False;
+        if FX > 0 then
           Dec(FX);
       end;
+    { To the next tab stop; at the last column a wrap that is due stays
+      due, as in xterm. }
     #9:
+      if FX < FCols - 1 then
       begin
         repeat
           Inc(FX);
         until (FX >= FCols - 1) or FTabs[FX];
         FX := Min(FX, FCols - 1);
-        FWrapNext := False;
       end;
     #10, #11, #12:
       begin
@@ -1194,6 +1237,7 @@ var
   i: integer;
   B: byte;
   C: char;
+  U: string;
 begin
   for i := 1 to Length(AData) do
   begin
@@ -1209,7 +1253,11 @@ begin
         if FUtf8Need = 0 then
         begin
           if FState in [psOsc, psDcs] then
-            FString := FString + TermUtf8(FUtf8Code)
+          begin
+            U := TermUtf8(FUtf8Code);
+            if Length(FString) + Length(U) <= MaxString then
+              FString := FString + U;
+          end
           else if FState = psGround then
             Print(FUtf8Code);
         end;
@@ -1329,7 +1377,7 @@ begin
               FUtf8Need := 3;
             end;
           else
-            if Length(FString) < 4096 then
+            if Length(FString) < MaxString then
               FString := FString + C;
         end;
       psOscEsc:

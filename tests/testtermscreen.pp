@@ -33,6 +33,11 @@ type
     procedure TestResize;
     procedure TestResizeAltScreen;
     procedure TestEraseWide;
+    procedure TestWideEdits;
+    procedure TestTabsAtTheEdge;
+    procedure TestRestoreInRegion;
+    procedure TestLimits;
+    procedure TestVersion;
     procedure TestLineDrawing;
     procedure TestSplitInput;
     procedure TestOsc;
@@ -111,9 +116,10 @@ begin
   CheckCursor(1, 1);
   FScreen.Write(Esc + '[s' + Esc + '[H' + Esc + '[u');
   CheckCursor(1, 1);
-  { A backspace in the last column after it was written. }
+  { A backspace in the last column after it was written moves back one,
+    as in xterm: the wrap that was due is off. }
   FScreen.Write(Esc + '[1;1H0123456789'#8'X');
-  AssertEquals('012345678X', FScreen.RowText(0));
+  AssertEquals('01234567X9', FScreen.RowText(0));
 end;
 
 procedure TTermScreenTest.TestErase;
@@ -321,6 +327,83 @@ begin
   { ECH over the tail of one and the head of another: both go whole. }
   FScreen.Write(Esc + '[2;1Ha日本b' + Esc + '[2;3H' + Esc + '[2X');
   AssertEquals('a    b', FScreen.RowText(1));
+end;
+
+procedure TTermScreenTest.TestWideEdits;
+begin
+  { Inserting at a wide character's head moves it whole. }
+  FScreen.Write('日a' + Esc + '[1G' + Esc + '[@');
+  AssertEquals(' 日a', FScreen.RowText(0));
+  { A wide character that wraps over the tail of another in the last
+    column takes that one's head too. }
+  FScreen.Write(Esc + '[2;1H12345678日' + Esc + '[2;10H字');
+  AssertEquals('12345678', FScreen.RowText(1));
+  AssertEquals('字', FScreen.RowText(2));
+  { VS16 widening a character onto the head of a wide one clears that
+    one's tail too. }
+  FScreen.Write(Esc + '[4;1H' + Esc + '[2K♥日' + Esc + '[4;2H'#$EF#$B8#$8F);
+  AssertEquals(2, FScreen.CursorX);
+  AssertTrue('no tail left', FScreen[3]^.Cells[2].Ch <> TermWideTail);
+end;
+
+procedure TTermScreenTest.TestTabsAtTheEdge;
+var
+  Start: QWord;
+begin
+  { A tab with a wrap due keeps it: X starts the next line. }
+  FScreen.Write('0123456789'#9'X');
+  AssertEquals('0123456789', FScreen.RowText(0));
+  AssertEquals('X', FScreen.RowText(1));
+  FScreen.Write(Esc + '[H0123456789' + Esc + '[IY');
+  AssertEquals('Y', FScreen.RowText(1));
+  { A huge count stops at the edge. }
+  Start := GetTickCount64;
+  FScreen.Write(Esc + '[999999999I' + Esc + '[999999999Z');
+  AssertTrue('at once', GetTickCount64 - Start < 100);
+  CheckCursor(0, 1);
+end;
+
+procedure TTermScreenTest.TestRestoreInRegion;
+begin
+  { Saved at the top in origin mode, restored after the region moved
+    down: inside the region, as in xterm. }
+  FScreen.Write(Esc + '[?6h' + Esc + '7' + Esc + '[2;4r' + Esc + '8');
+  CheckCursor(0, 1);
+  FScreen.Write(Esc + '[6n');
+  AssertEquals(Esc + '[1;1R', FScreen.TakeResponse);
+end;
+
+procedure TTermScreenTest.TestLimits;
+var
+  S: string;
+  i: integer;
+begin
+  { Thousands of accents on one character: a few kept, quickly. }
+  S := 'a';
+  for i := 1 to 10000 do
+    S := S + #$CC#$81;
+  FScreen.Write(S);
+  AssertTrue(Length(FScreen.CellText(FScreen[0]^.Cells[0])) <= 64);
+  AssertEquals('a'#$CC#$81, Copy(FScreen.CellText(FScreen[0]^.Cells[0]), 1, 3));
+  { A title of multibyte characters is cut at the limit too. }
+  S := '';
+  for i := 1 to 5000 do
+    S := S + 'å';
+  FScreen.Write(Esc + ']0;' + S + #7);
+  AssertTrue(Length(FScreen.Title) <= 4096);
+end;
+
+procedure TTermScreenTest.TestVersion;
+var
+  V: QWord;
+begin
+  { A cursor move alone is drawn. }
+  V := FScreen.Version;
+  FScreen.Write(Esc + '[2;1H');
+  AssertTrue('CSI', FScreen.Version <> V);
+  V := FScreen.Version;
+  FScreen.Write(Esc + 'M');
+  AssertTrue('ESC', FScreen.Version <> V);
 end;
 
 procedure TTermScreenTest.TestLineDrawing;
