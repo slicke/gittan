@@ -68,6 +68,13 @@ type
     FSyncTicks: integer;
     FSelA, FSelB: TSelPoint;
     FHasSel, FSelecting: boolean;
+    { The selection's ends as Paint resolved them (a word's or a line's
+      reach), once a paint rather than once a cell. }
+    FPaintSel: boolean;
+    FPaintA, FPaintB: TSelPoint;
+    { The screen a selection was made on: one from the other screen is
+      dropped when they switch. }
+    FWasAlt: boolean;
     FSelWords, FSelLines: boolean;
     FMouseButton: integer;
     { The cell the program last heard the mouse at, so a move inside a
@@ -88,6 +95,7 @@ type
     function InSel(ARow, ACol: integer): boolean;
     procedure ExtendSel(var A, B: TSelPoint);
     procedure Send(const AData: string);
+    procedure SendReport(const AData: string);
     procedure SendMouse(AButton, ACol, ARow: integer; APress: boolean;
       AShift: TShiftState);
     function MouseTaken(AShift: TShiftState): boolean;
@@ -180,8 +188,10 @@ begin
   { The reader looks at Terminated every 100 ms; the pty after it. }
   FreeAndNil(FReader);
   FreeAndNil(FPty);
-  FScreen.Free;
+  { The screen after the control: taking the focus away on the way out
+    runs DoExit, which reads it. }
   inherited Destroy;
+  FScreen.Free;
 end;
 
 procedure TGittanTermView.SetColors(ABack, AText, ABar, ASelection: TColor);
@@ -222,6 +232,7 @@ begin
   if FPty <> nil then
   begin
     FScreen.Reset;
+    FWasAlt := False;
     FScreen.ClearHistory;
     FScroll := 0;
     FHasSel := False;
@@ -283,6 +294,14 @@ begin
     R := FScreen.TakeResponse;
     if R <> '' then
       FPty.Write(R);
+    { A selection does not carry over to the other screen: its lines
+      would name other text there. }
+    if FScreen.AltScreen <> FWasAlt then
+    begin
+      FWasAlt := FScreen.AltScreen;
+      FHasSel := False;
+      FSelecting := False;
+    end;
     { Scrolled back, the view stays on the lines it shows. }
     if FScroll > 0 then
       FScroll := Min(FScroll + integer(FScreen.LinesPushed - Before), FScreen.HistoryCount);
@@ -303,7 +322,9 @@ begin
       Invalidate;
     end;
   end;
-  if not Took and FReader.Ended then
+  { The terminal closed and the shell is gone: a shell that only closed
+    its terminal still runs. }
+  if not Took and FReader.Ended and not FPty.Running then
     Finish;
 end;
 
@@ -432,6 +453,7 @@ var
 
 begin
   FPainted := FScreen.Version;
+  FPaintSel := SelOrdered(FPaintA, FPaintB);
   Canvas.Font := Font;
   Canvas.Brush.Style := bsSolid;
   Canvas.Brush.Color := FBack;
@@ -600,6 +622,14 @@ begin
     Invalidate;
   end;
   FPty.Write(AData);
+end;
+
+{ A report the user did not type (focus in or out): the view stays
+  where it was scrolled. }
+procedure TGittanTermView.SendReport(const AData: string);
+begin
+  if (FPty <> nil) and FRunning then
+    FPty.Write(AData);
 end;
 
 procedure TGittanTermView.SendText(const AText: string);
@@ -825,6 +855,12 @@ end;
 function TGittanTermView.CellAt(X, Y: integer; out ACol, ARow: integer): boolean;
 begin
   ACol := EnsureRange(Trunc((X - Px(6)) / FCellW), 0, FScreen.Cols - 1);
+  { Paint starts column ACol at ColX(ACol), rounded: the column that
+    holds X by the same edges. }
+  while (ACol > 0) and (X < ColX(ACol)) do
+    Dec(ACol);
+  while (ACol < FScreen.Cols - 1) and (X >= ColX(ACol + 1)) do
+    Inc(ACol);
   ARow := EnsureRange((Y - Px(4)) div FCellH, 0, FScreen.Rows - 1);
   Result := (X >= 0) and (Y >= 0) and (X < ClientWidth) and (Y < ClientHeight);
 end;
@@ -897,16 +933,16 @@ begin
       Inc(B.Col);
 end;
 
+{ Against the ends Paint resolved. }
 function TGittanTermView.InSel(ARow, ACol: integer): boolean;
 var
-  A, B: TSelPoint;
   Line: int64;
 begin
-  if not SelOrdered(A, B) then
+  if not FPaintSel then
     Exit(False);
   Line := FScreen.LinesPushed + ARow;
-  Result := ((Line > A.Line) or ((Line = A.Line) and (ACol >= A.Col))) and
-    ((Line < B.Line) or ((Line = B.Line) and (ACol <= B.Col)));
+  Result := ((Line > FPaintA.Line) or ((Line = FPaintA.Line) and (ACol >= FPaintA.Col))) and
+    ((Line < FPaintB.Line) or ((Line = FPaintB.Line) and (ACol <= FPaintB.Col)));
 end;
 
 function TGittanTermView.SelectedText: string;
@@ -961,8 +997,10 @@ begin
   S := StringReplace(S, #10, #13, [rfReplaceAll]);
   if FScreen.BracketedPaste then
   begin
-    { The end marker inside would end the paste early. }
-    S := StringReplace(S, #27'[201~', '', [rfReplaceAll]);
+    { No escape at all: an end marker inside would end the paste early
+      and run the rest as typed, and taking out only the marker can join
+      the text around it into a new one. }
+    S := StringReplace(S, #27, '', [rfReplaceAll]);
     S := #27'[200~' + S + #27'[201~';
   end;
   Send(S);
@@ -1142,7 +1180,7 @@ procedure TGittanTermView.DoEnter;
 begin
   inherited DoEnter;
   if FScreen.FocusEvents then
-    Send(#27'[I');
+    SendReport(#27'[I');
   Invalidate;
 end;
 
@@ -1150,7 +1188,7 @@ procedure TGittanTermView.DoExit;
 begin
   inherited DoExit;
   if FScreen.FocusEvents then
-    Send(#27'[O');
+    SendReport(#27'[O');
   Invalidate;
 end;
 
