@@ -66,6 +66,7 @@ type
   TGittanTermScreen = class
   private
     type
+    TRows = array of TGittanTermRow;
     TParseState = (psGround, psEsc, psEscInter, psCsi, psOsc, psOscEsc,
       psDcs, psDcsEsc);
     TSaved = record
@@ -77,7 +78,7 @@ type
     end;
   private
     FCols, FRows: integer;
-    FLines, FOther: array of TGittanTermRow;
+    FLines, FOther: TRows;
     FAlt: boolean;
     FHistory: array of TGittanTermRow;
     FHistStart, FHistCount, FScrollback: integer;
@@ -669,6 +670,10 @@ end;
 
 procedure TGittanTermScreen.EraseLine(AMode: integer);
 begin
+  { Before clearing: a cursor on a wide character's tail must still see
+    it to blank the head. }
+  if AMode in [0, 1] then
+    FixWide(FY, FX);
   case AMode of
     0: ClearRow(FLines[FY], FX, FCols - 1);
     1: ClearRow(FLines[FY], 0, FX);
@@ -676,8 +681,6 @@ begin
   end;
   if AMode in [0, 2] then
     FLines[FY].Wrapped := False;
-  if AMode in [0, 1] then
-    FixWide(FY, FX);
   FWrapNext := False;
   Inc(FVersion);
 end;
@@ -807,7 +810,7 @@ end;
 
 procedure TGittanTermScreen.SetAlt(AOn, AClear: boolean);
 var
-  T: array of TGittanTermRow;
+  T: TRows;
   i: integer;
 begin
   if AOn = FAlt then
@@ -991,10 +994,12 @@ begin
     'T': ScrollDown(FTop, FBottom, N);
     'X':
       begin
-        ClearRow(FLines[FY], FX, FX + N - 1);
+        { A wide character half in the range goes whole: its head left of
+          it is seen before the clearing, its tail right of it after. }
         FixWide(FY, FX);
-        if FX + N < FCols then
-          FixWide(FY, Min(FX + N, FCols - 1));
+        ClearRow(FLines[FY], FX, FX + N - 1);
+        FixWide(FY, Min(FX + N, FCols) - 1);
+        Inc(FVersion);
       end;
     'Z':
       for i := 1 to N do
@@ -1356,8 +1361,7 @@ end;
 
 procedure TGittanTermScreen.Resize(ACols, ARows: integer);
 var
-  i, j, Lost, Back: integer;
-  Fresh: array of TGittanTermRow;
+  i, j, D: integer;
 
   procedure FitRow(var ARow: TGittanTermRow);
   var
@@ -1377,7 +1381,7 @@ var
     end;
   end;
 
-  procedure FitScreen(var ALines: array of TGittanTermRow);
+  procedure FitScreen(var ALines: TRows);
   var
     k: integer;
   begin
@@ -1385,70 +1389,80 @@ var
       FitRow(ALines[k]);
   end;
 
+  { The alternate screen: cut or padded at the bottom, since its program
+    draws it anew. }
+  procedure FitAlt(var ALines: TRows);
+  var
+    k, Old: integer;
+  begin
+    Old := Length(ALines);
+    SetLength(ALines, ARows);
+    for k := Old to ARows - 1 do
+      ALines[k] := NewRow(FCols);
+  end;
+
+  { The main screen, with its cursor on line AY: shrunk, the lines over
+    the cursor's go to the history so it stays in view (blank lines
+    under it go first); grown, lines come back from the history. How far
+    the lines moved down. }
+  function FitMain(var ALines: TRows; AY: integer): integer;
+  var
+    k, Lost, Back: integer;
+    Fresh: TRows;
+  begin
+    Result := 0;
+    Fresh := nil;
+    if ARows < FRows then
+    begin
+      Lost := Max(0, AY + 1 - ARows);
+      for k := 0 to Lost - 1 do
+        PushHistory(ALines[k]);
+      SetLength(Fresh, ARows);
+      for k := 0 to ARows - 1 do
+        Fresh[k] := ALines[k + Lost];
+      ALines := Fresh;
+      Result := -Lost;
+    end
+    else if ARows > FRows then
+    begin
+      Back := Min(FHistCount, ARows - FRows);
+      SetLength(Fresh, ARows);
+      for k := 0 to Back - 1 do
+        Fresh[k] := Row[-Back + k]^;
+      for k := 0 to FRows - 1 do
+        Fresh[Back + k] := ALines[k];
+      for k := Back + FRows to ARows - 1 do
+        Fresh[k] := NewRow(FCols);
+      for k := 0 to Back - 1 do
+        Row[-Back + k]^.Cells := nil;
+      Dec(FHistCount, Back);
+      Dec(FPushed, Back);
+      ALines := Fresh;
+      Result := Back;
+    end;
+  end;
+
 begin
   ACols := EnsureRange(ACols, 2, MaxCols);
   ARows := EnsureRange(ARows, 1, MaxRows);
   if (ACols = FCols) and (ARows = FRows) then
     Exit;
-  { The rows first, at the old width. On the main screen the cursor's
-    line stays in view: lines over it go to the history, and come back
-    when the screen grows. The alternate screen is drawn anew by its
-    program. }
-  if ARows < FRows then
-  begin
-    if FAlt then
-      Lost := 0
-    else
-    begin
-      { Blank lines under the cursor go first. }
-      Lost := Max(0, FY + 1 - ARows);
-    end;
-    for i := 0 to Lost - 1 do
-      PushHistory(FLines[i]);
-    Fresh := nil;
-    SetLength(Fresh, ARows);
-    for i := 0 to ARows - 1 do
-      Fresh[i] := FLines[i + Lost];
-    FLines := Fresh;
-    { The other screen loses its bottom. }
-    SetLength(FOther, ARows);
+  { The rows first, at the old width. While the alternate screen is
+    shown the main one is FOther, its cursor the saved one. }
+  if ARows <> FRows then
     if FAlt then
     begin
-      FY := Min(FY, ARows - 1);
-      FSaved[False].Y := Max(0, Min(FSaved[False].Y - 0, ARows - 1));
+      D := FitMain(FOther, FSaved[False].Y);
+      Inc(FSaved[False].Y, D);
+      FitAlt(FLines);
     end
     else
     begin
-      Dec(FY, Lost);
-      FSaved[False].Y := Max(0, FSaved[False].Y - Lost);
+      D := FitMain(FLines, FY);
+      Inc(FY, D);
+      Inc(FSaved[False].Y, D);
+      FitAlt(FOther);
     end;
-  end
-  else if ARows > FRows then
-  begin
-    Back := 0;
-    if not FAlt then
-      Back := Min(FHistCount, ARows - FRows);
-    Fresh := nil;
-    SetLength(Fresh, ARows);
-    for i := 0 to Back - 1 do
-      Fresh[i] := Row[-Back + i]^;
-    for i := 0 to FRows - 1 do
-      Fresh[Back + i] := FLines[i];
-    for i := Back + FRows to ARows - 1 do
-      Fresh[i] := NewRow(FCols);
-    for i := 0 to Back - 1 do
-      Row[-Back + i]^.Cells := nil;
-    Dec(FHistCount, Back);
-    Dec(FPushed, Back);
-    FLines := Fresh;
-    j := Length(FOther);
-    SetLength(FOther, ARows);
-    for i := j to ARows - 1 do
-      FOther[i] := NewRow(FCols);
-    Inc(FY, Back);
-    if not FAlt then
-      Inc(FSaved[False].Y, Back);
-  end;
   FitScreen(FLines);
   FitScreen(FOther);
   FCols := ACols;

@@ -31,6 +31,8 @@ type
     procedure TestStyles;
     procedure TestResponses;
     procedure TestResize;
+    procedure TestResizeAltScreen;
+    procedure TestEraseWide;
     procedure TestLineDrawing;
     procedure TestSplitInput;
     procedure TestOsc;
@@ -288,6 +290,37 @@ begin
   AssertEquals(8, Length(FScreen[0]^.Cells));
   FScreen.Write(Esc + '[1;8Hz');
   AssertEquals('abcd   z', FScreen.RowText(0));
+end;
+
+procedure TTermScreenTest.TestResizeAltScreen;
+begin
+  FScreen.Write('1'#13#10'2'#13#10'3'#13#10'4');
+  FScreen.Write(Esc + '[?1049h');
+  { Smaller while vim is up: the main screen keeps its cursor's line,
+    the lines over it go to the history, as without vim. }
+  FScreen.Resize(10, 2);
+  FScreen.Write(Esc + '[?1049l');
+  CheckRows(['3', '4']);
+  CheckCursor(1, 1);
+  AssertEquals(2, FScreen.HistoryCount);
+  { Larger again: they come back. }
+  FScreen.Write(Esc + '[?1049h');
+  FScreen.Resize(10, 4);
+  FScreen.Write(Esc + '[?1049l');
+  CheckRows(['1', '2', '3', '4']);
+  CheckCursor(1, 3);
+  AssertEquals(0, FScreen.HistoryCount);
+end;
+
+procedure TTermScreenTest.TestEraseWide;
+begin
+  { The cursor on a wide character's tail: erasing to the end takes the
+    head too. }
+  FScreen.Write('a日b' + Esc + '[3G' + Esc + '[K');
+  AssertEquals('a', FScreen.RowText(0));
+  { ECH over the tail of one and the head of another: both go whole. }
+  FScreen.Write(Esc + '[2;1Ha日本b' + Esc + '[2;3H' + Esc + '[2X');
+  AssertEquals('a    b', FScreen.RowText(1));
 end;
 
 procedure TTermScreenTest.TestLineDrawing;
