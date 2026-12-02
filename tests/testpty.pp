@@ -104,6 +104,8 @@ begin
   repeat
     if GetTickCount64 > Stop then
       Exit(False);
+    { Continue goes to the until: N must not end the loop. }
+    N := 1;
     if not FPty.WaitReadable(50) then
       Continue;
     N := FPty.Read(Buf, SizeOf(Buf));
@@ -210,12 +212,14 @@ end;
 procedure TPtyTest.TestResize;
 begin
   {$ifdef windows}
-  { cmd has no signal to wait for: it asks again after a pause. }
-  StartSh('echo ready& ping -n 3 127.0.0.1 >nul& mode con');
+  { cmd has no signal to wait for: it asks once the line it waits for
+    comes, after the resize. }
+  StartSh('echo ready& set /p L=& mode con');
   AssertTrue(FOutput, ReadUntil('ready'));
   FPty.Resize(50, 10);
   AssertEquals(50, FPty.Cols);
   AssertEquals(10, FPty.Rows);
+  AssertTrue('write', FPty.Write('go'#13));
   AssertTrue(FOutput, ReadUntil(' 50'#13#10, 10000));
   {$else}
   StartSh('trap "stty size; exit 0" WINCH; echo ready; ' +
@@ -257,10 +261,14 @@ begin
   AssertTrue(FPty.Error, FPty.Error <> '');
   Exit;
   {$endif}
-  AssertTrue(FPty.Start('/nonexistent/gittan-program', [], '', nil, 80, 24));
-  ReadToEnd;
-  AssertTrue('exit', WaitExit);
-  AssertEquals(127, FPty.ExitCode);
+  { The child reports the failed exec before Start returns. }
+  AssertFalse(FPty.Start('/nonexistent/gittan-program', [], '', nil, 80, 24));
+  AssertTrue(FPty.Error, Pos('/nonexistent/gittan-program: ', FPty.Error) = 1);
+  { So does a folder that is gone, rather than starting in Gittan's. }
+  FreeAndNil(FPty);
+  FPty := TGittanPty.Create;
+  AssertFalse(FPty.Start('/bin/sh', ['-c', 'true'], '/nonexistent/gittan-dir', nil, 80, 24));
+  AssertTrue(FPty.Error, Pos('/nonexistent/gittan-dir: ', FPty.Error) = 1);
 end;
 
 procedure TPtyTest.TestReader;

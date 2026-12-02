@@ -64,7 +64,8 @@ type
     {** Starts AProgram with AArgs (not counting the program itself) in
       ADir with the environment AEnv (NAME=value lines; Gittan's own
       when nil) on a terminal of ACols by ARows; false, with Error set,
-      when it could not. }
+      when it could not, a folder that is gone and a program that cannot
+      be run included (the child reports those before Start returns). }
     function Start(const AProgram: string; const AArgs: array of string;
       const ADir: string; AEnv: TStrings; ACols, ARows: integer): boolean;
     {** Waits for what the program writes and puts up to ACount bytes of
@@ -377,7 +378,8 @@ begin
   if (Result = '') or not FileExists(Result) then
     Result := '/bin/sh';
   {$elseif defined(windows)}
-  Result := ExeSearch('pwsh.exe', EnvVar('PATH'));
+  { The PATH only: ExeSearch looks in Gittan's working folder first. }
+  Result := FileSearch('pwsh.exe', EnvVar('PATH'), []);
   if Result = '' then
   begin
     Result := IncludeTrailingPathDelimiter(EnvVar('SystemRoot')) +
@@ -439,6 +441,10 @@ begin
         {$endif}
           Keep := False;
       if not Keep then
+        Continue;
+      { An empty LANG= would hide the fallback below from getenv, which
+        reads the first one; empty, it means nothing anyway. }
+      if (Name = 'LANG') and (Length(S) = Length(Name) + 1) then
         Continue;
       if ((Name = 'LANG') or (Name = 'LC_ALL') or (Name = 'LC_CTYPE')) and
         (Length(S) > Length(Name) + 1) then
@@ -536,6 +542,10 @@ var
   Mask: TSigSet;
   Child: TPid;
   S: string;
+  Report: TFilDes;
+  Failed: array[0..1] of cint;
+  N: TSsize;
+  Status: cint;
 begin
   Result := False;
   FError := '';
@@ -562,11 +572,25 @@ begin
     up the main thread (Write keeps the rest); Read waits with poll. }
   FpFcntl(FMaster, F_SETFL, FpFcntl(FMaster, F_GETFL) or O_NONBLOCK);
   SlaveName := StrPas(ptsname(FMaster));
+  { The child sets the size on the slave (macOS forgets one set on the
+    master before the slave is open); Start returns only after the exec,
+    so a Resize after it is never undone. }
   Size.ws_col := ACols;
   Size.ws_row := ARows;
   Size.ws_xpixel := 0;
   Size.ws_ypixel := 0;
   Dir := ADir;
+  { The child tells over this pipe why it could not start the program;
+    a successful exec closes it (close-on-exec) and Start reads nothing. }
+  if FpPipe(Report) <> 0 then
+  begin
+    FError := 'pipe: ' + SysErrorMessage(fpgeterrno);
+    FpClose(FMaster);
+    FMaster := -1;
+    Exit;
+  end;
+  FpFcntl(Report[0], F_SETFD, CloseOnExec);
+  FpFcntl(Report[1], F_SETFD, CloseOnExec);
   Args := TStringList.Create;
   Env := TStringList.Create;
   try
@@ -589,26 +613,59 @@ begin
         if (i <> SIGKILL) and (i <> SIGSTOP) then
           FpSignal(i, signalhandler(SIG_DFL));
       FpSetsid;
+      Failed[0] := 0;
       Slave := FpOpen(PChar(SlaveName), O_RDWR);
-      if Slave < 0 then
-        FpExit(127);
-      FpIOCtl(Slave, TIOCSCTTY, nil);
-      FpIOCtl(Slave, TIOCSWINSZ, @Size);
-      FpDup2(Slave, 0);
-      FpDup2(Slave, 1);
-      FpDup2(Slave, 2);
-      { Gittan's own files, its pipes and the other terminals' masters
-        stay with Gittan. }
-      for Fd := 3 to 1023 do
-        FpClose(Fd);
-      if Dir <> '' then
-        FpChdir(PChar(Dir));
-      FpExecve(ArgV[0], PPChar(@ArgV[0]), PPChar(@EnvV[0]));
+      if Slave >= 0 then
+      begin
+        FpIOCtl(Slave, TIOCSCTTY, nil);
+        FpIOCtl(Slave, TIOCSWINSZ, @Size);
+        FpDup2(Slave, 0);
+        FpDup2(Slave, 1);
+        FpDup2(Slave, 2);
+        { Gittan's own files, its pipes and the other terminals' masters
+          stay with Gittan; the report pipe stays until the exec. }
+        for Fd := 3 to 1023 do
+          if Fd <> Report[1] then
+            FpClose(Fd);
+        { A folder that is gone fails the start rather than starting the
+          shell in Gittan's own. }
+        Failed[0] := 2;
+        if (Dir = '') or (FpChdir(PChar(Dir)) = 0) then
+        begin
+          Failed[0] := 3;
+          FpExecve(ArgV[0], PPChar(@ArgV[0]), PPChar(@EnvV[0]));
+        end;
+      end
+      else
+        Failed[0] := 1;
+      Failed[1] := fpgeterrno;
+      FpWrite(Report[1], Failed, SizeOf(Failed));
       FpExit(127);
     end;
+    FpClose(Report[1]);
     if Child < 0 then
     begin
       FError := 'fork: ' + SysErrorMessage(fpgeterrno);
+      FpClose(Report[0]);
+      FpClose(FMaster);
+      FMaster := -1;
+      Exit;
+    end;
+    repeat
+      N := FpRead(Report[0], Failed, SizeOf(Failed));
+    until (N >= 0) or (fpgeterrno <> ESysEINTR);
+    FpClose(Report[0]);
+    if N = SizeOf(Failed) then
+    begin
+      case Failed[0] of
+        1: FError := SlaveName + ': ';
+        2: FError := Dir + ': ';
+        else
+          FError := AProgram + ': ';
+      end;
+      FError := FError + SysErrorMessage(Failed[1]);
+      repeat
+      until (FpWaitPid(Child, Status, 0) >= 0) or (fpgeterrno <> ESysEINTR);
       FpClose(FMaster);
       FMaster := -1;
       Exit;
@@ -623,7 +680,7 @@ begin
 end;
 {$elseif defined(windows)}
 var
-  InRead, OutWrite: THandle;
+  InRead, InWrite, OutRead, OutWrite: THandle;
   Info: TStartupInfoExW;
   Proc: PROCESS_INFORMATION;
   AttrSize: SIZE_T;
@@ -643,14 +700,22 @@ begin
     FError := 'This Windows has no pseudo console (Windows 10 1809 or later).';
     Exit;
   end;
-  InRead := 0;
-  OutWrite := 0;
-  if not CreatePipe(InRead, FInput, nil, PipeSize) or
-    not CreatePipe(FOutput, OutWrite, nil, PipeSize) then
+  { Each pipe's handles are kept here until both pipes exist, so a
+    failed second one leaves nothing open. }
+  if not CreatePipe(InRead, InWrite, nil, PipeSize) then
   begin
     FError := 'CreatePipe: ' + SysErrorMessage(GetLastError);
     Exit;
   end;
+  if not CreatePipe(OutRead, OutWrite, nil, PipeSize) then
+  begin
+    FError := 'CreatePipe: ' + SysErrorMessage(GetLastError);
+    CloseHandle(InRead);
+    CloseHandle(InWrite);
+    Exit;
+  end;
+  FInput := InWrite;
+  FOutput := OutRead;
   R := CreatePseudoConsole(ConsoleSize(ACols, ARows), InRead, OutWrite, 0, FConsole);
   { The console has its own copies of its ends of the pipes. }
   CloseHandle(InRead);
@@ -710,11 +775,13 @@ begin
   end;
   if not Ok then
   begin
-    CloseConsole(True);
+    { The pipes first: before Windows 11 24H2 closing a console whose
+      output nobody reads can wait for ever. }
     CloseHandle(FInput);
     CloseHandle(FOutput);
     FInput := 0;
     FOutput := 0;
+    CloseConsole(True);
     Exit;
   end;
   CloseHandle(Proc.hThread);
