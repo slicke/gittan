@@ -10,6 +10,7 @@
 ### Changed
 
 - A review comment in the change view is easier to read: each author has a colored tile with their letter, the name stands apart from the dimmed age, the text is indented under the name, an app's name has a "bot" label in place of "[bot]", and a code block or a suggested change is a box of its own, the suggestion in green. Resolved and Outdated are labels, and an outdated comment at the top of the file says which line it was on.
+- The line numbers of the change view have the same margins as the file view's. The editor draws them itself now, through an event that Gittan added to ATSynEdit (`OnCalcLineNumber`). ATSynEdit also has Gittan's fix for a text that showed cut off after another one, and two options of Gittan's that keep a line's strip and number, and the lines down a block of code, off the review comments under it, so Gittan no longer works around any of them (ATSynEdit updated).
 
 ### Fixed
 

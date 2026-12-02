@@ -766,15 +766,16 @@ end;
   Hover
   --------------------------------------------------------------------------- }
 
-{ The number the gutter shows for ARow: the change view's own (the decor
-  text, see SetRowNumbers), else the editor's. }
+{ The number the gutter shows for ARow: the change view's own (see
+  SetRowNumbers), else the editor's. }
 function TRepoFrame.RowLabel(AEd: TATSynEdit; ARow: integer): string;
 var
-  i: integer;
+  Old: boolean;
 begin
-  for i := 0 to AEd.GutterDecor.Count - 1 do
-    if AEd.GutterDecor.ItemPtr(i)^.Data.LineNum = ARow then
-      Exit(Trim(AEd.GutterDecor.ItemPtr(i)^.Data.TextAll));
+  Old := AEd = FEditOld;
+  if FOwnNumbers[Old] and (ARow >= 0) and (ARow <= High(FRowNumbers[Old])) and
+    (FRowNumbers[Old][ARow] <> '') then
+    Exit(Trim(FRowNumbers[Old][ARow]));
   Result := IntToStr(ARow + 1);
 end;
 

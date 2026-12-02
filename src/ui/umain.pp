@@ -12,7 +12,7 @@ uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, Menus, ComCtrls,
   ExtCtrls, StdCtrls, LCLType, LazLoggerBase, Math, Types, contnrs, InkDraw,
   ATSynEdit, ATScrollBar, ATSynEdit_Adapter_EControl, ATSynEdit_Bookmarks, ATSynEdit_Commands,
-  ATSynEdit_Carets, ATSynEdit_Gutter_Decor, ATSynEdit_Globals, ATStringProc,
+  ATSynEdit_Carets, ATSynEdit_Globals, ATStringProc,
   ATStringProc_WordJump,
   ATSynEdit_Markers, ATSynEdit_LineParts, ATSynEdit_Ranges, ATSynEdit_WrapInfo,
   ec_SyntAnal,
@@ -285,6 +285,8 @@ type
     TreeImages: TImageList;
     TreeSplitter: TSplitter;
     procedure EditCalcBookmarkColor(Sender: TObject; ABookmarkKind: integer;
+      var AColor: TColor);
+    procedure EditCalcLineNumber(Sender: TObject; ALine: integer; var AText: string;
       var AColor: TColor);
     procedure EditChangeZoom(Sender: TObject);
     procedure EditChangeCaretPos(Sender: TObject);
@@ -1156,7 +1158,12 @@ type
     FStats: TGittanFileStats;
     FLoadError: string;
     FDark: boolean;
-    FBookmarkBandWidth: integer;
+    { The change view's own line numbers, per editor ([AEd = FEditOld]):
+      the text of each row, empty for a row without a number, and the
+      bookmark kind that colors it (see SetRowNumbers). }
+    FOwnNumbers: array[boolean] of boolean;
+    FRowNumbers: array[boolean] of TStringArray;
+    FRowKinds: array[boolean] of TIntegerDynArray;
     FWatcher: TGittanWatcher;
     { The repository being opened, and what to do once it is. }
     FOpenJob: TGittanOpenJob;
@@ -1766,7 +1773,6 @@ type
     procedure ReviewRelayoutAsync(Data: PtrInt);
     procedure RevealTopGapAsync(Data: PtrInt);
     procedure MatchScrollPixels(ASrc, ADst: TATSynEdit);
-    procedure DrawGapGutter(AEd: TATSynEdit; C: TCanvas);
     procedure EditDrawGap(Sender: TObject; C: TCanvas; const ARect: TRect;
       AGap: TATGapItem);
     procedure EditClickGap(Sender: TObject; AGapItem: TATGapItem; APos: TPoint);
@@ -4596,7 +4602,6 @@ begin
   FPullTimer.OnTimer := @PullTimerTimer;
   Application.AddOnActivateHandler(@AppActivate);
   Application.AddOnDeactivateHandler(@AppDeactivate);
-  FBookmarkBandWidth := Edit.OptGutterWidthBookmarks;
   { The second editor shows the old side of the side-by-side view, left
     of the first, which then shows the new side. It has its own adapter,
     since an adapter parses one text. }
@@ -5300,7 +5305,13 @@ begin
   AEd.MouseActions := Actions;
   AEd.OptNumbersStyle := TATEditorNumbersStyle.All;
   AEd.OptTabSize := FTabSize;
-  AEd.GutterDecorAlignment := taRightJustify;
+  AEd.OnCalcLineNumber := @EditCalcLineNumber;
+  { A line's number background, strip and bookmark stay in the line's
+    height, off the review cards under it (the gaps), and the block
+    staples, the lines the editor draws down a block of code, stop at a
+    card and go on under it. }
+  AEd.OptGutterLineHeightAtGaps := True;
+  AEd.OptStapleBreakAtGaps := True;
   AEd.OnChangeZoom := @EditChangeZoom;
   AEd.OnCalcBookmarkColor := @EditCalcBookmarkColor;
   AEd.OnMouseUp := @EditMouseUp;
@@ -5369,8 +5380,6 @@ end;
   its own palette, light by default, and the lexer colors are tuned for a
   white background, so both are set here from FDark. }
 procedure TRepoFrame.ApplyEditorColors(AEd: TATSynEdit);
-var
-  i: integer;
 begin
   AEd.Colors.Init;
   { The strip in the gutter: added lines green, deleted (the "changed"
@@ -5424,11 +5433,6 @@ begin
       ComboboxArrow := RGBToColor(133, 133, 133);
       ComboboxArrowBG := RGBToColor(40, 40, 40);
     end;
-  { The change view's line numbers carry their own color: the strip's
-    green on an added line. }
-  for i := 0 to AEd.GutterDecor.Count - 1 do
-    AEd.GutterDecor.ItemPtr(i)^.Data.TextColor := LineNumberColor(
-      AEd.GutterDecor.ItemPtr(i)^.Data.Tag);
   AEd.Invalidate;
 end;
 
@@ -6920,17 +6924,6 @@ begin
   ResetLineNumbers(AEd);
   AEd.ModeReadOnly := False;
   AEd.Text := UTF8Decode(AText);
-  { Setting Text skips the wrap rebuild while the editor has no fold ranges
-    (it is in "virtual" wrap mode then) and never flags one as needed, so
-    once the lexer adds folds the wrap items of the previous text are
-    reused and lines paint cut off. LoadFromFile clears the wrap info and
-    flags the rebuild itself; do the same here. The rebuild must be a full
-    one: the editor otherwise applies the line operations it recorded for
-    the replacement to the cleared wrap info, which can leave it empty
-    and the editor blank (seen when the history view replaced its own
-    text), so the recorded operations are dropped too. }
-  AEd.WrapInfo.Clear;
-  AEd.Strings.WrapStructInvalidate;
   AEd.Update(True);
   AEd.ModeReadOnly := True;
   AEd.FileName := '';
@@ -7447,41 +7440,60 @@ end;
   ---------------------------------------------------------------------------
   The change view keeps deleted lines in the text, so the editor's own
   numbering counts them and every line below a deletion shows a number
-  too high. ATSynEdit has no hook for the number text, but its gutter
-  "decor" draws a text per line in the bookmark band. So the number band
-  is hidden, the bookmark band is widened to the number width, and each
-  row gets its number in the file as decor text; a row without one (a
-  deleted line in the unified view, a gap, a filler) gets none. The file
-  view uses the editor's own numbering. }
+  too high. The editor asks for the text and the color of each number it
+  paints (OnCalcLineNumber), so each row gets its number in the file
+  there; a row without one (a deleted line in the unified view, a gap, a
+  filler) gets none. The file view uses the editor's own numbering. }
 
 { ANumbers holds one number per row, 0 for none; AKinds the bookmark
-  kind of the row, which colors the number. }
+  kind of the row, which colors the number. The editor sizes its number
+  band from the number of rows, which says nothing of the numbers shown,
+  so the band is sized here (UpdateNumberWidth). The caret's row gets no
+  background in the band, as it had none before the numbers were the
+  editor's. }
 procedure TRepoFrame.SetRowNumbers(AEd: TATSynEdit; const ANumbers, AKinds: TIntegerDynArray);
 var
-  Decor: TATGutterDecorData;
+  Old: boolean;
   Band, i: integer;
 begin
+  Old := AEd = FEditOld;
+  FRowNumbers[Old] := nil;
+  SetLength(FRowNumbers[Old], Length(ANumbers));
   for i := 0 to High(ANumbers) do
-  begin
-    if ANumbers[i] = 0 then
-      Continue;
-    Decor := Default(TATGutterDecorData);
-    Decor.LineNum := i;
-    Decor.ImageIndex := -1;
-    { The trailing space keeps the right-aligned number off the next band. }
-    Decor.TextAll := IntToStr(ANumbers[i]) + ' ';
-    { The tag keeps the kind, so ApplyTheme can recolor the number. }
-    Decor.Tag := AKinds[i];
-    Decor.TextColor := LineNumberColor(Decor.Tag);
-    AEd.GutterDecor.Add(Decor);
-  end;
-  Band := AEd.Gutter.FindIndexByTag(ATEditorOptions.GutterTagNumbers);
-  if Band >= 0 then
-    AEd.Gutter[Band].Visible := False;
+    if ANumbers[i] <> 0 then
+      FRowNumbers[Old][i] := IntToStr(ANumbers[i]);
+  FRowKinds[Old] := Copy(AKinds);
+  FOwnNumbers[Old] := True;
+  AEd.OptNumbersAutosize := False;
+  AEd.OptShowGutterCaretBG := False;
+  { The bookmark band is empty room left of the numbers. }
   Band := AEd.Gutter.FindIndexByTag(ATEditorOptions.GutterTagBookmarks);
   if Band >= 0 then
-    AEd.Gutter[Band].Scaled := False;
+    AEd.Gutter[Band].Visible := False;
   UpdateNumberWidth(AEd);
+end;
+
+{ The text and the color of the number the editor is about to paint at
+  row ALine: the change view's own while it has them. A row of the usual
+  color keeps the one the editor chose. }
+procedure TRepoFrame.EditCalcLineNumber(Sender: TObject; ALine: integer; var AText: string;
+  var AColor: TColor);
+var
+  Old: boolean;
+begin
+  Old := Sender = FEditOld;
+  if not Old and (Sender <> Edit) then
+    Exit;
+  if not FOwnNumbers[Old] then
+    Exit;
+  if (ALine < 0) or (ALine > High(FRowNumbers[Old])) then
+  begin
+    AText := '';
+    Exit;
+  end;
+  AText := FRowNumbers[Old][ALine];
+  if (ALine <= High(FRowKinds[Old])) and (FRowKinds[Old][ALine] <> 0) then
+    AColor := LineNumberColor(FRowKinds[Old][ALine]);
 end;
 
 { An added line's number takes the strip's green, a deleted line's (on
@@ -7505,16 +7517,18 @@ end;
 { Back to the editor's own numbering. }
 procedure TRepoFrame.ResetLineNumbers(AEd: TATSynEdit);
 var
+  Old: boolean;
   Band: integer;
 begin
-  AEd.GutterDecor.Clear;
-  Band := AEd.Gutter.FindIndexByTag(ATEditorOptions.GutterTagNumbers);
-  if Band >= 0 then
-    AEd.Gutter[Band].Visible := True;
+  Old := AEd = FEditOld;
+  FOwnNumbers[Old] := False;
+  FRowNumbers[Old] := nil;
+  FRowKinds[Old] := nil;
+  AEd.OptNumbersAutosize := True;
+  AEd.OptShowGutterCaretBG := True;
   Band := AEd.Gutter.FindIndexByTag(ATEditorOptions.GutterTagBookmarks);
   if Band >= 0 then
-    AEd.Gutter[Band].Scaled := True;
-  AEd.OptGutterWidthBookmarks := FBookmarkBandWidth;
+    AEd.Gutter[Band].Visible := True;
 end;
 
 { The width of one character of AEd's font, at its zoom, measured here:
@@ -7541,20 +7555,25 @@ begin
   Result := Max(1, C.TextWidth(ATEditorOptions.SampleChar));
 end;
 
-{ The bookmark band holds the line numbers while the change view is shown:
-  room for the widest number (its text has the trailing space) and one
-  character of indent. The band width is reapplied by the editor on every
+{ The number band while the change view numbers the rows itself: room
+  for the widest number and the editor's indent on both sides, as the
+  editor sizes the band for its own numbers, and for two digits at
+  least, as it does. The band width is reapplied by the editor on every
   update, so the option is set rather than the band. }
 procedure TRepoFrame.UpdateNumberWidth(AEd: TATSynEdit);
 var
-  Widest, i: integer;
+  Old: boolean;
+  Widest, CharW, i: integer;
 begin
-  if AEd.GutterDecor.Count = 0 then
+  Old := AEd = FEditOld;
+  if not FOwnNumbers[Old] then
     Exit;
-  Widest := 0;
-  for i := 0 to AEd.GutterDecor.Count - 1 do
-    Widest := Max(Widest, Length(AEd.GutterDecor.ItemPtr(i)^.Data.TextAll));
-  AEd.OptGutterWidthBookmarks := (Widest + 1) * EditorCharWidth(AEd);
+  Widest := 2;
+  for i := 0 to High(FRowNumbers[Old]) do
+    Widest := Max(Widest, UTF8Length(FRowNumbers[Old][i]));
+  CharW := EditorCharWidth(AEd);
+  AEd.OptGutterWidthNumbers := Widest * CharW +
+    2 * (CharW * AEd.OptNumbersIndentPercents div 100);
 end;
 
 { The two editors zoom together. }

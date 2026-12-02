@@ -1490,7 +1490,7 @@ begin
 end;
 
 { Shows the chosen sample, its button down and the others up. The text is
-  set as TRepoFrame.ShowText sets it, with the wrap info rebuilt. }
+  set as TRepoFrame.ShowText sets it. }
 procedure TSettingsForm.ShowSample;
 var
   i: integer;
@@ -1505,8 +1505,6 @@ begin
   FAdapter.Lexer := nil;
   FSampleEdit.ModeReadOnly := False;
   FSampleEdit.Text := UTF8Decode(Samples[FSample].Text);
-  FSampleEdit.WrapInfo.Clear;
-  FSampleEdit.Strings.WrapStructInvalidate;
   FSampleEdit.ModeReadOnly := True;
   if FLexers <> nil then
     FAdapter.Lexer := FLexers.ByName(Samples[FSample].Lexer);

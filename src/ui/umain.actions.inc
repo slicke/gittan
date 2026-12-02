@@ -1262,7 +1262,6 @@ var
   Down: boolean;
   R: TRect;
 begin
-  DrawGapGutter(TATSynEdit(Sender), C);
   DrawBlame(TATSynEdit(Sender), C);
   DrawInitials(TATSynEdit(Sender), C);
   DrawDiscard(TATSynEdit(Sender), C);
