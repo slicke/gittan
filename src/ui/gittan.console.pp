@@ -67,6 +67,13 @@ type
     property Font;
   end;
 
+{** Color AIndex of the 16 a terminal theme has for a dark or a light
+  background. }
+function TermPaletteColor(AIndex: integer; ADark: boolean): TColor;
+
+{** True for a background the dark 16 colors suit. }
+function IsDarkBack(AColor: TColor): boolean;
+
 implementation
 
 uses
@@ -89,6 +96,22 @@ begin
   Result := RGBToColor((ARGB shr 16) and $FF, (ARGB shr 8) and $FF, ARGB and $FF);
 end;
 
+function TermPaletteColor(AIndex: integer; ADark: boolean): TColor;
+begin
+  if ADark then
+    Result := RGBColor(DarkPalette[AIndex and 15])
+  else
+    Result := RGBColor(LightPalette[AIndex and 15]);
+end;
+
+function IsDarkBack(AColor: TColor): boolean;
+var
+  C: TColor;
+begin
+  C := ColorToRGB(AColor);
+  Result := Red(C) * 299 + Green(C) * 587 + Blue(C) * 114 < 128000;
+end;
+
 { TGittanConsole }
 
 constructor TGittanConsole.Create(AOwner: TComponent);
@@ -107,19 +130,14 @@ end;
 
 procedure TGittanConsole.SetColors(ABack, AText, ABar: TColor);
 var
-  C: TColor;
   i: integer;
 begin
   FBack := ABack;
   FFore := AText;
   FBar := ABar;
   Color := ABack;
-  C := ColorToRGB(ABack);
   for i := 0 to 15 do
-    if Red(C) * 299 + Green(C) * 587 + Blue(C) * 114 < 128000 then
-      FPalette[i] := RGBColor(DarkPalette[i])
-    else
-      FPalette[i] := RGBColor(LightPalette[i]);
+    FPalette[i] := TermPaletteColor(i, IsDarkBack(ABack));
   Invalidate;
 end;
 

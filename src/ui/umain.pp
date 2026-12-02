@@ -20,6 +20,7 @@ uses
   gittan.summary, gittan.welcome, gittan.fileheader, gittan.watch, gittan.settings,
   gittan.sidenav, gittan.repoinfo, gittan.repopage, gittan.subpage,
   gittan.repocommands, gittan.repoconfig, gittan.project, gittan.commandpage, gittan.projectpage, gittan.job,
+  gittan.termview,
   gittan.settingsdlg, gittan.findbar, gittan.worddiff, gittan.symbols, gittan.symbolbar,
   {$IFDEF LCLCocoa}gittan.memohint,{$ENDIF}
   {$IFDEF OWNBAR}gittan.owntitlebar,{$ENDIF}
@@ -885,6 +886,10 @@ type
       a snapshot came since its reports were built, and whether their
       reload is queued (ReloadProjectAsync). }
     FProjectPage: TGittanProjectPage;
+    { The terminal under the editor (umain.terminal.inc), made the first
+      time it is shown, and the splitter over it. }
+    FTermView: TGittanTermView;
+    FTermSplitter: TSplitter;
     FProjectStale, FProjectReloadQueued: boolean;
     { The list of the kinds of project to pick from, under the page's
       chip. }
@@ -1495,6 +1500,11 @@ type
     procedure LoadProject;
     procedure ReloadProjectAsync(Data: PtrInt);
     procedure MenuProjectClick(Sender: TObject);
+    procedure MenuTerminalClick(Sender: TObject);
+    procedure ShowTerminal(AShow: boolean);
+    procedure TermExit(Sender: TObject);
+    procedure ApplyTermTheme;
+    function TermFocused: boolean;
     procedure ShowProject;
     procedure ProjectPageOpenUrl(Sender: TObject; const AText: string);
     procedure ProjectPageIgnore(Sender: TObject; const ACheck: TGittanProjectCheck);
@@ -2857,6 +2867,7 @@ resourcestring
   rsRepoInfo = 'Repository &Info';
   rsCommandsMenu = '&Commands';
   rsProjectMenu = 'Pro&ject';
+  rsTerminalMenu = '&Terminal';
   rsNavProject = 'Project';
   rsAutomaticKinds = 'Automatic';
   rsProjectKinds = 'Kinds of project';
@@ -5668,6 +5679,7 @@ begin
   ColorSidebar;
   RecolorWords(Edit);
   RecolorWords(FEditOld);
+  ApplyTermTheme;
 end;
 
 { A dropped folder opens as a repository, a dropped file as a file. }
@@ -6377,6 +6389,8 @@ begin
     @MenuPullsClick);
   FPullsItem.Visible := Assigned(FForge);
   AddItem(ViewMenu, rsProjectMenu, ShortCut(VK_7, ViewKeys), @MenuProjectClick);
+  { Ctrl+` on every system, as in VS Code. }
+  AddItem(ViewMenu, rsTerminalMenu, ShortCut(VK_OEM_3, [ssCtrl]), @MenuTerminalClick);
   ViewMenu.Add(NewLine);
   FCompareMenu := AddItem(ViewMenu, rsCompareWith, 0, nil);
   RebuildCompareMenu;
@@ -6591,6 +6605,15 @@ var
   C: TWinControl;
 begin
   C := Screen.ActiveControl;
+  if C is TGittanTermView then
+  begin
+    case AAction of
+      eaCopy: TGittanTermView(C).CopySelection;
+      eaPaste: TGittanTermView(C).PasteClipboard;
+      eaSelectAll: TGittanTermView(C).SelectAll;
+    end;
+    Exit;
+  end;
   if C is TATSynEdit then
   begin
     TATSynEdit(C).DoCommand(EdCommands[AAction], TATCommandInvoke.AppInternal);
@@ -7526,6 +7549,8 @@ begin
   ApplyBlame;
   if FMdPreview.Visible then
     FMdPreview.SetFontSize(EditorFontSize(Edit));
+  if FTermView <> nil then
+    FTermView.Font.Size := EditorFontSize(Edit);
 end;
 
 { ---------------------------------------------------------------------------
@@ -9360,6 +9385,9 @@ end;
 { A command's key runs it (CommandKey). }
 procedure TRepoFrame.FormKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
 begin
+  { The terminal's keys are the shell's. }
+  if TermFocused then
+    Exit;
   if TimelapseKey(Key, Shift) or HistoryEscape(Key, Shift) or CommandKey(Key, Shift) then
     Key := 0;
 end;
@@ -9499,6 +9527,7 @@ const
 {$I umain.repofiles.inc}
 {$I umain.repopage.inc}
 {$I umain.commands.inc}
+{$I umain.terminal.inc}
 {$I umain.project.inc}
 {$I umain.submodules.inc}
 {$I umain.update.inc}
