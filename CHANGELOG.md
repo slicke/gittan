@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- The editor's zoom is kept for the next start. A zoom applies to every tab, so a tab left at another zoom no longer puts that one back when Gittan closes.
 - The output of a hook shows hidden text, double underline and overline as a terminal does, and a color for the underline no longer turns the text after it dim, italic or underlined.
 
 ## 1.1 (build-149, 2026-12-01)

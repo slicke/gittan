@@ -2603,6 +2603,9 @@ type
       the editors when it is one of them, as View > Zoom In and Out do
       but in proportion to the pinch. }
     function PinchZoom(AOver: TControl; AMagnification: double; ABegan: boolean): boolean;
+    {** Another tab zoomed (EditChangeZoom): the editors take its zoom,
+      as OptScaleFont (0 for the default). }
+    procedure TakeZoom(AScale: integer);
     procedure ExtSetStatus(const AText: string; ASeconds: integer);
     procedure ExtOpenFile(const APath: string; ALine: integer);
     {** A banner from an extension: an error's, which stays, or a note. }
@@ -7553,6 +7556,7 @@ end;
 procedure TRepoFrame.EditChangeZoom(Sender: TObject);
 var
   Other: TATSynEdit;
+  i: integer;
 begin
   if Sender = FEditOld then
     Other := Edit
@@ -7561,13 +7565,32 @@ begin
   if Other.OptScaleFont <> TATSynEdit(Sender).OptScaleFont then
     Other.OptScaleFont := TATSynEdit(Sender).OptScaleFont;
   EditorMetricsChanged;
+  { One zoom for every tab, kept at once: each tab saves its own at the
+    close, the shown one last, so a tab left at another zoom would
+    otherwise put that back at the next start. }
+  App.Settings.Zoom := TATSynEdit(Sender).OptScaleFont;
+  for i := 0 to FWindow.FrameCount - 1 do
+    if FWindow.FrameAt(i) <> Self then
+      FWindow.FrameAt(i).TakeZoom(App.Settings.Zoom);
+end;
+
+procedure TRepoFrame.TakeZoom(AScale: integer);
+begin
+  if (Edit.OptScaleFont = AScale) and (FEditOld.OptScaleFont = AScale) then
+    Exit;
+  Edit.OptScaleFont := AScale;
+  FEditOld.OptScaleFont := AScale;
+  Edit.Invalidate;
+  FEditOld.Invalidate;
+  EditorMetricsChanged;
 end;
 
 { The editors' font or zoom changed: the number and blame bands are
   sized from the character width, and the preview's text follows the
   editor's size. EditChangeZoom calls it, which the wheel and the
   editor's own keys reach through OnChangeZoom and the menu's Zoom In
-  and Out directly; Actual Size and a new font call it themselves. }
+  and Out and Actual Size directly; a new font and another tab's zoom
+  (TakeZoom) call it themselves. }
 procedure TRepoFrame.EditorMetricsChanged;
 begin
   UpdateNumberWidth(Edit);

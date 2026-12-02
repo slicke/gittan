@@ -427,8 +427,7 @@ end;
 procedure TRepoFrame.MenuZoomResetClick(Sender: TObject);
 begin
   Edit.OptScaleFont := 0;
-  FEditOld.OptScaleFont := 0;
-  EditorMetricsChanged;
+  EditChangeZoom(Edit);
 end;
 
 procedure TRepoFrame.MenuFontClick(Sender: TObject);
