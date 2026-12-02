@@ -742,7 +742,7 @@ procedure TRepoFrame.PreviewSettings(AFont: TFont; ATheme, ATabSize: integer);
 begin
   if not Edit.Font.IsEqual(AFont) then
     ApplyEditorFont(AFont);
-  if ATheme <> FSyntaxTheme then
+  if (ATheme >= 0) and (ATheme <> FSyntaxTheme) then
     SetSyntaxTheme(ATheme);
   ApplyTabSize(ATabSize);
 end;

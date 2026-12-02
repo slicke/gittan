@@ -2962,6 +2962,8 @@ resourcestring
   rsFont = 'Fo&nt...';
   rsMenuBar = '&Menu Bar';
   rsSyntaxTheme = 'Syntax T&heme';
+  rsThemeLightOnly = '%s (Light Only)';
+  rsThemeDarkOnly = '%s (Dark Only)';
   rsTagline = 'See what changed in a git repository';
   rsGo = '&Go';
   rsTools = '&Tools';
@@ -5517,14 +5519,33 @@ begin
     end;
 end;
 
+{ The caption of the syntax theme AIndex in View > Syntax Theme: a theme
+  of the other appearance, greyed out, says which it is for. }
+function ThemeItemCaption(AIndex: integer; ADark: boolean): string;
+begin
+  Result := SyntaxThemes[AIndex].Name;
+  if not SyntaxThemeFits(AIndex, ADark) then
+    if ADark then
+      Result := Format(rsThemeLightOnly, [Result])
+    else
+      Result := Format(rsThemeDarkOnly, [Result]);
+end;
+
 procedure TRepoFrame.ApplyTheme;
 var
   P: TGittanPalette;
   List: TGittanPopupList;
+  i: integer;
 begin
   ApplyEditorColors(Edit);
   ApplyEditorColors(FEditOld);
   App.Lexers.ApplyTheme(FDark, FSyntaxTheme);
+  { A theme of the other appearance would show the default's colors. }
+  for i := 0 to High(FThemeItems) do
+  begin
+    FThemeItems[i].Enabled := SyntaxThemeFits(i, FDark);
+    FThemeItems[i].Caption := ThemeItemCaption(i, FDark);
+  end;
   { The graph's lanes take the history view's hues. }
   FGraph.SetLaneColors([HistoryColor(0, htSwatch), HistoryColor(1, htSwatch),
     HistoryColor(2, htSwatch), HistoryColor(3, htSwatch), HistoryColor(4, htSwatch),
@@ -6464,10 +6485,14 @@ begin
   SetLength(FThemeItems, Length(SyntaxThemes));
   for i := 0 to High(SyntaxThemes) do
   begin
-    Item := AddItem(Sub, SyntaxThemes[i].Name, 0, @MenuSyntaxThemeClick);
+    { VS Code's themes, after Gittan's own. }
+    if i = BuiltinThemeCount then
+      Sub.Add(NewLine);
+    Item := AddItem(Sub, ThemeItemCaption(i, FDark), 0, @MenuSyntaxThemeClick);
     Item.Tag := i;
     Item.RadioItem := True;
     Item.Checked := i = FSyntaxTheme;
+    Item.Enabled := SyntaxThemeFits(i, FDark);
     FThemeItems[i] := Item;
   end;
   {$IF DEFINED(LCLWin32) OR DEFINED(LCLGtk3)}

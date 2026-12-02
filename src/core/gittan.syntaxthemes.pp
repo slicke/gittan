@@ -36,10 +36,15 @@ type
   {** $RRGGBB per role. }
   TThemeRoleColors = array[TThemeRole] of cardinal;
 
+  {** The appearances a theme is made for. A theme of one side (a VS Code
+    theme is light or dark) leaves the other to the default theme. }
+  TThemeSide = (tsBoth, tsLight, tsDark);
+
   TSyntaxTheme = record
     Name: string;
     Light, Dark: TThemeRoleColors;
     Bold, Italic: TThemeRoles;
+    Side: TThemeSide;
   end;
 
 const
@@ -49,7 +54,7 @@ const
   { Role order: Text, Variable, Type, Function, Constant, Keyword, Control,
     Error, String, Regex, Comment, Preproc, Number, Value, TagBound, Tag,
     Attribute. }
-  SyntaxThemes: array[0..4] of TSyntaxTheme = (
+  BuiltinSyntaxThemes: array[0..4] of TSyntaxTheme = (
     { VS Code's Light+ and Dark+ token colors. }
     (Name: 'VS Code';
      Light: (NoColor, $001080, $267F99, $795E26, $0070C1, $0000FF, $AF00DB,
@@ -58,7 +63,7 @@ const
      Dark: (NoColor, $9CDCFE, $4EC9B0, $DCDCAA, $4FC1FF, $569CD6, $C586C0,
        $F44747, $CE9178, $D16969, $6A9955, $C586C0, $B5CEA8, $CE9178,
        $808080, $569CD6, $9CDCFE);
-     Bold: []; Italic: []),
+     Bold: []; Italic: []; Side: tsBoth),
     { RAD Studio's default editor colors: reserved words bold navy,
       comments green italics, strings and numbers blue, directives teal,
       identifiers plain. The dark side carries the same scheme over to a
@@ -70,7 +75,7 @@ const
      Dark: (NoColor, NoColor, NoColor, NoColor, NoColor, $9DB8F0, $9DB8F0,
        $FF6B6B, $5FA8FF, $5FA8FF, $6CBF6C, $4EC9C9, $5FA8FF, $5FA8FF,
        $9DB8F0, $9DB8F0, $E5A07A);
-     Bold: [trKeyword, trControl]; Italic: [trComment]),
+     Bold: [trKeyword, trControl]; Italic: [trComment]; Side: tsBoth),
     { GitHub's Primer colors, as on github.com in light and dark mode. }
     (Name: 'GitHub';
      Light: (NoColor, $953800, $953800, $8250DF, $0550AE, $CF222E, $CF222E,
@@ -79,7 +84,7 @@ const
      Dark: (NoColor, $FFA657, $FFA657, $D2A8FF, $79C0FF, $FF7B72, $FF7B72,
        $FFA198, $A5D6FF, $7EE787, $8B949E, $FF7B72, $79C0FF, $A5D6FF,
        NoColor, $7EE787, $79C0FF);
-     Bold: []; Italic: []),
+     Bold: []; Italic: []; Side: tsBoth),
     { Ethan Schoonover's Solarized: the same accent colors on either side,
       the comments in the base tone meant for the background. }
     (Name: 'Solarized';
@@ -89,7 +94,7 @@ const
      Dark: (NoColor, $268BD2, $B58900, $268BD2, $2AA198, $859900, $859900,
        $DC322F, $2AA198, $DC322F, $586E75, $CB4B16, $D33682, $2AA198,
        NoColor, $268BD2, $B58900);
-     Bold: []; Italic: [trComment]),
+     Bold: []; Italic: [trComment]; Side: tsBoth),
     { Xcode's Default (Light) and Default (Dark). }
     (Name: 'Xcode';
      Light: (NoColor, $326D74, $0B4F79, $326D74, $6C36A9, $9B2393, $9B2393,
@@ -98,15 +103,34 @@ const
      Dark: (NoColor, $67B7A4, $5DD8FF, $67B7A4, $A167E6, $FC5FA3, $FC5FA3,
        $FF8170, $FC6A5D, $FC6A5D, $6C7986, $FD8F3F, $D0BF69, $D0BF69,
        NoColor, $FC5FA3, $BF8555);
-     Bold: [trKeyword, trControl]; Italic: [])
+     Bold: [trKeyword, trControl]; Italic: []; Side: tsBoth)
   );
+
+  {** How many of SyntaxThemes are Gittan's own; the rest were added. }
+  BuiltinThemeCount = Length(BuiltinSyntaxThemes);
+
+var
+  {** Every theme: BuiltinSyntaxThemes, then those AddSyntaxTheme added
+    (VS Code's, gittan.vscodethemes). }
+  SyntaxThemes: array of TSyntaxTheme;
+
+{** Whether ATheme is made for a dark (ADark) or a light editor: a theme
+  of the other side shows the default theme's colors there, so the menu
+  and the settings grey it out. }
+function SyntaxThemeFits(ATheme: integer; ADark: boolean): boolean;
+
+{** Adds ATheme to SyntaxThemes and returns its index, or -1 when a
+  theme of that name is there already. }
+function AddSyntaxTheme(const ATheme: TSyntaxTheme): integer;
 
 {** The index of the theme with this name (case ignored), or -1. }
 function FindSyntaxTheme(const AName: string): integer;
 
 {** The color ($RRGGBB, or NoColor) and font style ATheme gives the
   CudaText theme style AStyleName on a dark or a light editor. False when
-  the style is not one the themes color; the lexer then keeps its own. }
+  the style is not one the themes color; the lexer then keeps its own. A
+  theme made for the other appearance (Side) answers with the default
+  theme's colors. }
 function SyntaxThemeStyle(ATheme: integer; const AStyleName: string;
   ADark: boolean; out AColor: cardinal; out AStyle: TThemeFontStyles): boolean;
 
@@ -169,6 +193,27 @@ begin
   Result := -1;
 end;
 
+function SyntaxThemeFits(ATheme: integer; ADark: boolean): boolean;
+begin
+  if (ATheme < 0) or (ATheme > High(SyntaxThemes)) then
+    Exit(False);
+  case SyntaxThemes[ATheme].Side of
+    tsLight: Result := not ADark;
+    tsDark: Result := ADark;
+    else
+      Result := True;
+  end;
+end;
+
+function AddSyntaxTheme(const ATheme: TSyntaxTheme): integer;
+begin
+  if FindSyntaxTheme(ATheme.Name) >= 0 then
+    Exit(-1);
+  Result := Length(SyntaxThemes);
+  SetLength(SyntaxThemes, Result + 1);
+  SyntaxThemes[Result] := ATheme;
+end;
+
 function SyntaxThemeStyle(ATheme: integer; const AStyleName: string;
   ADark: boolean; out AColor: cardinal; out AStyle: TThemeFontStyles): boolean;
 var
@@ -178,6 +223,9 @@ begin
   AColor := NoColor;
   AStyle := [];
   if (ATheme < 0) or (ATheme > High(SyntaxThemes)) then
+    ATheme := DefaultSyntaxTheme;
+  if ((SyntaxThemes[ATheme].Side = tsLight) and ADark) or
+    ((SyntaxThemes[ATheme].Side = tsDark) and not ADark) then
     ATheme := DefaultSyntaxTheme;
   for i := 0 to High(StyleRoles) do
     if StyleRoles[i].Name = AStyleName then
@@ -200,4 +248,15 @@ begin
   Result := False;
 end;
 
+procedure InitThemes;
+var
+  i: integer;
+begin
+  SetLength(SyntaxThemes, Length(BuiltinSyntaxThemes));
+  for i := 0 to High(BuiltinSyntaxThemes) do
+    SyntaxThemes[i] := BuiltinSyntaxThemes[i];
+end;
+
+initialization
+  InitThemes;
 end.

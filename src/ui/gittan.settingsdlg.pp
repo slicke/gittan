@@ -471,6 +471,11 @@ type
     procedure SizeChange(Sender: TObject);
     procedure TabChange(Sender: TObject);
     procedure ThemeChange(Sender: TObject);
+    {** The index into SyntaxThemes of the theme picked, or -1. }
+    function PickedTheme: integer;
+    {** Picks ATheme, added to the list when it is one of the other
+      appearance (the one chosen before the appearance changed). }
+    procedure PickTheme(ATheme: integer);
     procedure ToolChange(Sender: TObject);
     procedure AIChange(Sender: TObject);
     procedure HostingChange(Sender: TObject);
@@ -622,8 +627,11 @@ begin
   AddLabel(rsSyntaxTheme, 16);
   FThemeBox := TComboBox.Create(Self);
   FThemeBox.Style := csDropDownList;
+  { The themes of the other appearance would show the default's colors
+    (a combo box cannot grey out an item, so they are left out). }
   for i := 0 to High(SyntaxThemes) do
-    FThemeBox.Items.Add(SyntaxThemes[i].Name);
+    if SyntaxThemeFits(i, IsDarkMode) then
+      FThemeBox.Items.AddObject(SyntaxThemes[i].Name, TObject(PtrInt(i)));
   FThemeBox.OnChange := @ThemeChange;
   Place(FThemeBox, 4);
 
@@ -1450,7 +1458,7 @@ begin
   if FLoading then
     Exit;
   if Assigned(FPreview) then
-    FPreview(FFont, FThemeBox.ItemIndex, FTabEdit.Value);
+    FPreview(FFont, PickedTheme, FTabEdit.Value);
   StyleSample;
 end;
 
@@ -1552,6 +1560,25 @@ end;
 procedure TSettingsForm.ThemeChange(Sender: TObject);
 begin
   Preview;
+end;
+
+function TSettingsForm.PickedTheme: integer;
+begin
+  if FThemeBox.ItemIndex < 0 then
+    Result := -1
+  else
+    Result := PtrInt(FThemeBox.Items.Objects[FThemeBox.ItemIndex]);
+end;
+
+procedure TSettingsForm.PickTheme(ATheme: integer);
+var
+  i: integer;
+begin
+  i := FThemeBox.Items.IndexOfObject(TObject(PtrInt(ATheme)));
+  if (i < 0) and (ATheme >= 0) and (ATheme <= High(SyntaxThemes)) then
+    i := FThemeBox.Items.AddObject(SyntaxThemes[ATheme].Name,
+      TObject(PtrInt(ATheme)));
+  FThemeBox.ItemIndex := i;
 end;
 
 { The versions on About name the tools as the fields have them. }
@@ -2070,7 +2097,7 @@ begin
     F.FFont.Assign(AFont);
     F.ShowFont;
     F.FLoading := True;
-    F.FThemeBox.ItemIndex := AValues.Theme;
+    F.PickTheme(AValues.Theme);
     F.FTabEdit.Value := AValues.TabSize;
     F.FLoading := False;
     F.FEditorEdit.Text := AValues.EditorCommand;
@@ -2119,7 +2146,8 @@ begin
     if Result then
     begin
       AFont.Assign(F.FFont);
-      AValues.Theme := F.FThemeBox.ItemIndex;
+      if F.PickedTheme >= 0 then
+        AValues.Theme := F.PickedTheme;
       AValues.TabSize := F.FTabEdit.Value;
       AValues.EditorCommand := Trim(F.FEditorEdit.Text);
       AValues.TerminalCommand := Trim(F.FTerminalEdit.Text);

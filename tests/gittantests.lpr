@@ -14,7 +14,7 @@ uses
   {$ENDIF}
   Classes, SysUtils, consoletestrunner, fpcunit, fpcunitreport, plaintestreport,
   testworddiff, testgit, testsettings, testsymbols, testlexerpick,
-  testsymbolindex, testsnapshots, testblame, testhistory, testsyntaxthemes,
+  testsymbolindex, testsnapshots, testblame, testhistory, testsyntaxthemes, testvscodethemes,
   testgithub, testconflicts, testcli, testsymbolchanges,
   testcallers, testrepofiles, testdiscard, testkeep, testleaveout, testsubmodules, testupdate,
   testreviews, testgraph, testaskpass, testpofile, testcommitjob, testrepoinfo, testrebase, testcommitstats, testwatch, testjob, testterminal, testpty, testtermscreen, testhttp,

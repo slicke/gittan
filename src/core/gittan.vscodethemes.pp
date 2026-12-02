@@ -1,0 +1,675 @@
+unit gittan.vscodethemes;
+
+{** VS Code's color themes as syntax themes.
+
+  VS Code, its Insiders build, VSCodium and Cursor keep their extensions
+  in folders of their own, the themes that come with the program in one
+  and those the user installed in another. An extension that brings
+  themes lists them in its package.json (contributes.themes: a label, the
+  appearance as uiTheme and the path of the theme file). A theme file is
+  JSON with comments; its tokenColors are TextMate rules, a scope
+  selector or a list of them with a foreground and a fontStyle, and it
+  may include another theme file whose rules come first.
+
+  Gittan's themes give a color per role (gittan.syntaxthemes), so a VS
+  Code theme becomes one by asking it, for each role, the color it gives
+  a scope a token of that role has: keyword.control for the control
+  keywords, entity.name.function for functions and so on, the rule whose
+  selector matches with the most parts winning, and of equals the later.
+  A selector with a parent scope (source.python keyword) or an exclusion
+  holds only in a context, so it is left out. Only the token colors are
+  read: the editor's background and text stay Gittan's, and a theme
+  colors the appearance it is made for (Side), the other keeping the
+  default theme.
+
+  The unit has no LCL dependency, so the tests can use it. }
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes, SysUtils, gittan.syntaxthemes;
+
+type
+  {** A theme an extension brings: its label, its file and its side. }
+  TVSCodeThemeRef = record
+    Name, FileName: string;
+    Side: TThemeSide;
+  end;
+  TVSCodeThemeRefs = array of TVSCodeThemeRef;
+
+{** The folders VS Code and its kin keep extensions in on this system,
+  the user's first, those that exist. }
+function VSCodeExtensionDirs: TStringArray;
+
+{** The themes the extensions in ADirs bring, in the order of ADirs; an
+  extension VS Code marked obsolete (.obsolete) is left out, and of two
+  versions of one the newer comes first. A label of the extension's
+  package.nls.json (%themeLabel%) is looked up there. }
+function FindVSCodeThemes(const ADirs: array of string): TVSCodeThemeRefs;
+
+{** The syntax theme ARef's file gives, with its includes. False when the
+  file cannot be read or colors no role. }
+function LoadVSCodeTheme(const ARef: TVSCodeThemeRef;
+  out ATheme: TSyntaxTheme): boolean;
+
+{** A color of a theme file (#RGB, #RGBA, #RRGGBB, #RRGGBBAA) as
+  $RRGGBB, the alpha left out; NoColor when it is none. }
+function ParseThemeColor(const S: string): cardinal;
+
+{** Adds the themes of ADirs (VSCodeExtensionDirs when empty) to
+  SyntaxThemes, in the order of their names, a name taken already (a
+  theme Gittan has, or the same theme in a second program) left out.
+  Returns how many were added. }
+function AddVSCodeThemes(const ADirs: array of string): integer;
+
+implementation
+
+uses
+  fpjson, jsonparser, jsonscanner, gittan.textfile;
+
+const
+  { Larger files are no theme or package.json worth reading. }
+  MaxJsonBytes = 4 * 1024 * 1024;
+  { Includes followed, against a file that includes itself. }
+  MaxIncludes = 8;
+
+type
+  TScopeRule = record
+    Selectors: TStringArray;
+    Foreground: cardinal;
+    HasStyle: boolean;
+    Style: TThemeFontStyles;
+  end;
+  TScopeRules = array of TScopeRule;
+
+  TRoleProbes = array of string;
+
+{ The scopes a token of each role has in VS Code's grammars, the most
+  telling first: the first that a rule matches decides. }
+function ProbesOf(ARole: TThemeRole): TRoleProbes;
+begin
+  case ARole of
+    trVariable: Result := TRoleProbes.Create('variable.other.readwrite',
+        'variable');
+    trType: Result := TRoleProbes.Create('entity.name.type', 'support.type',
+        'support.class');
+    trFunction: Result := TRoleProbes.Create('entity.name.function',
+        'support.function');
+    trConstant: Result := TRoleProbes.Create('variable.other.constant',
+        'constant.language');
+    trKeyword: Result := TRoleProbes.Create('keyword', 'storage.type');
+    trControl: Result := TRoleProbes.Create('keyword.control');
+    trError: Result := TRoleProbes.Create('invalid.illegal');
+    trString: Result := TRoleProbes.Create('string.quoted.double');
+    trRegex: Result := TRoleProbes.Create('string.regexp');
+    trComment: Result := TRoleProbes.Create('comment.line');
+    trPreproc: Result := TRoleProbes.Create('meta.preprocessor',
+        'keyword.control.directive');
+    trNumber: Result := TRoleProbes.Create('constant.numeric');
+    trValue: Result := TRoleProbes.Create('support.constant.property-value',
+        'constant.other.color');
+    trTagBound: Result := TRoleProbes.Create('punctuation.definition.tag');
+    trTag: Result := TRoleProbes.Create('entity.name.tag');
+    trAttribute: Result := TRoleProbes.Create('entity.other.attribute-name');
+    else
+      Result := nil;
+  end;
+end;
+
+{ ---- reading ---- }
+
+{ The JSON (comments and trailing commas allowed) of AFileName, or nil
+  when it cannot be read, is too large or too deep, or is no object. }
+function ReadJsonFile(const AFileName: string): TJSONObject;
+var
+  S: RawByteString;
+  P: TJSONParser;
+  D: TJSONData;
+  SR: TSearchRec;
+  Size: int64;
+begin
+  Result := nil;
+  if FindFirst(AFileName, faAnyFile, SR) <> 0 then
+    Exit;
+  Size := SR.Size;
+  FindClose(SR);
+  if Size > MaxJsonBytes then
+    Exit;
+  try
+    S := ReadFileBytes(AFileName);
+    { A UTF-8 byte order mark, which some theme files start with. }
+    if Copy(S, 1, 3) = #$EF#$BB#$BF then
+      Delete(S, 1, 3);
+    if JsonTooDeep(S) then
+      Exit;
+    P := TJSONParser.Create(S, [joUTF8, joComments, joIgnoreTrailingComma]);
+    try
+      D := P.Parse;
+    finally
+      P.Free;
+    end;
+    if D is TJSONObject then
+      Result := TJSONObject(D)
+    else
+      D.Free;
+  except
+    Result := nil;
+  end;
+end;
+
+function ParseThemeColor(const S: string): cardinal;
+var
+  H: string;
+  V: longint;
+begin
+  Result := NoColor;
+  if (Length(S) < 2) or (S[1] <> '#') then
+    Exit;
+  H := Copy(S, 2, MaxInt);
+  case Length(H) of
+    3, 4: H := H[1] + H[1] + H[2] + H[2] + H[3] + H[3];
+    6: ;
+    8: H := Copy(H, 1, 6);
+    else
+      Exit;
+  end;
+  if TryStrToInt('$' + H, V) then
+    Result := cardinal(V);
+end;
+
+{ The selectors of a rule's scope: a string with commas or a list of
+  them. A selector with a parent scope or an exclusion is left out. }
+function SelectorsOf(AScope: TJSONData): TStringArray;
+var
+  Parts: TStringList;
+  i: integer;
+  S: string;
+
+  procedure AddText(const AText: string);
+  var
+    j: integer;
+    Bits: TStringArray;
+  begin
+    Bits := AText.Split([',']);
+    for j := 0 to High(Bits) do
+    begin
+      S := Trim(Bits[j]);
+      if (S <> '') and (Pos(' ', S) = 0) and (S[1] <> '-') then
+        Parts.Add(S);
+    end;
+  end;
+
+begin
+  Result := nil;
+  Parts := TStringList.Create;
+  try
+    if AScope is TJSONString then
+      AddText(AScope.AsString)
+    else if AScope is TJSONArray then
+      for i := 0 to AScope.Count - 1 do
+        if AScope.Items[i] is TJSONString then
+          AddText(AScope.Items[i].AsString);
+    SetLength(Result, Parts.Count);
+    for i := 0 to Parts.Count - 1 do
+      Result[i] := Parts[i];
+  finally
+    Parts.Free;
+  end;
+end;
+
+function FontStyleOf(const S: string): TThemeFontStyles;
+var
+  Words: TStringArray;
+  i: integer;
+begin
+  Result := [];
+  Words := LowerCase(S).Split([' ']);
+  for i := 0 to High(Words) do
+    if Words[i] = 'bold' then
+      Include(Result, tfsBold)
+    else if Words[i] = 'italic' then
+      Include(Result, tfsItalic)
+    else if Words[i] = 'strikethrough' then
+      Include(Result, tfsStrikeOut);
+end;
+
+{ Appends the rules of AFileName to ARules, those of its include first. }
+procedure ReadRules(const AFileName: string; var ARules: TScopeRules;
+  ADepth: integer);
+var
+  O, Item, Settings: TJSONObject;
+  Colors: TJSONArray;
+  D: TJSONData;
+  R: TScopeRule;
+  i: integer;
+  IncludeName: string;
+begin
+  if ADepth > MaxIncludes then
+    Exit;
+  O := ReadJsonFile(AFileName);
+  if O = nil then
+    Exit;
+  try
+    IncludeName := O.Get('include', '');
+    if IncludeName <> '' then
+      ReadRules(ExpandFileName(ExtractFilePath(AFileName) +
+        SetDirSeparators(IncludeName)), ARules, ADepth + 1);
+    D := O.Find('tokenColors');
+    if not (D is TJSONArray) then
+      Exit;
+    Colors := TJSONArray(D);
+    for i := 0 to Colors.Count - 1 do
+    begin
+      if not (Colors.Items[i] is TJSONObject) then
+        Continue;
+      Item := TJSONObject(Colors.Items[i]);
+      D := Item.Find('scope');
+      if D = nil then
+        Continue;
+      R.Selectors := SelectorsOf(D);
+      if R.Selectors = nil then
+        Continue;
+      D := Item.Find('settings');
+      if not (D is TJSONObject) then
+        Continue;
+      Settings := TJSONObject(D);
+      R.Foreground := ParseThemeColor(Settings.Get('foreground', ''));
+      D := Settings.Find('fontStyle');
+      R.HasStyle := D is TJSONString;
+      if R.HasStyle then
+        R.Style := FontStyleOf(D.AsString)
+      else
+        R.Style := [];
+      if (R.Foreground = NoColor) and not R.HasStyle then
+        Continue;
+      SetLength(ARules, Length(ARules) + 1);
+      ARules[High(ARules)] := R;
+    end;
+  finally
+    O.Free;
+  end;
+end;
+
+{ ---- matching ---- }
+
+{ How many parts of ASelector match AProbe (its parts from the first),
+  or 0 when it does not match. }
+function MatchScore(const ASelector, AProbe: string): integer;
+var
+  i: integer;
+begin
+  if (AProbe = ASelector) or ((Length(AProbe) > Length(ASelector)) and
+    (Copy(AProbe, 1, Length(ASelector) + 1) = ASelector + '.')) then
+  begin
+    Result := 1;
+    for i := 1 to Length(ASelector) do
+      if ASelector[i] = '.' then
+        Inc(Result);
+  end
+  else
+    Result := 0;
+end;
+
+{ The index of the rule that gives AProbe a color (AStyle False) or a
+  font style (True), or -1. }
+function BestRule(const ARules: TScopeRules; const AProbe: string;
+  AStyle: boolean): integer;
+var
+  i, j, Score, Best: integer;
+begin
+  Result := -1;
+  Best := 0;
+  for i := 0 to High(ARules) do
+  begin
+    if AStyle then
+    begin
+      if not ARules[i].HasStyle then
+        Continue;
+    end
+    else if ARules[i].Foreground = NoColor then
+      Continue;
+    for j := 0 to High(ARules[i].Selectors) do
+    begin
+      Score := MatchScore(ARules[i].Selectors[j], AProbe);
+      { The later of two equals wins, as in VS Code. }
+      if (Score > 0) and (Score >= Best) then
+      begin
+        Best := Score;
+        Result := i;
+      end;
+    end;
+  end;
+end;
+
+function LoadVSCodeTheme(const ARef: TVSCodeThemeRef;
+  out ATheme: TSyntaxTheme): boolean;
+var
+  Rules: TScopeRules;
+  R: TThemeRole;
+  Probes: TRoleProbes;
+  i, Rule, Last: integer;
+  Colored: boolean;
+begin
+  Rules := nil;
+  ReadRules(ARef.FileName, Rules, 0);
+  ATheme := Default(TSyntaxTheme);
+  ATheme.Name := ARef.Name;
+  ATheme.Side := ARef.Side;
+  Colored := False;
+  for R := Low(TThemeRole) to High(TThemeRole) do
+  begin
+    ATheme.Light[R] := NoColor;
+    Probes := ProbesOf(R);
+    { The font style comes from the scope the color came from: Monokai
+      colors keyword and storage.type alike but slants only the latter. }
+    Last := High(Probes);
+    for i := 0 to High(Probes) do
+    begin
+      Rule := BestRule(Rules, Probes[i], False);
+      if Rule >= 0 then
+      begin
+        ATheme.Light[R] := Rules[Rule].Foreground;
+        Colored := True;
+        Last := i;
+        Break;
+      end;
+    end;
+    for i := 0 to Last do
+    begin
+      Rule := BestRule(Rules, Probes[i], True);
+      if Rule >= 0 then
+      begin
+        if tfsBold in Rules[Rule].Style then
+          Include(ATheme.Bold, R);
+        if tfsItalic in Rules[Rule].Style then
+          Include(ATheme.Italic, R);
+        Break;
+      end;
+    end;
+  end;
+  { A theme of one side has the same colors on both; SyntaxThemeStyle
+    takes the default theme's for the other. }
+  ATheme.Dark := ATheme.Light;
+  Result := Colored;
+end;
+
+{ ---- finding ---- }
+
+function SideOfUiTheme(const S: string): TThemeSide;
+begin
+  if (S = 'vs') or (S = 'hc-light') then
+    Result := tsLight
+  else
+    Result := tsDark;
+end;
+
+{ The label of a theme: ALabel, or when it is %key% the key's text in the
+  extension's package.nls.json. }
+function ThemeLabel(const AExtDir, ALabel, AFallback: string): string;
+var
+  Nls: TJSONObject;
+  Key: string;
+begin
+  Result := ALabel;
+  if (Length(ALabel) > 2) and (ALabel[1] = '%') and
+    (ALabel[Length(ALabel)] = '%') then
+  begin
+    Key := Copy(ALabel, 2, Length(ALabel) - 2);
+    Result := '';
+    Nls := ReadJsonFile(AExtDir + 'package.nls.json');
+    if Nls <> nil then
+      try
+        if Nls.Find(Key) is TJSONString then
+          Result := Nls.Strings[Key];
+      finally
+        Nls.Free;
+      end;
+  end;
+  if Trim(Result) = '' then
+    Result := AFallback;
+end;
+
+{ The names of the extensions VS Code has done with (.obsolete in its
+  extensions folder: their folder names as keys). }
+procedure ReadObsolete(const ADir: string; AList: TStrings);
+var
+  O: TJSONObject;
+  i: integer;
+begin
+  O := ReadJsonFile(ADir + '.obsolete');
+  if O = nil then
+    Exit;
+  try
+    for i := 0 to O.Count - 1 do
+      AList.Add(O.Names[i]);
+  finally
+    O.Free;
+  end;
+end;
+
+{ Sorts folder names so that the newer of two versions comes first:
+  publisher.name-1.10.0 before publisher.name-1.9.0. }
+function NewerFirst(List: TStringList; Index1, Index2: integer): integer;
+
+  { The name with every run of digits padded, so they sort as numbers. }
+  function Padded(const S: string): string;
+  var
+    i, Start: integer;
+  begin
+    Result := '';
+    i := 1;
+    while i <= Length(S) do
+      if S[i] in ['0'..'9'] then
+      begin
+        Start := i;
+        while (i <= Length(S)) and (S[i] in ['0'..'9']) do
+          Inc(i);
+        Result := Result + StringOfChar('0', 10 - (i - Start)) +
+          Copy(S, Start, i - Start);
+      end
+      else
+      begin
+        Result := Result + S[i];
+        Inc(i);
+      end;
+  end;
+
+begin
+  Result := CompareStr(Padded(List[Index2]), Padded(List[Index1]));
+end;
+
+procedure AddThemesOf(const AExtDir: string; var ARefs: TVSCodeThemeRefs);
+var
+  S: RawByteString;
+  Pkg, T: TJSONObject;
+  D: TJSONData;
+  Themes: TJSONArray;
+  i: integer;
+  Ref: TVSCodeThemeRef;
+  Path, Fallback: string;
+begin
+  if not FileExists(AExtDir + 'package.json') then
+    Exit;
+  { Most extensions bring no theme; their package.json is not parsed. }
+  try
+    S := ReadFileBytes(AExtDir + 'package.json');
+  except
+    Exit;
+  end;
+  if Pos('"themes"', S) = 0 then
+    Exit;
+  Pkg := ReadJsonFile(AExtDir + 'package.json');
+  if Pkg = nil then
+    Exit;
+  try
+    D := Pkg.FindPath('contributes.themes');
+    if not (D is TJSONArray) then
+      Exit;
+    Themes := TJSONArray(D);
+    for i := 0 to Themes.Count - 1 do
+    begin
+      if not (Themes.Items[i] is TJSONObject) then
+        Continue;
+      T := TJSONObject(Themes.Items[i]);
+      Path := T.Get('path', '');
+      if Path = '' then
+        Continue;
+      Ref.FileName := ExpandFileName(AExtDir + SetDirSeparators(Path));
+      if not FileExists(Ref.FileName) then
+        Continue;
+      Fallback := T.Get('id', ChangeFileExt(ExtractFileName(Path), ''));
+      Ref.Name := ThemeLabel(AExtDir, T.Get('label', ''), Fallback);
+      Ref.Side := SideOfUiTheme(T.Get('uiTheme', ''));
+      SetLength(ARefs, Length(ARefs) + 1);
+      ARefs[High(ARefs)] := Ref;
+    end;
+  finally
+    Pkg.Free;
+  end;
+end;
+
+function FindVSCodeThemes(const ADirs: array of string): TVSCodeThemeRefs;
+var
+  i, j: integer;
+  Dir: string;
+  Subs, Obsolete: TStringList;
+  SR: TSearchRec;
+begin
+  Result := nil;
+  Subs := TStringList.Create;
+  Obsolete := TStringList.Create;
+  try
+    for i := 0 to High(ADirs) do
+    begin
+      Dir := IncludeTrailingPathDelimiter(ADirs[i]);
+      Subs.Clear;
+      Obsolete.Clear;
+      ReadObsolete(Dir, Obsolete);
+      if FindFirst(Dir + AllFilesMask, faDirectory, SR) = 0 then
+      try
+        repeat
+          if (SR.Attr and faDirectory <> 0) and (SR.Name <> '.') and
+            (SR.Name <> '..') and (Obsolete.IndexOf(SR.Name) < 0) then
+            Subs.Add(SR.Name);
+        until FindNext(SR) <> 0;
+      finally
+        FindClose(SR);
+      end;
+      Subs.CustomSort(@NewerFirst);
+      for j := 0 to Subs.Count - 1 do
+        AddThemesOf(Dir + Subs[j] + PathDelim, Result);
+    end;
+  finally
+    Obsolete.Free;
+    Subs.Free;
+  end;
+end;
+
+function VSCodeExtensionDirs: TStringArray;
+var
+  Home: string;
+  Dirs: TStringList;
+  i: integer;
+
+  procedure Add(const ADir: string);
+  begin
+    if DirectoryExists(ADir) then
+      Dirs.Add(ADir);
+  end;
+
+  {$IFDEF WINDOWS}
+  procedure AddWin(const ABase, AProgram: string);
+  begin
+    if ABase <> '' then
+      Add(IncludeTrailingPathDelimiter(ABase) + AProgram +
+        '\resources\app\extensions');
+  end;
+  {$ENDIF}
+
+  {$IFDEF DARWIN}
+  procedure AddMac(const AApp: string);
+  begin
+    Add('/Applications/' + AApp + '/Contents/Resources/app/extensions');
+    Add(Home + 'Applications/' + AApp + '/Contents/Resources/app/extensions');
+  end;
+  {$ENDIF}
+
+begin
+  Result := nil;
+  Home := IncludeTrailingPathDelimiter(GetUserDir);
+  Dirs := TStringList.Create;
+  try
+    { What the user installed first: a theme there under the name of a
+      built-in one is the newer. }
+    Add(Home + '.vscode' + PathDelim + 'extensions');
+    Add(Home + '.vscode-insiders' + PathDelim + 'extensions');
+    Add(Home + '.vscode-oss' + PathDelim + 'extensions');
+    Add(Home + '.cursor' + PathDelim + 'extensions');
+    {$IF DEFINED(WINDOWS)}
+    AddWin(GetEnvironmentVariable('LOCALAPPDATA'), 'Programs\Microsoft VS Code');
+    AddWin(GetEnvironmentVariable('ProgramFiles'), 'Microsoft VS Code');
+    AddWin(GetEnvironmentVariable('LOCALAPPDATA'),
+      'Programs\Microsoft VS Code Insiders');
+    AddWin(GetEnvironmentVariable('LOCALAPPDATA'), 'Programs\VSCodium');
+    AddWin(GetEnvironmentVariable('ProgramFiles'), 'VSCodium');
+    AddWin(GetEnvironmentVariable('LOCALAPPDATA'), 'Programs\cursor');
+    {$ELSEIF DEFINED(DARWIN)}
+    AddMac('Visual Studio Code.app');
+    AddMac('Visual Studio Code - Insiders.app');
+    AddMac('VSCodium.app');
+    AddMac('Cursor.app');
+    {$ELSE}
+    Add('/usr/share/code/resources/app/extensions');
+    Add('/usr/lib/code/extensions');
+    Add('/opt/visual-studio-code/resources/app/extensions');
+    Add('/snap/code/current/usr/share/code/resources/app/extensions');
+    Add('/usr/share/code-insiders/resources/app/extensions');
+    Add('/usr/share/codium/resources/app/extensions');
+    Add('/opt/vscodium-bin/resources/app/extensions');
+    Add('/var/lib/flatpak/app/com.visualstudio.code/current/active/files/extra/vscode/resources/app/extensions');
+    {$ENDIF}
+    SetLength(Result, Dirs.Count);
+    for i := 0 to Dirs.Count - 1 do
+      Result[i] := Dirs[i];
+  finally
+    Dirs.Free;
+  end;
+end;
+
+function AddVSCodeThemes(const ADirs: array of string): integer;
+var
+  Refs: TVSCodeThemeRefs;
+  Names: TStringList;
+  Themes: array of TSyntaxTheme;
+  T: TSyntaxTheme;
+  i: integer;
+begin
+  Result := 0;
+  if Length(ADirs) = 0 then
+    Refs := FindVSCodeThemes(VSCodeExtensionDirs)
+  else
+    Refs := FindVSCodeThemes(ADirs);
+  Themes := nil;
+  Names := TStringList.Create;
+  try
+    Names.CaseSensitive := False;
+    for i := 0 to High(Refs) do
+      if (FindSyntaxTheme(Refs[i].Name) < 0) and
+        (Names.IndexOf(Refs[i].Name) < 0) and LoadVSCodeTheme(Refs[i], T) then
+      begin
+        SetLength(Themes, Length(Themes) + 1);
+        Themes[High(Themes)] := T;
+        Names.AddObject(T.Name, TObject(PtrInt(High(Themes))));
+      end;
+    Names.Sort;
+    for i := 0 to Names.Count - 1 do
+      if AddSyntaxTheme(Themes[PtrInt(Names.Objects[i])]) >= 0 then
+        Inc(Result);
+  finally
+    Names.Free;
+  end;
+end;
+
+end.
