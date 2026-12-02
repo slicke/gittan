@@ -633,6 +633,12 @@ begin
   if Ctrl and not Alt and not (ssShift in Shift) and
     ((Key = VK_TAB) or (not Mac and (Key = VK_J))) then
     Exit;
+  {$IFDEF WINDOWS}
+  { Alt+F4 closes the window and Alt+Space opens its menu, as in
+    Windows Terminal. }
+  if Alt and not Ctrl and (Key in [VK_F4, VK_SPACE]) then
+    Exit;
+  {$ENDIF}
   if not Mac and Ctrl and (ssShift in Shift) and not Alt then
   begin
     if Key = VK_C then

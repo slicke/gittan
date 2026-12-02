@@ -1,7 +1,8 @@
 unit testpty;
 
 {** Tests of gittan.pty: programs started on a terminal of their own,
-  /bin/sh doing what a shell in Gittan's terminal would. }
+  /bin/sh (cmd on Windows) doing what a shell in Gittan's terminal
+  would. }
 
 {$mode objfpc}{$H+}
 
@@ -37,7 +38,7 @@ type
 
 implementation
 
-{$if defined(unix) and not defined(haiku)}
+{$if (defined(unix) and not defined(haiku)) or defined(windows)}
 {$define HAS_PTY}
 {$endif}
 
@@ -58,8 +59,15 @@ end;
 procedure TPtyTest.StartSh(const ALine: string; AEnv: TStrings; const ADir: string;
   ACols, ARows: integer);
 begin
+  {$ifdef windows}
+  { /v:on for !NAME!, read when the line runs rather than when it is
+    read. }
+  AssertTrue('start: ' + FPty.Error, FPty.Start(GetEnvironmentVariable('ComSpec'),
+    ['/v:on', '/c', ALine], ADir, AEnv, ACols, ARows));
+  {$else}
   AssertTrue('start: ' + FPty.Error, FPty.Start('/bin/sh', ['-c', ALine], ADir, AEnv,
     ACols, ARows));
+  {$endif}
   AssertTrue('pid', FPty.Pid > 0);
 end;
 
@@ -119,12 +127,21 @@ end;
 
 procedure TPtyTest.TestTerminalAndSize;
 begin
+  {$ifdef windows}
+  { mode con speaks of the console it runs on. }
+  StartSh('echo IS-TTY& mode con', nil, '', 100, 30);
+  AssertTrue('read to end', ReadToEnd);
+  AssertTrue(FOutput, Pos('IS-TTY', FOutput) > 0);
+  AssertTrue(FOutput, Pos(': 30'#13#10, FOutput) + Pos(':          30', FOutput) > 0);
+  AssertTrue(FOutput, Pos('100', FOutput) > 0);
+  {$else}
   StartSh('test -t 0 && test -t 1 && echo IS-TTY; stty size', nil, '', 100, 30);
   AssertTrue('read to end', ReadToEnd);
   AssertTrue(FOutput, Pos('IS-TTY', FOutput) > 0);
   AssertTrue(FOutput, Pos('30 100', FOutput) > 0);
   { The terminal turns a line end into CR LF, as a terminal window gets. }
   AssertTrue(FOutput, Pos('IS-TTY'#13#10, FOutput) > 0);
+  {$endif}
   AssertTrue('exit', WaitExit);
   AssertEquals(0, FPty.ExitCode);
 end;
@@ -133,35 +150,56 @@ procedure TPtyTest.TestEnvironmentAndDir;
 var
   Env: TStringList;
   Dir: string;
-  i: integer;
 begin
   Dir := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'gittan-pty-test-' +
     IntToStr(GetProcessID);
   ForceDirectories(Dir);
   Env := TStringList.Create;
   try
-    for i := 1 to GetEnvironmentVariableCount do
-      Env.Add(GetEnvironmentString(i));
-    Env.Add('GITTAN_PTY_TEST=hello there');
+    TermEnvironment(Env);
+    Env.Add('GITTAN_PTY_TEST=hello there åäö');
+    {$ifdef windows}
+    { A folder the system put in the environment, which is not all ASCII
+      under a user name such as Björn. }
+    StartSh('echo [!GITTAN_PTY_TEST!]& cd& if exist !APPDATA!\ echo APPDATA-OK',
+      Env, Dir);
+    {$else}
     StartSh('echo "[$GITTAN_PTY_TEST]"; pwd', Env, Dir);
+    {$endif}
     AssertTrue('read to end', ReadToEnd);
   finally
     Env.Free;
     RemoveDir(Dir);
   end;
-  AssertTrue(FOutput, Pos('[hello there]', FOutput) > 0);
+  AssertTrue(FOutput, Pos('[hello there åäö]', FOutput) > 0);
   AssertTrue(FOutput, Pos(ExtractFileName(Dir), FOutput) > 0);
+  {$ifdef windows}
+  AssertTrue(FOutput, Pos('APPDATA-OK', FOutput) > 0);
+  {$endif}
 end;
 
 procedure TPtyTest.TestInput;
 begin
+  {$ifdef windows}
+  StartSh('set /p L=name? & echo got:!L!& exit 3');
+  {$else}
   StartSh('printf "name? "; read L; echo "got:$L"; exit 3');
+  {$endif}
+  {$ifdef windows}
+  { The console draws its screen: a space at the end of a line is not
+    sent until something follows it. }
+  AssertTrue('prompt', ReadUntil('name?'));
+  {$else}
   AssertTrue('prompt', ReadUntil('name? '));
+  {$endif}
   { Return is CR on a terminal; the line discipline makes it the line's
     end and echoes what was typed. }
   AssertTrue('write', FPty.Write('abc'#13));
   AssertTrue(FOutput, ReadUntil('got:abc'));
+  AssertTrue(FOutput, Pos('abc', FOutput) < Pos('got:abc', FOutput));
+  {$ifndef windows}
   AssertTrue(FOutput, Pos('name? abc', FOutput) > 0);
+  {$endif}
   AssertTrue('read to end', ReadToEnd);
   AssertTrue('exit', WaitExit);
   AssertEquals(3, FPty.ExitCode);
@@ -169,6 +207,15 @@ end;
 
 procedure TPtyTest.TestResize;
 begin
+  {$ifdef windows}
+  { cmd has no signal to wait for: it asks again after a pause. }
+  StartSh('echo ready& ping -n 3 127.0.0.1 >nul& mode con');
+  AssertTrue(FOutput, ReadUntil('ready'));
+  FPty.Resize(50, 10);
+  AssertEquals(50, FPty.Cols);
+  AssertEquals(10, FPty.Rows);
+  AssertTrue(FOutput, ReadUntil(' 50'#13#10, 10000));
+  {$else}
   StartSh('trap "stty size; exit 0" WINCH; echo ready; ' +
     'while :; do sleep 0.1; done');
   AssertTrue(FOutput, ReadUntil('ready'));
@@ -176,23 +223,38 @@ begin
   AssertEquals(50, FPty.Cols);
   AssertEquals(10, FPty.Rows);
   AssertTrue(FOutput, ReadUntil('10 50'));
+  {$endif}
   AssertTrue('exit', WaitExit);
 end;
 
 procedure TPtyTest.TestTerminate;
 begin
+  {$ifdef windows}
+  StartSh('echo up& ping -n 30 127.0.0.1 >nul& echo late');
+  {$else}
   StartSh('echo up; sleep 30; echo late');
+  {$endif}
   AssertTrue(FOutput, ReadUntil('up'));
   AssertTrue('running', FPty.Running);
   FPty.Terminate;
   AssertTrue('read to end', ReadToEnd);
   AssertTrue('exit', WaitExit);
+  {$ifdef windows}
+  AssertTrue('not a clean exit', FPty.ExitCode <> 0);
+  {$else}
   AssertEquals('ended by SIGHUP', 129, FPty.ExitCode);
+  {$endif}
   AssertEquals(FOutput, 0, Pos('late', FOutput));
 end;
 
 procedure TPtyTest.TestMissingProgram;
 begin
+  {$ifdef windows}
+  { CreateProcess says so itself. }
+  AssertFalse(FPty.Start('C:\nonexistent\gittan-program.exe', [], '', nil, 80, 24));
+  AssertTrue(FPty.Error, FPty.Error <> '');
+  Exit;
+  {$endif}
   AssertTrue(FPty.Start('/nonexistent/gittan-program', [], '', nil, 80, 24));
   ReadToEnd;
   AssertTrue('exit', WaitExit);
@@ -205,7 +267,11 @@ var
   Stop: QWord;
   S: string;
 begin
+  {$ifdef windows}
+  StartSh('for /l %i in (0,1,1999) do @echo line %i');
+  {$else}
   StartSh('i=0; while [ $i -lt 2000 ]; do echo "line $i"; i=$((i+1)); done');
+  {$endif}
   Reader := TGittanPtyReader.Create(FPty);
   try
     S := '';

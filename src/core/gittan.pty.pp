@@ -11,8 +11,16 @@ unit gittan.pty;
   and runs the program there, so the shell's job control and ^C reach
   its own processes and none of Gittan's. Everything the child needs is
   made before the fork, which then calls only system calls, as a child
-  of a program with threads must. Windows (ConPTY) and Haiku have none
-  yet: Start fails there with Error set.
+  of a program with threads must.
+
+  On Windows (10 1809 and later) it is a pseudo console (ConPTY): the
+  program runs on a console of its own whose screen conhost writes to a
+  pipe as the bytes an xterm would read, and what is written to the
+  other pipe reaches it as typed keys. The pipe stays open after the
+  program ended, so Gittan closes the console then (on a thread of its
+  own, since closing waits for conhost to write its last bytes), and the
+  pipe ends once they are read. Haiku has none yet: Start fails there
+  with Error set.
 
   Read waits for what the program writes and returns 0 once the terminal
   is closed on its side (the program and whatever it started are gone);
@@ -37,6 +45,15 @@ type
     FError: string;
     FExited: boolean;
     FExitCode: integer;
+    {$ifdef windows}
+    FProcess: THandle;
+    FConsole: Pointer;
+    FInput, FOutput: THandle;
+    FLock: TCriticalSection;
+    {** Takes the console and closes it, on a thread of its own when
+      AWait is false; nothing when it is closed already. }
+    procedure CloseConsole(AWait: boolean);
+    {$endif}
   public
     constructor Create;
     {** Ends the program (Terminate) when it still runs and closes the
@@ -67,7 +84,8 @@ type
     property Cols: integer read FCols;
     property Rows: integer read FRows;
     {** The program's exit code once Running said false; 128 and the
-      signal for one ended by a signal, as a shell says. }
+      signal for one ended by a signal, as a shell says; on Windows 1
+      for one ended by Terminate. }
     property ExitCode: integer read FExitCode;
     property Error: string read FError;
   end;
@@ -95,13 +113,15 @@ type
     function Ended: boolean;
   end;
 
-{** The shell a terminal starts: $SHELL, else /bin/sh; empty where there
-  is no pty. }
+{** The shell a terminal starts: $SHELL, else /bin/sh; on Windows
+  PowerShell 7 (pwsh) when it is on the PATH, else Windows PowerShell,
+  else cmd; empty where there is no pty. }
 function DefaultTermShell: string;
 
 {** Its arguments: a login shell on macOS, as Terminal starts one, so
   the PATH is the one path_helper and the profile make even for a
-  Gittan started from the Finder; none elsewhere. }
+  Gittan started from the Finder; -NoLogo for PowerShell; none
+  elsewhere. }
 function DefaultTermArgs: TStringArray;
 
 {** Gittan's environment for a shell in a terminal, into AList: TERM
@@ -109,7 +129,10 @@ function DefaultTermArgs: TStringArray;
   LANG when no locale is set (a Gittan started from the Finder has
   none, and the shell would show every non-ASCII byte as an escape),
   without the variables Gittan sets for the programs it reads
-  (FORCE_COLOR, CLICOLOR_FORCE). }
+  (FORCE_COLOR, CLICOLOR_FORCE). On Windows only COLORTERM and
+  TERM_PROGRAM, as Windows Terminal: programs there take a missing TERM
+  for the console, and Git's own messages follow the system language
+  without a LANG. }
 procedure TermEnvironment(AList: TStrings);
 
 implementation
@@ -119,8 +142,10 @@ implementation
 {$endif}
 
 uses
-  {$ifdef GITTAN_PTY}
+  {$if defined(GITTAN_PTY)}
   BaseUnix, Unix, TermIO;
+  {$elseif defined(windows)}
+  Windows, Math;
   {$else}
   Math;
   {$endif}
@@ -150,22 +175,219 @@ begin
 end;
 {$endif}
 
+{$ifdef windows}
+const
+  ProcThreadAttributePseudoConsole = $00020016;
+  ExtendedStartupInfoPresent = $00080000;
+  PipeSize = 65536;
+
+type
+  { A COORD (columns in the low word, rows in the high one) passed as the
+    DWORD it is the size of, as every ABI passes it. }
+  TCreatePseudoConsole = function(ASize: DWORD; AInput, AOutput: THandle;
+    AFlags: DWORD; out AConsole: Pointer): HRESULT; stdcall;
+  TResizePseudoConsole = function(AConsole: Pointer; ASize: DWORD): HRESULT; stdcall;
+  TClosePseudoConsole = procedure(AConsole: Pointer); stdcall;
+  TInitializeProcThreadAttributeList = function(AList: Pointer; ACount, AFlags: DWORD;
+    var ASize: SIZE_T): BOOL; stdcall;
+  TUpdateProcThreadAttribute = function(AList: Pointer; AFlags: DWORD;
+    AAttribute: DWORD_PTR; AValue: Pointer; ASize: SIZE_T;
+    APrevious, AReturnSize: Pointer): BOOL; stdcall;
+  TDeleteProcThreadAttributeList = procedure(AList: Pointer); stdcall;
+
+  TStartupInfoExW = record
+    StartupInfo: STARTUPINFOW;
+    AttributeList: Pointer;
+  end;
+
+var
+  { Loaded from kernel32 the first time, so a Windows without ConPTY
+    still starts Gittan. }
+  ConPtyLoaded: boolean = False;
+  CreatePseudoConsole: TCreatePseudoConsole = nil;
+  ResizePseudoConsole: TResizePseudoConsole = nil;
+  ClosePseudoConsole: TClosePseudoConsole = nil;
+  InitializeProcThreadAttributeList: TInitializeProcThreadAttributeList = nil;
+  UpdateProcThreadAttribute: TUpdateProcThreadAttribute = nil;
+  DeleteProcThreadAttributeList: TDeleteProcThreadAttributeList = nil;
+
+function LoadConPty: boolean;
+var
+  Lib: HMODULE;
+begin
+  if not ConPtyLoaded then
+  begin
+    ConPtyLoaded := True;
+    Lib := GetModuleHandle('kernel32.dll');
+    if Lib <> 0 then
+    begin
+      Pointer(CreatePseudoConsole) := GetProcAddress(Lib, 'CreatePseudoConsole');
+      Pointer(ResizePseudoConsole) := GetProcAddress(Lib, 'ResizePseudoConsole');
+      Pointer(ClosePseudoConsole) := GetProcAddress(Lib, 'ClosePseudoConsole');
+      Pointer(InitializeProcThreadAttributeList) :=
+        GetProcAddress(Lib, 'InitializeProcThreadAttributeList');
+      Pointer(UpdateProcThreadAttribute) :=
+        GetProcAddress(Lib, 'UpdateProcThreadAttribute');
+      Pointer(DeleteProcThreadAttributeList) :=
+        GetProcAddress(Lib, 'DeleteProcThreadAttributeList');
+    end;
+  end;
+  Result := Assigned(CreatePseudoConsole) and Assigned(ResizePseudoConsole) and
+    Assigned(ClosePseudoConsole) and Assigned(InitializeProcThreadAttributeList) and
+    Assigned(UpdateProcThreadAttribute) and Assigned(DeleteProcThreadAttributeList);
+end;
+
+function ConsoleSize(ACols, ARows: integer): DWORD;
+begin
+  Result := DWORD(Word(ACols)) or (DWORD(Word(ARows)) shl 16);
+end;
+
+{ One argument as the C runtime reads it back: quoted when it has a
+  space, a tab or a quote, its quotes escaped, and the backslashes before
+  a quote or the closing one doubled. }
+function QuoteArg(const AArg: string): string;
+var
+  i, Slashes: integer;
+begin
+  if (AArg <> '') and (LastDelimiter(' '#9'"', AArg) = 0) then
+    Exit(AArg);
+  Result := '"';
+  Slashes := 0;
+  for i := 1 to Length(AArg) do
+    if AArg[i] = '\' then
+    begin
+      Inc(Slashes);
+      Result := Result + '\';
+    end
+    else
+    begin
+      if AArg[i] = '"' then
+        Result := Result + StringOfChar('\', Slashes + 1);
+      Slashes := 0;
+      Result := Result + AArg[i];
+    end;
+  Result := Result + StringOfChar('\', Slashes) + '"';
+end;
+
+function CompareEnvNames(AList: TStringList; A, B: integer): integer;
+begin
+  Result := CompareText(AList[A], AList[B]);
+end;
+
+{ The NAME=value lines as CreateProcess wants them: UTF-16, sorted by
+  name, each ended by a #0 and the block by another. }
+function EnvironmentBlock(AList: TStrings): UnicodeString;
+var
+  Sorted: TStringList;
+  i: integer;
+begin
+  Result := '';
+  Sorted := TStringList.Create;
+  try
+    Sorted.Assign(AList);
+    Sorted.CustomSort(@CompareEnvNames);
+    for i := 0 to Sorted.Count - 1 do
+      if Sorted[i] <> '' then
+        Result := Result + UTF8Decode(Sorted[i]) + #0;
+  finally
+    Sorted.Free;
+  end;
+  Result := Result + #0;
+end;
+
+function CloseConsoleThread(AConsole: Pointer): PtrInt;
+begin
+  ClosePseudoConsole(AConsole);
+  Result := 0;
+end;
+
+{ A variable of Gittan's environment in UTF-8: SysUtils reads the ANSI
+  one, which turns a user folder such as C:\Users\Björn into question
+  marks. }
+function EnvVar(const AName: string): string;
+var
+  Buf: array[0..32767] of WideChar;
+  N: DWORD;
+begin
+  N := GetEnvironmentVariableW(PWideChar(UTF8Decode(AName)), @Buf[0], Length(Buf));
+  if (N = 0) or (N >= Length(Buf)) then
+    Result := ''
+  else
+    Result := UTF8Encode(Copy(UnicodeString(PWideChar(@Buf[0])), 1, N));
+end;
+{$endif}
+
+{ Gittan's environment as NAME=value lines in UTF-8. On Windows also the
+  lines of the folder of each drive (=C:=C:\...), which cmd keeps
+  there. }
+procedure ReadEnvironment(AList: TStrings);
+{$ifdef windows}
+var
+  Block, P: PWideChar;
+begin
+  AList.Clear;
+  Block := GetEnvironmentStringsW;
+  if Block = nil then
+    Exit;
+  try
+    P := Block;
+    while P^ <> #0 do
+    begin
+      AList.Add(UTF8Encode(UnicodeString(P)));
+      while P^ <> #0 do
+        Inc(P);
+      Inc(P);
+    end;
+  finally
+    FreeEnvironmentStringsW(Block);
+  end;
+end;
+{$else}
+var
+  i: integer;
+begin
+  AList.Clear;
+  for i := 1 to GetEnvironmentVariableCount do
+    AList.Add(GetEnvironmentString(i));
+end;
+{$endif}
+
 function DefaultTermShell: string;
 begin
-  {$ifdef GITTAN_PTY}
-  Result := GetEnvironmentVariable('SHELL');
+  {$if defined(GITTAN_PTY)}
+  Result := SysUtils.GetEnvironmentVariable('SHELL');
   if (Result = '') or not FileExists(Result) then
     Result := '/bin/sh';
+  {$elseif defined(windows)}
+  Result := ExeSearch('pwsh.exe', EnvVar('PATH'));
+  if Result = '' then
+  begin
+    Result := IncludeTrailingPathDelimiter(EnvVar('SystemRoot')) +
+      'System32\WindowsPowerShell\v1.0\powershell.exe';
+    if not FileExists(Result) then
+      Result := EnvVar('ComSpec');
+    if Result = '' then
+      Result := 'cmd.exe';
+  end;
   {$else}
   Result := '';
   {$endif}
 end;
 
 function DefaultTermArgs: TStringArray;
+{$ifdef windows}
+var
+  Name: string;
+{$endif}
 begin
   Result := nil;
   {$ifdef darwin}
   Result := TStringArray.Create('-l');
+  {$endif}
+  {$ifdef windows}
+  Name := LowerCase(ExtractFileName(DefaultTermShell));
+  if (Name = 'pwsh.exe') or (Name = 'powershell.exe') then
+    Result := TStringArray.Create('-NoLogo');
   {$endif}
 end;
 
@@ -174,34 +396,49 @@ const
   Dropped: array[0..6] of string = ('TERM', 'COLORTERM', 'TERM_PROGRAM',
     'TERM_PROGRAM_VERSION', 'FORCE_COLOR', 'CLICOLOR_FORCE', 'TERM_SESSION_ID');
 var
-  i, k: integer;
+  Env: TStringList;
+  k: integer;
   S, Name: string;
   Keep, HasLocale: boolean;
 begin
   AList.Clear;
   HasLocale := False;
-  for i := 1 to GetEnvironmentVariableCount do
-  begin
-    S := GetEnvironmentString(i);
-    Name := Copy(S, 1, Pos('=', S) - 1);
-    if Name = '' then
-      Continue;
-    Keep := True;
-    for k := 0 to High(Dropped) do
-      if Name = Dropped[k] then
-        Keep := False;
-    if not Keep then
-      Continue;
-    if ((Name = 'LANG') or (Name = 'LC_ALL') or (Name = 'LC_CTYPE')) and
-      (Length(S) > Length(Name) + 1) then
-      HasLocale := True;
-    AList.Add(S);
+  Env := TStringList.Create;
+  try
+    ReadEnvironment(Env);
+    for S in Env do
+    begin
+      { The = after the first character, for Windows' =C: lines. }
+      Name := Copy(S, 1, Pos('=', Copy(S, 2, MaxInt)));
+      if Name = '' then
+        Continue;
+      Keep := True;
+      for k := 0 to High(Dropped) do
+        {$ifdef windows}
+        if SameText(Name, Dropped[k]) then
+        {$else}
+        if Name = Dropped[k] then
+        {$endif}
+          Keep := False;
+      if not Keep then
+        Continue;
+      if ((Name = 'LANG') or (Name = 'LC_ALL') or (Name = 'LC_CTYPE')) and
+        (Length(S) > Length(Name) + 1) then
+        HasLocale := True;
+      AList.Add(S);
+    end;
+  finally
+    Env.Free;
   end;
+  {$ifndef windows}
   AList.Add('TERM=xterm-256color');
+  {$endif}
   AList.Add('COLORTERM=truecolor');
   AList.Add('TERM_PROGRAM=Gittan');
+  {$ifndef windows}
   if not HasLocale then
     AList.Add('LANG=en_US.UTF-8');
+  {$endif}
 end;
 
 { TGittanPty }
@@ -211,10 +448,28 @@ begin
   inherited Create;
   FPid := 0;
   FMaster := -1;
+  {$ifdef windows}
+  FLock := SyncObjs.TCriticalSection.Create;
+  {$endif}
 end;
 
 destructor TGittanPty.Destroy;
 begin
+  {$ifdef windows}
+  { The output pipe first, so closing the console does not wait for
+    bytes nobody reads; closing it ends the programs on it. }
+  if FOutput <> 0 then
+    CloseHandle(FOutput);
+  FOutput := 0;
+  CloseConsole(True);
+  if (FProcess <> 0) and Running then
+    TerminateProcess(FProcess, 1);
+  if FInput <> 0 then
+    CloseHandle(FInput);
+  if FProcess <> 0 then
+    CloseHandle(FProcess);
+  FLock.Free;
+  {$endif}
   {$ifdef GITTAN_PTY}
   if (FPid > 0) and Running then
     Terminate;
@@ -230,7 +485,7 @@ end;
 
 function TGittanPty.Start(const AProgram: string; const AArgs: array of string;
   const ADir: string; AEnv: TStrings; ACols, ARows: integer): boolean;
-{$ifdef GITTAN_PTY}
+{$if defined(GITTAN_PTY)}
 var
   Args, Env: TStringList;
   ArgV, EnvV: TPCharArray;
@@ -277,8 +532,7 @@ begin
     if AEnv <> nil then
       Env.Assign(AEnv)
     else
-      for i := 1 to GetEnvironmentVariableCount do
-        Env.Add(GetEnvironmentString(i));
+      ReadEnvironment(Env);
     ArgV := ToPChars(Args);
     EnvV := ToPChars(Env);
     FpSigEmptySet(Mask);
@@ -323,6 +577,108 @@ begin
     Args.Free;
   end;
 end;
+{$elseif defined(windows)}
+var
+  InRead, OutWrite: THandle;
+  Info: TStartupInfoExW;
+  Proc: PROCESS_INFORMATION;
+  AttrSize: SIZE_T;
+  Attrs: Pointer;
+  Line, Dir, EnvBlock: UnicodeString;
+  Env: TStringList;
+  S: string;
+  R: HRESULT;
+  Ok: boolean;
+begin
+  Result := False;
+  FError := '';
+  FCols := ACols;
+  FRows := ARows;
+  if not LoadConPty then
+  begin
+    FError := 'This Windows has no pseudo console (Windows 10 1809 or later).';
+    Exit;
+  end;
+  InRead := 0;
+  OutWrite := 0;
+  if not CreatePipe(InRead, FInput, nil, PipeSize) or
+    not CreatePipe(FOutput, OutWrite, nil, PipeSize) then
+  begin
+    FError := 'CreatePipe: ' + SysErrorMessage(GetLastError);
+    Exit;
+  end;
+  R := CreatePseudoConsole(ConsoleSize(ACols, ARows), InRead, OutWrite, 0, FConsole);
+  { The console has its own copies of its ends of the pipes. }
+  CloseHandle(InRead);
+  CloseHandle(OutWrite);
+  if R <> S_OK then
+  begin
+    FError := 'CreatePseudoConsole: ' + SysErrorMessage(R);
+    FConsole := nil;
+    Exit;
+  end;
+  Line := UTF8Decode(QuoteArg(AProgram));
+  for S in AArgs do
+    Line := Line + ' ' + UTF8Decode(QuoteArg(S));
+  Dir := UTF8Decode(ADir);
+  Env := TStringList.Create;
+  try
+    if AEnv <> nil then
+      Env.Assign(AEnv)
+    else
+      ReadEnvironment(Env);
+    EnvBlock := EnvironmentBlock(Env);
+  finally
+    Env.Free;
+  end;
+  AttrSize := 0;
+  InitializeProcThreadAttributeList(nil, 1, 0, AttrSize);
+  Attrs := GetMem(AttrSize);
+  try
+    FillChar(Info, SizeOf(Info), 0);
+    Info.StartupInfo.cb := SizeOf(Info);
+    { Standard handles that are none, or a Gittan whose own are
+      redirected would hand those to the program instead of the
+      console's. }
+    Info.StartupInfo.dwFlags := STARTF_USESTDHANDLES;
+    Info.StartupInfo.hStdInput := INVALID_HANDLE_VALUE;
+    Info.StartupInfo.hStdOutput := INVALID_HANDLE_VALUE;
+    Info.StartupInfo.hStdError := INVALID_HANDLE_VALUE;
+    Info.AttributeList := Attrs;
+    Ok := InitializeProcThreadAttributeList(Attrs, 1, 0, AttrSize) and
+      UpdateProcThreadAttribute(Attrs, 0, ProcThreadAttributePseudoConsole,
+      FConsole, SizeOf(FConsole), nil, nil);
+    if Ok then
+    begin
+      FillChar(Proc, SizeOf(Proc), 0);
+      UniqueString(Line);
+      Ok := CreateProcessW(nil, PWideChar(Line), nil, nil, False,
+        ExtendedStartupInfoPresent or CREATE_UNICODE_ENVIRONMENT,
+        PWideChar(EnvBlock), PWideChar(Pointer(Dir)), Info.StartupInfo, Proc);
+      if not Ok then
+        FError := AProgram + ': ' + SysErrorMessage(GetLastError);
+      DeleteProcThreadAttributeList(Attrs);
+    end
+    else
+      FError := 'UpdateProcThreadAttribute: ' + SysErrorMessage(GetLastError);
+  finally
+    FreeMem(Attrs);
+  end;
+  if not Ok then
+  begin
+    CloseConsole(True);
+    CloseHandle(FInput);
+    CloseHandle(FOutput);
+    FInput := 0;
+    FOutput := 0;
+    Exit;
+  end;
+  CloseHandle(Proc.hThread);
+  FProcess := Proc.hProcess;
+  FPid := Proc.dwProcessId;
+  FExited := False;
+  Result := True;
+end;
 {$else}
 begin
   FError := 'No terminal on this system yet.';
@@ -345,10 +701,16 @@ begin
   if Result < 0 then
     Result := 0;
   {$endif}
+  {$ifdef windows}
+  if (FOutput = 0) or (ACount <= 0) then
+    Exit;
+  if not ReadFile(FOutput, ABuffer, ACount, DWORD(Result), nil) then
+    Result := 0;
+  {$endif}
 end;
 
 function TGittanPty.WaitReadable(AMs: integer): boolean;
-{$ifdef GITTAN_PTY}
+{$if defined(GITTAN_PTY)}
 var
   P: TPollFd;
   R: cint;
@@ -364,6 +726,28 @@ begin
   { POLLHUP or an error: Read returns the end. }
   Result := R <> 0;
 end;
+{$elseif defined(windows)}
+var
+  Stop: QWord;
+  Avail: DWORD;
+begin
+  if FOutput = 0 then
+    Exit(True);
+  Stop := GetTickCount64 + QWord(Max(AMs, 0));
+  repeat
+    Avail := 0;
+    { A broken pipe: Read returns the end. }
+    if not PeekNamedPipe(FOutput, nil, 0, nil, @Avail, nil) or (Avail > 0) then
+      Exit(True);
+    { The program ended: closing its console flushes its last bytes and
+      then breaks the pipe. }
+    if (FConsole <> nil) and (WaitForSingleObject(FProcess, 0) = WAIT_OBJECT_0) then
+      CloseConsole(False);
+    if GetTickCount64 >= Stop then
+      Exit(False);
+    Sleep(Min(10, AMs));
+  until False;
+end;
 {$else}
 begin
   Result := True;
@@ -371,7 +755,7 @@ end;
 {$endif}
 
 function TGittanPty.Write(const AData: string): boolean;
-{$ifdef GITTAN_PTY}
+{$if defined(GITTAN_PTY)}
 var
   Done, N: integer;
 begin
@@ -386,6 +770,21 @@ begin
       Continue
     else
       Result := False;
+  end;
+end;
+{$elseif defined(windows)}
+var
+  Done: integer;
+  N: DWORD;
+begin
+  Result := FInput <> 0;
+  Done := 0;
+  while Result and (Done < Length(AData)) do
+  begin
+    N := 0;
+    Result := WriteFile(FInput, AData[Done + 1], Length(AData) - Done, N, nil) and
+      (N > 0);
+    Inc(Done, N);
   end;
 end;
 {$else}
@@ -413,6 +812,16 @@ begin
   Size.ws_ypixel := 0;
   { The kernel sends SIGWINCH to the terminal's foreground group. }
   FpIOCtl(FMaster, TIOCSWINSZ, @Size);
+  {$endif}
+  {$ifdef windows}
+  { Under the lock, so the console is not closed meanwhile. }
+  FLock.Enter;
+  try
+    if FConsole <> nil then
+      ResizePseudoConsole(FConsole, ConsoleSize(ACols, ARows));
+  finally
+    FLock.Leave;
+  end;
   {$endif}
 end;
 
@@ -442,6 +851,15 @@ begin
   else
     FExitCode := -1;
   {$endif}
+  {$ifdef windows}
+  if (FProcess = 0) or FExited then
+    Exit;
+  if WaitForSingleObject(FProcess, 0) <> WAIT_OBJECT_0 then
+    Exit(True);
+  FExited := True;
+  if not GetExitCodeProcess(FProcess, DWORD(FExitCode)) then
+    FExitCode := -1;
+  {$endif}
 end;
 
 procedure TGittanPty.Terminate;
@@ -456,14 +874,53 @@ begin
     FpKill(FPid, SIGHUP);
   end;
   {$endif}
+  {$ifdef windows}
+  { The shell at once, since a program has seconds to answer
+    CTRL_CLOSE_EVENT and cmd goes on with its line meanwhile; then the
+    console, as closing a console window, which sends that to what the
+    shell started. }
+  if (FProcess <> 0) and not FExited then
+  begin
+    TerminateProcess(FProcess, 1);
+    CloseConsole(False);
+  end;
+  {$endif}
 end;
+
+{$ifdef windows}
+procedure TGittanPty.CloseConsole(AWait: boolean);
+var
+  Console: Pointer;
+  Thread: TThreadID;
+begin
+  FLock.Enter;
+  try
+    Console := FConsole;
+    FConsole := nil;
+  finally
+    FLock.Leave;
+  end;
+  if Console = nil then
+    Exit;
+  if AWait then
+    ClosePseudoConsole(Console)
+  else
+  begin
+    Thread := BeginThread(TThreadFunc(@CloseConsoleThread), Console);
+    if Thread = 0 then
+      ClosePseudoConsole(Console)
+    else
+      CloseThread(Thread);
+  end;
+end;
+{$endif}
 
 { TGittanPtyReader }
 
 constructor TGittanPtyReader.Create(APty: TGittanPty);
 begin
   FPty := APty;
-  FLock := TCriticalSection.Create;
+  FLock := SyncObjs.TCriticalSection.Create;
   inherited Create(False);
 end;
 
