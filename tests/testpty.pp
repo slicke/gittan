@@ -9,7 +9,7 @@ unit testpty;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, gittan.pty;
+  Classes, SysUtils, fpcunit, testregistry, {$ifdef unix}BaseUnix,{$endif} gittan.pty;
 
 type
   TPtyTest = class(TTestCase)
@@ -34,6 +34,8 @@ type
     procedure TestTerminate;
     procedure TestMissingProgram;
     procedure TestReader;
+    procedure TestWriteDoesNotWait;
+    procedure TestFreeReaps;
   end;
 
 implementation
@@ -288,6 +290,47 @@ begin
   end;
   AssertTrue('first', Pos('line 0'#13#10, S) > 0);
   AssertTrue('last', Pos('line 1999'#13#10, S) > 0);
+end;
+
+procedure TPtyTest.TestWriteDoesNotWait;
+{$ifdef unix}
+var
+  Start: QWord;
+{$endif}
+begin
+  {$ifndef unix}
+  Ignore('conhost reads its input at once');
+  {$else}
+  { A program that reads nothing: what the terminal cannot take is kept,
+    and Write comes back at once. }
+  StartSh('stty raw -echo; echo up; sleep 2');
+  AssertTrue(FOutput, ReadUntil('up'));
+  Start := GetTickCount64;
+  AssertTrue('write', FPty.Write(StringOfChar('x', 200000)));
+  AssertTrue('came back at once', GetTickCount64 - Start < 500);
+  AssertTrue('kept the rest', FPty.HasPending);
+  FPty.Terminate;
+  AssertTrue('exit', WaitExit);
+  {$endif}
+end;
+
+procedure TPtyTest.TestFreeReaps;
+{$ifdef unix}
+var
+  Pid: longint;
+  Status: cint;
+{$endif}
+begin
+  {$ifndef unix}
+  Ignore('no zombies on Windows');
+  {$else}
+  StartSh('echo up; sleep 30');
+  AssertTrue(FOutput, ReadUntil('up'));
+  Pid := FPty.Pid;
+  FreeAndNil(FPty);
+  { Reaped already: waitpid knows no such child. }
+  AssertTrue('reaped', FpWaitPid(Pid, Status, WNOHANG) < 0);
+  {$endif}
 end;
 
 initialization

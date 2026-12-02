@@ -29,14 +29,18 @@ end;
 procedure TRepoFrame.ShowTerminal(AShow: boolean);
 var
   Dir: string;
+  HadFocus: boolean;
 begin
   if not AShow then
   begin
     if FTermView = nil then
       Exit;
+    { The editor takes the focus only from the terminal: a shell that
+      ends while the user types elsewhere leaves them there. }
+    HadFocus := FTermView.Focused;
     FTermView.Visible := False;
     FTermSplitter.Visible := False;
-    if Edit.Visible and Edit.CanFocus then
+    if HadFocus and Edit.Visible and Edit.CanFocus then
       Edit.SetFocus;
     Exit;
   end;

@@ -70,6 +70,9 @@ type
     FHasSel, FSelecting: boolean;
     FSelWords, FSelLines: boolean;
     FMouseButton: integer;
+    { The cell the program last heard the mouse at, so a move inside a
+      cell sends nothing. }
+    FMouseCol, FMouseRow: integer;
     FOnExit, FOnTitle: TNotifyEvent;
     procedure Tick(Sender: TObject);
     procedure Finish;
@@ -141,6 +144,11 @@ uses
 
 const
   ScrollBarWidth = 4;
+  { Of the 15 ms between ticks, at most this long goes to reading what
+    came, in pieces of ChunkSize, so a program that writes fast leaves
+    the window time to answer; the rest waits in the reader. }
+  ReadMs = 8;
+  ChunkSize = 16384;
   { Ticks of the timer a program may hold its drawing back (mode 2026). }
   MaxSyncTicks = 12;
   WheelLines = 3;
@@ -160,6 +168,8 @@ begin
   FCellW := 8;
   FCellH := 16;
   FMouseButton := -1;
+  FMouseCol := -1;
+  FMouseRow := -1;
   SetColors(clWindow, clWindowText, clBtnShadow, clHighlight);
 end;
 
@@ -250,14 +260,26 @@ procedure TGittanTermView.Tick(Sender: TObject);
 var
   S, R: string;
   Before: int64;
+  Began: QWord;
+  Took: boolean;
 begin
   if FReader = nil then
     Exit;
-  S := FReader.Take;
-  if S <> '' then
-  begin
-    Before := FScreen.LinesPushed;
+  { What the shell could not take yet of a paste or the keys. }
+  if FPty.HasPending then
+    FPty.Flush;
+  Took := False;
+  Before := FScreen.LinesPushed;
+  Began := GetTickCount64;
+  repeat
+    S := FReader.Take(ChunkSize);
+    if S = '' then
+      Break;
+    Took := True;
     FScreen.Write(S);
+  until GetTickCount64 - Began >= ReadMs;
+  if Took then
+  begin
     R := FScreen.TakeResponse;
     if R <> '' then
       FPty.Write(R);
@@ -281,7 +303,7 @@ begin
       Invalidate;
     end;
   end;
-  if (S = '') and FReader.Ended then
+  if not Took and FReader.Ended then
     Finish;
 end;
 
@@ -326,7 +348,7 @@ end;
 
 function TGittanTermView.GridCols: integer;
 begin
-  Result := Max(2, Trunc((ClientWidth - 2 * Px(6) - ScrollBarWidth) / FCellW));
+  Result := Max(2, Trunc((ClientWidth - 2 * Px(6) - Px(ScrollBarWidth)) / FCellW));
 end;
 
 function TGittanTermView.GridRows: integer;
@@ -493,8 +515,9 @@ begin
       if taOverline in R^.Cells[C].Style.Attrs then
       begin
         CellColors(R^.Cells[C], False, Fore, Back, Styles);
-        Canvas.Pen.Color := Fore;
-        Canvas.Line(ColX(C), Y, ColX(C + 1), Y);
+        Canvas.Brush.Style := bsSolid;
+        Canvas.Brush.Color := Fore;
+        Canvas.FillRect(Rect(ColX(C), Y, ColX(C + 1), Y + Max(1, Px(1))));
       end;
   end;
 
@@ -541,14 +564,14 @@ begin
   Total := FScreen.HistoryCount + Rows;
   if FScroll > 0 then
   begin
-    BarH := Max(12, ClientHeight * Rows div Total);
+    BarH := Max(Px(12), ClientHeight * Rows div Total);
     BarTop := (ClientHeight - BarH) * (FScreen.HistoryCount - FScroll) div
       Max(1, FScreen.HistoryCount);
     Canvas.Pen.Style := psClear;
     Canvas.Brush.Style := bsSolid;
     Canvas.Brush.Color := FBar;
-    Canvas.RoundRect(ClientWidth - ScrollBarWidth - 1, BarTop, ClientWidth - 1,
-      BarTop + BarH, ScrollBarWidth, ScrollBarWidth);
+    Canvas.RoundRect(ClientWidth - Px(ScrollBarWidth) - 1, BarTop, ClientWidth - 1,
+      BarTop + BarH, Px(ScrollBarWidth), Px(ScrollBarWidth));
     Canvas.Pen.Style := psSolid;
   end;
 end;
@@ -1005,6 +1028,8 @@ begin
         Exit;
     end;
     FMouseButton := B;
+    FMouseCol := Col;
+    FMouseRow := Row;
     SendMouse(B, Col, Row, True, Shift);
     Exit;
   end;
@@ -1028,6 +1053,10 @@ begin
   CellAt(X, Y, Col, Row);
   if MouseTaken(Shift) then
   begin
+    if (Col = FMouseCol) and (Row = FMouseRow) then
+      Exit;
+    FMouseCol := Col;
+    FMouseRow := Row;
     if (FMouseButton >= 0) and (FScreen.Mouse in [tmDrag, tmMotion]) then
       SendMouse(FMouseButton + 32, Col, Row, True, Shift)
     else if (FMouseButton < 0) and (FScreen.Mouse = tmMotion) then

@@ -45,6 +45,8 @@ type
     FError: string;
     FExited: boolean;
     FExitCode: integer;
+    { What Write could not hand the terminal yet. }
+    FPending: string;
     {$ifdef windows}
     FProcess: THandle;
     FConsole: Pointer;
@@ -71,8 +73,16 @@ type
     {** True when Read has something to return (bytes or the end) within
       AMs milliseconds. }
     function WaitReadable(AMs: integer): boolean;
-    {** Writes AData as typed on the terminal; false when it could not. }
+    {** Writes AData as typed on the terminal, without waiting: what the
+      terminal cannot take now (the program is not reading) is kept, in
+      order, for the next Write or Flush. False when the terminal is
+      gone. }
     function Write(const AData: string): boolean;
+    {** Writes what Write kept, as far as the terminal takes it now;
+      false when the terminal is gone. }
+    function Flush: boolean;
+    {** True while Write kept something back. }
+    function HasPending: boolean;
     {** Tells the program the terminal is now ACols by ARows. }
     procedure Resize(ACols, ARows: integer);
     {** True while the program runs; finds its exit code once it ended. }
@@ -97,6 +107,12 @@ type
     owner's and outlives the reader. }
   TGittanPtyReader = class(TThread)
   private
+    const
+    { Past this the reader stops reading until the main thread took some,
+      so a program that writes faster than the screen reads it waits on
+      the terminal (and hears ^C at once) instead of filling memory. }
+    MaxBuffer = 1 shl 20;
+  private
     FPty: TGittanPty;
     FLock: TCriticalSection;
     FBuffer: string;
@@ -106,8 +122,10 @@ type
   public
     constructor Create(APty: TGittanPty);
     destructor Destroy; override;
-    {** What came since the last Take. }
-    function Take: string;
+    {** What came since the last Take, at most AMax bytes of it (a UTF-8
+      character or an escape sequence may be cut; the screen reads on in
+      the next piece). }
+    function Take(AMax: integer = MaxInt): string;
     {** True once the terminal was closed on the program's side and
       everything it wrote was read; what is left is still to Take. }
     function Ended: boolean;
@@ -454,6 +472,12 @@ begin
 end;
 
 destructor TGittanPty.Destroy;
+{$ifdef GITTAN_PTY}
+var
+  i: integer;
+  Status: cint;
+  R: TPid;
+{$endif}
 begin
   {$ifdef windows}
   { The output pipe first, so closing the console does not wait for
@@ -475,10 +499,27 @@ begin
     Terminate;
   if FMaster >= 0 then
     FpClose(FMaster);
-  { Reaps the child when it is gone by now, so no zombie is left; one
-    that ignores the hangup is left to init. }
+  { Reaps the child, so no zombie stays with Gittan: a shell ends a few
+    milliseconds after the hangup; one that ignores it for 200 ms is
+    killed, as closing a terminal window does. }
   if (FPid > 0) and not FExited then
-    Running;
+  begin
+    for i := 1 to 100 do
+    begin
+      if not Running then
+        Break;
+      Sleep(2);
+    end;
+    if Running then
+    begin
+      FpKill(FPid, SIGKILL);
+      repeat
+        R := FpWaitPid(FPid, Status, 0);
+      until (R >= 0) or (fpgeterrno <> ESysEINTR);
+      FExited := True;
+      FExitCode := 128 + SIGKILL;
+    end;
+  end;
   {$endif}
   inherited Destroy;
 end;
@@ -517,6 +558,9 @@ begin
   { The master is Gittan's alone: a program it starts later must not
     keep it open, or the shell would never see its terminal close. }
   FpFcntl(FMaster, F_SETFD, CloseOnExec);
+  { Non-blocking, so a write to a program that does not read never holds
+    up the main thread (Write keeps the rest); Read waits with poll. }
+  FpFcntl(FMaster, F_SETFL, FpFcntl(FMaster, F_GETFL) or O_NONBLOCK);
   SlaveName := StrPas(ptsname(FMaster));
   Size.ws_col := ACols;
   Size.ws_row := ARows;
@@ -689,6 +733,10 @@ end;
 {$endif}
 
 function TGittanPty.Read(var ABuffer; ACount: integer): integer;
+{$ifdef GITTAN_PTY}
+var
+  Err: longint;
+{$endif}
 begin
   Result := 0;
   {$ifdef GITTAN_PTY}
@@ -696,7 +744,15 @@ begin
     Exit;
   repeat
     Result := FpRead(FMaster, ABuffer, ACount);
-  until (Result >= 0) or (fpgeterrno <> ESysEINTR);
+    if Result >= 0 then
+      Break;
+    Err := fpgeterrno;
+    { The master is non-blocking: nothing yet, wait for it. }
+    if Err = ESysEAGAIN then
+      WaitReadable(-1)
+    else if Err <> ESysEINTR then
+      Break;
+  until False;
   { Linux says EIO once the last holder of the terminal closed it. }
   if Result < 0 then
     Result := 0;
@@ -755,40 +811,70 @@ end;
 {$endif}
 
 function TGittanPty.Write(const AData: string): boolean;
+begin
+  FPending := FPending + AData;
+  Result := Flush;
+end;
+
+function TGittanPty.HasPending: boolean;
+begin
+  Result := FPending <> '';
+end;
+
+function TGittanPty.Flush: boolean;
 {$if defined(GITTAN_PTY)}
 var
   Done, N: integer;
 begin
   Result := FMaster >= 0;
-  Done := 0;
-  while Result and (Done < Length(AData)) do
+  if not Result then
   begin
-    N := FpWrite(FMaster, AData[Done + 1], Length(AData) - Done);
+    FPending := '';
+    Exit;
+  end;
+  Done := 0;
+  while Done < Length(FPending) do
+  begin
+    N := FpWrite(FMaster, FPending[Done + 1], Length(FPending) - Done);
     if N > 0 then
       Inc(Done, N)
     else if (N < 0) and (fpgeterrno = ESysEINTR) then
       Continue
     else
-      Result := False;
+    begin
+      { Full (EAGAIN): the rest waits. Anything else: the terminal is
+        gone, and so is the rest. }
+      if (N < 0) and (fpgeterrno <> ESysEAGAIN) then
+      begin
+        Result := False;
+        Done := Length(FPending);
+      end;
+      Break;
+    end;
   end;
+  Delete(FPending, 1, Done);
 end;
 {$elseif defined(windows)}
 var
   Done: integer;
   N: DWORD;
 begin
+  { conhost drains its input pipe into the console's input at once, so
+    a write there does not wait on the program. }
   Result := FInput <> 0;
   Done := 0;
-  while Result and (Done < Length(AData)) do
+  while Result and (Done < Length(FPending)) do
   begin
     N := 0;
-    Result := WriteFile(FInput, AData[Done + 1], Length(AData) - Done, N, nil) and
+    Result := WriteFile(FInput, FPending[Done + 1], Length(FPending) - Done, N, nil) and
       (N > 0);
     Inc(Done, N);
   end;
+  FPending := '';
 end;
 {$else}
 begin
+  FPending := '';
   Result := False;
 end;
 {$endif}
@@ -938,8 +1024,21 @@ var
   Buf: array[0..16383] of byte;
   N: integer;
   S: string;
+  Full: boolean;
 begin
   repeat
+    FLock.Enter;
+    try
+      Full := Length(FBuffer) >= MaxBuffer;
+    finally
+      FLock.Leave;
+    end;
+    if Full then
+    begin
+      Sleep(5);
+      N := 1;
+      Continue;
+    end;
     { Asks for Terminated now and then: closing the terminal does not end
       a read another thread waits in on Linux. }
     if not FPty.WaitReadable(100) then
@@ -967,12 +1066,20 @@ begin
   end;
 end;
 
-function TGittanPtyReader.Take: string;
+function TGittanPtyReader.Take(AMax: integer): string;
 begin
   FLock.Enter;
   try
-    Result := FBuffer;
-    FBuffer := '';
+    if Length(FBuffer) <= AMax then
+    begin
+      Result := FBuffer;
+      FBuffer := '';
+    end
+    else
+    begin
+      Result := Copy(FBuffer, 1, AMax);
+      Delete(FBuffer, 1, AMax);
+    end;
   finally
     FLock.Leave;
   end;
