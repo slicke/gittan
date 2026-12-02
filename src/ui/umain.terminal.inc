@@ -2,11 +2,11 @@
 
 { The terminal (spec/terminal.md): the user's shell in the repository's
   root, in a panel under the editor with a splitter over it. View >
-  Terminal (Ctrl+`, as in VS Code, on every system) shows it, gives it
-  the focus when it is shown already and hides it when it has the
-  focus. It is made the first time it is shown and keeps its shell while
-  hidden; a shell that ends (exit) hides it, and the next show starts
-  another. }
+  Terminal (Cmd+J on macOS, Ctrl+J elsewhere, as VS Code's panel) shows
+  it, gives it the focus when it is shown already and hides it when it
+  has the focus. It is made the first time it is shown and keeps its
+  shell while hidden; a shell that ends (exit) hides it, and the next
+  show starts another. }
 
 procedure TRepoFrame.MenuTerminalClick(Sender: TObject);
 begin

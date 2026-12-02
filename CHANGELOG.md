@@ -4,7 +4,7 @@
 
 ### Added
 
-- A terminal under the editor on macOS and Linux: View > Terminal (Ctrl+`) opens your shell in the repository's folder, with colors, full-screen programs such as vim and less, scrollback, selection and copy and paste.
+- A terminal under the editor on macOS and Linux: View > Terminal (Cmd+J on macOS, Ctrl+J elsewhere) opens your shell in the repository's folder, with colors, full-screen programs such as vim and less, scrollback, selection and copy and paste.
 
 ### Fixed
 

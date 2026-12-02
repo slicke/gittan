@@ -628,9 +628,10 @@ begin
   {$ENDIF}
   Ctrl := ssCtrl in Shift;
   Alt := ssAlt in Shift;
-  { Ctrl+` and Ctrl+Tab are the window's: showing the terminal, the
-    tabs. }
-  if Ctrl and (Key in [VK_OEM_3, VK_TAB]) then
+  { Ctrl+Tab is the window's (the tabs), and so is Ctrl+J off macOS
+    (hiding the terminal; the shell reads it as Return anyway). }
+  if Ctrl and not Alt and not (ssShift in Shift) and
+    ((Key = VK_TAB) or (not Mac and (Key = VK_J))) then
     Exit;
   if not Mac and Ctrl and (ssShift in Shift) and not Alt then
   begin

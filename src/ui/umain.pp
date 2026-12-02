@@ -6389,8 +6389,9 @@ begin
     @MenuPullsClick);
   FPullsItem.Visible := Assigned(FForge);
   AddItem(ViewMenu, rsProjectMenu, ShortCut(VK_7, ViewKeys), @MenuProjectClick);
-  { Ctrl+` on every system, as in VS Code. }
-  AddItem(ViewMenu, rsTerminalMenu, ShortCut(VK_OEM_3, [ssCtrl]), @MenuTerminalClick);
+  { Cmd+J on macOS, Ctrl+J elsewhere, as VS Code's panel: Ctrl+` is a
+    dead key on many layouts. }
+  AddItem(ViewMenu, rsTerminalMenu, ShortCut(VK_J, [ssModifier]), @MenuTerminalClick);
   ViewMenu.Add(NewLine);
   FCompareMenu := AddItem(ViewMenu, rsCompareWith, 0, nil);
   RebuildCompareMenu;
