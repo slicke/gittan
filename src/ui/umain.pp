@@ -21,6 +21,7 @@ uses
   gittan.sidenav, gittan.repoinfo, gittan.repopage, gittan.subpage,
   gittan.repocommands, gittan.repoconfig, gittan.project, gittan.commandpage, gittan.projectpage, gittan.job,
   gittan.termview, gittan.termscreen, gittan.termlinks, gittan.cmdlogview, gittan.paneltabs,
+  gittan.searchview, gittan.reposearch,
   gittan.settingsdlg, gittan.findbar, gittan.worddiff, gittan.symbols, gittan.symbolbar,
   {$IFDEF LCLCocoa}gittan.memohint,{$ENDIF}
   {$IFDEF OWNBAR}gittan.owntitlebar,{$ENDIF}
@@ -899,6 +900,11 @@ type
     FBottomTabs: TGittanPanelTabs;
     FCmdLogView: TGittanCmdLogView;
     FBottomTab: integer;
+    { The Search view of the panel, the search it waits for, and the
+      repository its hits are of. }
+    FSearchView: TGittanSearchView;
+    FSearchJob: TGittanSearchJob;
+    FSearchRoot: string;
     { The id last asked of git for a link in the terminal, and the
       commit it names ('' for none): the mouse asks again and again. }
     FTermLinkId, FTermLinkCommit: string;
@@ -1521,6 +1527,13 @@ type
     procedure TerminalButtonClick;
     procedure ShowTerminal(AShow: boolean);
     procedure MenuCmdLogClick(Sender: TObject);
+    procedure MenuSearchClick(Sender: TObject);
+    procedure SearchAsk(Sender: TObject);
+    procedure SearchJobDone(Sender: TObject);
+    procedure AbandonSearchJob;
+    procedure SearchOpen(Sender: TObject; const APath: string; ARow, ACol: integer;
+      AFocus: boolean);
+    procedure SearchLeave(Sender: TObject);
     procedure ShowBottom(AShow: boolean; ATab: integer = -1);
     function BottomShown(ATab: integer): boolean;
     function BottomFocused: boolean;
@@ -2903,6 +2916,8 @@ resourcestring
   rsCmdLogMenu = '&Git Log';
   rsBottomTerminal = 'Terminal';
   rsBottomCmdLog = 'Git Log';
+  rsBottomSearch = 'Search';
+  rsSearchMenu = 'Find in &Repository...';
   rsTerminalHint = 'Terminal (%s)';
   rsNavProject = 'Project';
   rsAutomaticKinds = 'Automatic';
@@ -6289,6 +6304,9 @@ begin
   AddItem(EditMenu, rsFind, ShortCut(VK_F, [ssModifier]), @MenuFindClick);
   AddItem(EditMenu, rsFindNext, ShortCut(VK_G, [ssModifier]), @MenuFindNextClick);
   AddItem(EditMenu, rsFindPrev, ShortCut(VK_G, [ssModifier, ssShift]), @MenuFindPrevClick);
+  { Not Shift+F as in VS Code: that is Filter Files, and Alt+F Fetch. }
+  AddItem(EditMenu, rsSearchMenu, ShortCut(VK_F, [ssModifier, ssAlt, ssShift]),
+    @MenuSearchClick);
 
   { Repository: what is done to the open repository as a whole, its
     remotes, its submodules and its untracked files (umain.remote.inc,
@@ -6687,6 +6705,12 @@ begin
   begin
     if AAction = eaCopy then
       TGittanCmdLogView(C).CopySelection;
+    Exit;
+  end;
+  if C is TGittanSearchView then
+  begin
+    if AAction = eaCopy then
+      TGittanSearchView(C).CopySelection;
     Exit;
   end;
   if C is TATSynEdit then
@@ -7663,6 +7687,7 @@ begin
   begin
     FTermView.Font.Size := EditorFontSize(Edit);
     FCmdLogView.Font.Size := EditorFontSize(Edit);
+    FSearchView.Font.Size := EditorFontSize(Edit);
   end;
 end;
 
@@ -9498,7 +9523,8 @@ end;
 { A command's key runs it (CommandKey). }
 procedure TRepoFrame.FormKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
 begin
-  { The terminal's keys are the shell's, the Git Log's its own. }
+  { The terminal's keys are the shell's, the Git Log's and the Search
+    view's their own. }
   if BottomFocused then
     Exit;
   if TimelapseKey(Key, Shift) or HistoryEscape(Key, Shift) or CommandKey(Key, Shift) then

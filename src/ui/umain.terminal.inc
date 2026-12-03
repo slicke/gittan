@@ -8,14 +8,21 @@
   shell while hidden; a shell that ends (exit) hides it, and the next
   show starts another.
 
-  The panel has a second view, the Git Log (gittan.cmdlogview): the
-  commands Gittan ran in this repository. A strip of tabs over the two
-  (gittan.paneltabs) picks one, and View > Git Log shows the panel with
-  that one, as View > Terminal does with the terminal. }
+  The panel has two more views: the Git Log (gittan.cmdlogview), the
+  commands Gittan ran in this repository, and Search
+  (gittan.searchview), a text looked for in every file of it. A strip
+  of tabs over them (gittan.paneltabs) picks one; View > Git Log shows
+  the panel with that one, as View > Terminal does with the terminal,
+  and Edit > Find in Repository with the search. }
 
 const
   BottomTerminal = 0;
   BottomCmdLog = 1;
+  BottomSearch = 2;
+  { The hits a search lists. }
+  SearchLimit = 2000;
+  { The longest selection taken as the text to search for. }
+  SearchSelection = 200;
 
 
 function TRepoFrame.BottomShown(ATab: integer): boolean;
@@ -49,6 +56,24 @@ begin
     ShowBottom(True, BottomCmdLog);
 end;
 
+{ Edit > Find in Repository: the panel with the Search view and the
+  focus in its field, whatever had it; a word or a piece of a row
+  selected in the editor is searched for at once. }
+procedure TRepoFrame.MenuSearchClick(Sender: TObject);
+var
+  Sel: string;
+begin
+  Sel := '';
+  if Edit.Visible and Edit.Focused then
+  begin
+    Sel := Trim(UTF8Encode(Edit.TextSelected));
+    if (Length(Sel) > SearchSelection) or (Pos(#10, Sel) > 0) or (Pos(#13, Sel) > 0) then
+      Sel := '';
+  end;
+  ShowBottom(True, BottomSearch);
+  FSearchView.Activate(Sel);
+end;
+
 { The status bar's button shows or hides the panel, whatever has the
   focus: a click that only moved the focus would look like nothing. It
   comes back with the view it had. }
@@ -65,7 +90,8 @@ end;
 { The panel's keys are its own while one of its views has the focus. }
 function TRepoFrame.BottomFocused: boolean;
 begin
-  Result := TermFocused or (BottomShown(BottomCmdLog) and FCmdLogView.Focused);
+  Result := TermFocused or (BottomShown(BottomCmdLog) and FCmdLogView.Focused) or
+    (BottomShown(BottomSearch) and FSearchView.HasFocus);
 end;
 
 procedure TRepoFrame.BottomTabPick(Sender: TObject);
@@ -99,7 +125,7 @@ begin
       Exit;
     { The editor takes the focus only from the panel: a shell that
       ends while the user types elsewhere leaves them there. }
-    HadFocus := FTermView.Focused or FCmdLogView.Focused;
+    HadFocus := FTermView.Focused or FCmdLogView.Focused or FSearchView.HasFocus;
     FBottomPanel.Visible := False;
     FTermSplitter.Visible := False;
     FStatus.SetTerminal(False);
@@ -119,7 +145,7 @@ begin
     FBottomTabs := TGittanPanelTabs.Create(Self);
     FBottomTabs.Parent := FBottomPanel;
     FBottomTabs.Align := alTop;
-    FBottomTabs.SetTabs([rsBottomTerminal, rsBottomCmdLog]);
+    FBottomTabs.SetTabs([rsBottomTerminal, rsBottomCmdLog, rsBottomSearch]);
     FBottomTabs.OnPick := @BottomTabPick;
     FBottomTabs.OnClose := @BottomTabClose;
     FTermView := TGittanTermView.Create(Self);
@@ -137,6 +163,15 @@ begin
     FCmdLogView.Align := alClient;
     FCmdLogView.Font.Assign(Edit.Font);
     FCmdLogView.Font.Size := EditorFontSize(Edit);
+    FSearchView := TGittanSearchView.Create(Self);
+    FSearchView.Visible := False;
+    FSearchView.Parent := FBottomPanel;
+    FSearchView.Align := alClient;
+    FSearchView.OnSearch := @SearchAsk;
+    FSearchView.OnOpen := @SearchOpen;
+    FSearchView.OnLeave := @SearchLeave;
+    FSearchView.Font.Assign(Edit.Font);
+    FSearchView.Font.Size := EditorFontSize(Edit);
     FTermSplitter := TSplitter.Create(Self);
     FTermSplitter.Visible := False;
     FTermSplitter.Parent := EditorPanel;
@@ -151,6 +186,14 @@ begin
   FCmdLogView.Root := FRepo.Root;
   FTermView.Visible := FBottomTab = BottomTerminal;
   FCmdLogView.Visible := FBottomTab = BottomCmdLog;
+  { Another repository's hits are not this one's. }
+  if FSearchRoot <> FRepo.Root then
+  begin
+    AbandonSearchJob;
+    FSearchRoot := FRepo.Root;
+    FSearchView.Clear;
+  end;
+  FSearchView.Visible := FBottomTab = BottomSearch;
   if not FBottomPanel.Visible then
   begin
     { Under everything else at the bottom, the timelapse bar included:
@@ -174,6 +217,11 @@ begin
       FCmdLogView.SetFocus;
     Exit;
   end;
+  if FBottomTab = BottomSearch then
+  begin
+    FSearchView.Activate;
+    Exit;
+  end;
   if not FTermView.Running then
   begin
     Dir := FRepo.Root;
@@ -191,6 +239,87 @@ procedure TRepoFrame.TermExit(Sender: TObject);
 begin
   if FBottomTab = BottomTerminal then
     ShowBottom(False);
+end;
+
+{ The Search view wants its text looked for (gittan.reposearch): on a
+  thread, the search before given up, git ended with it. An empty text
+  only ends one. }
+procedure TRepoFrame.SearchAsk(Sender: TObject);
+var
+  Options: TGittanSearchOptions;
+begin
+  AbandonSearchJob;
+  Options := FSearchView.Options;
+  if Options.Text = '' then
+    Exit;
+  if FRepo.Root = '' then
+  begin
+    FSearchView.SetResults(nil, False, '');
+    Exit;
+  end;
+  FSearchRoot := FRepo.Root;
+  FSearchJob := TGittanSearchJob.Create(FRepo.Root, Options, SearchLimit);
+  FSearchJob.OnDone := @SearchJobDone;
+  FSearchJob.Start;
+end;
+
+procedure TRepoFrame.SearchJobDone(Sender: TObject);
+var
+  Job: TGittanSearchJob;
+begin
+  Job := TGittanSearchJob(Sender);
+  if Job <> FSearchJob then
+    Exit;
+  FSearchJob := nil;
+  if FSearchView <> nil then
+    FSearchView.SetResults(Job.Hits, Job.More, Job.Error);
+  FBlameZombies.Add(Job);
+  Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
+end;
+
+procedure TRepoFrame.AbandonSearchJob;
+begin
+  if FSearchJob = nil then
+    Exit;
+  FSearchJob.Stop(False);
+  FBlameZombies.Add(FSearchJob);
+  FSearchJob := nil;
+end;
+
+{ A hit picked: its file at its row. A click keeps the focus in the
+  list, so the arrows go on to the next hit; Return and a double click
+  leave it in the editor. }
+procedure TRepoFrame.SearchOpen(Sender: TObject; const APath: string; ARow, ACol: integer;
+  AFocus: boolean);
+var
+  Y: integer;
+  Row: string;
+begin
+  ShowFileLine(APath, ARow);
+  { The caret at the match: git counts bytes, the editor UTF-16 units. }
+  if (ACol > 1) and Edit.Visible and (ShownRelPath = APath) and (Edit.Carets.Count > 0) then
+  begin
+    Y := Edit.Carets[0].PosY;
+    if Edit.Strings.IsIndexValid(Y) and (FileLineOfRow(Y) = ARow) then
+    begin
+      Row := UTF8Encode(Edit.Strings.Lines[Y]);
+      if ACol <= Length(Row) then
+      begin
+        Edit.DoCaretSingle(Length(UTF8Decode(Copy(Row, 1, ACol - 1))), Y);
+        Edit.Update;
+        EditChangeCaretPos(Edit);
+      end;
+    end;
+  end;
+  if not AFocus and BottomShown(BottomSearch) and FSearchView.CanFocus then
+    FSearchView.SetFocus;
+end;
+
+{ Escape in the search's field: back to the editor, the hits left. }
+procedure TRepoFrame.SearchLeave(Sender: TObject);
+begin
+  if Edit.Visible and Edit.CanFocus then
+    Edit.SetFocus;
 end;
 
 { The file a name in the terminal stands for: an absolute path, one
@@ -317,6 +446,14 @@ begin
   FTermView.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont, P.Line, Edit.Colors.TextSelBG);
   FCmdLogView.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont, P.Dim, P.Hover, P.Deleted,
     P.Line);
+  FSearchView.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont, P.Dim, P.Hover,
+    MixColor(Edit.Colors.TextBG, P.Warning, 0.45), P.Deleted, P.Line, P.Line, P.Accent);
+  if FDark then
+    FSearchView.Box.SetColors(RGBToColor(48, 48, 49), RGBToColor(66, 66, 67),
+      Edit.Colors.TextFont, RGBToColor(140, 140, 140), RGBToColor(220, 220, 220))
+  else
+    FSearchView.Box.SetColors(clWhite, RGBToColor(212, 212, 212), RGBToColor(30, 30, 30),
+      RGBToColor(130, 130, 130), RGBToColor(40, 40, 40));
   FBottomTabs.SetColors(Edit.Colors.TextBG, P.Text, P.Dim, P.Accent, P.Line);
   FTermSplitter.Color := P.Line;
 end;

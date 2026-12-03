@@ -454,6 +454,7 @@ begin
   begin
     FTermView.Font.Assign(AFont);
     FCmdLogView.Font.Assign(AFont);
+    FSearchView.Font.Assign(AFont);
   end;
   Edit.Update(True);
   FEditOld.Update(True);
