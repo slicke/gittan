@@ -41,6 +41,7 @@ type
     procedure TestLineDrawing;
     procedure TestSplitInput;
     procedure TestOsc;
+    procedure TestHyperlinks;
     procedure TestInsertDelete;
     procedure TestTabs;
     procedure TestModes;
@@ -442,6 +443,34 @@ begin
   FScreen.Write(Esc + ']8;;http://x' + Esc + '\c' + Esc + ']8;;' + Esc + '\');
   FScreen.Write(Esc + 'P1$r0m' + Esc + '\d');
   AssertEquals('abcd', FScreen.RowText(0));
+end;
+
+procedure TTermScreenTest.TestHyperlinks;
+var
+  R: PGittanTermRow;
+begin
+  { The cells written between OSC 8 with an address and one without
+    are the link's, a wide character's tail too. }
+  FScreen.Write('a' + Esc + ']8;id=1;http://x/a;b' + Esc + '\b日' + Esc + ']8;;' + #7 + 'c');
+  R := FScreen[0];
+  AssertEquals('', FScreen.LinkText(R^.Cells[0].Link));
+  AssertEquals('http://x/a;b', FScreen.LinkText(R^.Cells[1].Link));
+  AssertEquals('http://x/a;b', FScreen.LinkText(R^.Cells[2].Link));
+  AssertEquals('http://x/a;b', FScreen.LinkText(R^.Cells[3].Link));
+  AssertEquals('', FScreen.LinkText(R^.Cells[4].Link));
+  { The same address again is the same link, and erasing takes it
+    away. }
+  FScreen.Write(Esc + ']8;;http://x/a;b' + #7 + 'd' + Esc + ']8;;' + #7);
+  R := FScreen[0];
+  AssertTrue(R^.Cells[5].Link = R^.Cells[1].Link);
+  FScreen.Write(Esc + '[2K');
+  AssertTrue(FScreen[0]^.Cells[1].Link = 0);
+  { A reset ends a link left open. }
+  FScreen.Write(Esc + ']8;;http://y' + #7 + Esc + 'c' + 'e');
+  AssertTrue(FScreen[0]^.Cells[0].Link = 0);
+  AssertEquals('', FScreen.LinkText(99));
+  AssertEquals('/tmp/a b', DecodeFileUrl('file:///tmp/a%20b'));
+  AssertEquals('', DecodeFileUrl('http://x'));
 end;
 
 procedure TTermScreenTest.TestInsertDelete;

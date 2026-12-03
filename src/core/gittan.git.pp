@@ -1695,7 +1695,7 @@ implementation
 
 uses
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}BaseUnix,{$ENDIF}
-  Pipes, md5, StrUtils, DateUtils, gittan.textfile;
+  Pipes, md5, StrUtils, DateUtils, gittan.textfile, gittan.cmdlog;
 
 constructor TGittanDeadline.Create(ASeconds: integer);
 begin
@@ -2658,14 +2658,17 @@ var
   Writer: TToolInputWriter;
   Skip: array of string;
   i: integer;
-  Got, OutOpen, ErrOpen: boolean;
+  Got, OutOpen, ErrOpen, Spawned: boolean;
   OutLen, ErrLen: SizeInt;
+  Began: QWord;
 begin
   AOutput := '';
   AError := '';
   OutLen := 0;
   ErrLen := 0;
   AStatus := -1;
+  Spawned := False;
+  Began := GetTickCount64;
   { An argument is passed as a C string (Windows: in the command line),
     which a NUL ends: the tool would get less than the caller checked
     or meant. }
@@ -2721,6 +2724,7 @@ begin
     except
       Exit(False);
     end;
+    Spawned := True;
     { The input ends once AInput is written (at once without one): a
       hook or an alias that reads it would otherwise wait for ever, and
       the app with it. }
@@ -2760,6 +2764,11 @@ begin
     { The buffers to what was read, on every way out. }
     SetLength(AOutput, OutLen);
     SetLength(AError, ErrLen);
+    { The Git Log panel's line (gittan.cmdlog); the log is gone while
+      the program ends. }
+    if CmdLog <> nil then
+      CmdLog.Add(AExe, ADir, AArgs, integer(GetTickCount64 - Began), Spawned, AStatus,
+        AOutput, AError);
     { The tool has ended (or was ended); the writer is told to stop, as
       the pipe may still be held by what the tool left behind. }
     if Writer <> nil then

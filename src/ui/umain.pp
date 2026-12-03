@@ -20,7 +20,7 @@ uses
   gittan.summary, gittan.welcome, gittan.fileheader, gittan.watch, gittan.settings,
   gittan.sidenav, gittan.repoinfo, gittan.repopage, gittan.subpage,
   gittan.repocommands, gittan.repoconfig, gittan.project, gittan.commandpage, gittan.projectpage, gittan.job,
-  gittan.termview,
+  gittan.termview, gittan.termscreen, gittan.termlinks, gittan.cmdlogview, gittan.paneltabs,
   gittan.settingsdlg, gittan.findbar, gittan.worddiff, gittan.symbols, gittan.symbolbar,
   {$IFDEF LCLCocoa}gittan.memohint,{$ENDIF}
   {$IFDEF OWNBAR}gittan.owntitlebar,{$ENDIF}
@@ -892,6 +892,16 @@ type
       time it is shown, and the splitter over it. }
     FTermView: TGittanTermView;
     FTermSplitter: TSplitter;
+    { The panel the terminal is in, the strip of tabs over it, the Git
+      Log beside the terminal and which of the two shows (BottomTerminal,
+      BottomCmdLog). }
+    FBottomPanel: TPanel;
+    FBottomTabs: TGittanPanelTabs;
+    FCmdLogView: TGittanCmdLogView;
+    FBottomTab: integer;
+    { The id last asked of git for a link in the terminal, and the
+      commit it names ('' for none): the mouse asks again and again. }
+    FTermLinkId, FTermLinkCommit: string;
     FProjectStale, FProjectReloadQueued: boolean;
     { The list of the kinds of project to pick from, under the page's
       chip. }
@@ -1510,7 +1520,17 @@ type
     procedure MenuTerminalClick(Sender: TObject);
     procedure TerminalButtonClick;
     procedure ShowTerminal(AShow: boolean);
+    procedure MenuCmdLogClick(Sender: TObject);
+    procedure ShowBottom(AShow: boolean; ATab: integer = -1);
+    function BottomShown(ATab: integer): boolean;
+    function BottomFocused: boolean;
+    procedure BottomTabPick(Sender: TObject);
+    procedure BottomTabClose(Sender: TObject);
     procedure TermExit(Sender: TObject);
+    function TermLinkFile(const AName: string; out AFull: string): boolean;
+    function TermLinkCommit(const AId: string): string;
+    function TermLinkCheck(Sender: TObject; const ALink: TGittanTermLink): boolean;
+    procedure TermLinkClick(Sender: TObject; const ALink: TGittanTermLink);
     procedure ApplyTermTheme;
     function TermFocused: boolean;
     procedure ShowProject;
@@ -2880,6 +2900,9 @@ resourcestring
   rsCommandsMenu = '&Commands';
   rsProjectMenu = 'Pro&ject';
   rsTerminalMenu = '&Terminal';
+  rsCmdLogMenu = '&Git Log';
+  rsBottomTerminal = 'Terminal';
+  rsBottomCmdLog = 'Git Log';
   rsTerminalHint = 'Terminal (%s)';
   rsNavProject = 'Project';
   rsAutomaticKinds = 'Automatic';
@@ -6432,6 +6455,7 @@ begin
   { Cmd+J on macOS, Ctrl+J elsewhere, as VS Code's panel: Ctrl+` is a
     dead key on many layouts. }
   AddItem(ViewMenu, rsTerminalMenu, ShortCut(VK_J, [ssModifier]), @MenuTerminalClick);
+  AddItem(ViewMenu, rsCmdLogMenu, 0, @MenuCmdLogClick);
   ViewMenu.Add(NewLine);
   FCompareMenu := AddItem(ViewMenu, rsCompareWith, 0, nil);
   RebuildCompareMenu;
@@ -6657,6 +6681,12 @@ begin
       eaPaste: TGittanTermView(C).PasteClipboard;
       eaSelectAll: TGittanTermView(C).SelectAll;
     end;
+    Exit;
+  end;
+  if C is TGittanCmdLogView then
+  begin
+    if AAction = eaCopy then
+      TGittanCmdLogView(C).CopySelection;
     Exit;
   end;
   if C is TATSynEdit then
@@ -7630,7 +7660,10 @@ begin
   if FMdPreview.Visible then
     FMdPreview.SetFontSize(EditorFontSize(Edit));
   if FTermView <> nil then
+  begin
     FTermView.Font.Size := EditorFontSize(Edit);
+    FCmdLogView.Font.Size := EditorFontSize(Edit);
+  end;
 end;
 
 { ---------------------------------------------------------------------------
@@ -9465,8 +9498,8 @@ end;
 { A command's key runs it (CommandKey). }
 procedure TRepoFrame.FormKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
 begin
-  { The terminal's keys are the shell's. }
-  if TermFocused then
+  { The terminal's keys are the shell's, the Git Log's its own. }
+  if BottomFocused then
     Exit;
   if TimelapseKey(Key, Shift) or HistoryEscape(Key, Shift) or CommandKey(Key, Shift) then
     Key := 0;

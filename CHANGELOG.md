@@ -5,6 +5,8 @@
 ### Added
 
 - A terminal under the editor on macOS, Linux and Windows (PowerShell): View > Terminal (Cmd+J on macOS, Ctrl+J elsewhere) opens your shell in the repository's folder, with colors, full-screen programs such as vim and less, scrollback, selection and copy and paste. A button at the right end of the status bar shows and hides it.
+- In the terminal, a file's name, a commit's id and a web address are underlined under the mouse, and a click with Cmd (Ctrl on Linux and Windows) opens them: the file in Gittan at the line a compiler, grep or a stack trace wrote after it (`src/a.pp:12:5`, `a.pp(12,5)`), the commit against its parent, the address in the browser. Hyperlinks a program makes itself (`ls --hyperlink`, `gh`) work the same way.
+- View > Git Log lists every git and gh command Gittan runs in the repository, in a tab beside the terminal: when it ran, how long it took and the command as you would type it, with a red dot when it did not end with 0. A click on a row shows where it ran, its exit code and what it wrote; Copy copies the command, with every setting Gittan gave it, to run it yourself. A password in an address is hidden.
 - The color themes of VS Code, VS Code Insiders, VSCodium and Cursor, those that come with the program and those you installed, are listed under View > Syntax Theme and in the settings beside Gittan's own. A theme colors the code in the appearance it is made for, a dark one in dark mode, and Gittan's default theme colors it in the other; the menu greys out the themes that do not fit the current appearance.
 
 ### Changed

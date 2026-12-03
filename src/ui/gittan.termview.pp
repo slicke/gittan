@@ -31,7 +31,13 @@ unit gittan.termview;
   asked for the mouse (1000, 1002, 1003, with 1006's encoding or the
   old one) gets the clicks and the wheel; on the alternate screen the
   wheel is the arrow keys, as in other terminals, else it scrolls the
-  history, which a key brings back to the bottom. }
+  history, which a key brings back to the bottom.
+
+  An address, a file's name (with its line, as a compiler writes it) or
+  a commit's id under the mouse is underlined when OnLinkCheck says it
+  is one, and a click with Cmd (Ctrl elsewhere) hands it to OnLink; so
+  is a hyperlink the program made (OSC 8). gittan.termlinks finds them
+  in the line's text, the rows it wrapped over joined. }
 
 {$mode objfpc}{$H+}
 
@@ -39,9 +45,14 @@ interface
 
 uses
   Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, LCLType, LMessages,
-  gittan.pty, gittan.terminal, gittan.termscreen;
+  gittan.pty, gittan.terminal, gittan.termscreen, gittan.termlinks;
 
 type
+  TGittanTermLinkEvent = procedure(Sender: TObject; const ALink: TGittanTermLink) of object;
+  {** Whether ALink is something to open: a file that is there, a
+    commit of the repository. }
+  TGittanTermLinkCheck = function(Sender: TObject; const ALink: TGittanTermLink): boolean of object;
+
   { TGittanTermView }
 
   TGittanTermView = class(TCustomControl)
@@ -80,7 +91,16 @@ type
     { The cell the program last heard the mouse at, so a move inside a
       cell sends nothing. }
     FMouseCol, FMouseRow: integer;
+    { The link under the mouse, from FHoverA to FHoverB, found for
+      the cell FHoverCol, FHoverRow of the screen at FHoverVersion. }
+    FHover, FLinkDown: boolean;
+    FHoverLink: TGittanTermLink;
+    FHoverA, FHoverB: TSelPoint;
+    FHoverCol, FHoverRow: integer;
+    FHoverVersion: QWord;
     FOnExit, FOnTitle: TNotifyEvent;
+    FOnLink: TGittanTermLinkEvent;
+    FOnLinkCheck: TGittanTermLinkCheck;
     procedure Tick(Sender: TObject);
     procedure Finish;
     procedure Measure;
@@ -100,6 +120,10 @@ type
       AShift: TShiftState);
     function MouseTaken(AShift: TShiftState): boolean;
     procedure ScrollLines(ADelta: integer);
+    function LinkAt(ACol, ARow: integer; out ALink: TGittanTermLink;
+      out A, B: TSelPoint): boolean;
+    procedure UpdateHover(ACol, ARow: integer; AShift: TShiftState);
+    procedure ClearHover;
     procedure WMGetDlgCode(var Message: TLMNoParams); message LM_GETDLGCODE;
     procedure CMWantSpecialKey(var Message: TLMessage); message CM_WANTSPECIALKEY;
   protected
@@ -111,6 +135,7 @@ type
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: integer); override;
     procedure MouseMove(Shift: TShiftState; X, Y: integer); override;
     procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: integer); override;
+    procedure MouseLeave; override;
     function DoMouseWheel(Shift: TShiftState; WheelDelta: integer;
       MousePos: TPoint): boolean; override;
     procedure DoEnter; override;
@@ -142,6 +167,11 @@ type
     property Title: string read FTitle;
     property OnExit: TNotifyEvent read FOnExit write FOnExit;
     property OnTitle: TNotifyEvent read FOnTitle write FOnTitle;
+    {** A click with Cmd (Ctrl elsewhere) on a link. }
+    property OnLink: TGittanTermLinkEvent read FOnLink write FOnLink;
+    {** Asked before a link is underlined or opened; with none, every
+      link counts. }
+    property OnLinkCheck: TGittanTermLinkCheck read FOnLinkCheck write FOnLinkCheck;
     property Font;
   end;
 
@@ -160,6 +190,10 @@ const
   { Ticks of the timer a program may hold its drawing back (mode 2026). }
   MaxSyncTicks = 12;
   WheelLines = 3;
+  { The rows of one wrapped line read on either side of the mouse's
+    row for a link. }
+  LinkRows = 8;
+  LinkModifier = {$ifdef darwin}ssMeta{$else}ssCtrl{$endif};
 
 { TGittanTermView }
 
@@ -178,6 +212,8 @@ begin
   FMouseButton := -1;
   FMouseCol := -1;
   FMouseRow := -1;
+  FHoverCol := -1;
+  FHoverRow := -1;
   SetColors(clWindow, clWindowText, clBtnShadow, clHighlight);
 end;
 
@@ -291,6 +327,8 @@ begin
   until GetTickCount64 - Began >= ReadMs;
   if Took then
   begin
+    { The link under the mouse may be other text now. }
+    ClearHover;
     R := FScreen.TakeResponse;
     if R <> '' then
       FPty.Write(R);
@@ -532,6 +570,23 @@ begin
       end;
     end;
     FlushRun;
+    { The link under the mouse. }
+    if FHover and (FScreen.LinesPushed + Index >= FHoverA.Line) and
+      (FScreen.LinesPushed + Index <= FHoverB.Line) and (Last >= 0) then
+    begin
+      X0 := 0;
+      X1 := Last;
+      if FScreen.LinesPushed + Index = FHoverA.Line then
+        X0 := Min(FHoverA.Col, Last);
+      if FScreen.LinesPushed + Index = FHoverB.Line then
+        X1 := Min(FHoverB.Col, Last);
+      if (X1 < Last) and (R^.Cells[X1 + 1].Ch = TermWideTail) then
+        Inc(X1);
+      Canvas.Brush.Style := bsSolid;
+      Canvas.Brush.Color := FFore;
+      Canvas.FillRect(Rect(ColX(X0), Y + FCellH - Max(1, Px(1)) - 1, ColX(X1 + 1),
+        Y + FCellH - 1));
+    end;
     { Overlines, which the font has no style for. }
     for C := 0 to Last do
       if taOverline in R^.Cells[C].Style.Attrs then
@@ -1056,6 +1111,16 @@ begin
   if CanFocus then
     SetFocus;
   CellAt(X, Y, Col, Row);
+  { A link first, also from a program that takes the mouse. }
+  if (Button = mbLeft) and (LinkModifier in Shift) then
+  begin
+    UpdateHover(Col, Row, Shift);
+    if FHover then
+    begin
+      FLinkDown := True;
+      Exit;
+    end;
+  end;
   if MouseTaken(Shift) then
   begin
     case Button of
@@ -1089,6 +1154,10 @@ var
 begin
   inherited MouseMove(Shift, X, Y);
   CellAt(X, Y, Col, Row);
+  if FSelecting or (FMouseButton >= 0) then
+    ClearHover
+  else
+    UpdateHover(Col, Row, Shift);
   if MouseTaken(Shift) then
   begin
     if (Col = FMouseCol) and (Row = FMouseRow) then
@@ -1120,8 +1189,20 @@ end;
 procedure TGittanTermView.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: integer);
 var
   Col, Row: integer;
+  Target: string;
 begin
   inherited MouseUp(Button, Shift, X, Y);
+  if FLinkDown then
+  begin
+    { Released on the link it was pressed on. }
+    FLinkDown := False;
+    Target := FHoverLink.Target;
+    CellAt(X, Y, Col, Row);
+    UpdateHover(Col, Row, Shift);
+    if FHover and (FHoverLink.Target = Target) and Assigned(FOnLink) then
+      FOnLink(Self, FHoverLink);
+    Exit;
+  end;
   if FMouseButton >= 0 then
   begin
     CellAt(X, Y, Col, Row);
@@ -1140,7 +1221,136 @@ begin
   Was := FScroll;
   FScroll := EnsureRange(FScroll + ADelta, 0, FScreen.HistoryCount);
   if FScroll <> Was then
+  begin
+    ClearHover;
     Invalidate;
+  end;
+end;
+
+procedure TGittanTermView.MouseLeave;
+begin
+  inherited MouseLeave;
+  ClearHover;
+end;
+
+{ ---- links ---- }
+
+{ The link at view row ARow, column ACol, and the cells it reaches
+  over: the program's own hyperlink, else what gittan.termlinks finds in
+  the line, the rows it wrapped over joined. }
+function TGittanTermView.LinkAt(ACol, ARow: integer; out ALink: TGittanTermLink;
+  out A, B: TSelPoint): boolean;
+var
+  Index, First, Last, Row, C, Count, At, i: integer;
+  R: PGittanTermRow;
+  Line, S: string;
+  Map: array of TSelPoint;
+  Id: cardinal;
+begin
+  Result := False;
+  ALink := Default(TGittanTermLink);
+  A := SelPoint(ACol, ARow);
+  B := A;
+  Index := ARow - FScroll;
+  if (Index < -FScreen.HistoryCount) or (Index >= FScreen.Rows) then
+    Exit;
+  R := FScreen[Index];
+  Count := Min(FScreen.Cols, Length(R^.Cells));
+  if ACol >= Count then
+    Exit;
+  Id := R^.Cells[ACol].Link;
+  if Id <> 0 then
+  begin
+    while (A.Col > 0) and (R^.Cells[A.Col - 1].Link = Id) do
+      Dec(A.Col);
+    while (B.Col < Count - 1) and (R^.Cells[B.Col + 1].Link = Id) do
+      Inc(B.Col);
+    ALink.Kind := tlUrl;
+    ALink.Target := FScreen.LinkText(Id);
+  end
+  else
+  begin
+    First := Index;
+    while (First > -FScreen.HistoryCount) and (Index - First < LinkRows) and
+      FScreen[First - 1]^.Wrapped do
+      Dec(First);
+    Last := Index;
+    while (Last < FScreen.Rows - 1) and (Last - Index < LinkRows) and FScreen[Last]^.Wrapped do
+      Inc(Last);
+    Line := '';
+    Map := nil;
+    At := 0;
+    for Row := First to Last do
+    begin
+      R := FScreen[Row];
+      for C := 0 to Min(FScreen.Cols, Length(R^.Cells)) - 1 do
+      begin
+        if (Row = Index) and (C = ACol) then
+          { A wide character's tail has no text: its head's place. }
+          At := Length(Line) + Ord(R^.Cells[C].Ch <> TermWideTail);
+        S := FScreen.CellText(R^.Cells[C]);
+        if S = '' then
+          Continue;
+        SetLength(Map, Length(Line) + Length(S));
+        for i := Length(Line) to High(Map) do
+        begin
+          Map[i].Line := FScreen.LinesPushed + Row;
+          Map[i].Col := C;
+        end;
+        Line := Line + S;
+      end;
+    end;
+    if (At < 1) or not TermLinkAt(Line, At, ALink) then
+      Exit;
+    A := Map[ALink.Start - 1];
+    B := Map[ALink.Start + ALink.Len - 2];
+  end;
+  Result := (ALink.Target <> '') and (not Assigned(FOnLinkCheck) or FOnLinkCheck(Self, ALink));
+end;
+
+{ Underlines the link at the cell, found anew only for another cell or
+  another screen, and shows the hand while the click would open it. }
+procedure TGittanTermView.UpdateHover(ACol, ARow: integer; AShift: TShiftState);
+var
+  Link: TGittanTermLink;
+  A, B: TSelPoint;
+  Was: boolean;
+begin
+  if (ACol <> FHoverCol) or (ARow <> FHoverRow) or (FHoverVersion <> FScreen.Version) then
+  begin
+    Was := FHover;
+    FHoverCol := ACol;
+    FHoverRow := ARow;
+    FHoverVersion := FScreen.Version;
+    FHover := LinkAt(ACol, ARow, Link, A, B);
+    if FHover then
+    begin
+      if (not Was) or (A.Line <> FHoverA.Line) or (A.Col <> FHoverA.Col) or
+        (B.Line <> FHoverB.Line) or (B.Col <> FHoverB.Col) then
+        Invalidate;
+      FHoverLink := Link;
+      FHoverA := A;
+      FHoverB := B;
+    end
+    else if Was then
+      Invalidate;
+  end;
+  if FHover and (LinkModifier in AShift) then
+    Cursor := crHandPoint
+  else
+    Cursor := crDefault;
+end;
+
+procedure TGittanTermView.ClearHover;
+begin
+  FHoverCol := -1;
+  FHoverRow := -1;
+  Cursor := crDefault;
+  if FHover then
+  begin
+    FHover := False;
+    Invalidate;
+  end;
 end;
 
 function TGittanTermView.DoMouseWheel(Shift: TShiftState; WheelDelta: integer;

@@ -21,7 +21,9 @@ unit gittan.termscreen;
   cursor's shape and visibility, synchronized output. A question the
   program asks (the cursor's place, the device's attributes, the size)
   is answered in Response, which the control writes back to the pty.
-  OSC 0 and 2 set Title, OSC 7 WorkDir; other strings are read past.
+  OSC 0 and 2 set Title, OSC 7 WorkDir, and OSC 8 makes what is written
+  after it a hyperlink (LinkText of a cell's Link); other strings are
+  read past.
 
   Lines scrolled off the top of the main screen go to the history, at
   most Scrollback of them; Row(i) reads one for i from -HistoryCount to
@@ -47,6 +49,9 @@ type
     {** The code point, 0 for a cell never written (drawn as a space). }
     Ch: cardinal;
     Style: TGittanTermStyle;
+    {** The hyperlink the cell is part of (OSC 8), which LinkText
+      reads; 0 for none. }
+    Link: cardinal;
   end;
 
   TGittanTermCells = array of TGittanTermCell;
@@ -85,6 +90,11 @@ type
     FPushed: int64;
     FClusters: TStringList;
     FClusterText: array of string;
+    { The addresses of the hyperlinks, a cell's Link less one, and the
+      one text written now is part of. }
+    FLinks: TStringList;
+    FLinkText: array of string;
+    FLink: cardinal;
     FX, FY: integer;
     FWrapNext: boolean;
     FStyle: TGittanTermStyle;
@@ -143,6 +153,7 @@ type
     procedure Control(C: char);
     function Param(AIndex, ADefault: integer): integer;
     function ClusterIndex(const AText: string): cardinal;
+    function LinkIndex(const AUrl: string): cardinal;
     function GetRow(AIndex: integer): PGittanTermRow;
   public
     constructor Create(ACols, ARows: integer; AScrollback: integer = 5000);
@@ -165,6 +176,8 @@ type
     {** The text of a cell, a space for an empty one, '' for a wide
       character's tail. }
     function CellText(const ACell: TGittanTermCell): string;
+    {** The address of the hyperlink ALink (a cell's Link), '' for 0. }
+    function LinkText(ALink: cardinal): string;
     {** The text of row AIndex from column AFrom to before ATo (to the
       end when ATo < 0), trailing blanks left out. }
     function RowText(AIndex: integer; AFrom: integer = 0; ATo: integer = -1): string;
@@ -210,6 +223,9 @@ function TermCharWidth(ACode: cardinal): integer;
 {** ACode in UTF-8. }
 function TermUtf8(ACode: cardinal): string;
 
+{** The path of a file:// address, its %XX decoded; '' for any other. }
+function DecodeFileUrl(const AUrl: string): string;
+
 implementation
 
 uses
@@ -220,6 +236,8 @@ const
   MaxRows = 1000;
   { The longest OSC or DCS string kept, in bytes. }
   MaxString = 4096;
+  { The hyperlinks kept apart: text of a link past them is plain. }
+  MaxLinks = 20000;
   { The longest cluster, in bytes: a family emoji with skin tones and a
     flag of a region fit; more marks on one character are dropped, so a
     base with thousands of accents cannot fill memory with its prefixes. }
@@ -310,6 +328,10 @@ begin
   FClusters.Sorted := True;
   FClusters.CaseSensitive := True;
   FClusters.Duplicates := dupIgnore;
+  FLinks := TStringList.Create;
+  FLinks.Sorted := True;
+  FLinks.CaseSensitive := True;
+  FLinks.Duplicates := dupIgnore;
   FScrollback := Max(0, AScrollback);
   SetLength(FHistory, FScrollback);
   FCols := EnsureRange(ACols, 2, MaxCols);
@@ -320,6 +342,7 @@ end;
 destructor TGittanTermScreen.Destroy;
 begin
   FClusters.Free;
+  FLinks.Free;
   inherited Destroy;
 end;
 
@@ -329,6 +352,7 @@ begin
   Result.Ch := 0;
   Result.Style := DefaultTermStyle;
   Result.Style.Back := FStyle.Back;
+  Result.Link := 0;
 end;
 
 function TGittanTermScreen.NewRow(ACols: integer): TGittanTermRow;
@@ -359,6 +383,7 @@ var
   i: integer;
 begin
   FStyle := DefaultTermStyle;
+  FLink := 0;
   SetLength(FLines, FRows);
   SetLength(FOther, FRows);
   for i := 0 to FRows - 1 do
@@ -402,6 +427,7 @@ end;
 procedure TGittanTermScreen.SoftReset;
 begin
   FStyle := DefaultTermStyle;
+  FLink := 0;
   FTop := 0;
   FBottom := FRows - 1;
   FAutoWrap := True;
@@ -565,6 +591,31 @@ begin
   Result := TermClusterBit or cardinal(PtrInt(FClusters.Objects[i]));
 end;
 
+function TGittanTermScreen.LinkIndex(const AUrl: string): cardinal;
+var
+  i: integer;
+begin
+  if AUrl = '' then
+    Exit(0);
+  i := FLinks.IndexOf(AUrl);
+  if i >= 0 then
+    Exit(cardinal(PtrInt(FLinks.Objects[i])));
+  if Length(FLinkText) >= MaxLinks then
+    Exit(0);
+  SetLength(FLinkText, Length(FLinkText) + 1);
+  FLinkText[High(FLinkText)] := AUrl;
+  Result := cardinal(Length(FLinkText));
+  FLinks.AddObject(AUrl, TObject(PtrInt(Result)));
+end;
+
+function TGittanTermScreen.LinkText(ALink: cardinal): string;
+begin
+  if (ALink = 0) or (ALink > cardinal(Length(FLinkText))) then
+    Result := ''
+  else
+    Result := FLinkText[ALink - 1];
+end;
+
 function TGittanTermScreen.CellText(const ACell: TGittanTermCell): string;
 begin
   if ACell.Ch = 0 then
@@ -610,6 +661,7 @@ begin
         Cells[X + 2] := BlankCell;
       Cells[X + 1].Ch := TermWideTail;
       Cells[X + 1].Style := Cells[X].Style;
+      Cells[X + 1].Link := Cells[X].Link;
       Inc(FX);
       if FX >= FCols then
       begin
@@ -663,12 +715,14 @@ begin
     FixWide(FY, FX);
     Cells[FX].Ch := ACode;
     Cells[FX].Style := FStyle;
+    Cells[FX].Link := FLink;
     if W = 2 then
     begin
       if (FX + 2 < FCols) and (Cells[FX + 2].Ch = TermWideTail) then
         Cells[FX + 2] := BlankCell;
       Cells[FX + 1].Ch := TermWideTail;
       Cells[FX + 1].Style := FStyle;
+      Cells[FX + 1].Link := FLink;
     end;
   end;
   FLastChar := ACode;
@@ -1147,6 +1201,13 @@ begin
         Text := DecodeFileUrl(Text);
         if Text <> '' then
           FWorkDir := Text;
+      end;
+    8:
+      begin
+        { `8;params;address`: an empty address ends the link. }
+        Semi := Pos(';', Text);
+        if Semi > 0 then
+          FLink := LinkIndex(Copy(Text, Semi + 1, MaxInt));
       end;
   end;
   Inc(FVersion);

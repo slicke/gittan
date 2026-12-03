@@ -17,7 +17,7 @@ uses
   testsymbolindex, testsnapshots, testblame, testhistory, testsyntaxthemes, testvscodethemes,
   testgithub, testconflicts, testcli, testsymbolchanges,
   testcallers, testrepofiles, testdiscard, testkeep, testleaveout, testsubmodules, testupdate,
-  testreviews, testgraph, testaskpass, testpofile, testcommitjob, testrepoinfo, testrebase, testcommitstats, testwatch, testjob, testterminal, testpty, testtermscreen, testhttp,
+  testreviews, testgraph, testaskpass, testpofile, testcommitjob, testrepoinfo, testrebase, testcommitstats, testwatch, testjob, testterminal, testpty, testtermscreen, testtermlinks, testcmdlog, testhttp,
   testtextfile, testrepocommands, testproject, testmanifest, testprojlazarus, testprojnode,
   testprojrust, testprojgo, testprojpython, testsha256, testai, testagentcli, testopenai, testforge,
   testlfslocks, testworktrees, testgitflow, testrepolist, testpickaxe, testnavhistory, testtimelapse, testundo, testmerge, testtabnames,

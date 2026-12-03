@@ -1,0 +1,293 @@
+unit gittan.termlinks;
+
+{** What a line of a terminal holds that a click could open: an address
+  (http, https, file), a commit's id and the name of a file, with the
+  line and the column a compiler, grep or a stack trace wrote after it.
+
+  FindTermLinks only reads the text: whether a name is a file and an id
+  a commit is for the caller to check, against the folder the shell is
+  in. A file's name is a run of the characters names are made of (no
+  spaces: a name with one is not found), followed by its place as
+  `name:12`, `name:12:5`, `name(12)`, `name(12,5)` or `name", line 12`.
+  A run of 7 to 40 hex digits is taken for a commit's id, and both ends
+  of `a1b2c3d..e4f5a6b` are. }
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes, SysUtils;
+
+type
+  TGittanTermLinkKind = (tlUrl, tlFile, tlCommit);
+
+  TGittanTermLink = record
+    {** The first byte of the link in the text, from 1, and its bytes. }
+    Start, Len: integer;
+    Kind: TGittanTermLinkKind;
+    {** The address, the file's name as written, or the id. }
+    Target: string;
+    {** The line and the column after a file's name, 0 for none. }
+    Line, Col: integer;
+  end;
+
+  TGittanTermLinks = array of TGittanTermLink;
+
+{** The links of AText, in the order they stand. }
+function FindTermLinks(const AText: string): TGittanTermLinks;
+
+{** The link of AText that holds byte APos (from 1). }
+function TermLinkAt(const AText: string; APos: integer; out ALink: TGittanTermLink): boolean;
+
+implementation
+
+const
+  Digits = ['0'..'9'];
+  HexDigits = ['0'..'9', 'a'..'f', 'A'..'F'];
+  { What a file's name is made of; a colon only after a drive's letter. }
+  NameChars = ['A'..'Z', 'a'..'z', '0'..'9', '_', '-', '.', '/', '\', '~', '+', '@',
+    '%', '#', #128..#255];
+  UrlEnds = [#0..' ', '<', '>', '"', '''', '`', #127];
+  MinCommit = 7;
+  MaxCommit = 40;
+
+function IsHex(const S: string): boolean;
+var
+  i: integer;
+begin
+  Result := S <> '';
+  for i := 1 to Length(S) do
+    if not (S[i] in HexDigits) then
+      Exit(False);
+end;
+
+function IsCommitId(const S: string): boolean;
+var
+  i: integer;
+  HasDigit: boolean;
+begin
+  if (Length(S) < MinCommit) or (Length(S) > MaxCommit) or not IsHex(S) then
+    Exit(False);
+  { A word of the letters a to f alone (`defaced`) is no id. }
+  HasDigit := False;
+  for i := 1 to Length(S) do
+    if S[i] in Digits then
+      HasDigit := True;
+  Result := HasDigit;
+end;
+
+{ Reads a number at APos and moves past it. }
+function ReadNumber(const AText: string; var APos: integer; out ANumber: integer): boolean;
+var
+  Start: integer;
+begin
+  Start := APos;
+  while (APos <= Length(AText)) and (AText[APos] in Digits) and (APos - Start < 9) do
+    Inc(APos);
+  Result := APos > Start;
+  if Result then
+    ANumber := StrToIntDef(Copy(AText, Start, APos - Start), 0)
+  else
+    ANumber := 0;
+end;
+
+function StartsAt(const AText, AWhat: string; APos: integer): boolean;
+begin
+  Result := (APos + Length(AWhat) - 1 <= Length(AText)) and
+    (CompareByte(AText[APos], AWhat[1], Length(AWhat)) = 0);
+end;
+
+function FindTermLinks(const AText: string): TGittanTermLinks;
+var
+  Count: integer;
+
+  procedure Add(AStart, ALen: integer; AKind: TGittanTermLinkKind; const ATarget: string;
+    ALine, ACol: integer);
+  begin
+    if Count = Length(Result) then
+      SetLength(Result, Count * 2 + 4);
+    Result[Count].Start := AStart;
+    Result[Count].Len := ALen;
+    Result[Count].Kind := AKind;
+    Result[Count].Target := ATarget;
+    Result[Count].Line := ALine;
+    Result[Count].Col := ACol;
+    Inc(Count);
+  end;
+
+  { The address that starts at APos; the position after it. }
+  function Url(APos: integer): integer;
+  var
+    Stop, i, Open: integer;
+  begin
+    Stop := APos;
+    while (Stop <= Length(AText)) and not (AText[Stop] in UrlEnds) do
+      Inc(Stop);
+    { The sentence's own punctuation after it, and a bracket that
+      closes one opened before the address. }
+    while Stop > APos do
+      case AText[Stop - 1] of
+        '.', ',', ';', ':', '!', '?':
+          Dec(Stop);
+        ')', ']':
+          begin
+            Open := 0;
+            for i := APos to Stop - 1 do
+              case AText[i] of
+                '(', '[': Inc(Open);
+                ')', ']': Dec(Open);
+              end;
+            if Open >= 0 then
+              Break;
+            Dec(Stop);
+          end;
+        else
+          Break;
+      end;
+    Add(APos, Stop - APos, tlUrl, Copy(AText, APos, Stop - APos), 0, 0);
+    Result := Stop;
+  end;
+
+  { The name from AStart to before AStop, with what follows it. }
+  procedure Name(AStart, AStop: integer);
+  var
+    S, Left: string;
+    P, Line, Col, Dots, Stop: integer;
+  begin
+    Stop := AStop;
+    { A sentence's full stop is not the name's. }
+    while (Stop > AStart) and (AText[Stop - 1] = '.') and
+      ((Stop > Length(AText)) or not (AText[Stop] in [':', '('])) do
+      Dec(Stop);
+    S := Copy(AText, AStart, Stop - AStart);
+    if S = '' then
+      Exit;
+    Line := 0;
+    Col := 0;
+    P := Stop;
+    if (P <= Length(AText)) and (AText[P] = ':') then
+    begin
+      Inc(P);
+      if ReadNumber(AText, P, Line) then
+      begin
+        if (P < Length(AText)) and (AText[P] = ':') and (AText[P + 1] in Digits) then
+        begin
+          Inc(P);
+          ReadNumber(AText, P, Col);
+        end;
+      end
+      else
+        P := Stop;
+    end
+    else if (P <= Length(AText)) and (AText[P] = '(') then
+    begin
+      Inc(P);
+      if ReadNumber(AText, P, Line) then
+      begin
+        if (P < Length(AText)) and (AText[P] = ',') and (AText[P + 1] in Digits) then
+        begin
+          Inc(P);
+          ReadNumber(AText, P, Col);
+        end;
+        if (P <= Length(AText)) and (AText[P] = ')') then
+          Inc(P)
+        else
+        begin
+          Line := 0;
+          Col := 0;
+          P := Stop;
+        end;
+      end
+      else
+        P := Stop;
+    end
+    else if StartsAt(AText, '", line ', P) then
+    begin
+      { Python's `File "name", line 12`: the name alone is the link. }
+      P := P + 8;
+      ReadNumber(AText, P, Line);
+      P := Stop;
+    end;
+    if Line = 0 then
+    begin
+      if IsCommitId(S) then
+      begin
+        Add(AStart, Length(S), tlCommit, S, 0, 0);
+        Exit;
+      end;
+      { A range, a1b2c3d..e4f5a6b or with three dots. }
+      Dots := Pos('..', S);
+      if Dots > 0 then
+      begin
+        Left := Copy(S, 1, Dots - 1);
+        P := Dots + 2;
+        if (P <= Length(S)) and (S[P] = '.') then
+          Inc(P);
+        if IsCommitId(Left) and IsCommitId(Copy(S, P, MaxInt)) then
+        begin
+          Add(AStart, Length(Left), tlCommit, Left, 0, 0);
+          Add(AStart + P - 1, Length(S) - P + 1, tlCommit, Copy(S, P, MaxInt), 0, 0);
+          Exit;
+        end;
+      end;
+      P := Stop;
+    end;
+    Add(AStart, P - AStart, tlFile, S, Line, Col);
+  end;
+
+var
+  i, Start: integer;
+begin
+  Result := nil;
+  Count := 0;
+  i := 1;
+  while i <= Length(AText) do
+  begin
+    if not (AText[i] in NameChars) then
+    begin
+      Inc(i);
+      Continue;
+    end;
+    if StartsAt(AText, 'http://', i) or StartsAt(AText, 'https://', i) or
+      StartsAt(AText, 'file://', i) then
+    begin
+      i := Url(i);
+      Continue;
+    end;
+    Start := i;
+    while i <= Length(AText) do
+      if AText[i] in NameChars then
+        Inc(i)
+      { C:\ and C:/ of a path on Windows. }
+      else if (AText[i] = ':') and (i = Start + 1) and (AText[Start] in ['A'..'Z', 'a'..'z']) and
+        (i < Length(AText)) and (AText[i + 1] in ['\', '/']) then
+        Inc(i)
+      else
+        Break;
+    Name(Start, i);
+    { Past the place written after the name, so `name:12:5` does not
+      give the name `12` too. }
+    if (Count > 0) and (Result[Count - 1].Start + Result[Count - 1].Len > i) then
+      i := Result[Count - 1].Start + Result[Count - 1].Len;
+  end;
+  SetLength(Result, Count);
+end;
+
+function TermLinkAt(const AText: string; APos: integer; out ALink: TGittanTermLink): boolean;
+var
+  Links: TGittanTermLinks;
+  i: integer;
+begin
+  Links := FindTermLinks(AText);
+  for i := 0 to High(Links) do
+    if (APos >= Links[i].Start) and (APos < Links[i].Start + Links[i].Len) then
+    begin
+      ALink := Links[i];
+      Exit(True);
+    end;
+  ALink := Default(TGittanTermLink);
+  Result := False;
+end;
+
+end.
