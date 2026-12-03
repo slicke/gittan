@@ -4,7 +4,7 @@
 
 ### Added
 
-- A terminal under the editor on macOS, Linux and Windows (PowerShell): View > Terminal (Cmd+J on macOS, Ctrl+J elsewhere) opens your shell in the repository's folder, with colors, full-screen programs such as vim and less, scrollback, selection and copy and paste.
+- A terminal under the editor on macOS, Linux and Windows (PowerShell): View > Terminal (Cmd+J on macOS, Ctrl+J elsewhere) opens your shell in the repository's folder, with colors, full-screen programs such as vim and less, scrollback, selection and copy and paste. A button at the right end of the status bar shows and hides it.
 - The color themes of VS Code, VS Code Insiders, VSCodium and Cursor, those that come with the program and those you installed, are listed under View > Syntax Theme and in the settings beside Gittan's own. A theme colors the code in the appearance it is made for, a dark one in dark mode, and Gittan's default theme colors it in the other; the menu greys out the themes that do not fit the current appearance.
 
 ### Changed

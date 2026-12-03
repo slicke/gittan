@@ -21,6 +21,13 @@ begin
     ShowTerminal(True);
 end;
 
+{ The status bar's button shows or hides the panel, whatever has the
+  focus: a click that only moved the focus would look like nothing. }
+procedure TRepoFrame.TerminalButtonClick;
+begin
+  ShowTerminal((FTermView = nil) or not FTermView.Visible);
+end;
+
 function TRepoFrame.TermFocused: boolean;
 begin
   Result := (FTermView <> nil) and FTermView.Visible and FTermView.Focused;
@@ -40,6 +47,7 @@ begin
     HadFocus := FTermView.Focused;
     FTermView.Visible := False;
     FTermSplitter.Visible := False;
+    FStatus.SetTerminal(False);
     if HadFocus and Edit.Visible and Edit.CanFocus then
       Edit.SetFocus;
     Exit;
@@ -74,6 +82,7 @@ begin
   finally
     EditorPanel.EnableAlign;
   end;
+  FStatus.SetTerminal(True);
   if not FTermView.Running then
   begin
     Dir := FRepo.Root;

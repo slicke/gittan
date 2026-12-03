@@ -2839,7 +2839,8 @@ end;
   pull, push, fetch and the commit graph; the transport buttons take
   their step (UpdateStatusTransport); the cross after the base ends the
   comparison; the pull request drops its list;
-  the name and the file count go back to the summary. }
+  the name and the file count go back to the summary; the terminal's
+  button shows or hides its panel. }
 procedure TRepoFrame.StatusPartClick(Sender: TObject; APart: TGittanStatusPart;
   const AScreenRect: TRect);
 begin
@@ -2860,6 +2861,8 @@ begin
       PullChipClick(AScreenRect);
     spUpdate:
       UpdateDialog;
+    spTerminal:
+      TerminalButtonClick;
     spLeft, spPrimary, spRight:
       StatusStepClick(FStatusSteps[APart], AScreenRect);
   end;

@@ -1508,6 +1508,7 @@ type
     procedure ReloadProjectAsync(Data: PtrInt);
     procedure MenuProjectClick(Sender: TObject);
     procedure MenuTerminalClick(Sender: TObject);
+    procedure TerminalButtonClick;
     procedure ShowTerminal(AShow: boolean);
     procedure TermExit(Sender: TObject);
     procedure ApplyTermTheme;
@@ -2879,6 +2880,7 @@ resourcestring
   rsCommandsMenu = '&Commands';
   rsProjectMenu = 'Pro&ject';
   rsTerminalMenu = '&Terminal';
+  rsTerminalHint = 'Terminal (%s)';
   rsNavProject = 'Project';
   rsAutomaticKinds = 'Automatic';
   rsProjectKinds = 'Kinds of project';
@@ -4533,6 +4535,9 @@ begin
   inherited MouseDown(Button, Shift, X, Y);
 end;
 
+{ In umain.actions.inc, which is included after Init. }
+function ShortcutLabel(AShortCut: TShortCut): string; forward;
+
 procedure TRepoFrame.Init(AWindow: TRepoWindow);
 begin
   FWindow := AWindow;
@@ -4635,6 +4640,8 @@ begin
   FStatus.OnPartClick := @StatusPartClick;
   FStatus.PartHint[spBranch] := HintSwitch + ' ' + rsSwitchBranchHint;
   FStatus.PartHint[spFiles] := rsShowSummaryHint;
+  FStatus.PartHint[spTerminal] := Format(rsTerminalHint,
+    [ShortcutLabel(ShortCut(VK_J, [ssModifier]))]);
 
   FillTreeIcons(TreeImages);
   FileTree.Options := FileTree.Options + [tvoRightClickSelect];
