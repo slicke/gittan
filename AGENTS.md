@@ -75,6 +75,7 @@ Details of each area live in `spec/`. Read the file that matches what you are ab
 - [spec/extensions.md](spec/extensions.md): Extensions. Read when touching `gittan.ext.*`, `gittan.exthost`, `umain.ext.inc`, the Extensions menu or settings page, `externals/quickjs/`, the libraries beside the executable, an event the extensions get, or what extensions add to the forge view (`gittan.extpage`, their Batch operations, the view's Extensions menu).
 - [spec/file-actions.md](spec/file-actions.md): Discard, leave out, keep, revert, rename, remove, clean and context menus. Read when touching `gittan.discard`, `gittan.keep`, `gittan.leaveout`, `umain.discard.inc`, `umain.leaveout.inc`, `umain.revert.inc`, `umain.movefiles.inc`, `umain.clean.inc`, the file and editor popup menus.
 - [spec/absorb.md](spec/absorb.md): Putting changes into the commits they belong to (what git absorb does). Read when touching `gittan.absorb`, `gittan.absorbdlg`, `umain.absorb.inc`, the pill Put into Its Commit, Changes > Put Change into Its Commit... or Commit > Put Changes into Their Commits....
+- [spec/compose.md](spec/compose.md): Composing commits: the plan of commits with a file's blocks in different ones, the Compose Commits dialog, Commit All and the agent's split. Read when touching `gittan.compose`, `gittan.composedlg`, `FCommitPlan`, `ShowPlan`, `ApplyPlannedCommit`, `ComposeNext`, Commit > Compose Commits... or AI > Split into Commits....
 
 ## Editing Guidance
 - Keep changes focused and minimal. Avoid unrelated refactors or formatting-only edits.

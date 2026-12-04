@@ -31,7 +31,7 @@ uses
   gittan.syntaxthemes, gittan.cli, gittan.update, gittan.symbolchanges, gittan.callers,
   gittan.popuplist, gittan.statusbar, gittan.repofiles, gittan.textfile, gittan.sectionheader, gittan.hintbox,
   gittan.forge, gittan.lfslocks, gittan.askdlg,
-  gittan.discard, gittan.keep, gittan.leaveout, gittan.absorb, gittan.hoverpills, gittan.submodules, gittan.reviews, gittan.imagediff, gittan.graph,
+  gittan.discard, gittan.keep, gittan.leaveout, gittan.compose, gittan.composedlg, gittan.absorb, gittan.hoverpills, gittan.submodules, gittan.reviews, gittan.imagediff, gittan.graph,
   fpjson, gittan.ext.engine, gittan.ext.registry, gittan.ext.api, gittan.ext.loader,
   gittan.app, gittan.smooth, gittan.searchbox, gittan.commitgraph, gittan.notice, gittan.banner, gittan.pofile, gittan.binaryview, gittan.commitjob, gittan.ai, gittan.remotejob, gittan.askpass, gittan.mdpreview,
   gittan.rebase, gittan.worktrees, gittan.gitflow, gittan.repolist, gittan.rebasedlg, gittan.cleandlg, gittan.absorbdlg, gittan.patchdlg, gittan.filespage, gittan.pullpage, gittan.clonedlg,
@@ -377,17 +377,21 @@ type
       (-1 while the list has none). }
     FConflictJob: TGittanConflictJob;
     FConflictAIItem, FConflictMergeItem: integer;
-    { Splitting the changes into commits (umain.ai.inc): Commit > Split
-      Changes into Commits, the job while it runs, the plan it gave
-      (pruned of what has been committed since, PrunePlan) and the list
-      it is picked from. }
-    FSplitItem: TMenuItem;
+    { Composing commits (umain.ai.inc): Commit > Compose Commits... and
+      AI > Split into Commits..., the agent's job while it runs, and the
+      plan (gittan.compose), the user's or the agent's (FPlanAgent names
+      it, '' for the user's), kept in step with the changes whenever it
+      is shown or a commit of it is made. While FComposing, Commit All
+      makes the plan's commits one after the other, FComposeLeft still
+      to start and FComposeMade made. }
+    FSplitItem, FComposeItem: TMenuItem;
+    FComposing: boolean;
+    FComposeLeft, FComposeMade: integer;
     { Commit > Put Changes into Their Commits... (umain.absorb.inc). }
     FAbsorbItem: TMenuItem;
     FSplitJob: TGittanSplitJob;
-    FCommitPlan: TGittanCommitPlan;
+    FCommitPlan: TGittanComposePlan;
     FPlanAgent: string;
-    FPlanPopup: TGittanPopupList;
     { Fixing an AI finding (umain.ai.inc): the job while it runs and the
       finding it fixes (FindingKey). }
     FFixJob: TGittanFixJob;
@@ -582,7 +586,8 @@ type
       Amend took from HEAD. }
     FCheckImages: TImageList;
     FCommitOn, FCommitOff: TStringList;
-    FCommitPanel, FCommitBox, FCommitRow: TPanel;
+    FCommitPanel, FCommitBox, FCommitRow, FCommitTopRow: TPanel;
+    FComposeButton: TLabel;
     FCommitHeader: TGittanSectionHeader;
     { Whether there is nothing to commit, and whether the section folded
       itself for that (umain.commit.inc, UpdateCommitState). }
@@ -1931,22 +1936,34 @@ type
     procedure ConflictJobDone(Sender: TObject);
     function EditingRepoPath(const ARelPath: string): boolean;
     procedure AbandonConflictJob;
-    {** Commit > Split Changes into Commits while AIAvailable: enabled with
-      two files or more to choose from, or a plan held; from
-      UpdateMessageAction. }
+    {** AI > Split into Commits... while AIAvailable, enabled with
+      something to commit or a plan held, and Commit > Compose
+      Commits..., enabled while CanCompose; from UpdateMessageAction. }
     procedure UpdateSplitItem;
     procedure MenuSplitClick(Sender: TObject);
     procedure StartSplitJob;
     procedure SplitJobDone(Sender: TObject);
     procedure AbandonSplitJob;
-    {** Drops from FCommitPlan the files no longer changed, and the
-      commits left with none. }
-    procedure PrunePlan;
+    {** Whether commits can be composed: the tree's boxes choose, nothing
+      is in progress or running, and Amend is off. }
+    function CanCompose: boolean;
+    {** The changes a plan is made of: every changed file but the
+      conflicts, a modified text file as its blocks. }
+    function ComposeChanges: TGittanChanges;
+    procedure MenuComposeClick(Sender: TObject);
+    {** The plan in the dialog (gittan.composedlg), brought in step with
+      the changes first, a plan of one commit when there is none; then
+      what the dialog was closed with. }
     procedure ShowPlan;
-    procedure PlanPopupPick(Sender: TObject; AIndex: integer);
-    {** Ticks the files of the plan's commit AIndex alone and puts its
-      message in the field. }
-    procedure ApplyPlannedCommit(AIndex: integer);
+    {** Includes the changes of the plan's commit AIndex alone, the
+      blocks of its files that other commits take left out, and puts
+      its message in the field, which gets the focus with AFocus. }
+    procedure ApplyPlannedCommit(AIndex: integer; AFocus: boolean = True);
+    {** Commit All: commits the plan's first commit; CommitJobDone asks
+      for the next. }
+    procedure ComposeNext;
+    procedure ComposeNextAsync(Data: PtrInt);
+    procedure ComposeEnd(const ANote: string);
     {** A click on a finding's Fix (FShown[AThread]): has the agent fix
       it, or stops it while it does. }
     procedure FixFindingClick(AThread: integer);
@@ -2211,6 +2228,13 @@ type
     function EnsureIdentity: boolean;
     procedure IdentityClick(Sender: TObject);
     procedure CommitHeaderEnter(Sender: TObject);
+    {** Who a commit is made as, read from git now: "Name <e-mail>" with
+      whether it is the repository's own and what it signs with, or
+      that git has neither. }
+    function CommitterLine: string;
+    {** The identity dialog from the Compose Commits dialog; gives
+      CommitterLine afterwards. }
+    function ComposeWho: string;
     procedure StartCommit;
     {** Commits the ticked files as a fixup of ACommit ("fixup! " and
       its subject, what git commit --fixup writes), which the
@@ -3107,6 +3131,10 @@ resourcestring
   rsCommitButton = 'Commit';
   rsCommitAmendButton = 'Amend Commit';
   rsCommitAmend = 'Amend';
+  rsCommitMore = 'More';
+  rsComposeButton = 'Compose...';
+  rsComposeButtonHint = 'Lay the changes out as several commits before any is made ' +
+    '(Commit > Compose Commits...).';
   rsSignOffItem = 'Sign Off';
   rsSkipHooksItem = 'Skip Hooks';
   rsCoAuthorsItem = 'Co-authors...';
@@ -3149,13 +3177,16 @@ resourcestring
   rsSplitStopMenu = 'Stop Splitting into Commits';
   rsSplitting = '%s is splitting the changes into commits...';
   rsSplitFailed = '%s could not split the changes';
-  rsPlanHeader = 'Commits planned by %s';
-  rsPlanNoMessage = '(the files left over)';
-  rsPlanFile = '1 file';
-  rsPlanFiles = '%d files';
-  rsPlanAgain = 'Plan Again';
-  rsPlanTicked = 'Included the files of commit %d of %d: commit them, then Commit > Split ' +
-    'Changes into Commits for the next';
+  rsComposeMenu = 'Compose Commits...';
+  rsComposeNothing = 'There are no changes to compose commits of';
+  rsPlanTicked = 'Included the changes of commit %d of %d: commit them, then Commit > ' +
+    'Compose Commits for the rest';
+  rsComposeDoneOne = 'Committed 1 commit of the plan';
+  rsComposeDone = 'Committed %d commits of the plan';
+  rsComposeStopped = 'Commit All stopped after %d of the plan''s commits: Commit > ' +
+    'Compose Commits has the rest';
+  rsComposeChanged = 'Commit All stopped after %d of the plan''s commits, since the ' +
+    'changes left have no message: Commit > Compose Commits has them';
   rsPlanOne = '%s sees the changes as one commit';
   rsFixLink = '✦ Fix';
   rsFixStopLink = 'Stop Fixing';
@@ -3890,6 +3921,8 @@ resourcestring
   rsIdentityHint = 'Commits as %s <%s>%s. Click to change.';
   rsIdentityHintLocal = ' (this repository only)';
   rsIdentityHintSigns = ', signing with %s';
+  rsCommitterLine = 'Commits as %s <%s>%s';
+  rsCommitterNone = 'No name or e-mail to commit under: click to set them';
   rsTrustKeys = 'Trust %s''s keys';
   rsCaTrustKeys = 'Trust Signing Keys from %s';
   rsTrustAsking = 'Asking %s whose keys signed this commit...';
@@ -4941,9 +4974,6 @@ begin
   FFindPopup := TGittanPopupList.Create(Self);
   FFindPopup.Parent := Self;
   FFindPopup.OnPick := @FindPopupPick;
-  FPlanPopup := TGittanPopupList.Create(Self);
-  FPlanPopup.Parent := Self;
-  FPlanPopup.OnPick := @PlanPopupPick;
   FBasePopup := TGittanPopupList.Create(Self);
   FBasePopup.Parent := Self;
   FBasePopup.OnPick := @BasePopupPick;
@@ -5621,7 +5651,7 @@ begin
   for List in [FBranchPopup, FStashPopup, FUpstreamPopup, FTagPopup, FViewPopup,
     FSubListPopup, FReflogPopup, FPullPopup, FReviewPopup, FSyncPopup,
     FSyntaxPopup, FBasePopup, FConflictPopup, FFindPopup, FCompositionPopup, FWorktreePopup,
-    FPalettePopup, FPlanPopup, FKindsPopup] do
+    FPalettePopup, FKindsPopup] do
     List.SetColors(P.Popup, P.Text, P.Dim, P.Hover, P.Border, P.Accent);
   FPaletteLeft.SetColors(P.Popup, P.Text, P.Dim, P.Hover, P.Border);
   FPaletteRight.SetColors(P.Popup, P.Text, P.Dim, P.Hover, P.Border);
@@ -6353,6 +6383,8 @@ begin
   FCommitItem := AddItem(CommitMenu, rsCommitMenu, ShortCut(VK_K, [ssModifier]),
     @MenuCommitClick);
   FCommitItem.Enabled := False;
+  FComposeItem := AddItem(CommitMenu, rsComposeMenu, 0, @MenuComposeClick);
+  FComposeItem.Enabled := False;
   FAbsorbItem := AddItem(CommitMenu, rsAbsorbMenu, 0, @MenuAbsorbClick);
   FAbsorbItem.Enabled := False;
   CommitMenu.Add(NewLine);
@@ -7949,6 +7981,8 @@ begin
   FAIThreadsKey := '';
   FExtThreads := nil;
   FCommitPlan := nil;
+  FPlanAgent := '';
+  FComposing := False;
   StopCommitJob(False);
   StopRemoteJob(False);
   { A failure's notice, which Try Again would run on this one. }

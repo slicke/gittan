@@ -185,6 +185,14 @@ if TargetOS='darwin' then CustomOptions += ' -k-rpath -k@loader_path';"/>
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>
+        <Filename Value="src/ui/gittan.composedlg.pp"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="src/core/gittan.compose.pp"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
         <Filename Value="src/core/gittan.absorb.pp"/>
         <IsPartOfProject Value="True"/>
       </Unit>

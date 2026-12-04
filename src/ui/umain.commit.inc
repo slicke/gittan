@@ -89,16 +89,38 @@ begin
   FCommitRow.Top := 1000;
   FCommitRow.BorderSpacing.Top := 6;
   FCommitRow.Parent := FCommitBox;
+  { A row of its own over the Commit button's: Amend at the left and
+    Compose, which opens the Compose Commits dialog (umain.ai.inc), at
+    the right. Shown while nothing is in progress, as Amend is. }
+  FCommitTopRow := TPanel.Create(Self);
+  FCommitTopRow.BevelOuter := bvNone;
+  FCommitTopRow.Caption := '';
+  FCommitTopRow.Align := alTop;
+  FCommitTopRow.AutoSize := True;
+  FCommitTopRow.Top := 900;
+  FCommitTopRow.BorderSpacing.Top := 6;
+  FCommitTopRow.Parent := FCommitBox;
   FCommitAmend := TCheckBox.Create(Self);
   FCommitAmend.Caption := rsCommitAmend;
   FCommitAmend.Align := alLeft;
   FCommitAmend.OnClick := @CommitAmendClick;
-  FCommitAmend.Parent := FCommitRow;
+  FCommitAmend.Parent := FCommitTopRow;
+  { A label as More is, in the dim color: Commit is the section's one
+    button. }
+  FComposeButton := TLabel.Create(Self);
+  FComposeButton.Caption := rsComposeButton;
+  FComposeButton.Align := alRight;
+  FComposeButton.Layout := tlCenter;
+  FComposeButton.Cursor := crHandPoint;
+  FComposeButton.ShowHint := True;
+  FComposeButton.Hint := rsComposeButtonHint;
+  FComposeButton.Enabled := False;
+  FComposeButton.OnClick := @MenuComposeClick;
+  FComposeButton.Parent := FCommitTopRow;
   FCommitOptions := TLabel.Create(Self);
   FCommitOptions.Align := alLeft;
   FCommitOptions.Left := 500;
   FCommitOptions.Layout := tlCenter;
-  FCommitOptions.BorderSpacing.Left := 2;
   FCommitOptions.Cursor := crHandPoint;
   FCommitOptions.ShowHint := True;
   FCommitOptions.Hint := rsCommitOptionsHint;
@@ -241,6 +263,7 @@ begin
   FCommitNote.LinkColor := P.Accent;
   FCommitNote.SetColors(P.NoteInfo, P.NoteInfoLine, P.NoteError, P.NoteErrorLine);
   FCommitNote.GlyphColor := P.Dim;
+  FComposeButton.Font.Color := P.Dim;
   UpdateCommitOptions;
   FBisectNote.Font.Color := FCommitNote.Font.Color;
   FBisectNote.SetColors(P.NoteInfo, P.NoteInfoLine, P.NoteError, P.NoteErrorLine);
@@ -644,8 +667,9 @@ begin
     Amend waits, since a pull may move HEAD, whose message it reads. }
   FCommitMemo.ReadOnly := (FCommitJob <> nil) or Continuing;
   FCommitMemo.Enabled := not Continuing;
-  FCommitAmend.Visible := FOperation = '';
+  FCommitTopRow.Visible := FOperation = '';
   FCommitAmend.Enabled := not Busy;
+  FComposeButton.Enabled := CanCompose and (FChoosableCount > 0) and not FComposing;
   { A merge's commit takes them too, but there the chevron shows only
     with an option on; carrying on with a rebase or a cherry-pick does
     not commit through Commit. }
@@ -842,7 +866,7 @@ begin
     Shown := Format(rsCommitOptionsCount, [Count]);
   FHasCommitOption := Shown <> '';
   if Shown = '' then
-    FCommitOptions.Caption := '⌄'
+    FCommitOptions.Caption := rsCommitMore + ' ⌄'
   else
     FCommitOptions.Caption := Shown + ' ⌄';
   if Shown = '' then
@@ -1071,6 +1095,28 @@ begin
   end;
 end;
 
+function TRepoFrame.CommitterLine: string;
+var
+  Where: string;
+  Committer: TGittanCommitter;
+begin
+  Committer := ReadCommitterSetup(FRepo.Root);
+  if (Committer.Name = '') or (Committer.Email = '') then
+    Exit(rsCommitterNone);
+  Where := '';
+  if Committer.Local then
+    Where := rsIdentityHintLocal;
+  if Committer.Sign then
+    Where := Where + Format(rsIdentityHintSigns, [SignFormatName(Committer.Format)]);
+  Result := Format(rsCommitterLine, [Committer.Name, Committer.Email, Where]);
+end;
+
+function TRepoFrame.ComposeWho: string;
+begin
+  EditIdentity;
+  Result := CommitterLine;
+end;
+
 procedure TRepoFrame.StartCommit;
 var
   Paths: TStringList;
@@ -1230,8 +1276,13 @@ begin
       FCommitAmend.Checked := False;
       FAmendMessage := '';
       FMergeMessage := '';
-      FSkipHooks := False;
-      FCoAuthors := nil;
+      { Skip Hooks and the co-authors are for one commit, or for every
+        commit of the plan that Commit All makes. }
+      if not (FComposing and (FComposeLeft > 0)) then
+      begin
+        FSkipHooks := False;
+        FCoAuthors := nil;
+      end;
       UpdateCommitOptions;
     end;
     if Moved then
@@ -1293,6 +1344,10 @@ begin
     else
       StatusNote(Format(rsCommitted, [Copy(Job.Id, 1, 7), Job.Message]));
   end
+  { One of several that Commit All makes: the last one's banner offers
+    the push. }
+  else if FComposing and (FComposeLeft > 0) then
+    StatusNote(Format(rsCommitted, [Copy(Job.Id, 1, 7), Subject]))
   { A branch that can be pushed as it is (it has an upstream and is not
     behind it, so an amended pushed commit is left to Force Push) is
     offered the push in a banner, one behind it the pull; otherwise the
@@ -1333,6 +1388,16 @@ begin
   end
   else if FPendingRemote and (FAutoFetchJob = nil) then
     RunPendingRemote;
+  { Commit All goes on with the plan's next commit, once this one's
+    events are done with. }
+  if FComposing then
+    if Job.Ok and not Moved and not Fixup then
+    begin
+      Inc(FComposeMade);
+      Application.QueueAsyncCall(@ComposeNextAsync, 0);
+    end
+    else
+      FComposing := False;
 end;
 
 procedure TRepoFrame.ShowCommitFailure(const AError: string);

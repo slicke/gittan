@@ -23,8 +23,9 @@
   the agent writes the lines that take the conflict's place, which are
   written as a pick of the list is, so Undo Discard puts it back. The
   fifth is Split into Commits: the agent groups the
-  changed files into commits with their messages, and a pick from the
-  plan ticks one commit's files and fills in its message. The sixth is
+  changes, a file's blocks apart, into commits with their messages, a
+  plan shown in the Compose Commits dialog, which is there without an
+  agent too (Commit > Compose Commits...). The sixth is
   Fix on a finding's card: the agent changes the file as the finding
   asks, written as a discard is, so Undo Discard takes it back. The
   seventh is Explain Line History (and the editor menu's):
@@ -439,7 +440,6 @@ begin
   else
   begin
     FPlanWaiting := False;
-    PrunePlan;
     ShowPlan;
   end;
 end;
@@ -573,25 +573,67 @@ end;
   Splitting the changes into commits
   --------------------------------------------------------------------------- }
 
-{ The files a commit could take: the changed ones but the conflicts. }
-function ChoosablePaths(const AStats: TGittanFileStats; AList: TStrings): integer;
-var
-  i: integer;
+function TRepoFrame.CanCompose: boolean;
 begin
-  AList.Clear;
-  for i := 0 to High(AStats) do
-    if AStats[i].Kind <> ckConflict then
-      AList.Add(AStats[i].Path);
-  Result := AList.Count;
+  Result := CommitChoosing and (FOperation = '') and (FCommitJob = nil) and RepoReady and
+    not FCommitAmend.Checked;
+end;
+
+{ A diff per file, as the commit takes it (FileChanges): at most
+  ComposeMaxDiffs of them, the files past that whole and without lines
+  to show, so a tree with thousands of changed files still opens. }
+function TRepoFrame.ComposeChanges: TGittanChanges;
+const
+  ComposeMaxDiffs = 400;
+var
+  Lines: TStringList;
+  Part: TGittanChanges;
+  i, j, Diffs: integer;
+  Got: boolean;
+begin
+  Result := nil;
+  Diffs := 0;
+  Lines := TStringList.Create;
+  Screen.BeginWaitCursor;
+  try
+    for i := 0 to High(FStats) do
+    begin
+      if FStats[i].Kind = ckConflict then
+        Continue;
+      Got := False;
+      if not FStats[i].Binary and (Diffs < ComposeMaxDiffs) then
+      begin
+        Inc(Diffs);
+        Got := FRepo.FileChanges(FStats[i].Path, Lines);
+      end;
+      { Only a modified file is split: a new, deleted or renamed one is
+        one block, the whole of it. }
+      if Got then
+        Part := FileChangesOf(FStats[i].Path, Lines, FStats[i].Kind = ckModified,
+          FStats[i].Added, FStats[i].Deleted)
+      else
+        Part := FileChangesOf(FStats[i].Path, nil, False, FStats[i].Added, FStats[i].Deleted);
+      for j := 0 to High(Part) do
+        Insert(Part[j], Result, Length(Result));
+    end;
+  finally
+    Screen.EndWaitCursor;
+    Lines.Free;
+  end;
 end;
 
 procedure TRepoFrame.UpdateSplitItem;
 var
-  Paths: TStringList;
-  Can: boolean;
+  i: integer;
+  Any: boolean;
 begin
   if FSplitItem = nil then
     Exit;
+  Any := False;
+  for i := 0 to High(FStats) do
+    if FStats[i].Kind <> ckConflict then
+      Any := True;
+  FComposeItem.Enabled := CanCompose and Any and not FComposing;
   FSplitItem.Visible := AIAvailable;
   if FSplitJob <> nil then
   begin
@@ -600,21 +642,11 @@ begin
     Exit;
   end;
   FSplitItem.Caption := rsSplitMenu;
-  Can := AIAvailable and (FOperation = '') and CommitChoosing and (FCommitJob = nil);
-  if Can and (FCommitPlan = nil) then
-  begin
-    Paths := TStringList.Create;
-    try
-      Can := ChoosablePaths(FStats, Paths) >= 2;
-    finally
-      Paths.Free;
-    end;
-  end;
-  FSplitItem.Enabled := Can;
+  FSplitItem.Enabled := AIAvailable and FComposeItem.Enabled;
 end;
 
-{ Stops the agent while it plans; shows the plan held, with what has
-  been committed since gone from it; else asks for one. }
+{ Stops the agent while it plans; shows the plan it gave, when one is
+  held; else asks for one. }
 procedure TRepoFrame.MenuSplitClick(Sender: TObject);
 begin
   if FSplitJob <> nil then
@@ -623,36 +655,40 @@ begin
     UpdateSplitItem;
     Exit;
   end;
-  PrunePlan;
-  if FCommitPlan <> nil then
+  if (FCommitPlan <> nil) and (FPlanAgent <> '') then
     ShowPlan
   else
     StartSplitJob;
 end;
 
+procedure TRepoFrame.MenuComposeClick(Sender: TObject);
+begin
+  { The Commit section's label takes a click while it is dimmed too. }
+  if (Sender = FComposeButton) and not FComposeButton.Enabled then
+    Exit;
+  ShowPlan;
+end;
+
 procedure TRepoFrame.StartSplitJob;
 var
-  Paths: TStringList;
+  Changes: TGittanChanges;
 begin
-  if (FSplitJob <> nil) or not AIAvailable or not CommitChoosing or (FOperation <> '') then
+  if (FSplitJob <> nil) or not AIAvailable or not CanCompose then
+    Exit;
+  Changes := ComposeChanges;
+  if Changes = nil then
     Exit;
   FCommitPlan := nil;
-  Paths := TStringList.Create;
-  try
-    if ChoosablePaths(FStats, Paths) = 0 then
-      Exit;
-    FSplitJob := TGittanSplitJob.Create(FRepo.Root, FAI, Paths);
-  finally
-    Paths.Free;
-  end;
+  FPlanAgent := '';
+  FSplitJob := TGittanSplitJob.Create(FRepo.Root, FAI, Changes);
   FSplitJob.OnDone := @SplitJobDone;
   FSplitJob.Start;
   FStatus.ShowBusyFor(FSplitJob, Format(rsSplitting, [AgentName]), HintSparkle);
   UpdateSplitItem;
 end;
 
-{ The plan is a list to pick from, one commit too: what the user has
-  ticked and written stays until a commit is picked. }
+{ The plan is shown in the dialog, one commit too: what the user has
+  ticked and written stays until the dialog is answered. }
 procedure TRepoFrame.SplitJobDone(Sender: TObject);
 var
   Job: TGittanSplitJob;
@@ -670,7 +706,6 @@ begin
   begin
     FCommitPlan := Job.Plan;
     FPlanAgent := Job.AgentName;
-    PrunePlan;
     if FCommitPlan <> nil then
     begin
       if Length(FCommitPlan) = 1 then
@@ -693,82 +728,83 @@ begin
   FSplitJob := nil;
 end;
 
-procedure TRepoFrame.PrunePlan;
-var
-  Paths: TStringList;
-  i, j: integer;
-begin
-  Paths := TStringList.Create;
-  try
-    ChoosablePaths(FStats, Paths);
-    Paths.CaseSensitive := True;
-    Paths.Sorted := True;
-    for i := High(FCommitPlan) downto 0 do
-    begin
-      for j := High(FCommitPlan[i].Files) downto 0 do
-        if Paths.IndexOf(FCommitPlan[i].Files[j]) < 0 then
-          Delete(FCommitPlan[i].Files, j, 1);
-      if FCommitPlan[i].Files = nil then
-        Delete(FCommitPlan, i, 1);
-    end;
-  finally
-    Paths.Free;
-  end;
-end;
-
-{ Under the Commit header: each commit's subject and how many files it
-  takes, then Plan Again. }
 procedure TRepoFrame.ShowPlan;
 var
-  i: integer;
-  Subject, Count: string;
-  P: TPoint;
+  Changes: TGittanChanges;
+  Agent: string;
+  Look: TGittanComposeLook;
+  Index: integer;
 begin
-  if FCommitPlan = nil then
+  if not CanCompose or FComposing then
     Exit;
-  FPlanPopup.Clear;
-  FPlanPopup.AddHeader(Format(rsPlanHeader, [FPlanAgent]));
-  for i := 0 to High(FCommitPlan) do
+  Changes := ComposeChanges;
+  if Changes = nil then
   begin
-    Subject := FCommitPlan[i].Message;
-    if Pos(#10, Subject) > 0 then
-      Subject := Copy(Subject, 1, Pos(#10, Subject) - 1);
-    if Subject = '' then
-      Subject := rsPlanNoMessage;
-    if Length(FCommitPlan[i].Files) = 1 then
-      Count := rsPlanFile
-    else
-      Count := Format(rsPlanFiles, [Length(FCommitPlan[i].Files)]);
-    FPlanPopup.Add(Format('%d. %s', [i + 1, Subject]), Count, False, i);
+    FCommitPlan := nil;
+    StatusNote(rsComposeNothing);
+    Exit;
   end;
-  FPlanPopup.AddHeader('');
-  FPlanPopup.Add(rsPlanAgain, HintSparkle, False, -2);
-  P := FCommitHeader.ClientToScreen(Point(0, 0));
-  FPlanPopup.Popup(Rect(P.X, P.Y, P.X + FCommitHeader.Width, P.Y + FCommitHeader.Height));
+  { Without a plan, one commit of everything with the message written
+    so far, for the user to take apart. }
+  if FCommitPlan = nil then
+  begin
+    FPlanAgent := '';
+    FCommitPlan := OneCommitPlan(Changes, Trim(FCommitMemo.Text));
+  end
+  else
+    SyncPlan(FCommitPlan, Changes);
+  Agent := '';
+  if AIAvailable and (FSplitJob = nil) then
+    Agent := AgentName;
+  { The lines of a change as the change view shows them. }
+  Look := Default(TGittanComposeLook);
+  Look.Template := Edit;
+  EditCalcBookmarkColor(Edit, bmAdded, Look.Added);
+  EditCalcBookmarkColor(Edit, bmDeleted, Look.Deleted);
+  EditCalcBookmarkColor(Edit, bmGap, Look.Header);
+  if App.Lexers.Loaded then
+    Look.Lexers := App.Lexers;
+  Look.Root := FRepo.Root;
+  Look.ListBack := Palette.Popup;
+  Look.ListText := Palette.Text;
+  Look.ListDim := Palette.Dim;
+  Look.ListLine := Palette.Border;
+  Look.ListSelected := Palette.Hover;
+  Look.ListDot := Palette.Accent;
+  Look.ListAdded := Palette.Added;
+  Look.ListDeleted := Palette.Deleted;
+  case ComposeCommits(FCommitPlan, Agent, CommitterLine, @ComposeWho, Look, Index) of
+    cdCommitAll:
+    begin
+      FComposing := True;
+      FComposeLeft := Length(FCommitPlan);
+      FComposeMade := 0;
+      ComposeNext;
+    end;
+    cdShow:
+      if (Index >= 0) and CanCompose then
+      begin
+        ApplyPlannedCommit(Index);
+        if Length(FCommitPlan) > 1 then
+          StatusNote(Format(rsPlanTicked, [Index + 1, Length(FCommitPlan)]));
+      end;
+    cdPlan:
+      StartSplitJob;
+  end;
+  UpdateSplitItem;
 end;
 
-procedure TRepoFrame.PlanPopupPick(Sender: TObject; AIndex: integer);
-var
-  i: PtrInt;
-begin
-  i := FPlanPopup.TagOf(AIndex);
-  if i = -2 then
-    StartSplitJob
-  else if (i >= 0) and (i <= High(FCommitPlan)) then
-  begin
-    ApplyPlannedCommit(i);
-    StatusNote(Format(rsPlanTicked, [i + 1, Length(FCommitPlan)]));
-  end;
-end;
-
-{ Ticks the plan's commit AIndex, files whole: the changes left out of
-  its files go, those of the others stay. Its message goes in the field;
-  one without (the files the agent left out) empties the field when it
-  holds another commit's of the plan, and leaves what the user typed. }
-procedure TRepoFrame.ApplyPlannedCommit(AIndex: integer);
+{ The files of the plan's commit AIndex are ticked and the others
+  not. A ticked file's changes left out are those the plan's other
+  commits take of it; the files not ticked keep theirs. Its message
+  goes in the field; one without empties the field when it holds
+  another commit's of the plan, and leaves what the user typed. }
+procedure TRepoFrame.ApplyPlannedCommit(AIndex: integer; AFocus: boolean);
 var
   Files: TStringList;
-  i: integer;
+  Paths: TStringArray;
+  Others: TGittanKeepArray;
+  i, k: integer;
   Chosen: boolean;
 begin
   if not CommitChoosing or (FCommitJob <> nil) or (AIndex < 0) or
@@ -776,7 +812,9 @@ begin
     Exit;
   Files := TStringList.Create;
   try
-    Files.AddStrings(FCommitPlan[AIndex].Files);
+    Paths := PlanPaths(FCommitPlan, AIndex);
+    for i := 0 to High(Paths) do
+      Files.Add(Paths[i]);
     Files.CaseSensitive := True;
     Files.Sorted := True;
     for i := 0 to High(FStats) do
@@ -785,12 +823,19 @@ begin
         Chosen := Files.IndexOf(FStats[i].Path) >= 0;
         SetCommitChosen(i, Chosen);
         if Chosen then
-          DropLeftOut(FStats[i].Path);
+        begin
+          FLeftOut.Clear(FStats[i].Path);
+          Others := PlanLeftOut(FCommitPlan, AIndex, FStats[i].Path);
+          for k := 0 to High(Others) do
+            FLeftOut.Add(FStats[i].Path, Others[k]);
+        end;
       end;
   finally
     Files.Free;
   end;
   ApplyCommitChecks;
+  if (FView = gvChanges) and (FCurrentPath <> '') then
+    RebuildKeeps;
   if FCommitPlan[AIndex].Message <> '' then
     FCommitMemo.Text := FCommitPlan[AIndex].Message
   else
@@ -801,9 +846,61 @@ begin
         FCommitMemo.Text := '';
         Break;
       end;
-  MenuCommitClick(nil);
-  FCommitMemo.SelStart := 0;
+  if AFocus then
+  begin
+    MenuCommitClick(nil);
+    FCommitMemo.SelStart := 0;
+  end;
   UpdateCommitState;
+end;
+
+{ The plan's first commit, as the Commit button would make it. The
+  plan is read against the changes again first: the commit made before
+  is gone from it then, and so is what the user changed meanwhile. It
+  stops at a commit without a message (changes that came since the
+  plan was made), when the commit cannot start, and after as many
+  commits as the plan had, should one leave its changes behind. }
+procedure TRepoFrame.ComposeNext;
+begin
+  if not FComposing then
+    Exit;
+  SyncPlan(FCommitPlan, ComposeChanges);
+  if FCommitPlan = nil then
+    ComposeEnd('')
+  else if (FComposeLeft <= 0) or not CanCompose then
+    ComposeEnd(rsComposeStopped)
+  else if Trim(FCommitPlan[0].Message) = '' then
+    ComposeEnd(rsComposeChanged)
+  else
+  begin
+    Dec(FComposeLeft);
+    ApplyPlannedCommit(0, False);
+    StartCommit;
+    if FCommitJob = nil then
+    begin
+      Inc(FComposeLeft);
+      ComposeEnd(rsComposeStopped);
+    end;
+  end;
+end;
+
+procedure TRepoFrame.ComposeNextAsync(Data: PtrInt);
+begin
+  ComposeNext;
+end;
+
+{ Commit All is over: with ANote when it stopped short, else how many
+  commits it made, unless the last commit's banner says it. }
+procedure TRepoFrame.ComposeEnd(const ANote: string);
+begin
+  FComposing := False;
+  if ANote <> '' then
+    StatusNote(Format(ANote, [FComposeMade]), True)
+  else if FComposeMade = 1 then
+    StatusNote(rsComposeDoneOne)
+  else if FComposeMade > 1 then
+    StatusNote(Format(rsComposeDone, [FComposeMade]));
+  UpdateSplitItem;
 end;
 
 { ---------------------------------------------------------------------------
