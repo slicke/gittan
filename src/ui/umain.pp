@@ -390,6 +390,7 @@ type
     { Commit > Put Changes into Their Commits... (umain.absorb.inc). }
     FAbsorbItem: TMenuItem;
     FSplitJob: TGittanSplitJob;
+    FPlanDone: TGittanComposePlanned;
     FCommitPlan: TGittanComposePlan;
     FPlanAgent: string;
     { Fixing an AI finding (umain.ai.inc): the job while it runs and the
@@ -2235,6 +2236,8 @@ type
     {** The identity dialog from the Compose Commits dialog; gives
       CommitterLine afterwards. }
     function ComposeWho: string;
+    function ComposePlan(ADone: TGittanComposePlanned): boolean;
+    procedure ComposeStopPlan;
     procedure StartCommit;
     {** Commits the ticked files as a fixup of ACommit ("fixup! " and
       its subject, what git commit --fixup writes), which the
@@ -3178,6 +3181,7 @@ resourcestring
   rsSplitting = '%s is splitting the changes into commits...';
   rsSplitFailed = '%s could not split the changes';
   rsComposeMenu = 'Compose Commits...';
+  rsComposeCoAuthor = 'co-author %s';
   rsComposeNothing = 'There are no changes to compose commits of';
   rsPlanTicked = 'Included the changes of commit %d of %d: commit them, then Commit > ' +
     'Compose Commits for the rest';

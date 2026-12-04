@@ -72,6 +72,11 @@ function ChangeName(const AChanges: TGittanChanges; AIndex: integer): string;
   changes. }
 function OneCommitPlan(const AChanges: TGittanChanges; const AMessage: string): TGittanComposePlan;
 
+{** A plan with a commit per file of AChanges, in the order of their
+  paths, each with every change of its file and no message: a start
+  for a plan whose commits follow the files. }
+function OnePerFilePlan(const AChanges: TGittanChanges): TGittanComposePlan;
+
 {** Brings APlan in step with ANow, the changes as they are: a change
   that is gone (committed, or edited away) is dropped, one kept gets
   its number, line and text from ANow, a commit left with nothing is
@@ -279,6 +284,25 @@ begin
   Result[0].Message := AMessage;
   for i := 0 to High(AChanges) do
     PlaceChange(Result[0].Changes, AChanges[i]);
+end;
+
+function OnePerFilePlan(const AChanges: TGittanChanges): TGittanComposePlan;
+var
+  All: TGittanComposePlan;
+  i: integer;
+begin
+  Result := nil;
+  { By path and line first: a file's changes then lie together. }
+  All := OneCommitPlan(AChanges, '');
+  if All = nil then
+    Exit;
+  for i := 0 to High(All[0].Changes) do
+  begin
+    if (i = 0) or (All[0].Changes[i].Path <> All[0].Changes[i - 1].Path) then
+      SetLength(Result, Length(Result) + 1);
+    Insert(All[0].Changes[i], Result[High(Result)].Changes,
+      Length(Result[High(Result)].Changes));
+  end;
 end;
 
 procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges);

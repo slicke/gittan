@@ -27,6 +27,7 @@ type
     procedure TestNames;
     procedure TestLeftOut;
     procedure TestMove;
+    procedure TestOnePerFile;
     procedure TestSync;
     procedure TestInput;
     procedure TestParse;
@@ -180,6 +181,20 @@ begin
   AssertEquals(1, Length(Plan));
   AssertEquals('All', Plan[0].Message);
   AssertEquals(4, Length(Plan[0].Changes));
+end;
+
+procedure TComposeTest.TestOnePerFile;
+var
+  Plan: TGittanComposePlan;
+begin
+  Plan := OnePerFilePlan(Sample);
+  AssertEquals(3, Length(Plan));
+  AssertEquals('README.md', Plan[0].Changes[0].Path);
+  AssertEquals('both blocks of the file', 2, Length(Plan[1].Changes));
+  AssertEquals('src/a.pas', Plan[1].Changes[1].Path);
+  AssertEquals('src/b.pas', Plan[2].Changes[0].Path);
+  AssertEquals('', Plan[1].Message);
+  AssertEquals(0, Length(OnePerFilePlan(nil)));
 end;
 
 procedure TComposeTest.TestSync;

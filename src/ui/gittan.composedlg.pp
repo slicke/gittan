@@ -31,14 +31,14 @@ unit gittan.composedlg;
 interface
 
 uses
-  Classes, SysUtils, Types, Forms, Controls, Graphics, StdCtrls, ExtCtrls, Menus, ATSynEdit,
+  Classes, SysUtils, Types, Forms, Controls, Graphics, StdCtrls, ExtCtrls, ComCtrls, Menus, ATSynEdit,
   gittan.lexers, gittan.compose;
 
 type
   {** What the dialog was closed with: nothing more to do, every commit
     to be made, the selected commit to be shown in the Commit section,
     or the agent to be asked for a plan. }
-  TGittanComposeAction = (cdClose, cdCommitAll, cdShow, cdPlan);
+  TGittanComposeAction = (cdClose, cdCommitAll, cdShow);
 
   {** How the lines of a change are shown: as Template shows its text
     (its colors, font, zoom and tab size; nil for the editor's own), an
@@ -61,14 +61,35 @@ type
     who it is afterwards. }
   TGittanComposeWho = function: string of object;
 
+  {** Takes the agent's plan, or why there is none: AError says it,
+    and with neither the agent was stopped. }
+  TGittanComposePlanned = procedure(const APlan: TGittanComposePlan;
+    const AError: string) of object;
+  {** Asks the agent for a plan, which ADone is called with; False
+    when it could not be asked. }
+  TGittanComposeAsk = function(ADone: TGittanComposePlanned): boolean of object;
+  TGittanComposeStop = procedure of object;
+
+  {** What the dialog is told beside the plan: Agent names the agent
+    that can plan ('' for none, and nothing offers it), OnPlan asks it
+    while the dialog stays open and OnStopPlan stops it; Who says who
+    the commits are made as, and OnWho is asked when it is clicked;
+    Options says which commit options are on, '' for none; Fresh is
+    set for a plan just made of everything, which the dialog first
+    asks how to start with. }
+  TGittanComposeSetup = record
+    Agent, Who, Options: string;
+    OnWho: TGittanComposeWho;
+    OnPlan: TGittanComposeAsk;
+    OnStopPlan: TGittanComposeStop;
+    Fresh: boolean;
+  end;
+
 {** Shows APlan and lets the user change it; APlan is as it was left,
-  whatever the dialog was closed with. AIndex is the commit selected.
-  AAgent names the agent that can plan ('' for none, and no button).
-  AWho says who the commits are made as, and AOnWho is asked when it
-  is clicked. }
-function ComposeCommits(var APlan: TGittanComposePlan; const AAgent, AWho: string;
-  AOnWho: TGittanComposeWho; const ALook: TGittanComposeLook;
-  out AIndex: integer): TGittanComposeAction;
+  whatever the dialog was closed with. AIndex is the commit selected,
+  -1 while the last step, the summary, is. }
+function ComposeCommits(var APlan: TGittanComposePlan; const ASetup: TGittanComposeSetup;
+  const ALook: TGittanComposeLook; out AIndex: integer): TGittanComposeAction;
 
 implementation
 
@@ -86,6 +107,30 @@ resourcestring
   rsComposeTitle = 'Compose Commits';
   rsComposeHint = 'Choose which changes go into which commit. The commits are made ' +
     'from the top down.';
+  rsComposePlanning = '✦ %s is splitting the changes into commits...';
+  rsComposePlanFailed = '%s could not split the changes.';
+  rsComposeStop = 'Stop';
+  rsComposeBack = 'Back';
+  rsComposeNext = 'Next';
+  rsComposeNextHint = 'Goes to the next commit without a message.';
+  rsComposeFinishReady = 'Ready';
+  rsComposeFinishOne = '1 commit needs a message';
+  rsComposeFinishN = '%d commits need a message';
+  rsComposeSummaryOne = 'One commit will be made:';
+  rsComposeSummaryN = '%d commits will be made, in this order:';
+  rsComposeSummaryRow = '%d.  %s   (%s, +%d −%d)';
+  rsComposeSummaryOptions = 'Commit options: %s. They are set under More in the Commit section.';
+  rsComposeSummaryBlank = 'Commit %d has no message yet: Next goes there.';
+  rsComposeStartTitle = 'How do you want to start?';
+  rsComposeStartHand = 'Split by Hand';
+  rsComposeStartHandNote = 'Everything starts in one commit. Select the changes that ' +
+    'belong elsewhere and move them out.';
+  rsComposeStartFiles = 'One Commit per File';
+  rsComposeStartFilesNote = 'Each changed file starts as a commit of its own (%d of ' +
+    'them). Move changes between them and write the messages.';
+  rsComposeStartAgent = '✦ Let %s Suggest';
+  rsComposeStartAgentNote = 'The agent groups the changes into commits and writes ' +
+    'their messages, for you to adjust.';
   rsComposeRailOne = '1 change';
   rsComposeRailCount = '%d changes';
   rsComposeNewButton = '+ New Commit';
@@ -127,6 +172,7 @@ const
   SideWidth = 230;
   MiddleWidth = 320;
   ColumnMinWidth = 170;
+  StartWidth = 440;
 
 var
   { The dialog's size and its columns' widths as it was left, for the
@@ -190,7 +236,20 @@ type
     FNote, FChangesLabel, FWho, FPreviewTitle: TLabel;
     FOnWho: TGittanComposeWho;
     FMoveMenu: TPopupMenu;
-    FSide, FMiddle: TPanel;
+    FSide, FMiddle, FBody, FDetail, FSummary, FStart, FBottom: TPanel;
+    FSummaryText, FIntro, FBusyText: TLabel;
+    FBusy: TPanel;
+    FBusyBar: TProgressBar;
+    FBusyStop: TButton;
+    { The agent is asked and has not answered; the page it was asked
+      from, to go back to. }
+    FPlanning, FBusyFromStart: boolean;
+    FStartHand, FStartFiles, FStartAgent: TButton;
+    FStartFilesNote: TLabel;
+    FSetup: TGittanComposeSetup;
+    { What the button that commits says, which the last step is named
+      by too. }
+    FAllCaption: string;
     FFilling: boolean;
     function Current: integer;
     function CommitRow(AIndex: integer): string;
@@ -198,6 +257,15 @@ type
     procedure FillCommits(ASelect: integer);
     procedure FillChanges;
     procedure UpdateState;
+    function FirstBlank(AAfter: integer): integer;
+    procedure ShowSummary;
+    procedure ShowStart(AShown: boolean);
+    procedure StartClick(Sender: TObject);
+    procedure AskPlan;
+    procedure Planned(const APlan: TGittanComposePlan; const AError: string);
+    procedure BusyStopClick(Sender: TObject);
+    procedure ShowBusy(AShown: boolean);
+    procedure FormKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
     procedure StylePreview;
     procedure ShowPreview(const AChange: TGittanChange);
     procedure PreviewLineNumber(Sender: TObject; ALine: integer; var AText: string;
@@ -253,7 +321,7 @@ end;
 function TComposeRail.IndexAt(Y: integer): integer;
 begin
   Result := (Y + FScroll) div RowHeight;
-  if (Y + FScroll < 0) or (Result > High(FForm.FPlan)) then
+  if (Y + FScroll < 0) or (Result > Length(FForm.FPlan)) then
     Result := -1;
 end;
 
@@ -265,7 +333,7 @@ begin
     FScroll := FItemIndex * RowHeight
   else if (FItemIndex >= 0) and ((FItemIndex + 1) * RowHeight > FScroll + ClientHeight) then
     FScroll := (FItemIndex + 1) * RowHeight - ClientHeight;
-  FScroll := Max(0, Min(FScroll, Length(FForm.FPlan) * RowHeight - ClientHeight));
+  FScroll := Max(0, Min(FScroll, (Length(FForm.FPlan) + 1) * RowHeight - ClientHeight));
 end;
 
 procedure TComposeRail.SetItemIndex(AValue: integer);
@@ -319,12 +387,12 @@ begin
     VK_UP: Dec(i);
     VK_DOWN: Inc(i);
     VK_HOME: i := 0;
-    VK_END: i := High(FForm.FPlan);
+    VK_END: i := Length(FForm.FPlan);
   else
     Exit;
   end;
   Key := 0;
-  i := EnsureRange(i, 0, High(FForm.FPlan));
+  i := EnsureRange(i, 0, Length(FForm.FPlan));
   if (i = FItemIndex) or (FForm.FPlan = nil) then
     Exit;
   ItemIndex := i;
@@ -351,9 +419,9 @@ procedure TComposeRail.Paint;
 var
   C: TCanvas;
   L: TGittanComposeLook;
-  i, j, Y, Mid, X, W, Added, Deleted, LineH: integer;
+  i, j, Y, Mid, X, W, Added, Deleted, LineH, Blank, Count: integer;
   Subject, Number, Counted: string;
-  Has: boolean;
+  Has, Last: boolean;
 
   { AText cut with an ellipsis to fit AWidth. }
   function Fit(const AText: string; AWidth: integer): string;
@@ -378,11 +446,18 @@ begin
   C.Font.Assign(Font);
   LineH := C.TextHeight('Ag');
   X := Px(RailDotX);
-  for i := 0 to High(FForm.FPlan) do
+  Count := Length(FForm.FPlan);
+  Blank := 0;
+  for i := 0 to Count - 1 do
+    if Trim(FForm.FPlan[i].Message) = '' then
+      Inc(Blank);
+  { A row per commit and one more, the last step, where they are made. }
+  for i := 0 to Count do
   begin
     Y := i * RowHeight - FScroll;
     if (Y + RowHeight < 0) or (Y > ClientHeight) then
       Continue;
+    Last := i = Count;
     Mid := Y + RowHeight div 2;
     if i = FItemIndex then
     begin
@@ -390,16 +465,26 @@ begin
       C.Pen.Color := L.ListSelected;
       C.RoundRect(Px(4), Y + Px(2), ClientWidth - Px(4), Y + RowHeight - Px(2), Px(8), Px(8));
     end;
-    { The line the commits sit on: from the first dot to the last. }
+    { The line the steps sit on: from the first dot to the last. }
     C.Pen.Color := L.ListLine;
     C.Pen.Width := Px(2);
     if i > 0 then
       C.Line(X, Y, X, Mid);
-    if i < High(FForm.FPlan) then
+    if not Last then
       C.Line(X, Mid, X, Y + RowHeight);
-    Subject := MessageSubject(TrimLeft(FForm.FPlan[i].Message));
-    Has := Subject <> '';
-    if Has then
+    if Last then
+    begin
+      Subject := FForm.FAllCaption;
+      Has := (Blank = 0) and (Count > 0);
+    end
+    else
+    begin
+      Subject := MessageSubject(TrimLeft(FForm.FPlan[i].Message));
+      Has := Subject <> '';
+    end;
+    { A step that is done has a filled dot with a check, one that is
+      not a hollow one with its number; the last a ring. }
+    if Has and not Last then
     begin
       C.Brush.Color := L.ListDot;
       C.Pen.Color := L.ListDot;
@@ -410,21 +495,38 @@ begin
         C.Brush.Color := L.ListSelected
       else
         C.Brush.Color := L.ListBack;
-      C.Pen.Color := L.ListDim;
+      if Has then
+        C.Pen.Color := L.ListDot
+      else
+        C.Pen.Color := L.ListDim;
     end;
     C.Pen.Width := Px(1);
+    if Last then
+      C.Pen.Width := Px(2);
     C.Ellipse(X - Px(RailDot), Mid - Px(RailDot), X + Px(RailDot) + 1, Mid + Px(RailDot) + 1);
+    if Last then
+    begin
+      C.Brush.Color := C.Pen.Color;
+      C.Ellipse(X - Px(4), Mid - Px(4), X + Px(4) + 1, Mid + Px(4) + 1);
+    end
+    else if Has then
+    begin
+      C.Pen.Color := clWhite;
+      C.Pen.Width := Px(2);
+      C.Polyline([Point(X - Px(4), Mid), Point(X - Px(1), Mid + Px(3)),
+        Point(X + Px(4), Mid - Px(3))]);
+    end;
     C.Brush.Style := bsClear;
-    Number := IntToStr(i + 1);
     C.Font.Style := [fsBold];
-    if Has then
-      C.Font.Color := clWhite
-    else
+    if not Has and not Last then
+    begin
+      Number := IntToStr(i + 1);
       C.Font.Color := L.ListDim;
-    C.TextOut(X - C.TextWidth(Number) div 2, Mid - LineH div 2, Number);
+      C.TextOut(X - C.TextWidth(Number) div 2, Mid - LineH div 2, Number);
+    end;
     { The subject over the counts. }
     W := ClientWidth - Px(RailTextX) - Px(10);
-    if Has then
+    if Has or Last then
       C.Font.Color := L.ListText
     else
     begin
@@ -434,26 +536,39 @@ begin
     end;
     C.TextOut(Px(RailTextX), Mid - LineH - Px(1), Fit(Subject, W));
     C.Font.Style := [];
-    Added := 0;
-    Deleted := 0;
-    for j := 0 to High(FForm.FPlan[i].Changes) do
-    begin
-      Inc(Added, FForm.FPlan[i].Changes[j].Added);
-      Inc(Deleted, FForm.FPlan[i].Changes[j].Deleted);
-    end;
-    if Length(FForm.FPlan[i].Changes) = 1 then
-      Counted := rsComposeRailOne
-    else
-      Counted := Format(rsComposeRailCount, [Length(FForm.FPlan[i].Changes)]);
-    j := Px(RailTextX);
     C.Font.Color := L.ListDim;
-    C.TextOut(j, Mid + Px(1), Counted);
-    Inc(j, C.TextWidth(Counted) + Px(8));
-    C.Font.Color := L.ListAdded;
-    C.TextOut(j, Mid + Px(1), '+' + IntToStr(Added));
-    Inc(j, C.TextWidth('+' + IntToStr(Added)) + Px(6));
-    C.Font.Color := L.ListDeleted;
-    C.TextOut(j, Mid + Px(1), '−' + IntToStr(Deleted));
+    j := Px(RailTextX);
+    if Last then
+    begin
+      if Blank = 0 then
+        Counted := rsComposeFinishReady
+      else if Blank = 1 then
+        Counted := rsComposeFinishOne
+      else
+        Counted := Format(rsComposeFinishN, [Blank]);
+      C.TextOut(j, Mid + Px(1), Fit(Counted, W));
+    end
+    else
+    begin
+      Added := 0;
+      Deleted := 0;
+      for W := 0 to High(FForm.FPlan[i].Changes) do
+      begin
+        Inc(Added, FForm.FPlan[i].Changes[W].Added);
+        Inc(Deleted, FForm.FPlan[i].Changes[W].Deleted);
+      end;
+      if Length(FForm.FPlan[i].Changes) = 1 then
+        Counted := rsComposeRailOne
+      else
+        Counted := Format(rsComposeRailCount, [Length(FForm.FPlan[i].Changes)]);
+      C.TextOut(j, Mid + Px(1), Counted);
+      Inc(j, C.TextWidth(Counted) + Px(8));
+      C.Font.Color := L.ListAdded;
+      C.TextOut(j, Mid + Px(1), '+' + IntToStr(Added));
+      Inc(j, C.TextWidth('+' + IntToStr(Added)) + Px(6));
+      C.Font.Color := L.ListDeleted;
+      C.TextOut(j, Mid + Px(1), '−' + IntToStr(Deleted));
+    end;
     C.Brush.Style := bsSolid;
   end;
 end;
@@ -488,8 +603,7 @@ end;
 
 constructor TComposeForm.Create(AOwner: TComponent);
 var
-  Intro: TLabel;
-  Bottom, Row, Side, Middle, Main: TPanel;
+  Row, Side, Middle, Main, Box: TPanel;
   CloseButton: TButton;
   i, k: integer;
 
@@ -502,22 +616,46 @@ var
   end;
 
   { A column that a splitter at its right edge makes wider or narrower. }
-  function NewColumn(AWidth, ALeft: integer): TPanel;
+  function NewColumn(AParent: TWinControl; AWidth: integer): TPanel;
   var
     Splitter: TSplitter;
   begin
-    Result := NewPanel(Self, alLeft);
-    Result.Left := ALeft;
+    Result := NewPanel(AParent, alLeft);
+    Result.Left := 0;
     Result.Width := Scale96ToForm(AWidth);
     Result.Constraints.MinWidth := Scale96ToForm(ColumnMinWidth);
     Splitter := TSplitter.Create(Self);
     Splitter.Align := alLeft;
-    Splitter.Left := ALeft + Result.Width + 1;
+    Splitter.Left := Result.Width + 1;
     Splitter.Width := Scale96ToForm(Margin);
     Splitter.ResizeStyle := rsUpdate;
-    Splitter.Parent := Self;
+    Splitter.Parent := AParent;
   end;
 
+  { A way to start, on the start page: a button and what it does. }
+  function NewStart(const ACaption, ANote: string; ATop: integer;
+    out ANoteLabel: TLabel): TButton;
+  begin
+    Result := TButton.Create(Self);
+    Result.Caption := ACaption;
+    Result.Align := alTop;
+    Result.Top := ATop;
+    Result.AutoSize := True;
+    Result.BorderSpacing.Top := Scale96ToForm(18);
+    Result.OnClick := @StartClick;
+    Result.Parent := Box;
+    ANoteLabel := TLabel.Create(Self);
+    ANoteLabel.Caption := ANote;
+    ANoteLabel.WordWrap := True;
+    ANoteLabel.Align := alTop;
+    ANoteLabel.Top := ATop + 100;
+    ANoteLabel.Font.Color := clGrayText;
+    ANoteLabel.BorderSpacing.Top := Scale96ToForm(4);
+    ANoteLabel.Parent := Box;
+  end;
+
+var
+  Note: TLabel;
 begin
   inherited CreateNew(AOwner);
   Caption := rsComposeTitle;
@@ -527,20 +665,23 @@ begin
   Height := Scale96ToForm(DialogHeight);
   Constraints.MinWidth := Scale96ToForm(760);
   Constraints.MinHeight := Scale96ToForm(460);
+  { Escape closes from the start page too, where Close is not shown. }
+  KeyPreview := True;
+  OnKeyDown := @FormKeyDown;
 
-  Intro := TLabel.Create(Self);
-  Intro.Caption := rsComposeHint;
-  Intro.WordWrap := True;
-  Intro.Align := alTop;
-  Intro.BorderSpacing.Around := Scale96ToForm(Margin);
-  Intro.Parent := Self;
+  FIntro := TLabel.Create(Self);
+  FIntro.Caption := rsComposeHint;
+  FIntro.WordWrap := True;
+  FIntro.Align := alTop;
+  FIntro.BorderSpacing.Around := Scale96ToForm(Margin);
+  FIntro.Parent := Self;
 
   { Under everything: the note with who commits at its right, then the
     buttons. }
-  Bottom := NewPanel(Self, alBottom);
-  Bottom.AutoSize := True;
-  Bottom.BorderSpacing.Around := Scale96ToForm(Margin);
-  Row := NewPanel(Bottom, alTop);
+  FBottom := NewPanel(Self, alBottom);
+  FBottom.AutoSize := True;
+  FBottom.BorderSpacing.Around := Scale96ToForm(Margin);
+  Row := NewPanel(FBottom, alTop);
   Row.AutoSize := True;
   Row.Top := 0;
   FWho := TLabel.Create(Self);
@@ -557,7 +698,7 @@ begin
   FNote := TLabel.Create(Self);
   FNote.Align := alClient;
   FNote.Parent := Row;
-  Row := NewPanel(Bottom, alTop);
+  Row := NewPanel(FBottom, alTop);
   Row.AutoSize := True;
   Row.Top := 1000;
   Row.BorderSpacing.Top := Scale96ToForm(12);
@@ -565,9 +706,9 @@ begin
   FReset := NewButton(Row, rsComposeReset, alLeft, 500, @ResetClick);
   FReset.Hint := rsComposeResetHint;
   FReset.ShowHint := True;
-  { The one that commits on the right on macOS, Close on the right
-    elsewhere. Neither is the default button: Enter belongs to the
-    message. }
+  { The one that goes on, Next and then the commit, on the right on
+    macOS, Close on the right elsewhere. Neither is the default button:
+    Enter belongs to the message. }
   {$IFDEF DARWIN}
   CloseButton := NewButton(Row, rsClose, alRight, 0, nil);
   FShow := NewButton(Row, rsComposeShow, alRight, 500, @ActionClick);
@@ -579,12 +720,74 @@ begin
   {$ENDIF}
   CloseButton.ModalResult := mrCancel;
   CloseButton.Cancel := True;
+  FAll.Constraints.MinWidth := Scale96ToForm(110);
+  FAll.ShowHint := True;
   FShow.Hint := rsComposeShowHint;
   FShow.ShowHint := True;
 
-  { The first column: the commits, and under them New Commit, which
-    takes the selected changes, and the two that move a commit. }
-  Side := NewColumn(SideWidth, 0);
+  { The start page, in place of the columns while a fresh plan asks
+    how to begin: the ways to start in a column in the middle. }
+  FStart := NewPanel(Self, alClient);
+  FStart.Visible := False;
+  Box := TPanel.Create(Self);
+  Box.BevelOuter := bvNone;
+  Box.Width := Scale96ToForm(StartWidth);
+  Box.AutoSize := True;
+  Box.Constraints.MinWidth := Box.Width;
+  Box.Constraints.MaxWidth := Box.Width;
+  Box.AnchorHorizontalCenterTo(FStart);
+  Box.AnchorVerticalCenterTo(FStart);
+  Box.Parent := FStart;
+  with NewHeading(Box, rsComposeStartTitle, 0) do
+    Font.Size := 16;
+  FStartHand := NewStart(rsComposeStartHand, rsComposeStartHandNote, 1000, Note);
+  FStartFiles := NewStart(rsComposeStartFiles, '', 2000, FStartFilesNote);
+  FStartAgent := NewStart('', rsComposeStartAgentNote, 3000, Note);
+  FStartAgent.Tag := 1;
+  Note.Tag := 1;
+
+  { The page that waits for the agent, in place of everything too. }
+  FBusy := NewPanel(Self, alClient);
+  FBusy.Visible := False;
+  Box := TPanel.Create(Self);
+  Box.BevelOuter := bvNone;
+  Box.Width := Scale96ToForm(StartWidth);
+  Box.AutoSize := True;
+  Box.Constraints.MinWidth := Box.Width;
+  Box.Constraints.MaxWidth := Box.Width;
+  Box.AnchorHorizontalCenterTo(FBusy);
+  Box.AnchorVerticalCenterTo(FBusy);
+  Box.Parent := FBusy;
+  FBusyText := TLabel.Create(Self);
+  FBusyText.WordWrap := True;
+  FBusyText.Alignment := taCenter;
+  FBusyText.Align := alTop;
+  FBusyText.Top := 0;
+  FBusyText.Parent := Box;
+  FBusyBar := TProgressBar.Create(Self);
+  FBusyBar.Style := pbstMarquee;
+  FBusyBar.Align := alTop;
+  FBusyBar.Top := 1000;
+  FBusyBar.BorderSpacing.Top := Scale96ToForm(14);
+  FBusyBar.Parent := Box;
+  Row := NewPanel(Box, alTop);
+  Row.Top := 2000;
+  Row.AutoSize := True;
+  Row.BorderSpacing.Top := Scale96ToForm(14);
+  FBusyStop := TButton.Create(Self);
+  FBusyStop.AutoSize := True;
+  FBusyStop.Constraints.MinWidth := Scale96ToForm(90);
+  FBusyStop.Caption := rsComposeStop;
+  FBusyStop.OnClick := @BusyStopClick;
+  FBusyStop.AnchorHorizontalCenterTo(Row);
+  FBusyStop.Parent := Row;
+
+  FBody := NewPanel(Self, alClient);
+
+  { The first column: the steps, a commit each and the last where they
+    are made, and under them New Commit, which takes the selected
+    changes, and the two that move a commit. }
+  Side := NewColumn(FBody, SideWidth);
   FSide := Side;
   Side.BorderSpacing.Left := Scale96ToForm(Margin);
   NewHeading(Side, rsComposeCommits, 0);
@@ -610,8 +813,21 @@ begin
   FCommits.OnDragDrop := @CommitsDragDrop;
   FCommits.Parent := Side;
 
-  { The second: the selected commit's message and its changes. }
-  Middle := NewColumn(MiddleWidth, 2000);
+  { Beside the steps the last step's summary, in place of a commit's
+    two columns while it is selected. }
+  FSummary := NewPanel(FBody, alClient);
+  FSummary.Visible := False;
+  FSummary.BorderSpacing.Right := Scale96ToForm(Margin);
+  FSummaryText := TLabel.Create(Self);
+  FSummaryText.WordWrap := True;
+  FSummaryText.Align := alTop;
+  FSummaryText.BorderSpacing.Top := Scale96ToForm(22);
+  FSummaryText.Parent := FSummary;
+
+  FDetail := NewPanel(FBody, alClient);
+
+  { A commit's first column: its message and its changes. }
+  Middle := NewColumn(FDetail, MiddleWidth);
   FMiddle := Middle;
   NewHeading(Middle, rsComposeMessage, 0);
   FMessage := TMemo.Create(Self);
@@ -641,9 +857,9 @@ begin
   FChanges.OnClick := @ChangesClick;
   FChanges.Parent := Middle;
 
-  { The third, which takes the width that is left: the lines of the
+  { Its second, which takes the width that is left: the lines of the
     change the list's focus is on, under its name. }
-  Main := NewPanel(Self, alClient);
+  Main := NewPanel(FDetail, alClient);
   Main.BorderSpacing.Right := Scale96ToForm(Margin);
   FPreviewTitle := NewHeading(Main, ' ', 0);
   FPreview := TATSynEdit.Create(Self);
@@ -678,7 +894,10 @@ end;
 procedure TComposeForm.DoShow;
 begin
   inherited DoShow;
-  ActiveControl := FCommits;
+  if FStart.Visible then
+    ActiveControl := FStartHand
+  else
+    ActiveControl := FCommits;
 end;
 
 function TComposeForm.Current: integer;
@@ -710,6 +929,8 @@ end;
 
 procedure TComposeForm.FillCommits(ASelect: integer);
 begin
+  FSummary.Visible := False;
+  FDetail.Visible := True;
   FFilling := True;
   try
     FCommits.ItemIndex := EnsureRange(ASelect, -1, High(FPlan));
@@ -755,14 +976,29 @@ begin
 end;
 
 { The buttons and the note follow the plan and what is selected. }
+{ The first commit without a message after AAfter, around to the top;
+  -1 when each has one. }
+function TComposeForm.FirstBlank(AAfter: integer): integer;
+var
+  i, k: integer;
+begin
+  Result := -1;
+  for k := 1 to Length(FPlan) do
+  begin
+    i := (Max(AAfter, -1) + k) mod Length(FPlan);
+    if Trim(FPlan[i].Message) = '' then
+      Exit(i);
+  end;
+end;
+
+{ The buttons and the note follow the plan and what is selected. The
+  button that goes on is Next while a commit lacks its message, and
+  the commit once each has one. }
 procedure TComposeForm.UpdateState;
 var
-  i, Blank: integer;
+  Blank: integer;
 begin
-  Blank := -1;
-  for i := High(FPlan) downto 0 do
-    if Trim(FPlan[i].Message) = '' then
-      Blank := i;
+  Blank := FirstBlank(-1);
   FUp.Enabled := Current > 0;
   FDown.Enabled := (Current >= 0) and (Current < High(FPlan));
   FMessage.Enabled := Current >= 0;
@@ -772,23 +1008,210 @@ begin
     ((Length(FPlan) > 1) or (FChanges.SelCount < FChanges.Items.Count));
   FReset.Enabled := Length(FPlan) > 1;
   FShow.Enabled := Current >= 0;
-  FAll.Enabled := (FPlan <> nil) and (Blank < 0);
   if Length(FPlan) > 1 then
-    FAll.Caption := Format(rsComposeAllN, [Length(FPlan)])
+    FAllCaption := Format(rsComposeAllN, [Length(FPlan)])
   else
-    FAll.Caption := rsComposeOne;
+    FAllCaption := rsComposeOne;
+  FAll.Enabled := FPlan <> nil;
+  if Blank >= 0 then
+  begin
+    FAll.Caption := rsComposeNext;
+    FAll.Hint := rsComposeNextHint;
+  end
+  else
+  begin
+    FAll.Caption := FAllCaption;
+    FAll.Hint := '';
+  end;
   if Blank >= 0 then
     FNote.Caption := Format(rsComposeNeedsMessage, [Blank + 1])
   else if Length(FPlan) > 1 then
     FNote.Caption := Format(rsComposeOrder, [Length(FPlan)])
   else
     FNote.Caption := rsComposeOrderOne;
+  FCommits.Invalidate;
+end;
+
+{ The last step: what will be made, as whom and with which options,
+  and what still stands in the way. }
+procedure TComposeForm.ShowSummary;
+var
+  Shown: TStringBuilder;
+  i, j, Added, Deleted, Blank: integer;
+  Subject, Counted: string;
+begin
+  FDetail.Visible := False;
+  FSummary.Visible := True;
+  Shown := TStringBuilder.Create;
+  try
+    if Length(FPlan) = 1 then
+      Shown.Append(rsComposeSummaryOne)
+    else
+      Shown.Append(Format(rsComposeSummaryN, [Length(FPlan)]));
+    Shown.Append(LineEnding).Append(LineEnding);
+    for i := 0 to High(FPlan) do
+    begin
+      Added := 0;
+      Deleted := 0;
+      for j := 0 to High(FPlan[i].Changes) do
+      begin
+        Inc(Added, FPlan[i].Changes[j].Added);
+        Inc(Deleted, FPlan[i].Changes[j].Deleted);
+      end;
+      Subject := MessageSubject(TrimLeft(FPlan[i].Message));
+      if Subject = '' then
+        Subject := rsComposeNoMessage;
+      if Length(FPlan[i].Changes) = 1 then
+        Counted := rsComposeRailOne
+      else
+        Counted := Format(rsComposeRailCount, [Length(FPlan[i].Changes)]);
+      Shown.Append(Format(rsComposeSummaryRow, [i + 1, Subject, Counted, Added, Deleted]));
+      Shown.Append(LineEnding);
+    end;
+    Shown.Append(LineEnding).Append(FWho.Caption).Append(LineEnding);
+    if FSetup.Options <> '' then
+      Shown.Append(Format(rsComposeSummaryOptions, [FSetup.Options])).Append(LineEnding);
+    Blank := FirstBlank(-1);
+    if Blank >= 0 then
+      Shown.Append(LineEnding).Append(Format(rsComposeSummaryBlank, [Blank + 1]));
+    FSummaryText.Caption := Shown.ToString;
+  finally
+    Shown.Free;
+  end;
+  UpdateState;
+end;
+
+{ The start page in place of the columns and the buttons, or these. }
+procedure TComposeForm.ShowStart(AShown: boolean);
+begin
+  FStart.Visible := AShown;
+  FBody.Visible := not AShown;
+  FBottom.Visible := not AShown;
+  FIntro.Visible := not AShown;
+  if not AShown and Visible and FCommits.CanFocus then
+    FCommits.SetFocus;
+end;
+
+{ By hand the plan is shown as it is, one commit of everything; per
+  file it is made anew; the agent is asked by the frame. }
+procedure TComposeForm.StartClick(Sender: TObject);
+var
+  All: TGittanChanges;
+  i, j: integer;
+begin
+  if Sender = FStartAgent then
+  begin
+    AskPlan;
+    Exit;
+  end;
+  if Sender = FStartFiles then
+  begin
+    All := nil;
+    for i := 0 to High(FPlan) do
+      for j := 0 to High(FPlan[i].Changes) do
+        Insert(FPlan[i].Changes[j], All, Length(All));
+    FPlan := OnePerFilePlan(All);
+  end;
+  ShowStart(False);
+  FillCommits(0);
+end;
+
+{ The page that waits, or the one the agent was asked from. }
+procedure TComposeForm.ShowBusy(AShown: boolean);
+begin
+  FBusy.Visible := AShown;
+  if AShown then
+  begin
+    FStart.Visible := False;
+    FBody.Visible := False;
+    FBottom.Visible := False;
+    FIntro.Visible := False;
+    if Visible and FBusyStop.CanFocus then
+      FBusyStop.SetFocus;
+  end
+  else
+    ShowStart(FBusyFromStart);
+end;
+
+{ The agent plans while the dialog stays open, the waiting page shown
+  in place of the plan it will replace. }
+procedure TComposeForm.AskPlan;
+begin
+  if FPlanning or not Assigned(FSetup.OnPlan) then
+    Exit;
+  FBusyFromStart := FStart.Visible;
+  if not FSetup.OnPlan(@Planned) then
+    Exit;
+  FPlanning := True;
+  FBusyText.Caption := Format(rsComposePlanning, [FSetup.Agent]);
+  FBusyBar.Visible := True;
+  FBusyStop.Caption := rsComposeStop;
+  ShowBusy(True);
+end;
+
+{ The agent's plan takes the place of the one shown; why there is
+  none stays on the page until Back. }
+procedure TComposeForm.Planned(const APlan: TGittanComposePlan; const AError: string);
+var
+  i: integer;
+begin
+  if not FPlanning then
+    Exit;
+  FPlanning := False;
+  if APlan <> nil then
+  begin
+    FPlan := Copy(APlan);
+    for i := 0 to High(FPlan) do
+      FPlan[i].Changes := Copy(APlan[i].Changes);
+    FBusyFromStart := False;
+    ShowBusy(False);
+    FillCommits(0);
+    Exit;
+  end;
+  FBusyText.Caption := Trim(Format(rsComposePlanFailed, [FSetup.Agent]) + LineEnding +
+    LineEnding + AError);
+  FBusyBar.Visible := False;
+  FBusyStop.Caption := rsComposeBack;
+end;
+
+{ Stop while the agent plans, Back from why it gave nothing. }
+procedure TComposeForm.BusyStopClick(Sender: TObject);
+begin
+  if FPlanning then
+  begin
+    FPlanning := False;
+    if Assigned(FSetup.OnStopPlan) then
+      FSetup.OnStopPlan();
+  end;
+  ShowBusy(False);
+end;
+
+procedure TComposeForm.FormKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
+begin
+  if (Key = VK_ESCAPE) and FBusy.Visible then
+  begin
+    Key := 0;
+    BusyStopClick(nil);
+  end
+  else if (Key = VK_ESCAPE) and FStart.Visible then
+  begin
+    Key := 0;
+    ModalResult := mrCancel;
+  end;
 end;
 
 procedure TComposeForm.CommitsClick(Sender: TObject);
 begin
   if FFilling then
     Exit;
+  { The last step is the summary; a commit has its two columns. }
+  if FCommits.ItemIndex = Length(FPlan) then
+  begin
+    ShowSummary;
+    Exit;
+  end;
+  FSummary.Visible := False;
+  FDetail.Visible := True;
   FFilling := True;
   try
     if Current >= 0 then
@@ -1066,12 +1489,24 @@ end;
 
 procedure TComposeForm.ActionClick(Sender: TObject);
 begin
+  { Next, while a commit lacks its message: to the first one after
+    the commit shown, its message to be written. }
+  if (Sender = FAll) and (FirstBlank(-1) >= 0) then
+  begin
+    FillCommits(FirstBlank(Current));
+    if FMessage.CanFocus then
+      FMessage.SetFocus;
+    Exit;
+  end;
+  if Sender = FPlanButton then
+  begin
+    AskPlan;
+    Exit;
+  end;
   if Sender = FAll then
     FAction := cdCommitAll
-  else if Sender = FShow then
-    FAction := cdShow
   else
-    FAction := cdPlan;
+    FAction := cdShow;
   ModalResult := mrOK;
 end;
 
@@ -1112,24 +1547,45 @@ begin
   MoveSelected(i);
 end;
 
-function ComposeCommits(var APlan: TGittanComposePlan; const AAgent, AWho: string;
-  AOnWho: TGittanComposeWho; const ALook: TGittanComposeLook;
-  out AIndex: integer): TGittanComposeAction;
+function ComposeCommits(var APlan: TGittanComposePlan; const ASetup: TGittanComposeSetup;
+  const ALook: TGittanComposeLook; out AIndex: integer): TGittanComposeAction;
 var
   F: TComposeForm;
-  i: integer;
+  Files: TStringArray;
+  i, Changes: integer;
 begin
   F := TComposeForm.Create(Screen.ActiveForm);
   try
     F.FPlan := Copy(APlan);
+    Changes := 0;
     for i := 0 to High(F.FPlan) do
+    begin
       F.FPlan[i].Changes := Copy(APlan[i].Changes);
-    F.FPlanButton.Visible := AAgent <> '';
-    F.FPlanButton.Caption := Format(rsComposePlan, [AAgent]);
-    F.FWho.Caption := AWho;
-    F.FOnWho := AOnWho;
+      Inc(Changes, Length(APlan[i].Changes));
+    end;
+    F.FSetup := ASetup;
+    F.FPlanButton.Visible := ASetup.Agent <> '';
+    F.FPlanButton.Caption := Format(rsComposePlan, [ASetup.Agent]);
+    F.FWho.Caption := ASetup.Who;
+    F.FOnWho := ASetup.OnWho;
     F.FLook := ALook;
     F.StylePreview;
+    { A fresh plan of several changes first asks how to start: per
+      file when there are files to tell apart, the agent when there
+      is one. }
+    if ASetup.Fresh and (Length(F.FPlan) = 1) and (Changes > 1) then
+    begin
+      Files := PlanPaths(F.FPlan, 0);
+      F.FStartFiles.Visible := Length(Files) > 1;
+      F.FStartFilesNote.Visible := Length(Files) > 1;
+      F.FStartFilesNote.Caption := Format(rsComposeStartFilesNote, [Length(Files)]);
+      F.FStartAgent.Caption := Format(rsComposeStartAgent, [ASetup.Agent]);
+      for i := 0 to F.ComponentCount - 1 do
+        if (F.Components[i] is TControl) and (F.Components[i].Tag = 1) and
+          (TControl(F.Components[i]).Parent = F.FStartHand.Parent) then
+          TControl(F.Components[i]).Visible := ASetup.Agent <> '';
+      F.ShowStart(True);
+    end;
     F.FAction := cdClose;
     if LastWidth > 0 then
     begin
@@ -1140,6 +1596,16 @@ begin
     F.FillCommits(0);
     if F.ShowModal <> mrOK then
       F.FAction := cdClose;
+    { Closed while the agent plans: it is stopped, and the page it
+      was asked from is the one the dialog was closed on. }
+    if F.FPlanning then
+    begin
+      F.FPlanning := False;
+      if Assigned(ASetup.OnStopPlan) then
+        ASetup.OnStopPlan();
+    end;
+    if F.FBusy.Visible then
+      F.FStart.Visible := F.FBusyFromStart;
     LastWidth := F.Width;
     LastHeight := F.Height;
     LastSide := F.FSide.Width;
@@ -1147,6 +1613,10 @@ begin
     Result := F.FAction;
     AIndex := F.Current;
     APlan := F.FPlan;
+    { Closed at the start page nothing was begun, and the next time
+      asks again. }
+    if F.FStart.Visible and (Result = cdClose) then
+      APlan := nil;
     { A message's blank lines around it are not the commit's. }
     for i := 0 to High(APlan) do
       APlan[i].Message := Trim(StringReplace(APlan[i].Message, #13#10, #10, [rfReplaceAll]));

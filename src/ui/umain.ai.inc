@@ -692,6 +692,7 @@ end;
 procedure TRepoFrame.SplitJobDone(Sender: TObject);
 var
   Job: TGittanSplitJob;
+  Done: TGittanComposePlanned;
 begin
   Job := TGittanSplitJob(Sender);
   if Job <> FSplitJob then
@@ -700,7 +701,21 @@ begin
   FBlameZombies.Add(Job);
   Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
   FStatus.EndBusy(Job);
-  if not Job.Ok then
+  { Asked from the Compose dialog, which is still open: it takes the
+    plan, or why there is none. }
+  if Assigned(FPlanDone) then
+  begin
+    Done := FPlanDone;
+    FPlanDone := nil;
+    if Job.Ok then
+    begin
+      FPlanAgent := Job.AgentName;
+      Done(Job.Plan, '');
+    end
+    else
+      Done(nil, Job.Error);
+  end
+  else if not Job.Ok then
     BannerError(Format(rsSplitFailed, [Job.AgentName]), Job.Error)
   else
   begin
@@ -717,9 +732,26 @@ begin
   UpdateSplitItem;
 end;
 
+{ The Compose dialog asks the agent and stays open for the answer. }
+function TRepoFrame.ComposePlan(ADone: TGittanComposePlanned): boolean;
+begin
+  StartSplitJob;
+  Result := FSplitJob <> nil;
+  if Result then
+    FPlanDone := ADone;
+end;
+
+procedure TRepoFrame.ComposeStopPlan;
+begin
+  FPlanDone := nil;
+  AbandonSplitJob;
+  UpdateSplitItem;
+end;
+
 procedure TRepoFrame.AbandonSplitJob;
 begin
   FPlanWaiting := False;
+  FPlanDone := nil;
   if FSplitJob = nil then
     Exit;
   FSplitJob.Stop(False);
@@ -731,12 +763,13 @@ end;
 procedure TRepoFrame.ShowPlan;
 var
   Changes: TGittanChanges;
-  Agent: string;
+  Setup: TGittanComposeSetup;
   Look: TGittanComposeLook;
-  Index: integer;
+  Index, i: integer;
 begin
   if not CanCompose or FComposing then
     Exit;
+  Setup := Default(TGittanComposeSetup);
   Changes := ComposeChanges;
   if Changes = nil then
   begin
@@ -750,12 +783,26 @@ begin
   begin
     FPlanAgent := '';
     FCommitPlan := OneCommitPlan(Changes, Trim(FCommitMemo.Text));
+    Setup.Fresh := True;
   end
   else
     SyncPlan(FCommitPlan, Changes);
-  Agent := '';
   if AIAvailable and (FSplitJob = nil) then
-    Agent := AgentName;
+    Setup.Agent := AgentName;
+  Setup.Who := CommitterLine;
+  Setup.OnWho := @ComposeWho;
+  Setup.OnPlan := @ComposePlan;
+  Setup.OnStopPlan := @ComposeStopPlan;
+  { The options of the Commit section's More menu, which every commit
+    of Commit All is made with. }
+  if FRepo.SignOff(FRepoConfig.SignOff) then
+    Setup.Options := rsSignOffItem;
+  if FSkipHooks then
+    Setup.Options := Setup.Options + ', ' + rsSkipHooksItem;
+  for i := 0 to High(FCoAuthors) do
+    Setup.Options := Setup.Options + ', ' + Format(rsComposeCoAuthor, [FCoAuthors[i]]);
+  if Copy(Setup.Options, 1, 2) = ', ' then
+    Delete(Setup.Options, 1, 2);
   { The lines of a change as the change view shows them. }
   Look := Default(TGittanComposeLook);
   Look.Template := Edit;
@@ -773,7 +820,7 @@ begin
   Look.ListDot := Palette.Accent;
   Look.ListAdded := Palette.Added;
   Look.ListDeleted := Palette.Deleted;
-  case ComposeCommits(FCommitPlan, Agent, CommitterLine, @ComposeWho, Look, Index) of
+  case ComposeCommits(FCommitPlan, Setup, Look, Index) of
     cdCommitAll:
     begin
       FComposing := True;
@@ -788,8 +835,6 @@ begin
         if Length(FCommitPlan) > 1 then
           StatusNote(Format(rsPlanTicked, [Index + 1, Length(FCommitPlan)]));
       end;
-    cdPlan:
-      StartSplitJob;
   end;
   UpdateSplitItem;
 end;
