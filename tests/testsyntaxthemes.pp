@@ -17,6 +17,7 @@ type
     procedure TestNamesAreUnique;
     procedure TestVSCodeColors;
     procedure TestDelphiStyles;
+    procedure TestGittanColorsEveryRole;
     procedure TestTextStylesKeepTheirFontStyle;
     procedure TestUnknownStyle;
     procedure TestBadIndexFallsBackToDefault;
@@ -73,6 +74,30 @@ begin
   AssertEquals('directives teal', Integer($008080), Integer(C));
   AssertTrue(SyntaxThemeStyle(T, 'Id2', False, C, S));
   AssertTrue('types plain', C = NoColor);
+end;
+
+{ Gittan's own theme leaves no role to the text color: the lexers use
+  Id1 and IdVar for Python's keywords, YAML's keys and CSS's classes. }
+procedure TSyntaxThemesTest.TestGittanColorsEveryRole;
+var
+  T: integer;
+  R: TThemeRole;
+  C: cardinal;
+  S: TThemeFontStyles;
+begin
+  T := FindSyntaxTheme('Gittan');
+  AssertTrue(T >= 0);
+  for R := Succ(trText) to High(TThemeRole) do
+  begin
+    AssertTrue('light', SyntaxThemes[T].Light[R] <> NoColor);
+    AssertTrue('dark', SyntaxThemes[T].Dark[R] <> NoColor);
+  end;
+  AssertTrue(SyntaxThemeStyle(T, 'Id1', True, C, S));
+  AssertEquals(Integer($9FD0FF), Integer(C));
+  AssertTrue(SyntaxThemeStyle(T, 'Comment', False, C, S));
+  AssertTrue(S = [tfsItalic]);
+  AssertTrue(SyntaxThemeStyle(T, 'Id', True, C, S));
+  AssertTrue('plain identifiers keep the text color', C = NoColor);
 end;
 
 procedure TSyntaxThemesTest.TestTextStylesKeepTheirFontStyle;

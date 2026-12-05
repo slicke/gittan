@@ -113,15 +113,19 @@ const
        NoColor, $FC5FA3, $BF8555);
      Bold: [trKeyword, trControl]; Italic: []; Side: tsBoth),
     { Gittan's own, the colors of its identity (spec/icon.md) on the
-      icon's dark blue and on white: blue keywords, violet control flow,
-      amber strings, teal types and numbers, grey comments in italics.
-      Red and green are left to the diff; only an error is red. }
+      icon's dark blue and on white. Every role has a color of its own
+      kind, since the lexers use them all (Python's keywords and YAML's
+      keys are Id1, a variable): blue keywords, violet control flow, sky
+      variables, teal types, amber function names over paler amber
+      strings, coral numbers and constants, pink regular expressions,
+      grey comments in italics. Red and green are left to the diff; only
+      an error is red. }
     (Name: 'Gittan';
-     Light: (NoColor, NoColor, $00736B, $0B4FA8, $B5431B, $1F5FD0, $7A3FC8,
-       $D22B3A, $8F5400, $B5431B, $5E6A82, $7A3FC8, $00736B, $8F5400,
+     Light: (NoColor, $0A70A8, $00736B, $A86400, $C23B14, $1F5FD0, $7A3FC8,
+       $D22B3A, $70500E, $A83279, $5E6A82, $7A3FC8, $C23B14, $C23B14,
        $5E6A82, $1F5FD0, $00736B);
-     Dark: (NoColor, NoColor, $5FD4C8, $9FD0FF, $FF9E7A, $7AA7FF, $C49BFF,
-       $FF4B58, $F2C879, $FF9E7A, $8C98AF, $C49BFF, $5FD4C8, $F2C879,
+     Dark: (NoColor, $9FD0FF, $5FD4C8, $FFB02E, $FF9E7A, $7AA7FF, $C49BFF,
+       $FF4B58, $EED08A, $F2A0C8, $8C98AF, $C49BFF, $FF9E7A, $FF9E7A,
        $8C98AF, $7AA7FF, $5FD4C8);
      Bold: []; Italic: [trComment]; Side: tsBoth)
   );
