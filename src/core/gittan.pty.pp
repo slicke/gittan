@@ -59,6 +59,8 @@ type
     FWriter: TThread;
     FWake: PRTLEvent;
     FWriting, FInputGone: boolean;
+    { When WaitReadable first saw that the program had ended, 0 before. }
+    FExitSeen: QWord;
     procedure StopWriter;
     {** Takes the console and closes it, on a thread of its own when
       AWait is false; nothing when it is closed already. }
@@ -949,6 +951,10 @@ begin
   Result := R <> 0;
 end;
 {$elseif defined(windows)}
+const
+  { How long output still coming is read after the program ended before
+    the console is closed over it, in milliseconds. }
+  ExitGrace = 2000;
 var
   Stop: QWord;
   Avail: DWORD;
@@ -958,14 +964,23 @@ begin
   Stop := GetTickCount64 + QWord(Max(AMs, 0));
   repeat
     Avail := 0;
-    { The program ended: closing its console flushes its last bytes and
-      then breaks the pipe. Asked before the pipe, since something else
-      on the console that goes on writing would keep it readable and
-      the console open; CloseConsole closes it once. }
-    if (FConsole <> nil) and (WaitForSingleObject(FProcess, 0) = WAIT_OBJECT_0) then
-      CloseConsole(False);
     { A broken pipe: Read returns the end. }
-    if not PeekNamedPipe(FOutput, nil, 0, nil, @Avail, nil) or (Avail > 0) then
+    if not PeekNamedPipe(FOutput, nil, 0, nil, @Avail, nil) then
+      Exit(True);
+    { The program ended: closing its console flushes its last bytes and
+      then breaks the pipe. Only once the pipe is empty, as closing over
+      bytes not yet read loses what the program wrote last; but
+      something else on the console that goes on writing would keep the
+      pipe from ever being empty and the console open, so after
+      ExitGrace it is closed all the same. CloseConsole closes it once. }
+    if (FConsole <> nil) and (WaitForSingleObject(FProcess, 0) = WAIT_OBJECT_0) then
+    begin
+      if FExitSeen = 0 then
+        FExitSeen := GetTickCount64;
+      if (Avail = 0) or (GetTickCount64 - FExitSeen >= ExitGrace) then
+        CloseConsole(False);
+    end;
+    if Avail > 0 then
       Exit(True);
     if GetTickCount64 >= Stop then
       Exit(False);
