@@ -104,6 +104,15 @@ begin
   AssertEquals('a https://u:***@h b ssh://v:***@i', HideUrlPassword('a https://u:p@h b ssh://v:q@i'));
   AssertEquals('git@github.com:me/x.git', HideUrlPassword('git@github.com:me/x.git'));
   AssertEquals('', HideUrlPassword(''));
+  { A token alone in the user part. }
+  AssertEquals('https://***@github.com/o/r.git',
+    HideUrlPassword('https://ghp_AbC123dEf456@github.com/o/r.git'));
+  AssertEquals('https://***@gitlab.com/o/r.git',
+    HideUrlPassword('https://glpat-xYz789@gitlab.com/o/r.git'));
+  AssertEquals('https://***@host/r.git',
+    HideUrlPassword('https://0123456789abcdef0123456789abcdef@host/r.git'));
+  AssertEquals('a https://***@h b https://me@i',
+    HideUrlPassword('a https://github_pat_11AB@h b https://me@i'));
 end;
 
 { A stream cut inside an address keeps no start of its password. }
@@ -122,6 +131,7 @@ begin
     HideUrlPassword('https://u:p@h and https://host:80', True));
   AssertEquals('https://host/pa', HideUrlPassword('https://host/pa', True));
   AssertEquals('https://me', HideUrlPassword('https://me', True));
+  AssertEquals('to https://***', HideUrlPassword('to https://ghp_AbC1', True));
   Log := TGittanCmdLog.Create(2);
   try
     { The limit at every place in the address. }

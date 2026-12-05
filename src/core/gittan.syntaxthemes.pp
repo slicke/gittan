@@ -45,7 +45,15 @@ type
     Light, Dark: TThemeRoleColors;
     Bold, Italic: TThemeRoles;
     Side: TThemeSide;
+    {** For a theme added before its colors were read (a VS Code theme),
+      what SyntaxThemeLoader reads them from when the theme is first
+      used; '' once read, and for Gittan's own. }
+    Source: string;
   end;
+
+  {** Reads the colors of ATheme from its Source, keeping its name and
+    side; false when there are none. }
+  TSyntaxThemeLoader = function(var ATheme: TSyntaxTheme): boolean;
 
 const
   {** The theme a fresh install and an unknown name get: VS Code. }
@@ -113,6 +121,8 @@ var
   {** Every theme: BuiltinSyntaxThemes, then those AddSyntaxTheme added
     (VS Code's, gittan.vscodethemes). }
   SyntaxThemes: array of TSyntaxTheme;
+  {** What reads a theme with a Source (gittan.vscodethemes sets it). }
+  SyntaxThemeLoader: TSyntaxThemeLoader = nil;
 
 {** Whether ATheme is made for a dark (ADark) or a light editor: a theme
   of the other side shows the default theme's colors there, so the menu
@@ -214,6 +224,28 @@ begin
   SyntaxThemes[Result] := ATheme;
 end;
 
+{ A theme added unread gets its colors as it is first used; one that has
+  none, its file gone or broken since, the default theme's. }
+procedure LoadSyntaxTheme(ATheme: integer);
+var
+  T: TSyntaxTheme;
+begin
+  if SyntaxThemes[ATheme].Source = '' then
+    Exit;
+  T := SyntaxThemes[ATheme];
+  if not Assigned(SyntaxThemeLoader) or not SyntaxThemeLoader(T) then
+  begin
+    T.Light := BuiltinSyntaxThemes[DefaultSyntaxTheme].Light;
+    T.Dark := BuiltinSyntaxThemes[DefaultSyntaxTheme].Dark;
+    T.Bold := BuiltinSyntaxThemes[DefaultSyntaxTheme].Bold;
+    T.Italic := BuiltinSyntaxThemes[DefaultSyntaxTheme].Italic;
+  end;
+  T.Name := SyntaxThemes[ATheme].Name;
+  T.Side := SyntaxThemes[ATheme].Side;
+  T.Source := '';
+  SyntaxThemes[ATheme] := T;
+end;
+
 function SyntaxThemeStyle(ATheme: integer; const AStyleName: string;
   ADark: boolean; out AColor: cardinal; out AStyle: TThemeFontStyles): boolean;
 var
@@ -227,6 +259,7 @@ begin
   if ((SyntaxThemes[ATheme].Side = tsLight) and ADark) or
     ((SyntaxThemes[ATheme].Side = tsDark) and not ADark) then
     ATheme := DefaultSyntaxTheme;
+  LoadSyntaxTheme(ATheme);
   for i := 0 to High(StyleRoles) do
     if StyleRoles[i].Name = AStyleName then
     begin

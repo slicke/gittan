@@ -101,6 +101,9 @@ type
     FDownA, FDownB: TSelPoint;
     FHoverCol, FHoverRow: integer;
     FHoverVersion: QWord;
+    { What the wheel turned that did not make a whole step yet: a trackpad
+      sends many small deltas. }
+    FWheelRest: integer;
     FOnExit, FOnTitle: TNotifyEvent;
     FOnLink: TGittanTermLinkEvent;
     FOnLinkCheck: TGittanTermLinkCheck;
@@ -850,7 +853,7 @@ begin
       else
         S := #13;
     VK_BACK:
-      if Ctrl then
+      if Ctrl and not Alt then
         S := #8
       else if Alt then
         S := #27#127
@@ -863,7 +866,7 @@ begin
         S := #9;
     VK_ESCAPE: S := #27;
     VK_SPACE:
-      if Ctrl then
+      if Ctrl and not Alt then
         S := #0;
     VK_A..VK_Z:
       if Ctrl and not Alt then
@@ -894,10 +897,12 @@ begin
           VK_2: S := #0;
           VK_6: S := #30;
         end;
-    VK_OEM_4: if Ctrl then S := #27;
-    VK_OEM_5: if Ctrl then S := #28;
-    VK_OEM_6: if Ctrl then S := #29;
-    VK_OEM_MINUS: if Ctrl then S := #31;
+    { Not with Alt: Windows reports AltGr as Ctrl+Alt, and AltGr on these
+      keys types \, [, ] and the like on many layouts. }
+    VK_OEM_4: if Ctrl and not Alt then S := #27;
+    VK_OEM_5: if Ctrl and not Alt then S := #28;
+    VK_OEM_6: if Ctrl and not Alt then S := #29;
+    VK_OEM_MINUS: if Ctrl and not Alt then S := #31;
   end;
   if S <> '' then
   begin
@@ -1384,14 +1389,27 @@ end;
 function TGittanTermView.DoMouseWheel(Shift: TShiftState; WheelDelta: integer;
   MousePos: TPoint): boolean;
 var
-  Col, Row, i, Steps: integer;
+  Col, Row, i, Steps, Unit_: integer;
 begin
   Result := True;
-  Steps := Max(1, Abs(WheelDelta) div 120) * WheelLines;
+  { A step is a line (a notch of 120 is WheelLines of them), a report to
+    the program a notch; what is left over waits for the next turn, and a
+    turn the other way drops it. }
+  if (FWheelRest <> 0) and ((FWheelRest > 0) <> (WheelDelta > 0)) then
+    FWheelRest := 0;
+  Inc(FWheelRest, WheelDelta);
+  if MouseTaken(Shift) then
+    Unit_ := 120
+  else
+    Unit_ := 120 div WheelLines;
+  Steps := Abs(FWheelRest) div Unit_;
+  FWheelRest := FWheelRest mod Unit_;
+  if Steps = 0 then
+    Exit;
   if MouseTaken(Shift) then
   begin
     CellAt(MousePos.X, MousePos.Y, Col, Row);
-    for i := 1 to Max(1, Abs(WheelDelta) div 120) do
+    for i := 1 to Steps do
       if WheelDelta > 0 then
         SendMouse(64, Col, Row, True, Shift)
       else

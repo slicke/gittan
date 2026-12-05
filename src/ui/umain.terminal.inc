@@ -114,6 +114,22 @@ end;
 
 { Shows the panel with the view ATab (the one it had for -1), or hides
   it. }
+{ The Git Log and Search are the repository's open now: as the panel is
+  shown, and as a repository is closed or opened while it stays so. }
+procedure TRepoFrame.BottomFollowRepo;
+begin
+  if FBottomPanel = nil then
+    Exit;
+  FCmdLogView.Root := FRepo.Root;
+  { Another repository's hits are not this one's. }
+  if FSearchRoot <> FRepo.Root then
+  begin
+    AbandonSearchJob;
+    FSearchRoot := FRepo.Root;
+    FSearchView.Clear;
+  end;
+end;
+
 procedure TRepoFrame.ShowBottom(AShow: boolean; ATab: integer);
 var
   Dir: string;
@@ -184,16 +200,9 @@ begin
   if ATab >= 0 then
     FBottomTab := ATab;
   FBottomTabs.Index := FBottomTab;
-  FCmdLogView.Root := FRepo.Root;
+  BottomFollowRepo;
   FTermView.Visible := FBottomTab = BottomTerminal;
   FCmdLogView.Visible := FBottomTab = BottomCmdLog;
-  { Another repository's hits are not this one's. }
-  if FSearchRoot <> FRepo.Root then
-  begin
-    AbandonSearchJob;
-    FSearchRoot := FRepo.Root;
-    FSearchView.Clear;
-  end;
   FSearchView.Visible := FBottomTab = BottomSearch;
   if not FBottomPanel.Visible then
   begin
@@ -378,15 +387,19 @@ begin
 end;
 
 { The commit an id in the terminal names, '' when the repository has
-  none; the last answer is kept, since the mouse asks at every cell. }
+  none; the answers are kept (FTermLinks), since the mouse asks at every
+  cell. }
 function TRepoFrame.TermLinkCommit(const AId: string): string;
+var
+  i: integer;
 begin
-  if AId <> FTermLinkId then
-  begin
-    FTermLinkId := AId;
-    FTermLinkCommit := FRepo.CommitId(AId);
-  end;
-  Result := FTermLinkCommit;
+  for i := 0 to High(FTermLinks) do
+    if FTermLinks[i].Id = AId then
+      Exit(FTermLinks[i].Commit);
+  Result := FRepo.CommitId(AId);
+  FTermLinks[FTermLinkNext].Id := AId;
+  FTermLinks[FTermLinkNext].Commit := Result;
+  FTermLinkNext := (FTermLinkNext + 1) mod Length(FTermLinks);
 end;
 
 function TRepoFrame.TermLinkCheck(Sender: TObject; const ALink: TGittanTermLink): boolean;

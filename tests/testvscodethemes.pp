@@ -300,18 +300,31 @@ end;
 procedure TVSCodeThemesTest.TestAddSkipsTakenNames;
 var
   i: integer;
+  C: cardinal;
+  S: TThemeFontStyles;
 begin
   MakeExtension('a.b-1.0.0', 'Zed', 'vs-dark', DarkTheme);
   MakeExtension('a.a-1.0.0', 'Alpha', 'vs-dark', DarkTheme);
   MakeExtension('a.c-1.0.0', 'github', 'vs-dark', DarkTheme);
   MakeExtension('a.d-1.0.0', 'Empty', 'vs-dark', '{}');
-  AssertEquals(2, AddVSCodeThemes([ExtDir]));
-  AssertEquals(FThemeCount + 2, Length(SyntaxThemes));
+  AssertEquals(3, AddVSCodeThemes([ExtDir]));
+  AssertEquals(FThemeCount + 3, Length(SyntaxThemes));
   AssertEquals('sorted by name', 'Alpha', SyntaxThemes[FThemeCount].Name);
-  AssertEquals('Zed', SyntaxThemes[FThemeCount + 1].Name);
+  AssertEquals('Empty', SyntaxThemes[FThemeCount + 1].Name);
+  AssertEquals('Zed', SyntaxThemes[FThemeCount + 2].Name);
   for i := 0 to BuiltinThemeCount - 1 do
     AssertTrue(SyntaxThemes[i].Name, SyntaxThemes[i].Side = tsBoth);
   AssertEquals('none twice', 0, AddVSCodeThemes([ExtDir]));
+  { The files are read as a theme is first used. }
+  AssertTrue('not read yet', SyntaxThemes[FThemeCount + 2].Source <> '');
+  AssertTrue(SyntaxThemeStyle(FThemeCount + 2, 'IdKeyword', True, C, S));
+  AssertEquals('read', '', SyntaxThemes[FThemeCount + 2].Source);
+  AssertEquals('Zed', SyntaxThemes[FThemeCount + 2].Name);
+  AssertTrue(SyntaxThemes[FThemeCount + 2].Side = tsDark);
+  AssertEquals(Integer($112233), Integer(C));
+  { One that colors nothing has the default theme's colors. }
+  AssertTrue(SyntaxThemeStyle(FThemeCount + 1, 'IdKeyword', True, C, S));
+  AssertEquals(Integer($569CD6), Integer(C));
 end;
 
 procedure TVSCodeThemesTest.TestOtherSideTakesDefault;

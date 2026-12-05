@@ -579,47 +579,110 @@ begin
     not FCommitAmend.Checked;
 end;
 
+{ What a file's changes are made of: its line in FStats, what it is
+  compared with, and its size and time; '' for a file written in the last
+  seconds, which is diffed every time, as its time may stay the same
+  through another edit (seconds alone are kept). }
+function TRepoFrame.ComposeKey(const AStat: TGittanFileStat; ADiff: boolean): string;
+const
+  Racy = 2;
+var
+  Size, Time: int64;
+begin
+  Result := '';
+  if not FileStamp(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(AStat.Path),
+    Size, Time) then
+  begin
+    Size := -1;
+    Time := 0;
+  end
+  else if Time >= Round(Now * SecsPerDay) - Racy then
+    Exit;
+  Result := AStat.Path + #0 + IntToStr(Ord(AStat.Kind)) + #0 + IntToStr(AStat.Added) + #0 +
+    IntToStr(AStat.Deleted) + #0 + BoolToStr(AStat.Binary, '1', '0') + #0 +
+    BoolToStr(ADiff, '1', '0') + #0 + IntToStr(Size) + #0 + IntToStr(Time) + #0 +
+    FSnapHead + #0 + FRepo.Base + #0 + BoolToStr(FRepo.IgnoreWhitespace, '1', '0');
+end;
+
 { A diff per file, as the commit takes it (FileChanges): at most
   ComposeMaxDiffs of them, the files past that whole and without lines
-  to show, so a tree with thousands of changed files still opens. }
+  to show, so a tree with thousands of changed files still opens. A file
+  whose key (ComposeKey) is what it was the last time is taken from
+  then (FComposeMemos). }
 function TRepoFrame.ComposeChanges: TGittanChanges;
 const
   ComposeMaxDiffs = 400;
 var
   Lines: TStringList;
   Part: TGittanChanges;
+  Memos: TComposeMemos;
+  Key: string;
   i, j, Diffs: integer;
-  Got: boolean;
+  Got, Diff, Found: boolean;
 begin
   Result := nil;
+  Memos := nil;
   Diffs := 0;
-  Lines := TStringList.Create;
-  Screen.BeginWaitCursor;
+  Lines := nil;
   try
     for i := 0 to High(FStats) do
     begin
       if FStats[i].Kind = ckConflict then
         Continue;
-      Got := False;
-      if not FStats[i].Binary and (Diffs < ComposeMaxDiffs) then
-      begin
+      Diff := not FStats[i].Binary and (Diffs < ComposeMaxDiffs);
+      if Diff then
         Inc(Diffs);
-        Got := FRepo.FileChanges(FStats[i].Path, Lines);
+      Key := ComposeKey(FStats[i], Diff);
+      Found := False;
+      if Key <> '' then
+        for j := 0 to High(FComposeMemos) do
+          if FComposeMemos[j].Key = Key then
+          begin
+            Part := FComposeMemos[j].Part;
+            Found := True;
+            Break;
+          end;
+      if not Found then
+      begin
+        Got := False;
+        if Diff then
+        begin
+          if Lines = nil then
+          begin
+            Lines := TStringList.Create;
+            Screen.BeginWaitCursor;
+          end;
+          Got := FRepo.FileChanges(FStats[i].Path, Lines);
+        end;
+        { Only a modified file is split: a new, deleted or renamed one is
+          one block, the whole of it. }
+        if Got then
+          Part := FileChangesOf(FStats[i].Path, Lines, FStats[i].Kind = ckModified,
+            FStats[i].Added, FStats[i].Deleted)
+        else
+          Part := FileChangesOf(FStats[i].Path, nil, False, FStats[i].Added, FStats[i].Deleted);
+        { A diff that failed is not kept: the next time tries again. }
+        if not Diff or Got then
+          Found := Key <> '';
       end;
-      { Only a modified file is split: a new, deleted or renamed one is
-        one block, the whole of it. }
-      if Got then
-        Part := FileChangesOf(FStats[i].Path, Lines, FStats[i].Kind = ckModified,
-          FStats[i].Added, FStats[i].Deleted)
-      else
-        Part := FileChangesOf(FStats[i].Path, nil, False, FStats[i].Added, FStats[i].Deleted);
+      if Found then
+      begin
+        SetLength(Memos, Length(Memos) + 1);
+        Memos[High(Memos)].Key := Key;
+        Memos[High(Memos)].Part := Part;
+      end;
       for j := 0 to High(Part) do
         Insert(Part[j], Result, Length(Result));
     end;
   finally
-    Screen.EndWaitCursor;
-    Lines.Free;
+    if Lines <> nil then
+    begin
+      Screen.EndWaitCursor;
+      Lines.Free;
+    end;
   end;
+  { What is not changed any more is dropped. }
+  FComposeMemos := Memos;
 end;
 
 procedure TRepoFrame.UpdateSplitItem;
@@ -686,8 +749,9 @@ begin
   Changes := ComposeChanges;
   if Changes = nil then
     Exit;
-  FCommitPlan := nil;
-  FPlanAgent := '';
+  { The plan held, one the user made by hand too, stays until the agent
+    has given another (SplitJobDone): a failed or stopped job loses
+    nothing. }
   FSplitJob := TGittanSplitJob.Create(FRepo.Root, FAI, Changes);
   FSplitJob.OnDone := @SplitJobDone;
   FSplitJob.Start;
@@ -725,17 +789,14 @@ begin
   end
   else if not Job.Ok then
     BannerError(Format(rsSplitFailed, [Job.AgentName]), Job.Error)
-  else
+  else if Job.Plan <> nil then
   begin
     FCommitPlan := Job.Plan;
     FPlanAgent := Job.AgentName;
-    if FCommitPlan <> nil then
-    begin
-      if Length(FCommitPlan) = 1 then
-        StatusNote(Format(rsPlanOne, [Job.AgentName]));
-      FPlanWaiting := True;
-      ShowAnswers;
-    end;
+    if Length(FCommitPlan) = 1 then
+      StatusNote(Format(rsPlanOne, [Job.AgentName]));
+    FPlanWaiting := True;
+    ShowAnswers;
   end;
   UpdateSplitItem;
 end;

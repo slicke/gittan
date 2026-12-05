@@ -244,6 +244,10 @@ const
   MaxParam = 65535;
   { The longest OSC or DCS string kept, in bytes. }
   MaxString = 4096;
+  { A sequence's parameters and intermediates: a stream of digits with no
+    final byte (a binary cat) would grow them without end. Past it the
+    bytes are dropped; the sequence still ends at its final byte. }
+  MaxSeqParams = 256;
   { The hyperlinks kept apart: text of a link past them is plain. }
   MaxLinks = 20000;
   { The longest cluster, in bytes: a family emoji with skin tones and a
@@ -1413,7 +1417,9 @@ begin
         end;
       psEscInter:
         case C of
-          ' '..'/': FInter := FInter + C;
+          ' '..'/':
+            if Length(FInter) < MaxSeqParams then
+              FInter := FInter + C;
           #27: FState := psEsc;
           else
           begin
@@ -1423,11 +1429,15 @@ begin
         end;
       psCsi:
         case C of
-          '0'..'9', ';', ':': FParams := FParams + C;
+          '0'..'9', ';', ':':
+            if Length(FParams) < MaxSeqParams then
+              FParams := FParams + C;
           '<', '=', '>', '?':
             if (FParams = '') and (FPrivate = #0) and (FInter = '') then
               FPrivate := C;
-          ' '..'/': FInter := FInter + C;
+          ' '..'/':
+            if Length(FInter) < MaxSeqParams then
+              FInter := FInter + C;
           '@'..'~':
             begin
               FState := psGround;

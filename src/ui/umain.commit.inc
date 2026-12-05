@@ -1460,6 +1460,9 @@ begin
         FCoAuthors := nil;
         UpdateCommitOptions;
       end;
+      { Compose... and the menu items were dimmed for Commit All, and
+        UpdateCommitState ran above while FComposing still held. }
+      UpdateSplitItem;
     end;
 end;
 

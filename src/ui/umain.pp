@@ -277,6 +277,14 @@ type
     gives the window its menu and caption, the shade and band of its
     title bar; a repository to open goes to the window, which picks the
     frame (TRepoWindow.OpenRepository). }
+  {** A file's changes as ComposeChanges made them, and what they were
+    made of (ComposeKey). }
+  TComposeMemo = record
+    Key: string;
+    Part: TGittanChanges;
+  end;
+  TComposeMemos = array of TComposeMemo;
+
   TRepoFrame = class(TFrame)
     Edit: TATSynEdit;
     EditorPanel: TPanel;
@@ -394,6 +402,10 @@ type
     FSplitJob: TGittanSplitJob;
     FPlanDone: TGittanComposePlanned;
     FCommitPlan: TGittanComposePlan;
+    { Each file's changes as ComposeChanges last made them, so a file
+      that did not change is not diffed again: Commit All asks before
+      every commit. }
+    FComposeMemos: TComposeMemos;
     FPlanAgent: string;
     { Fixing an AI finding (umain.ai.inc): the job while it runs and the
       finding it fixes (FindingKey). }
@@ -920,9 +932,15 @@ type
     FSearchView: TGittanSearchView;
     FSearchJob: TGittanSearchJob;
     FSearchRoot: string;
-    { The id last asked of git for a link in the terminal, and the
-      commit it names ('' for none): the mouse asks again and again. }
-    FTermLinkId, FTermLinkCommit: string;
+    { The ids last asked of git for a link in the terminal, each with the
+      commit it names ('' for none), the oldest written over first
+      (FTermLinkNext): the mouse asks again and again, along a log's
+      column of ids too, and each asking is a git process and a row of
+      the Git Log. }
+    FTermLinks: array[0..63] of record
+      Id, Commit: string;
+    end;
+    FTermLinkNext: integer;
     FProjectStale, FProjectReloadQueued: boolean;
     { The list of the kinds of project to pick from, under the page's
       chip. }
@@ -1551,6 +1569,7 @@ type
       AFocus: boolean);
     procedure SearchLeave(Sender: TObject);
     procedure ShowBottom(AShow: boolean; ATab: integer = -1);
+    procedure BottomFollowRepo;
     function BottomShown(ATab: integer): boolean;
     function BottomFocused: boolean;
     procedure BottomTabPick(Sender: TObject);
@@ -1960,6 +1979,7 @@ type
     function CanCompose: boolean;
     {** The changes a plan is made of: every changed file but the
       conflicts, a modified text file as its blocks. }
+    function ComposeKey(const AStat: TGittanFileStat; ADiff: boolean): string;
     function ComposeChanges: TGittanChanges;
     procedure MenuComposeClick(Sender: TObject);
     {** The plan in the dialog (gittan.composedlg), brought in step with
@@ -8007,6 +8027,7 @@ begin
   FExtThreads := nil;
   FCommitPlan := nil;
   FPlanAgent := '';
+  FComposeMemos := nil;
   FComposing := False;
   StopCommitJob(False);
   StopRemoteJob(False);
@@ -8065,6 +8086,7 @@ begin
     is no one's. }
   AbandonOpenJob;
   FRepo.Close;
+  BottomFollowRepo;
   FCommitDraftFor := '';
   ClearRepositoryViews('');
   FWelcome.SetBusy(OpeningText(ADir));
@@ -8122,10 +8144,14 @@ begin
     Exit;
   end;
   FRepo.OpenAt(Job.Root, Job.GitDir);
+  BottomFollowRepo;
   { The commit a terminal link's id was found to be (TermLinkCommit) is
     the repository's before. }
-  FTermLinkId := '';
-  FTermLinkCommit := '';
+  for i := 0 to High(FTermLinks) do
+  begin
+    FTermLinks[i].Id := '';
+    FTermLinks[i].Commit := '';
+  end;
   { The commands of an extension whose @repos names this root. }
   QueueRebuildExtMenu;
   ShowSidebar(True);

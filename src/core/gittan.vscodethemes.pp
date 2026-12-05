@@ -61,7 +61,10 @@ function ParseThemeColor(const S: string): cardinal;
 {** Adds the themes of ADirs (VSCodeExtensionDirs when empty) to
   SyntaxThemes, in the order of their names, a name taken already (a
   theme Gittan has, or the same theme in a second program) left out.
-  Returns how many were added. }
+  Only their names and sides are read here, from the package.json files:
+  a theme's file is read as the theme is first used (Source,
+  SyntaxThemeLoader), as Gittan starts with this and uses one theme at
+  most. Returns how many were added. }
 function AddVSCodeThemes(const ADirs: array of string): integer;
 
 implementation
@@ -537,10 +540,11 @@ begin
 end;
 
 { The label of a theme: ALabel, or when it is %key% the key's text in the
-  extension's package.nls.json. }
-function ThemeLabel(const AExtDir, ALabel, AFallback: string): string;
+  extension's package.nls.json, read into ANls the first time one asks
+  (ARead) and kept for the extension's other themes. }
+function ThemeLabel(const AExtDir, ALabel, AFallback: string;
+  var ANls: TJSONObject; var ARead: boolean): string;
 var
-  Nls: TJSONObject;
   Key: string;
 begin
   Result := ALabel;
@@ -549,14 +553,13 @@ begin
   begin
     Key := Copy(ALabel, 2, Length(ALabel) - 2);
     Result := '';
-    Nls := ReadJsonFile(AExtDir + 'package.nls.json');
-    if Nls <> nil then
-      try
-        if Nls.Find(Key) is TJSONString then
-          Result := Nls.Strings[Key];
-      finally
-        Nls.Free;
-      end;
+    if not ARead then
+    begin
+      ANls := ReadJsonFile(AExtDir + 'package.nls.json');
+      ARead := True;
+    end;
+    if (ANls <> nil) and (ANls.Find(Key) is TJSONString) then
+      Result := ANls.Strings[Key];
   end;
   if Trim(Result) = '' then
     Result := AFallback;
@@ -620,7 +623,11 @@ var
   i: integer;
   Ref: TVSCodeThemeRef;
   Path, Fallback: string;
+  Nls: TJSONObject;
+  NlsRead: boolean;
 begin
+  Nls := nil;
+  NlsRead := False;
   if not FileExists(AExtDir + 'package.json') then
     Exit;
   { Most extensions bring no theme; their package.json is not parsed. }
@@ -651,13 +658,14 @@ begin
       if not FileExists(Ref.FileName) then
         Continue;
       Fallback := T.Get('id', ChangeFileExt(ExtractFileName(Path), ''));
-      Ref.Name := ThemeLabel(AExtDir, T.Get('label', ''), Fallback);
+      Ref.Name := ThemeLabel(AExtDir, T.Get('label', ''), Fallback, Nls, NlsRead);
       Ref.Side := SideOfUiTheme(T.Get('uiTheme', ''));
       SetLength(ARefs, Length(ARefs) + 1);
       ARefs[High(ARefs)] := Ref;
     end;
   finally
     Pkg.Free;
+    Nls.Free;
   end;
 end;
 
@@ -772,35 +780,50 @@ begin
   end;
 end;
 
+{ SyntaxThemeLoader: the colors of a theme AddVSCodeThemes added. }
+function LoadAddedTheme(var ATheme: TSyntaxTheme): boolean;
+var
+  Ref: TVSCodeThemeRef;
+  T: TSyntaxTheme;
+begin
+  Ref.Name := ATheme.Name;
+  Ref.FileName := ATheme.Source;
+  Ref.Side := ATheme.Side;
+  Result := LoadVSCodeTheme(Ref, T);
+  if Result then
+    ATheme := T;
+end;
+
 function AddVSCodeThemes(const ADirs: array of string): integer;
 var
   Refs: TVSCodeThemeRefs;
   Names: TStringList;
-  Themes: array of TSyntaxTheme;
   T: TSyntaxTheme;
   i: integer;
 begin
   Result := 0;
+  SyntaxThemeLoader := @LoadAddedTheme;
   if Length(ADirs) = 0 then
     Refs := FindVSCodeThemes(VSCodeExtensionDirs)
   else
     Refs := FindVSCodeThemes(ADirs);
-  Themes := nil;
   Names := TStringList.Create;
   try
     Names.CaseSensitive := False;
     for i := 0 to High(Refs) do
-      if (FindSyntaxTheme(Refs[i].Name) < 0) and
-        (Names.IndexOf(Refs[i].Name) < 0) and LoadVSCodeTheme(Refs[i], T) then
-      begin
-        SetLength(Themes, Length(Themes) + 1);
-        Themes[High(Themes)] := T;
-        Names.AddObject(T.Name, TObject(PtrInt(High(Themes))));
-      end;
+      if (Refs[i].Name <> '') and (FindSyntaxTheme(Refs[i].Name) < 0) and
+        (Names.IndexOf(Refs[i].Name) < 0) then
+        Names.AddObject(Refs[i].Name, TObject(PtrInt(i)));
     Names.Sort;
     for i := 0 to Names.Count - 1 do
-      if AddSyntaxTheme(Themes[PtrInt(Names.Objects[i])]) >= 0 then
+    begin
+      T := Default(TSyntaxTheme);
+      T.Name := Refs[PtrInt(Names.Objects[i])].Name;
+      T.Side := Refs[PtrInt(Names.Objects[i])].Side;
+      T.Source := Refs[PtrInt(Names.Objects[i])].FileName;
+      if AddSyntaxTheme(T) >= 0 then
         Inc(Result);
+    end;
   finally
     Names.Free;
   end;

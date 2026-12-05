@@ -405,6 +405,12 @@ begin
     S := S + 'å';
   FScreen.Write(Esc + ']0;' + S + #7);
   AssertTrue(Length(FScreen.Title) <= 4096);
+  { A sequence of a megabyte of parameters keeps at most a few hundred
+    of them, and ends at its final byte as any does. }
+  FScreen.Reset;
+  FScreen.Write(Esc + '[' + StringOfChar('1', 1000000) + ';' +
+    StringOfChar(' ', 1000000) + 'm' + 'ok');
+  CheckRows(['ok', '', '', '']);
   { The highest count there is: the cursor stops at the edge and does
     not come around to a place before the row. }
   FScreen.Reset;

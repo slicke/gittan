@@ -91,7 +91,8 @@ function CmdLogLine(const AEntry: TGittanCmdEntry; AFull: boolean = False): stri
 function ShellWord(const AArg: string): string;
 
 {** AText with the password of an address in it (scheme://name:password@)
-  starred. With ACut the text is the start of a longer one: an address
+  starred, and a user part with no password that looks like a token
+  (scheme://ghp_...@, a known prefix or 32 characters or more). With ACut the text is the start of a longer one: an address
   it ends in the middle of has what follows its colon starred too, as
   the @ that would tell a password from a port was cut off. }
 function HideUrlPassword(const AText: string; ACut: boolean = False): string;
@@ -141,6 +142,22 @@ begin
   Result := AArg;
 end;
 
+{ A user part with no password that is a token: what GitHub, GitLab and
+  the like issue start with a prefix of their own; a name that long is
+  taken for one too. }
+function LooksLikeToken(const AUser: string): boolean;
+const
+  Prefixes: array[0..9] of string = ('ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_',
+    'github_pat_', 'glpat-', 'gldt-', 'glptt-', 'glrt-');
+var
+  i: integer;
+begin
+  for i := Low(Prefixes) to High(Prefixes) do
+    if Copy(AUser, 1, Length(Prefixes[i])) = Prefixes[i] then
+      Exit(True);
+  Result := Length(AUser) >= 32;
+end;
+
 function HideUrlPassword(const AText: string; ACut: boolean): string;
 var
   From, P, Colon, i: integer;
@@ -153,7 +170,8 @@ begin
     if P = 0 then
       Break;
     From := P + 3;
-    { name:password@ before the first slash of what follows. }
+    { name:password@ before the first slash of what follows, or a token
+      alone as token@. }
     Colon := 0;
     Ended := False;
     for i := From to Length(Result) do
@@ -168,6 +186,11 @@ begin
             begin
               Result := Copy(Result, 1, Colon) + '***' + Copy(Result, i, MaxInt);
               From := Colon + 4;
+            end
+            else if LooksLikeToken(Copy(Result, From, i - From)) then
+            begin
+              Result := Copy(Result, 1, From - 1) + '***' + Copy(Result, i, MaxInt);
+              From := From + 3;
             end;
             Ended := True;
           end;
@@ -178,12 +201,18 @@ begin
         Break;
     end;
     { The text was cut inside this address: what is after the colon may
-      be the start of a password. }
-    if ACut and not Ended and (Colon > 0) then
-    begin
-      Result := Copy(Result, 1, Colon) + '***';
-      Break;
-    end;
+      be the start of a password, and a token's prefix the start of one. }
+    if ACut and not Ended then
+      if Colon > 0 then
+      begin
+        Result := Copy(Result, 1, Colon) + '***';
+        Break;
+      end
+      else if LooksLikeToken(Copy(Result, From, MaxInt)) then
+      begin
+        Result := Copy(Result, 1, From - 1) + '***';
+        Break;
+      end;
   until False;
 end;
 
