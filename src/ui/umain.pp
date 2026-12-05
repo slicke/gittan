@@ -29,7 +29,7 @@ uses
   {$IFDEF LCLGtk3}gittan.gtktitlebar,{$ENDIF}
   gittan.symbolindex, gittan.snapshots, gittan.blame, gittan.history, gittan.timelapse, gittan.timelapsebar, gittan.pickaxe, gittan.signing, gittan.trustkeys, gittan.navhistory, gittan.undo, gittan.paletteside,
   gittan.syntaxthemes, gittan.cli, gittan.update, gittan.symbolchanges, gittan.callers,
-  gittan.popuplist, gittan.statusbar, gittan.repofiles, gittan.textfile, gittan.sectionheader, gittan.hintbox,
+  gittan.popuplist, gittan.statusbar, gittan.repofiles, gittan.textfile, gittan.sectionheader, gittan.hintbox, gittan.mainbutton,
   gittan.forge, gittan.lfslocks, gittan.askdlg,
   gittan.discard, gittan.keep, gittan.leaveout, gittan.compose, gittan.composedlg, gittan.absorb, gittan.hoverpills, gittan.submodules, gittan.reviews, gittan.imagediff, gittan.graph,
   fpjson, gittan.ext.engine, gittan.ext.registry, gittan.ext.api, gittan.ext.loader,
@@ -613,7 +613,11 @@ type
     FSignOff, FSkipHooks: boolean;
     { Sign Off or Skip Hooks is on, as UpdateCommitOptions shows it. }
     FHasCommitOption: boolean;
-    FCommitButton: TButton;
+    { Commit, the section's main button, which fills its row, and
+      whether a commit can be made now, as UpdateCommitState last saw
+      it: the button stays under the mouse while not, to say why. }
+    FCommitButton: TGittanMainButton;
+    FCanCommit: boolean;
     { The length of the message's first line, by the Commit button, once
       it is past the soft limit; in the warning color past the hard one
       (FRepoConfig's SubjectSoft and SubjectHard). }
@@ -630,6 +634,9 @@ type
       FFittingCommit keeps the panel's own resize out meanwhile. }
     FTipNoRoom, FFittingCommit: boolean;
     FTipHeight: integer;
+    { The height the message box asks for, as FitCommitPanel last read
+      it (CommitMemoWanted): it grows with the message. }
+    FMemoWanted: integer;
     FCommitItem, FIdentityItem: TMenuItem;
     FCommitJob: TGittanCommitJob;
     { A commit running as a fixup of a commit from the graph's menu
@@ -2185,6 +2192,7 @@ type
     procedure FillRepoFiles;
     procedure LayoutRepoFiles;
     procedure FitCommitPanel;
+    function CommitMemoWanted: integer;
     procedure RepoHeaderToggle(Sender: TObject);
     procedure FileTreeFolded(Sender: TObject; Node: TTreeNode);
     procedure TreePanelResize(Sender: TObject);
@@ -3244,6 +3252,11 @@ resourcestring
   rsResolvePill = 'Resolve';
   rsCommitWhole = 'While %s, everything staged goes into the commit too.';
   rsCommitNothing = 'Include the files to commit.';
+  rsCommitOneFile = 'Commit 1 File';
+  rsCommitFiles = 'Commit %d Files';
+  rsCommitNeedsMessage = 'Write a message to commit.';
+  rsCommitNothingToDo = 'There is nothing to commit.';
+  rsCommitWaits = 'Waits for the command that is running.';
   rsCommitTickHint = 'A file with a tick goes into the commit. Click its box or press ' +
     'Space to leave it out.';
   rsDontShowAgain = 'Don''t Show Again';
@@ -4273,10 +4286,13 @@ const
   KindsAutomatic = -2;
   { The least the tree of changed files keeps of the tree panel, and the
     message box's height, which it shrinks to at least CommitMemoMin
-    while the panel is short of room (FitCommitPanel); 96-DPI pixels. }
+    while the panel is short of room (FitCommitPanel) and which grows
+    with a message of more lines up to CommitMemoMax, or a third of the
+    tree panel (CommitMemoWanted); 96-DPI pixels. }
   MinFileTree = 80;
   CommitMemoHeight = 84;
   CommitMemoMin = 44;
+  CommitMemoMax = 260;
   { Scrolling on past the bottom of a file goes to the next one, and
     past the top to the previous: the wheel delta the pull needs (120 is
     one notch of a mouse wheel, 8 one pixel of a trackpad on macOS), the

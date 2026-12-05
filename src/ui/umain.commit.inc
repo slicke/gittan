@@ -3,7 +3,8 @@
   ---------------------------------------------------------------------------
   Every changed file in the tree has a check box (its state image), and
   at the bottom of the tree panel sits a section with the message,
-  Amend and a Commit button. What is committed is what the views show against HEAD: the
+  whose box grows with it, Amend and the Commit button, which fills its
+  row in the accent and says how many files it takes. What is committed is what the views show against HEAD: the
   chosen files as they are in the work tree (TGittanRepo.Commit), so
   the index needs no thought. A file is chosen from the start unless
   git does not track it yet; a click on a box (TTreeView.OnStateClick,
@@ -156,17 +157,21 @@ begin
   FSkipButton.Visible := False;
   FSkipButton.OnClick := @SkipOperationClick;
   FSkipButton.Parent := FCommitRow;
-  FCommitButton := TButton.Create(Self);
+  { The section's main button (gittan.mainbutton) takes what the row
+    has left of More, Abort and Skip. It is clicked while no commit can
+    be made too, and its hint says why not (UpdateCommitState). }
+  FCommitButton := TGittanMainButton.Create(Self);
   FCommitButton.Caption := rsCommitButton;
-  FCommitButton.Align := alRight;
-  FCommitButton.AutoSize := True;
+  FCommitButton.Align := alClient;
+  FCommitButton.ShowHint := True;
   FCommitButton.OnClick := @CommitButtonClick;
   FCommitButton.Parent := FCommitRow;
+  { After the row's other controls at the left, before the button. }
   FSubjectCount := TLabel.Create(Self);
-  FSubjectCount.Align := alRight;
-  FSubjectCount.Left := 0;
+  FSubjectCount.Align := alLeft;
+  FSubjectCount.Left := 3000;
   FSubjectCount.Layout := tlCenter;
-  FSubjectCount.BorderSpacing.Right := 8;
+  FSubjectCount.BorderSpacing.Left := 8;
   FSubjectCount.ShowHint := True;
   FSubjectCount.Hint := Format(rsSubjectCountHint, [DefaultSubjectHard]);
   FSubjectCount.Visible := False;
@@ -256,6 +261,7 @@ begin
   P := Palette;
   FCommitHeader.SetColors(P.Shade, P.Text, P.Dim, P.Raised, P.Line);
   FCommitHeader.ActionColor := P.Accent;
+  FCommitButton.SetColors(P.Shade, P.Accent, P.Text, P.Dim);
   if FDark then
     FCommitNote.Font.Color := RGBToColor(200, 200, 200)
   else
@@ -517,7 +523,7 @@ procedure TRepoFrame.UpdateCommitState;
 var
   Chosen, Total, i: integer;
   Whole, Continuing, Busy, Can, Idle, NoWork: boolean;
-  Note: string;
+  Note, Why: string;
 begin
   if FCommitPanel = nil then
     Exit;
@@ -556,10 +562,15 @@ begin
     FMergeMessage := '';
   end;
   Note := '';
+  { Why no commit can be made, for the button's hint. }
+  Why := '';
   Can := not Busy;
+  if Busy and (FCommitJob = nil) then
+    Why := rsCommitWaits;
   if FRepo.Base <> '' then
   begin
     Note := rsCommitNotHead;
+    Why := Note;
     Can := False;
   end
   else if FConflictFiles > 0 then
@@ -568,6 +579,7 @@ begin
       Note := rsCommitConflictOne
     else
       Note := Format(rsCommitConflicts, [FConflictFiles]);
+    Why := Note;
     Can := False;
   end
   else if Continuing then
@@ -587,6 +599,10 @@ begin
   begin
     if Total > 0 then
       Note := rsCommitNothing;
+    if Total > 0 then
+      Why := rsCommitNothing
+    else
+      Why := rsCommitNothingToDo;
     Can := False;
   end;
   { A rebase left behind by a checkout: a commit on this branch is fine,
@@ -604,7 +620,11 @@ begin
     not App.Settings.TickHintHidden then
     Note := rsCommitTickHint;
   if not Continuing and MessageBlank then
+  begin
     Can := False;
+    if Why = '' then
+      Why := rsCommitNeedsMessage;
+  end;
   { Nothing to commit and nothing under way: the section folds to its
     header, "Commit · no changes", and unfolds again as changes come,
     unless the user folded or unfolded it meanwhile (CommitHeaderToggle).
@@ -659,9 +679,24 @@ begin
     FCommitButton.Caption := rsCommitMergeButton
   else if FCommitAmend.Checked then
     FCommitButton.Caption := rsCommitAmendButton
+  else if CommitChoosing and not Whole and (Chosen = 1) then
+    FCommitButton.Caption := rsCommitOneFile
+  else if CommitChoosing and not Whole and (Chosen > 1) then
+    FCommitButton.Caption := Format(rsCommitFiles, [Chosen])
   else
     FCommitButton.Caption := rsCommitButton;
-  FCommitButton.Enabled := Can;
+  { "Commit" alone where "Commit 12 Files" has no room. }
+  if (FCommitButton.Caption = rsCommitOneFile) or
+    (FCommitButton.Caption = Format(rsCommitFiles, [Chosen])) then
+    FCommitButton.ShortCaption := rsCommitButton
+  else
+    FCommitButton.ShortCaption := '';
+  FCanCommit := Can;
+  FCommitButton.Ready := Can;
+  if Can then
+    FCommitButton.Hint := ''
+  else
+    FCommitButton.Hint := Why;
   { git keeps the message of a commit it carries on with. A fetch, pull
     or push leaves the message alone, so it can be written meanwhile;
     Amend waits, since a pull may move HEAD, whose message it reads. }
@@ -682,6 +717,12 @@ begin
   FAbortButton.Enabled := not Busy;
   FSkipButton.Visible := Continuing;
   FSkipButton.Enabled := not Busy;
+  { A gap before the button only with something at its left. }
+  if FCommitOptions.Visible or FAbortButton.Visible or FSkipButton.Visible or
+    FSubjectCount.Visible then
+    FCommitButton.BorderSpacing.Left := 8
+  else
+    FCommitButton.BorderSpacing.Left := 0;
   UpdateMessageAction;
   FCommitNote.Text := Note;
   { The conflicts lead on to the first of them. }
@@ -803,12 +844,15 @@ end;
 
 procedure TRepoFrame.CommitMemoChange(Sender: TObject);
 begin
-  UpdateCommitState;
   UpdateSubjectCount;
+  UpdateCommitState;
   {$IFDEF LCLCocoa}
   if FCommitMemo.HandleAllocated then
     ShowMemoPlaceholder(FCommitMemo.Handle, FCommitMemo.Lines.Text = '');
   {$ENDIF}
+  { The box follows the message's height (FitCommitPanel). }
+  if FCommitPanel.Visible and (CommitMemoWanted <> FMemoWanted) then
+    LayoutRepoFiles;
 end;
 
 procedure TRepoFrame.CommitMemoKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
@@ -816,7 +860,7 @@ begin
   if (Key = VK_RETURN) and (ssModifier in Shift) then
   begin
     Key := 0;
-    if FCommitButton.Enabled then
+    if FCanCommit then
       CommitButtonClick(Sender);
   end;
 end;
@@ -983,8 +1027,16 @@ begin
   UpdateCommitState;
 end;
 
+{ The button is clicked while no commit can be made too: its hint says
+  why, and without a message the click goes to the message field. }
 procedure TRepoFrame.CommitButtonClick(Sender: TObject);
 begin
+  if not FCanCommit then
+  begin
+    if MessageBlank and FCommitMemo.CanFocus then
+      FCommitMemo.SetFocus;
+    Exit;
+  end;
   if ContinueMode then
     ContinueOperationClick
   else
@@ -1124,7 +1176,7 @@ var
   Options: TGittanCommitOptions;
   Err: string;
 begin
-  if (FCommitJob <> nil) or (FRemoteJob <> nil) or not FCommitButton.Enabled or
+  if (FCommitJob <> nil) or (FRemoteJob <> nil) or not FCanCommit or
     not EnsureIdentity then
     Exit;
   Paths := TStringList.Create;

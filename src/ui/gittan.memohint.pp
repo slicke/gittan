@@ -24,11 +24,14 @@ procedure SetMemoPlaceholder(AScrollView: PtrUInt; const AText: string);
 {** Shows or hides the placeholder SetMemoPlaceholder put in, as the
   memo is empty or not. }
 procedure ShowMemoPlaceholder(AScrollView: PtrUInt; AShow: boolean);
+{** The height the memo needs to show all of its text at the width it
+  has, its border with it, in points; 0 when it cannot be told. }
+function MemoFullHeight(AScrollView: PtrUInt): integer;
 
 implementation
 
 uses
-  CocoaAll;
+  Math, CocoaAll;
 
 type
   { placeholderTextColor (10.10, older than any macOS the LCL's Cocoa
@@ -125,6 +128,26 @@ begin
   Y := View.textContainerInset.height;
   Lbl.setFrameOrigin(NSMakePoint(X, Y));
   Lbl.setHidden(View.string_.length > 0);
+end;
+
+{ The text as the layout manager has laid it in the container, the line
+  after a last line break with it, with the container's inset over and
+  under it and what the scroll view keeps for its border. }
+function MemoFullHeight(AScrollView: PtrUInt): integer;
+var
+  View: NSTextView;
+  Scroll: NSScrollView;
+  Used: NSRect;
+begin
+  Result := 0;
+  View := TextViewOf(AScrollView);
+  if (View = nil) or (View.layoutManager = nil) or (View.textContainer = nil) then
+    Exit;
+  Scroll := NSScrollView(AScrollView);
+  View.layoutManager.ensureLayoutForTextContainer(View.textContainer);
+  Used := View.layoutManager.usedRectForTextContainer(View.textContainer);
+  Result := Ceil(Used.size.height + 2 * View.textContainerInset.height +
+    Scroll.frame.size.height - Scroll.contentSize.height);
 end;
 
 procedure ShowMemoPlaceholder(AScrollView: PtrUInt; AShow: boolean);
