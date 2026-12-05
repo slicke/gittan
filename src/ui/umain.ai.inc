@@ -633,7 +633,15 @@ begin
   for i := 0 to High(FStats) do
     if FStats[i].Kind <> ckConflict then
       Any := True;
-  FComposeItem.Enabled := CanCompose and Any and not FComposing;
+  { Not while the agent plans from the menu: its plan would open a
+    second dialog over this one's. }
+  FComposeItem.Enabled := CanCompose and Any and not FComposing and
+    ((FSplitJob = nil) or FComposeOpen);
+  { The Commit section's label with it, as the job starts and ends
+    without the section being gone through (UpdateCommitState). }
+  if FComposeButton <> nil then
+    FComposeButton.Enabled := CanCompose and (FChoosableCount > 0) and not FComposing and
+      ((FSplitJob = nil) or FComposeOpen);
   FSplitItem.Visible := AIAvailable;
   if FSplitJob <> nil then
   begin
@@ -765,9 +773,13 @@ var
   Changes: TGittanChanges;
   Setup: TGittanComposeSetup;
   Look: TGittanComposeLook;
-  Index, i: integer;
+  Answer: TGittanComposeAction;
+  Index, Had, i: integer;
 begin
-  if not CanCompose or FComposing then
+  { One dialog at a time, and none while the agent plans for the menu:
+    its answer shows the dialog (SplitJobDone), and the plan of a dialog
+    opened meanwhile would be written back over the agent's. }
+  if not CanCompose or FComposing or FComposeOpen or (FSplitJob <> nil) then
     Exit;
   Setup := Default(TGittanComposeSetup);
   Changes := ComposeChanges;
@@ -820,7 +832,13 @@ begin
   Look.ListDot := Palette.Accent;
   Look.ListAdded := Palette.Added;
   Look.ListDeleted := Palette.Deleted;
-  case ComposeCommits(FCommitPlan, Setup, Look, Index) of
+  FComposeOpen := True;
+  try
+    Answer := ComposeCommits(FCommitPlan, Setup, Look, Index);
+  finally
+    FComposeOpen := False;
+  end;
+  case Answer of
     cdCommitAll:
     begin
       FComposing := True;
@@ -829,11 +847,23 @@ begin
       ComposeNext;
     end;
     cdShow:
-      if (Index >= 0) and CanCompose then
+      if (Index >= 0) and (Index <= High(FCommitPlan)) and CanCompose then
       begin
-        ApplyPlannedCommit(Index);
-        if Length(FCommitPlan) > 1 then
-          StatusNote(Format(rsPlanTicked, [Index + 1, Length(FCommitPlan)]));
+        { The files may have been edited while the dialog was open: the
+          plan is read against the changes once more, as before every
+          commit of Commit All. A block that came since is then some
+          other commit's and left out of this one; a commit that lost a
+          change or got one is looked at again before it is included. }
+        Had := Length(FCommitPlan[Index].Changes);
+        SyncPlan(FCommitPlan, ComposeChanges, Index);
+        if (Index < 0) or (Length(FCommitPlan[Index].Changes) <> Had) then
+          StatusNote(rsPlanStale, True)
+        else
+        begin
+          ApplyPlannedCommit(Index);
+          if Length(FCommitPlan) > 1 then
+            StatusNote(Format(rsPlanTicked, [Index + 1, Length(FCommitPlan)]));
+        end;
       end;
   end;
   UpdateSplitItem;
@@ -939,6 +969,14 @@ end;
 procedure TRepoFrame.ComposeEnd(const ANote: string);
 begin
   FComposing := False;
+  { Skip Hooks and the co-authors were kept for the plan's next commit,
+    which is not made: they are not the next commit by hand's. }
+  if FComposeMade > 0 then
+  begin
+    FSkipHooks := False;
+    FCoAuthors := nil;
+    UpdateCommitOptions;
+  end;
   if ANote <> '' then
     StatusNote(Format(ANote, [FComposeMade]), True)
   else if FComposeMade = 1 then

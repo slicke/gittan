@@ -101,6 +101,7 @@ uses
 
 resourcestring
   rsSearchNone = 'No results';
+  rsSearchCut = 'The results were cut off before the first whole one';
   rsSearchOne = '1 result in 1 file';
   rsSearchOneFile = '%d results in 1 file';
   rsSearchMany = '%d results in %d files';
@@ -312,7 +313,11 @@ end;
 
 function SearchSummary(AHits, AFiles: integer; AMore: boolean): string;
 begin
-  if AHits = 0 then
+  { Cut off before one whole result (a row longer than the limit): not
+    "No results", as there is at least that one. }
+  if (AHits = 0) and AMore then
+    Result := rsSearchCut
+  else if AHits = 0 then
     Result := rsSearchNone
   else if AMore then
   begin

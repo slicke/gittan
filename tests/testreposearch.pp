@@ -198,6 +198,8 @@ end;
 procedure TRepoSearchTest.TestSummary;
 begin
   AssertEquals('No results', SearchSummary(0, 0, False));
+  AssertEquals('The results were cut off before the first whole one',
+    SearchSummary(0, 0, True));
   AssertEquals('1 result in 1 file', SearchSummary(1, 1, False));
   AssertEquals('3 results in 1 file', SearchSummary(3, 1, False));
   AssertEquals('42 results in 7 files', SearchSummary(42, 7, False));

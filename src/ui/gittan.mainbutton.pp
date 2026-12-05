@@ -45,6 +45,8 @@ type
     procedure KeyDown(var Key: word; Shift: TShiftState); override;
     procedure DoEnter; override;
     procedure DoExit; override;
+    procedure DoAutoAdjustLayout(const AMode: TLayoutAdjustmentPolicy;
+      const AXProportion, AYProportion: double); override;
   public
     constructor Create(AOwner: TComponent); override;
     {** What the button stands on, its fill while Ready, and the text
@@ -79,6 +81,16 @@ begin
   TabStop := True;
   Height := Px(ButtonHeight);
   SetColors(clBtnFace, clHighlight, clBtnText, clGrayText);
+end;
+
+{ The form scales every control by its DPI after FormCreate, this one's
+  height too, which is already the screen's: set it again. }
+procedure TGittanMainButton.DoAutoAdjustLayout(const AMode: TLayoutAdjustmentPolicy;
+  const AXProportion, AYProportion: double);
+begin
+  inherited DoAutoAdjustLayout(AMode, AXProportion, AYProportion);
+  if AMode = lapAutoAdjustForDPI then
+    Height := Px(ButtonHeight);
 end;
 
 procedure TGittanMainButton.SetColors(ABack, AAccent, AText, ADim: TColor);

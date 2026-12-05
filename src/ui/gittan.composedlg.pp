@@ -238,6 +238,9 @@ type
     FMoveMenu: TPopupMenu;
     FSide, FMiddle, FBody, FDetail, FSummary, FStart, FBottom: TPanel;
     FSummaryText, FIntro, FBusyText: TLabel;
+    { The summary scrolls in this: a plan of many commits is longer than
+      the dialog is high. }
+    FSummaryScroll: TScrollBox;
     FBusy: TPanel;
     FBusyBar: TProgressBar;
     FBusyStop: TButton;
@@ -818,11 +821,18 @@ begin
   FSummary := NewPanel(FBody, alClient);
   FSummary.Visible := False;
   FSummary.BorderSpacing.Right := Scale96ToForm(Margin);
+  FSummaryScroll := TScrollBox.Create(Self);
+  FSummaryScroll.Align := alClient;
+  FSummaryScroll.BorderStyle := bsNone;
+  FSummaryScroll.HorzScrollBar.Visible := False;
+  FSummaryScroll.VertScrollBar.Tracking := True;
+  FSummaryScroll.Parent := FSummary;
   FSummaryText := TLabel.Create(Self);
   FSummaryText.WordWrap := True;
   FSummaryText.Align := alTop;
   FSummaryText.BorderSpacing.Top := Scale96ToForm(22);
-  FSummaryText.Parent := FSummary;
+  FSummaryText.BorderSpacing.Bottom := Scale96ToForm(Margin);
+  FSummaryText.Parent := FSummaryScroll;
 
   FDetail := NewPanel(FBody, alClient);
 
@@ -1075,6 +1085,7 @@ begin
     if Blank >= 0 then
       Shown.Append(LineEnding).Append(Format(rsComposeSummaryBlank, [Blank + 1]));
     FSummaryText.Caption := Shown.ToString;
+    FSummaryScroll.VertScrollBar.Position := 0;
   finally
     Shown.Free;
   end;
@@ -1197,6 +1208,18 @@ begin
   begin
     Key := 0;
     ModalResult := mrCancel;
+  end
+  { The summary by the keys too, a page at a time: the arrows, Home
+    and End are the steps'. }
+  else if (Key in [VK_PRIOR, VK_NEXT]) and (Shift = []) and FSummary.Visible and
+    not FStart.Visible and not FBusy.Visible then
+  begin
+    with FSummaryScroll.VertScrollBar do
+      if Key = VK_NEXT then
+        Position := Position + Max(FSummaryScroll.ClientHeight - Scale96ToForm(40), 1)
+      else
+        Position := Position - Max(FSummaryScroll.ClientHeight - Scale96ToForm(40), 1);
+    Key := 0;
   end;
 end;
 

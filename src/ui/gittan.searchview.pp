@@ -61,7 +61,7 @@ type
     FError: string;
     FRowH, FNumW: integer;
     FBack, FText, FDim, FSelBack, FMark, FErrorColor, FBar, FLine, FAccent: TColor;
-    FOnSearch, FOnLeave: TNotifyEvent;
+    FOnSearch, FOnLeave, FOnEdited: TNotifyEvent;
     FOnOpen: TGittanSearchOpenEvent;
     procedure BoxChange(Sender: TObject);
     procedure BoxKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
@@ -128,6 +128,10 @@ type
     property Box: TGittanSearchBox read FBox;
     {** A search is wanted for Options; an empty text ends one. }
     property OnSearch: TNotifyEvent read FOnSearch write FOnSearch;
+    {** The text changed: a search still running is for another text,
+      and its answer is not to be given (SetResults). OnSearch follows
+      once the text has been left alone a moment. }
+    property OnEdited: TNotifyEvent read FOnEdited write FOnEdited;
     property OnOpen: TGittanSearchOpenEvent read FOnOpen write FOnOpen;
     {** Escape in the field. }
     property OnLeave: TNotifyEvent read FOnLeave write FOnLeave;
@@ -257,6 +261,16 @@ end;
 procedure TGittanSearchView.BoxChange(Sender: TObject);
 begin
   FTimer.Enabled := False;
+  { A search still running is for the text before: its answer would be
+    shown as this one's when no other search follows (a text cut to one
+    character waits for Return). }
+  if FBusy then
+  begin
+    FBusy := False;
+    Invalidate;
+  end;
+  if Assigned(FOnEdited) then
+    FOnEdited(Self);
   if FBox.Edit.Text = '' then
     Ask
   else if Length(FBox.Edit.Text) >= MinTyped then
@@ -330,6 +344,8 @@ begin
   FMore := False;
   FSearched := False;
   FError := '';
+  { Emptied while a search ran (another repository): no answer comes. }
+  FBusy := False;
   FSel := -1;
   FTop := 0;
   Invalidate;

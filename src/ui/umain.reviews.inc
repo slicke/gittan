@@ -567,9 +567,22 @@ end;
 
 { How large the tile of an author is, in a comment's header. }
 function TRepoFrame.ReviewAvatarSize: integer;
+var
+  Was: TFont;
 begin
-  ReviewFont(FReviewMeasure.Canvas, rlHeader);
-  Result := FReviewMeasure.Canvas.TextHeight('Ag') + 4;
+  { The measuring canvas gets its font back: a row's indent is asked for
+    (ReviewRowIndent) while its text is measured in the body's font, and
+    the header's bold left there made the text wrap, and a link in it
+    take clicks, elsewhere than where it is painted. }
+  Was := TFont.Create;
+  try
+    Was.Assign(FReviewMeasure.Canvas.Font);
+    ReviewFont(FReviewMeasure.Canvas, rlHeader);
+    Result := FReviewMeasure.Canvas.TextHeight('Ag') + 4;
+    FReviewMeasure.Canvas.Font.Assign(Was);
+  finally
+    Was.Free;
+  end;
 end;
 
 { AText cut to AWidth with an ellipsis, in C's font. }

@@ -52,6 +52,14 @@ type
     FConsole: Pointer;
     FInput, FOutput: THandle;
     FLock: TCriticalSection;
+    { The thread that writes FPending to the console (TPtyWriter), made
+      by the first Write; FWriting while it holds a piece it took, and
+      FInputGone once a write failed. All three and FPending under
+      FLock. }
+    FWriter: TThread;
+    FWake: PRTLEvent;
+    FWriting, FInputGone: boolean;
+    procedure StopWriter;
     {** Takes the console and closes it, on a thread of its own when
       AWait is false; nothing when it is closed already. }
     procedure CloseConsole(AWait: boolean);
@@ -76,8 +84,9 @@ type
     function WaitReadable(AMs: integer): boolean;
     {** Writes AData as typed on the terminal, without waiting: what the
       terminal cannot take now (the program is not reading) is kept, in
-      order, for the next Write or Flush. False when the terminal is
-      gone. }
+      order, for the next Write or Flush (on Windows a thread of its own
+      writes it, as a write to the console's pipe waits until it is
+      read). False when the terminal is gone. }
     function Write(const AData: string): boolean;
     {** Writes what Write kept, as far as the terminal takes it now;
       false when the terminal is gone. }
@@ -162,7 +171,7 @@ implementation
 
 uses
   {$if defined(GITTAN_PTY)}
-  BaseUnix, Unix, TermIO;
+  BaseUnix, Unix, TermIO, gittan.git;
   {$elseif defined(windows)}
   Windows, Math;
   {$else}
@@ -320,6 +329,81 @@ begin
   Result := 0;
 end;
 
+{ Ends a WriteFile another thread waits in (Vista and later). }
+function CancelSynchronousIo(AThread: THandle): BOOL; stdcall;
+  external 'kernel32' name 'CancelSynchronousIo';
+
+type
+  { Writes what TGittanPty.Write kept to the console's input pipe. The
+    pipe is synchronous: WriteFile comes back once conhost has read the
+    bytes, and whether it goes on reading its input while its output is
+    held up (the reader stops at 1 MB until the screen has taken some)
+    is not promised. On the main thread a large paste could so wait on
+    a program whose output waited on the main thread. }
+  TPtyWriter = class(TThread)
+  private
+    FPty: TGittanPty;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(APty: TGittanPty);
+  end;
+
+constructor TPtyWriter.Create(APty: TGittanPty);
+begin
+  FPty := APty;
+  inherited Create(False);
+end;
+
+procedure TPtyWriter.Execute;
+const
+  { A piece at a time, so the thread asks for Terminated in between. }
+  Piece = 4096;
+var
+  S: string;
+  Done: integer;
+  N: DWORD;
+  Ok: boolean;
+begin
+  while not Terminated do
+  begin
+    FPty.FLock.Enter;
+    try
+      S := FPty.FPending;
+      FPty.FPending := '';
+      FPty.FWriting := S <> '';
+    finally
+      FPty.FLock.Leave;
+    end;
+    if S = '' then
+    begin
+      RTLEventWaitFor(FPty.FWake, 100);
+      Continue;
+    end;
+    Done := 0;
+    Ok := True;
+    while Ok and (Done < Length(S)) and not Terminated do
+    begin
+      N := 0;
+      Ok := WriteFile(FPty.FInput, S[Done + 1], Min(Piece, Length(S) - Done), N, nil) and
+        (N > 0);
+      Inc(Done, N);
+    end;
+    FPty.FLock.Enter;
+    try
+      FPty.FWriting := False;
+      { The console is gone, and what was to be written with it. }
+      if not Ok and not Terminated then
+      begin
+        FPty.FInputGone := True;
+        FPty.FPending := '';
+      end;
+    finally
+      FPty.FLock.Leave;
+    end;
+  end;
+end;
+
 { A variable of Gittan's environment in UTF-8: SysUtils reads the ANSI
   one, which turns a user folder such as C:\Users\Björn into question
   marks. }
@@ -474,6 +558,7 @@ begin
   FMaster := -1;
   {$ifdef windows}
   FLock := SyncObjs.TCriticalSection.Create;
+  FWake := RTLEventCreate;
   {$endif}
 end;
 
@@ -494,10 +579,13 @@ begin
   CloseConsole(True);
   if (FProcess <> 0) and Running then
     TerminateProcess(FProcess, 1);
+  { Before its pipe and its lock go. }
+  StopWriter;
   if FInput <> 0 then
     CloseHandle(FInput);
   if FProcess <> 0 then
     CloseHandle(FProcess);
+  RTLEventDestroy(FWake);
   FLock.Free;
   {$endif}
   {$ifdef GITTAN_PTY}
@@ -551,23 +639,45 @@ begin
   FError := '';
   FCols := ACols;
   FRows := ARows;
-  FMaster := posix_openpt(O_RDWR or O_NOCTTY);
-  if FMaster < 0 then
-  begin
-    FError := 'posix_openpt: ' + SysErrorMessage(fpgeterrno);
-    Exit;
+  { The master and the report pipe are made and set close-on-exec under
+    the lock every other start of a process takes (HoldSpawn): a git
+    forked on another thread in between would inherit them, and Start
+    would wait on the pipe for as long as that git ran. }
+  HoldSpawn(True);
+  try
+    FMaster := posix_openpt(O_RDWR or O_NOCTTY);
+    if FMaster < 0 then
+    begin
+      FError := 'posix_openpt: ' + SysErrorMessage(fpgeterrno);
+      Exit;
+    end;
+    { The master is Gittan's alone: a program it starts later must not
+      keep it open, or the shell would never see its terminal close. }
+    FpFcntl(FMaster, F_SETFD, CloseOnExec);
+    { The child tells over this pipe why it could not start the program;
+      a successful exec closes it (close-on-exec) and Start reads nothing. }
+    if FpPipe(Report) <> 0 then
+    begin
+      FError := 'pipe: ' + SysErrorMessage(fpgeterrno);
+      FpClose(FMaster);
+      FMaster := -1;
+      Exit;
+    end;
+    FpFcntl(Report[0], F_SETFD, CloseOnExec);
+    FpFcntl(Report[1], F_SETFD, CloseOnExec);
+  finally
+    HoldSpawn(False);
   end;
   if (grantpt(FMaster) <> 0) or (unlockpt(FMaster) <> 0) or
     (ptsname(FMaster) = nil) then
   begin
     FError := 'grantpt: ' + SysErrorMessage(fpgeterrno);
+    FpClose(Report[0]);
+    FpClose(Report[1]);
     FpClose(FMaster);
     FMaster := -1;
     Exit;
   end;
-  { The master is Gittan's alone: a program it starts later must not
-    keep it open, or the shell would never see its terminal close. }
-  FpFcntl(FMaster, F_SETFD, CloseOnExec);
   { Non-blocking, so a write to a program that does not read never holds
     up the main thread (Write keeps the rest); Read waits with poll. }
   FpFcntl(FMaster, F_SETFL, FpFcntl(FMaster, F_GETFL) or O_NONBLOCK);
@@ -580,17 +690,6 @@ begin
   Size.ws_xpixel := 0;
   Size.ws_ypixel := 0;
   Dir := ADir;
-  { The child tells over this pipe why it could not start the program;
-    a successful exec closes it (close-on-exec) and Start reads nothing. }
-  if FpPipe(Report) <> 0 then
-  begin
-    FError := 'pipe: ' + SysErrorMessage(fpgeterrno);
-    FpClose(FMaster);
-    FMaster := -1;
-    Exit;
-  end;
-  FpFcntl(Report[0], F_SETFD, CloseOnExec);
-  FpFcntl(Report[1], F_SETFD, CloseOnExec);
   Args := TStringList.Create;
   Env := TStringList.Create;
   try
@@ -859,13 +958,15 @@ begin
   Stop := GetTickCount64 + QWord(Max(AMs, 0));
   repeat
     Avail := 0;
+    { The program ended: closing its console flushes its last bytes and
+      then breaks the pipe. Asked before the pipe, since something else
+      on the console that goes on writing would keep it readable and
+      the console open; CloseConsole closes it once. }
+    if (FConsole <> nil) and (WaitForSingleObject(FProcess, 0) = WAIT_OBJECT_0) then
+      CloseConsole(False);
     { A broken pipe: Read returns the end. }
     if not PeekNamedPipe(FOutput, nil, 0, nil, @Avail, nil) or (Avail > 0) then
       Exit(True);
-    { The program ended: closing its console flushes its last bytes and
-      then breaks the pipe. }
-    if (FConsole <> nil) and (WaitForSingleObject(FProcess, 0) = WAIT_OBJECT_0) then
-      CloseConsole(False);
     if GetTickCount64 >= Stop then
       Exit(False);
     Sleep(Min(10, AMs));
@@ -879,14 +980,55 @@ end;
 
 function TGittanPty.Write(const AData: string): boolean;
 begin
+  {$ifdef windows}
+  FLock.Enter;
+  try
+    Result := (FInput <> 0) and not FInputGone;
+    if Result then
+      FPending := FPending + AData;
+  finally
+    FLock.Leave;
+  end;
+  if not Result then
+    Exit;
+  if FWriter = nil then
+    FWriter := TPtyWriter.Create(Self);
+  RTLEventSetEvent(FWake);
+  {$else}
   FPending := FPending + AData;
   Result := Flush;
+  {$endif}
 end;
 
 function TGittanPty.HasPending: boolean;
 begin
+  {$ifdef windows}
+  FLock.Enter;
+  try
+    Result := (FPending <> '') or FWriting;
+  finally
+    FLock.Leave;
+  end;
+  {$else}
   Result := FPending <> '';
+  {$endif}
 end;
+
+{$ifdef windows}
+procedure TGittanPty.StopWriter;
+begin
+  if FWriter = nil then
+    Exit;
+  FWriter.Terminate;
+  RTLEventSetEvent(FWake);
+  { A write nobody reads is ended; asked again, as the thread may have
+    been between two writes the first time. }
+  while WaitForSingleObject(FWriter.Handle, 10) = WAIT_TIMEOUT do
+    CancelSynchronousIo(FWriter.Handle);
+  FWriter.WaitFor;
+  FreeAndNil(FWriter);
+end;
+{$endif}
 
 function TGittanPty.Flush: boolean;
 {$if defined(GITTAN_PTY)}
@@ -922,22 +1064,14 @@ begin
   Delete(FPending, 1, Done);
 end;
 {$elseif defined(windows)}
-var
-  Done: integer;
-  N: DWORD;
 begin
-  { conhost drains its input pipe into the console's input at once, so
-    a write there does not wait on the program. }
-  Result := FInput <> 0;
-  Done := 0;
-  while Result and (Done < Length(FPending)) do
-  begin
-    N := 0;
-    Result := WriteFile(FInput, FPending[Done + 1], Length(FPending) - Done, N, nil) and
-      (N > 0);
-    Inc(Done, N);
+  { The writer thread writes; nothing waits here. }
+  FLock.Enter;
+  try
+    Result := (FInput <> 0) and not FInputGone;
+  finally
+    FLock.Leave;
   end;
-  FPending := '';
 end;
 {$else}
 begin

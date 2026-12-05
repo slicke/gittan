@@ -198,6 +198,19 @@ begin
   AssertEquals(Esc + '[1;2R', FScreen.TakeResponse);
   FScreen.Write(Esc + '[?6l' + Esc + '[r');
   CheckCursor(0, 0);
+  { A whole screen that scrolls keeps every line's number: nothing to
+    let go of. }
+  AssertTrue(FScreen.TakeUnmoved = High(int64));
+  FScreen.Write(Esc + '[4;1H'#10#10);
+  AssertEquals(2, FScreen.LinesPushed);
+  AssertTrue(FScreen.TakeUnmoved = High(int64));
+  { A region from the top with a row under it: its lines go to the
+    history while row 4 stays, which is line 2 + 3 before and no line
+    it was after. }
+  FScreen.Write(Esc + '[1;3r' + Esc + '[3;1H'#10);
+  AssertEquals(3, FScreen.LinesPushed);
+  AssertTrue(FScreen.TakeUnmoved = 5);
+  AssertTrue('asked once', FScreen.TakeUnmoved = High(int64));
 end;
 
 procedure TTermScreenTest.TestAltScreen;
@@ -392,6 +405,25 @@ begin
     S := S + 'å';
   FScreen.Write(Esc + ']0;' + S + #7);
   AssertTrue(Length(FScreen.Title) <= 4096);
+  { The highest count there is: the cursor stops at the edge and does
+    not come around to a place before the row. }
+  FScreen.Reset;
+  FScreen.Write('ab' + Esc + '[2147483647C');
+  CheckCursor(9, 0);
+  FScreen.Write(Esc + '[2K' + Esc + '[1;2H' + Esc + '[2147483647B');
+  CheckCursor(1, 3);
+  FScreen.Write(Esc + '[1;2H' + Esc + '[2147483647E');
+  CheckCursor(0, 3);
+  FScreen.Write(Esc + '[1;2H' + Esc + '[2147483647a' + Esc + '[2147483647e');
+  CheckCursor(9, 3);
+  FScreen.Write(Esc + '[1;2Hxyz' + Esc + '[1;2H' + Esc + '[2147483647X');
+  CheckRows(['', '', '', '']);
+  FScreen.Write(Esc + '[1;2H' + Esc + '[2147483647@' + Esc + '[2147483647P' +
+    Esc + '[2147483647L' + Esc + '[2147483647M' + Esc + '[2147483647S' +
+    Esc + '[2147483647T' + Esc + '[2147483647;2147483647H');
+  CheckCursor(9, 3);
+  FScreen.Write(Esc + '[2;3r' + Esc + '[?6h' + Esc + '[2147483647;1H');
+  CheckCursor(0, 2);
 end;
 
 procedure TTermScreenTest.TestVersion;
@@ -439,6 +471,11 @@ begin
   AssertEquals('åäö', FScreen.Title);
   FScreen.Write(Esc + ']7;file://host/Users/me/my%20repo' + Esc + '\');
   AssertEquals('/Users/me/my repo', FScreen.WorkDir);
+  { Another shell on the same screen has not said where it is. }
+  FScreen.Reset;
+  AssertEquals('', FScreen.WorkDir);
+  AssertEquals('', FScreen.Title);
+  FScreen.Write('ab');
   { Hyperlinks and DCS strings show nothing. }
   FScreen.Write(Esc + ']8;;http://x' + Esc + '\c' + Esc + ']8;;' + Esc + '\');
   FScreen.Write(Esc + 'P1$r0m' + Esc + '\d');

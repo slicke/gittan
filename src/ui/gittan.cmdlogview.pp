@@ -34,6 +34,8 @@ type
     FEntries: TGittanCmdEntries;
     FCount: integer;
     FLast, FSelSeq: QWord;
+    { The log's number of its last emptying this view has seen. }
+    FCleared: QWord;
     FSel: integer;
     { The lines under the picked row, the first FDetailDim of them dim. }
     FDetail: TStringList;
@@ -48,6 +50,7 @@ type
     FBack, FText, FDim, FSelBack, FError, FBar: TColor;
     procedure Tick(Sender: TObject);
     procedure Take(const ANew: TGittanCmdEntries);
+    procedure Forget;
     function Shown(const AEntry: TGittanCmdEntry): boolean;
     procedure SetRoot(const AValue: string);
     procedure Measure;
@@ -225,13 +228,24 @@ begin
 end;
 
 procedure TGittanCmdLogView.Refresh;
+var
+  Fresh: TGittanCmdEntries;
+  Cleared: QWord;
 begin
   if CmdLog = nil then
     Exit;
   if CmdLog.Last < FLast then
     FLast := 0;
-  if CmdLog.Last <> FLast then
-    Take(CmdLog.Since(FLast));
+  Fresh := CmdLog.Since(FLast, Cleared);
+  { Emptied since, from this view or another tab's: the rows kept here
+    go too. Read with the new ones under one lock, so a command added
+    right after the emptying is among them. }
+  if Cleared <> FCleared then
+  begin
+    FCleared := Cleared;
+    Forget;
+  end;
+  Take(Fresh);
 end;
 
 procedure TGittanCmdLogView.Take(const ANew: TGittanCmdEntries);
@@ -281,15 +295,28 @@ end;
 
 procedure TGittanCmdLogView.Clear;
 begin
+  { The log's own number of where it was emptied, not Last read
+    afterwards: a command another thread added in between would be
+    passed over. }
   if CmdLog <> nil then
   begin
-    CmdLog.Clear;
-    FLast := CmdLog.Last;
+    FCleared := CmdLog.Clear;
+    FLast := Max(FLast, FCleared);
   end;
+  Forget;
+end;
+
+procedure TGittanCmdLogView.Forget;
+var
+  i: integer;
+begin
+  for i := 0 to FCount - 1 do
+    FEntries[i] := Default(TGittanCmdEntry);
   FCount := 0;
   FSel := -1;
   FSelSeq := 0;
   FTop := 0;
+  FFollow := True;
   FDetail.Clear;
   Invalidate;
 end;

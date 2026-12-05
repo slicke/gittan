@@ -32,6 +32,7 @@ type
     procedure TestObsoleteAndNewerVersionFirst;
     procedure TestRolesFromRules;
     procedure TestIncludeComesFirst;
+    procedure TestTextMateFile;
     procedure TestContextSelectorsLeftOut;
     procedure TestFontStyles;
     procedure TestNoRulesNoTheme;
@@ -200,6 +201,45 @@ begin
     Integer(T.Light[trKeyword]));
   AssertEquals('from the include', Integer($0000BB), Integer(T.Light[trTag]));
   AssertTrue(T.Side = tsLight);
+end;
+
+{ tokenColors may name a TextMate theme file in place of the rules. }
+procedure TVSCodeThemesTest.TestTextMateFile;
+const
+  Plist =
+    '<?xml version="1.0" encoding="UTF-8"?>'#10 +
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" ' +
+    '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">'#10 +
+    '<plist version="1.0"><dict>'#10 +
+    '<key>name</key><string>Old</string>'#10 +
+    '<key>settings</key><array>'#10 +
+    '<dict><key>settings</key><dict><key>background</key><string>#000000</string>' +
+    '</dict></dict>'#10 +
+    '<dict><key>name</key><string>Words</string><key>scope</key>' +
+    '<string>keyword, storage</string><key>settings</key><dict>' +
+    '<key>fontStyle</key><string>bold</string>' +
+    '<key>foreground</key><string>#0A0B0C</string></dict></dict>'#10 +
+    '<dict><key>scope</key><string>comment</string><key>settings</key><dict>' +
+    '<key>foreground</key><string>#010203</string></dict></dict>'#10 +
+    '</array></dict></plist>';
+var
+  Ref: TVSCodeThemeRef;
+  T: TSyntaxTheme;
+begin
+  MakeExtension('a.t-1.0.0', 'T', 'vs-dark',
+    '{"colors":{"editor.background":"#000000"},"tokenColors":"./old.tmTheme"}');
+  WriteText(ExtDir + 'a.t-1.0.0' + PathDelim + 'themes' + PathDelim + 'old.tmTheme', Plist);
+  Ref := FindVSCodeThemes([ExtDir])[0];
+  AssertTrue(LoadVSCodeTheme(Ref, T));
+  AssertEquals(Integer($0A0B0C), Integer(T.Dark[trKeyword]));
+  AssertTrue(trKeyword in T.Bold);
+  AssertEquals(Integer($010203), Integer(T.Dark[trComment]));
+  { A file that is no property list, or is not there, gives no theme. }
+  WriteText(ExtDir + 'a.t-1.0.0' + PathDelim + 'themes' + PathDelim + 'old.tmTheme',
+    '<plist><dict><key>settings</key>');
+  AssertFalse(LoadVSCodeTheme(Ref, T));
+  MakeExtension('a.t-1.0.0', 'T', 'vs-dark', '{"tokenColors":"./none.tmTheme"}');
+  AssertFalse(LoadVSCodeTheme(Ref, T));
 end;
 
 procedure TVSCodeThemesTest.TestContextSelectorsLeftOut;

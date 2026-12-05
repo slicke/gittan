@@ -64,7 +64,9 @@ function FileChangesOf(const APath: string; ALines: TStrings; ASplit: boolean;
 function SameChange(const A, B: TGittanChange): boolean;
 
 {** How a change is named: its path, with "#" and the block's number
-  when it is a block and AChanges holds another change of the file. }
+  when it is a block and AChanges holds another change of the file. No
+  two changes have one name: a block whose name is also a file's path
+  (notes#1 beside a file notes#1) gets a "~" after it. }
 function ChangeName(const AChanges: TGittanChanges; AIndex: integer): string;
 
 {** A plan of one commit that takes every change, with AMessage; as in
@@ -81,8 +83,14 @@ function OnePerFilePlan(const AChanges: TGittanChanges): TGittanComposePlan;
   that is gone (committed, or edited away) is dropped, one kept gets
   its number, line and text from ANow, a commit left with nothing is
   dropped, and the changes no commit has go into the last commit when
-  it has no message, else into one more without. }
+  it has no message, else into one more without. Changes with the same
+  content (the same edit twice in a file) keep their order by line, so
+  each stays in its commit when lines come in above them. AFollow, the
+  index of a commit, is where that commit is afterwards, -1 when it was
+  dropped. }
 procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges);
+procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges;
+  var AFollow: integer);
 
 {** The files the commit AIndex takes, each once, in the plan's order. }
 function PlanPaths(const APlan: TGittanComposePlan; AIndex: integer): TStringArray;
@@ -126,7 +134,7 @@ function ParseComposePlan(const AText: string; const AChanges: TGittanChanges;
 implementation
 
 uses
-  fpjson, jsonparser;
+  Math, Types, fpjson, jsonparser;
 
 resourcestring
   rsComposeCut = '(the rest of the file''s changes are not shown)';
@@ -244,13 +252,28 @@ end;
 function ChangeName(const AChanges: TGittanChanges; AIndex: integer): string;
 var
   i: integer;
+  Other: boolean;
 begin
   Result := AChanges[AIndex].Path;
   if AChanges[AIndex].Block = 0 then
     Exit;
+  Other := False;
   for i := 0 to High(AChanges) do
     if (i <> AIndex) and (AChanges[i].Path = Result) then
-      Exit(Result + '#' + IntToStr(AChanges[AIndex].Block));
+      Other := True;
+  if not Other then
+    Exit;
+  Result := Result + '#' + IntToStr(AChanges[AIndex].Block);
+  { Two blocks never share a name (the last # parts path and number),
+    but a file may be called what a block is. }
+  repeat
+    Other := False;
+    for i := 0 to High(AChanges) do
+      if AChanges[i].Path = Result then
+        Other := True;
+    if Other then
+      Result := Result + '~';
+  until not Other;
 end;
 
 { Whether A comes before B in a commit: by path, then by line. }
@@ -305,36 +328,176 @@ begin
   end;
 end;
 
+{ For each line of APlanned the index in ANow of the line it goes with,
+  -1 for none: as many pairs as the shorter list has, in the order both
+  are in (the first of one never with a later one than the second's),
+  and of those the pairs whose lines lie nearest in all. Both lists are
+  in rising order. }
+function PairInOrder(const APlanned, ANow: array of integer): TIntegerDynArray;
+const
+  Far = High(integer) div 2;
+var
+  Cost: array of array of integer;
+  Swap: boolean;
+  m, n, a, b: integer;
+
+  function Short(AIndex: integer): integer;
+  begin
+    if Swap then
+      Result := ANow[AIndex]
+    else
+      Result := APlanned[AIndex];
+  end;
+
+  function Long(AIndex: integer): integer;
+  begin
+    if Swap then
+      Result := APlanned[AIndex]
+    else
+      Result := ANow[AIndex];
+  end;
+
+begin
+  Result := nil;
+  SetLength(Result, Length(APlanned));
+  for a := 0 to High(Result) do
+    Result[a] := -1;
+  { Every line of the shorter list gets one of the longer. }
+  Swap := Length(APlanned) > Length(ANow);
+  if Swap then
+  begin
+    m := Length(ANow);
+    n := Length(APlanned);
+  end
+  else
+  begin
+    m := Length(APlanned);
+    n := Length(ANow);
+  end;
+  if m = 0 then
+    Exit;
+  { Cost[a, b]: the least for the first a of the shorter among the
+    first b of the longer. }
+  Cost := nil;
+  SetLength(Cost, m + 1, n + 1);
+  for a := 1 to m do
+    for b := 0 to n do
+      if b < a then
+        Cost[a, b] := Far
+      else
+        Cost[a, b] := Min(Cost[a, b - 1],
+          Min(Far, Cost[a - 1, b - 1] + Abs(Short(a - 1) - Long(b - 1))));
+  a := m;
+  b := n;
+  while a > 0 do
+    if (b > a) and (Cost[a, b] = Cost[a, b - 1]) then
+      Dec(b)
+    else
+    begin
+      if Swap then
+        Result[b - 1] := a - 1
+      else
+        Result[a - 1] := b - 1;
+      Dec(a);
+      Dec(b);
+    end;
+end;
+
 procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges);
 var
+  Follow: integer;
+begin
+  Follow := -1;
+  SyncPlan(APlan, ANow, Follow);
+end;
+
+procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges;
+  var AFollow: integer);
+type
+  TPlace = record
+    Commit, Change: integer;
+  end;
+var
   Taken: array of boolean;
+  Done, Gone: array of array of boolean;
+  Same: array of TPlace;
+  Place: TPlace;
   Rest: TGittanChanges;
-  i, j, k, Found: integer;
+  Planned, Lines, Fresh, Pairs: TIntegerDynArray;
+  i, j, k, p, q: integer;
 begin
   Taken := nil;
   SetLength(Taken, Length(ANow));
-  for i := High(APlan) downto 0 do
-    for j := High(APlan[i].Changes) downto 0 do
+  Done := nil;
+  SetLength(Done, Length(APlan));
+  Gone := nil;
+  SetLength(Gone, Length(APlan));
+  for i := 0 to High(APlan) do
+  begin
+    SetLength(Done[i], Length(APlan[i].Changes));
+    SetLength(Gone[i], Length(APlan[i].Changes));
+  end;
+  for i := 0 to High(APlan) do
+    for j := 0 to High(APlan[i].Changes) do
     begin
-      { The nearest of those with its content, as a keep finds its pair:
-        the same edit may be in a file twice. }
-      Found := -1;
+      if Done[i][j] then
+        Continue;
+      { The same edit may be in a file twice, and in two commits: the
+        plan's changes with this content and those there are now, each
+        by line, go together in that order. The nearest alone would
+        swap two of them once lines came in over both (10 and 20, now
+        110 and 120: the second is nearer 110). }
+      Same := nil;
+      Planned := nil;
+      for p := i to High(APlan) do
+        for q := 0 to High(APlan[p].Changes) do
+          if not Done[p][q] and SameChange(APlan[i].Changes[j], APlan[p].Changes[q]) then
+          begin
+            Done[p][q] := True;
+            Place.Commit := p;
+            Place.Change := q;
+            k := Length(Same);
+            while (k > 0) and (APlan[p].Changes[q].Line <
+              APlan[Same[k - 1].Commit].Changes[Same[k - 1].Change].Line) do
+              Dec(k);
+            Insert(Place, Same, k);
+            Insert(APlan[p].Changes[q].Line, Planned, k);
+          end;
+      Fresh := nil;
+      Lines := nil;
       for k := 0 to High(ANow) do
-        if not Taken[k] and SameChange(APlan[i].Changes[j], ANow[k]) and
-          ((Found < 0) or (Abs(ANow[k].Line - APlan[i].Changes[j].Line) <
-          Abs(ANow[Found].Line - APlan[i].Changes[j].Line))) then
-          Found := k;
-      if Found < 0 then
-        Delete(APlan[i].Changes, j, 1)
-      else
-      begin
-        Taken[Found] := True;
-        APlan[i].Changes[j] := ANow[Found];
-      end;
+        if not Taken[k] and SameChange(APlan[i].Changes[j], ANow[k]) then
+        begin
+          p := Length(Fresh);
+          while (p > 0) and (ANow[k].Line < Lines[p - 1]) do
+            Dec(p);
+          Insert(k, Fresh, p);
+          Insert(ANow[k].Line, Lines, p);
+        end;
+      Pairs := PairInOrder(Planned, Lines);
+      for k := 0 to High(Same) do
+        if Pairs[k] < 0 then
+          Gone[Same[k].Commit][Same[k].Change] := True
+        else
+        begin
+          Taken[Fresh[Pairs[k]]] := True;
+          APlan[Same[k].Commit].Changes[Same[k].Change] := ANow[Fresh[Pairs[k]]];
+        end;
     end;
   for i := High(APlan) downto 0 do
+  begin
+    for j := High(APlan[i].Changes) downto 0 do
+      if Gone[i][j] then
+        Delete(APlan[i].Changes, j, 1);
     if APlan[i].Changes = nil then
+    begin
       Delete(APlan, i, 1);
+      if i = AFollow then
+        AFollow := -1
+      else if i < AFollow then
+        Dec(AFollow);
+    end;
+  end;
   Rest := nil;
   for k := 0 to High(ANow) do
     if not Taken[k] then
@@ -484,39 +647,50 @@ begin
 end;
 
 { The file a name is of, in the list's spelling, and the block it names
-  (0 for the file: every change of it); False for a name of nothing. }
-function ResolveName(const AChanges: TGittanChanges; AName: string; out APath: string;
+  (0 for the file: every change of it); False for a name of nothing.
+  The name is tried as it was given before it is tidied (blanks off its
+  ends, a backslash as a slash, "./" off): "draft " and "draft" may be
+  two files. }
+function ResolveName(const AChanges: TGittanChanges; const AName: string; out APath: string;
   out ABlock: integer): boolean;
+
+  function Resolve(AText: string): boolean;
+  var
+    i, Hash: integer;
+    Path: string;
+  begin
+    { The name as it is, then without a diff's prefix; each as a path
+      first, since a path may hold a #, then as a path and a number. }
+    for i := 0 to 1 do
+    begin
+      if i = 1 then
+        if (Copy(AText, 1, 2) = 'a/') or (Copy(AText, 1, 2) = 'b/') then
+          Delete(AText, 1, 2)
+        else
+          Break;
+      if HasPath(AChanges, AText, APath) then
+        Exit(True);
+      Hash := LastDelimiter('#', AText);
+      if Hash > 1 then
+      begin
+        Path := Copy(AText, 1, Hash - 1);
+        ABlock := StrToIntDef(Copy(AText, Hash + 1, MaxInt), 0);
+        if (ABlock > 0) and HasPath(AChanges, Path, APath) then
+          Exit(True);
+        ABlock := 0;
+      end;
+    end;
+    Result := False;
+  end;
+
 var
-  i, Hash: integer;
-  Path: string;
+  Tidy: string;
 begin
   ABlock := 0;
-  AName := StringReplace(Trim(AName), '\', '/', [rfReplaceAll]);
-  if Copy(AName, 1, 2) = './' then
-    Delete(AName, 1, 2);
-  { The name as it is, then without a diff's prefix; each as a path
-    first, since a path may hold a #, then as a path and a number. }
-  for i := 0 to 1 do
-  begin
-    if i = 1 then
-      if (Copy(AName, 1, 2) = 'a/') or (Copy(AName, 1, 2) = 'b/') then
-        Delete(AName, 1, 2)
-      else
-        Break;
-    if HasPath(AChanges, AName, APath) then
-      Exit(True);
-    Hash := LastDelimiter('#', AName);
-    if Hash > 1 then
-    begin
-      Path := Copy(AName, 1, Hash - 1);
-      ABlock := StrToIntDef(Copy(AName, Hash + 1, MaxInt), 0);
-      if (ABlock > 0) and HasPath(AChanges, Path, APath) then
-        Exit(True);
-      ABlock := 0;
-    end;
-  end;
-  Result := False;
+  Tidy := StringReplace(Trim(AName), '\', '/', [rfReplaceAll]);
+  if Copy(Tidy, 1, 2) = './' then
+    Delete(Tidy, 1, 2);
+  Result := Resolve(AName) or ((Tidy <> AName) and Resolve(Tidy));
 end;
 
 function ParseComposePlan(const AText: string; const AChanges: TGittanChanges;
@@ -526,8 +700,9 @@ var
   Item: TJSONObject;
   Taken: array of boolean;
   Commit: TGittanComposedCommit;
-  First, Last, i, j, k, Block: integer;
-  Path: string;
+  Given: TStringArray;
+  First, Last, i, j, k, Block, Named: integer;
+  Path, Name: string;
 begin
   APlan := nil;
   First := Pos('[', AText);
@@ -545,6 +720,11 @@ begin
       Exit;
     Taken := nil;
     SetLength(Taken, Length(AChanges));
+    { The names the agent was given, each of one change. }
+    Given := nil;
+    SetLength(Given, Length(AChanges));
+    for k := 0 to High(AChanges) do
+      Given[k] := ChangeName(AChanges, k);
     for i := 0 to Data.Count - 1 do
     begin
       if Length(APlan) >= AMax then
@@ -560,8 +740,26 @@ begin
       Commit := Default(TGittanComposedCommit);
       for j := 0 to Names.Count - 1 do
       begin
-        if not (Names.Items[j] is TJSONString) or
-          not ResolveName(AChanges, Names.Items[j].AsString, Path, Block) then
+        if not (Names.Items[j] is TJSONString) then
+          Continue;
+        Name := Names.Items[j].AsString;
+        { A name as it was given is that change and no other, whatever
+          else it could be read as (a block notes#1 beside a file of
+          that name). }
+        Named := -1;
+        for k := 0 to High(Given) do
+          if Given[k] = Name then
+            Named := k;
+        if Named >= 0 then
+        begin
+          if not Taken[Named] then
+          begin
+            Taken[Named] := True;
+            PlaceChange(Commit.Changes, AChanges[Named]);
+          end;
+          Continue;
+        end;
+        if not ResolveName(AChanges, Name, Path, Block) then
           Continue;
         for k := 0 to High(AChanges) do
           if not Taken[k] and (AChanges[k].Path = Path) and

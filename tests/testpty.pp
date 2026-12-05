@@ -155,7 +155,8 @@ var
   Env: TStringList;
   Dir: string;
 begin
-  Dir := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'gittan-pty-test-' +
+  { A space in the folder's name, as a user's folder may have. }
+  Dir := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'gittan pty test ' +
     IntToStr(GetProcessID);
   ForceDirectories(Dir);
   Env := TStringList.Create;
@@ -164,8 +165,9 @@ begin
     Env.Add('GITTAN_PTY_TEST=hello there åäö');
     {$ifdef windows}
     { A folder the system put in the environment, which is not all ASCII
-      under a user name such as Björn. }
-    StartSh('echo [!GITTAN_PTY_TEST!]& cd& if exist !APPDATA!\ echo APPDATA-OK',
+      under a user name such as Björn. cd takes the rest of its line as
+      the folder, where if exist would stop at a space in the name. }
+    StartSh('echo [!GITTAN_PTY_TEST!]& cd& cd /d !APPDATA!&& echo APPDATA-OK',
       Env, Dir);
     {$else}
     StartSh('echo "[$GITTAN_PTY_TEST]"; pwd', Env, Dir);
@@ -301,13 +303,24 @@ begin
 end;
 
 procedure TPtyTest.TestWriteDoesNotWait;
-{$ifdef unix}
 var
   Start: QWord;
-{$endif}
 begin
+  {$ifdef windows}
+  { A program that reads nothing: the writer thread has the paste, and
+    freeing the terminal ends a write still waiting. }
+  StartSh('echo up& ping -n 4 127.0.0.1 >nul');
+  AssertTrue(FOutput, ReadUntil('up'));
+  Start := GetTickCount64;
+  AssertTrue('write', FPty.Write(StringOfChar('x', 2000000)));
+  AssertTrue('came back at once', GetTickCount64 - Start < 500);
+  FPty.Terminate;
+  AssertTrue('exit', WaitExit);
+  FreeAndNil(FPty);
+  AssertTrue('freed at once', GetTickCount64 - Start < 3000);
+  {$else}
   {$ifndef unix}
-  Ignore('conhost reads its input at once');
+  Ignore('no terminal here');
   {$else}
   { A program that reads nothing: what the terminal cannot take is kept,
     and Write comes back at once. }
@@ -319,6 +332,7 @@ begin
   AssertTrue('kept the rest', FPty.HasPending);
   FPty.Terminate;
   AssertTrue('exit', WaitExit);
+  {$endif}
   {$endif}
 end;
 

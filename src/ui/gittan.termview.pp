@@ -96,6 +96,9 @@ type
     FHover, FLinkDown: boolean;
     FHoverLink: TGittanTermLink;
     FHoverA, FHoverB: TSelPoint;
+    { The link the button went down on and where it is. }
+    FDownTarget: string;
+    FDownA, FDownB: TSelPoint;
     FHoverCol, FHoverRow: integer;
     FHoverVersion: QWord;
     FOnExit, FOnTitle: TNotifyEvent;
@@ -273,6 +276,10 @@ begin
     FScroll := 0;
     FHasSel := False;
   end;
+  { No session until the new one is up: a start that fails (the folder
+    is gone) must not leave the old one's timer and state behind. }
+  FTimer.Enabled := False;
+  FRunning := False;
   FreeAndNil(FReader);
   FreeAndNil(FPty);
   FDir := ADir;
@@ -306,9 +313,9 @@ end;
 procedure TGittanTermView.Tick(Sender: TObject);
 var
   S, R: string;
-  Before: int64;
+  Before, Unmoved: int64;
   Began: QWord;
-  Took: boolean;
+  Took, WasEnded: boolean;
 begin
   if FReader = nil then
     Exit;
@@ -316,6 +323,9 @@ begin
   if FPty.HasPending then
     FPty.Flush;
   Took := False;
+  { Asked before the reading: the reader sets it after its last piece,
+    so with it set and nothing to take, nothing is left to show. }
+  WasEnded := FReader.Ended;
   Before := FScreen.LinesPushed;
   Began := GetTickCount64;
   repeat
@@ -337,6 +347,19 @@ begin
     if FScreen.AltScreen <> FWasAlt then
     begin
       FWasAlt := FScreen.AltScreen;
+      FHasSel := False;
+      FSelecting := False;
+      { The alternate screen has no history: scrolled back, the view
+        would show the main screen's over it until a key came. }
+      if FWasAlt then
+        FScroll := 0;
+    end;
+    { A region that ends over the last row scrolled: the rows under it
+      stayed while the lines' numbers moved on, so a selection that
+      reaches them would name other text. }
+    Unmoved := FScreen.TakeUnmoved;
+    if FHasSel and (Max(FSelA.Line, FSelB.Line) >= Unmoved) then
+    begin
       FHasSel := False;
       FSelecting := False;
     end;
@@ -362,7 +385,7 @@ begin
   end;
   { The terminal closed and the shell is gone: a shell that only closed
     its terminal still runs. }
-  if not Took and FReader.Ended and not FPty.Running then
+  if not Took and WasEnded and not FPty.Running then
     Finish;
 end;
 
@@ -1118,6 +1141,9 @@ begin
     if FHover then
     begin
       FLinkDown := True;
+      FDownTarget := FHoverLink.Target;
+      FDownA := FHoverA;
+      FDownB := FHoverB;
       Exit;
     end;
   end;
@@ -1189,17 +1215,19 @@ end;
 procedure TGittanTermView.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: integer);
 var
   Col, Row: integer;
-  Target: string;
 begin
   inherited MouseUp(Button, Shift, X, Y);
   if FLinkDown then
   begin
-    { Released on the link it was pressed on. }
+    { Released on the link it was pressed on: the one kept from the
+      press, as the mouse moving over another link in between made that
+      one the link under the mouse. }
     FLinkDown := False;
-    Target := FHoverLink.Target;
     CellAt(X, Y, Col, Row);
     UpdateHover(Col, Row, Shift);
-    if FHover and (FHoverLink.Target = Target) and Assigned(FOnLink) then
+    if FHover and (FHoverLink.Target = FDownTarget) and
+      (FHoverA.Line = FDownA.Line) and (FHoverA.Col = FDownA.Col) and
+      (FHoverB.Line = FDownB.Line) and (FHoverB.Col = FDownB.Col) and Assigned(FOnLink) then
       FOnLink(Self, FHoverLink);
     Exit;
   end;

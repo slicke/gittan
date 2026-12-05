@@ -24,6 +24,7 @@
 ### Fixed
 
 - Two review comments at the top of a file, or two on one line from a pull request and an AI review, no longer paint over each other.
+- A new symbolic link that git does not track yet shows as the one line git keeps of it, where it leads. It showed the text of the file it leads to, which may lie outside the repository.
 - The editor's zoom is kept for the next start. A zoom applies to every tab, so a tab left at another zoom no longer puts that one back when Gittan closes.
 - The output of a hook shows hidden text, double underline and overline as a terminal does, and a color for the underline no longer turns the text after it dim, italic or underlined.
 

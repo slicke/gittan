@@ -67,7 +67,7 @@ function AddVSCodeThemes(const ADirs: array of string): integer;
 implementation
 
 uses
-  fpjson, jsonparser, jsonscanner, gittan.textfile;
+  fpjson, jsonparser, jsonscanner, DOM, XMLRead, gittan.textfile, gittan.git;
 
 const
   { Larger files are no theme or package.json worth reading. }
@@ -235,6 +235,127 @@ begin
       Include(Result, tfsStrikeOut);
 end;
 
+{ A rule of AScope with ASettings' foreground and fontStyle (nil for a
+  style not given) is added to ARules, unless it gives neither. }
+procedure AddRule(var ARules: TScopeRules; AScope: TJSONData; const AForeground: string;
+  AFontStyle: PString);
+var
+  R: TScopeRule;
+begin
+  R.Selectors := SelectorsOf(AScope);
+  if R.Selectors = nil then
+    Exit;
+  R.Foreground := ParseThemeColor(AForeground);
+  R.HasStyle := AFontStyle <> nil;
+  if R.HasStyle then
+    R.Style := FontStyleOf(AFontStyle^)
+  else
+    R.Style := [];
+  if (R.Foreground = NoColor) and not R.HasStyle then
+    Exit;
+  SetLength(ARules, Length(ARules) + 1);
+  ARules[High(ARules)] := R;
+end;
+
+{ The value of AKey in the property list's <dict> ADict: the element
+  after its <key>, nil for none. }
+function PlistValue(ADict: TDOMNode; const AKey: string): TDOMNode;
+var
+  N: TDOMNode;
+begin
+  Result := nil;
+  if ADict = nil then
+    Exit;
+  N := ADict.FirstChild;
+  while N <> nil do
+  begin
+    if (N.NodeType = ELEMENT_NODE) and (N.NodeName = 'key') and
+      (UTF8Encode(N.TextContent) = AKey) then
+    begin
+      repeat
+        N := N.NextSibling;
+      until (N = nil) or (N.NodeType = ELEMENT_NODE);
+      Exit(N);
+    end;
+    N := N.NextSibling;
+  end;
+end;
+
+{ Appends the rules of a TextMate theme file (a property list in XML,
+  .tmTheme), which a theme's tokenColors may name in place of holding
+  the rules: under settings a list of entries, each with a scope and
+  its settings. A file that cannot be read adds nothing. }
+procedure ReadTmRules(const AFileName: string; var ARules: TScopeRules);
+var
+  Doc: TXMLDocument;
+  Source: TStringStream;
+  Entry, Scope, Settings, Fore, Style: TDOMNode;
+  ScopeText: TJSONString;
+  Foreground, FontStyle: string;
+  SR: TSearchRec;
+  Size: int64;
+begin
+  if FindFirst(AFileName, faAnyFile, SR) <> 0 then
+    Exit;
+  Size := SR.Size;
+  FindClose(SR);
+  if Size > MaxJsonBytes then
+    Exit;
+  Doc := nil;
+  Source := nil;
+  try
+    try
+      Source := TStringStream.Create(ReadFileBytes(AFileName));
+      ReadXMLFile(Doc, Source);
+      if (Doc = nil) or (Doc.DocumentElement = nil) then
+        Exit;
+      Entry := Doc.DocumentElement.FirstChild;
+      while (Entry <> nil) and not ((Entry.NodeType = ELEMENT_NODE) and
+        (Entry.NodeName = 'dict')) do
+        Entry := Entry.NextSibling;
+      Entry := PlistValue(Entry, 'settings');
+      if (Entry = nil) or (Entry.NodeName <> 'array') then
+        Exit;
+      Entry := Entry.FirstChild;
+      while Entry <> nil do
+      begin
+        if (Entry.NodeType = ELEMENT_NODE) and (Entry.NodeName = 'dict') then
+        begin
+          Scope := PlistValue(Entry, 'scope');
+          Settings := PlistValue(Entry, 'settings');
+          if (Scope <> nil) and (Scope.NodeName = 'string') and (Settings <> nil) and
+            (Settings.NodeName = 'dict') then
+          begin
+            Fore := PlistValue(Settings, 'foreground');
+            Style := PlistValue(Settings, 'fontStyle');
+            Foreground := '';
+            if Fore <> nil then
+              Foreground := Trim(UTF8Encode(Fore.TextContent));
+            ScopeText := TJSONString.Create(UTF8Encode(Scope.TextContent));
+            try
+              if Style <> nil then
+              begin
+                FontStyle := UTF8Encode(Style.TextContent);
+                AddRule(ARules, ScopeText, Foreground, @FontStyle);
+              end
+              else
+                AddRule(ARules, ScopeText, Foreground, nil);
+            finally
+              ScopeText.Free;
+            end;
+          end;
+        end;
+        Entry := Entry.NextSibling;
+      end;
+    except
+      { No property list: no rules. }
+    end;
+  finally
+    Doc.Free;
+    Source.Free;
+  end;
+end;
+
 { Appends the rules of AFileName to ARules, those of its include first. }
 procedure ReadRules(const AFileName: string; var ARules: TScopeRules;
   ADepth: integer);
@@ -248,6 +369,12 @@ var
 begin
   if ADepth > MaxIncludes then
     Exit;
+  { An extension may bring a TextMate theme file as it is. }
+  if LowerCase(ExtractFileExt(AFileName)) = '.tmtheme' then
+  begin
+    ReadTmRules(AFileName, ARules);
+    Exit;
+  end;
   O := ReadJsonFile(AFileName);
   if O = nil then
     Exit;
@@ -257,6 +384,10 @@ begin
       ReadRules(ExpandFileName(ExtractFilePath(AFileName) +
         SetDirSeparators(IncludeName)), ARules, ADepth + 1);
     D := O.Find('tokenColors');
+    { The rules in a TextMate theme file beside this one. }
+    if D is TJSONString then
+      ReadTmRules(ExpandFileName(ExtractFilePath(AFileName) +
+        SetDirSeparators(D.AsString)), ARules);
     if not (D is TJSONArray) then
       Exit;
     Colors := TJSONArray(D);
@@ -608,13 +739,16 @@ begin
     Add(Home + '.vscode-oss' + PathDelim + 'extensions');
     Add(Home + '.cursor' + PathDelim + 'extensions');
     {$IF DEFINED(WINDOWS)}
-    AddWin(GetEnvironmentVariable('LOCALAPPDATA'), 'Programs\Microsoft VS Code');
-    AddWin(GetEnvironmentVariable('ProgramFiles'), 'Microsoft VS Code');
-    AddWin(GetEnvironmentVariable('LOCALAPPDATA'),
+    { EnvironmentVariable reads the wide environment: SysUtils' reads the
+      ANSI one, where a user folder such as C:\Users\Björn comes out
+      as another name and no folder under it is found. }
+    AddWin(EnvironmentVariable('LOCALAPPDATA'), 'Programs\Microsoft VS Code');
+    AddWin(EnvironmentVariable('ProgramFiles'), 'Microsoft VS Code');
+    AddWin(EnvironmentVariable('LOCALAPPDATA'),
       'Programs\Microsoft VS Code Insiders');
-    AddWin(GetEnvironmentVariable('LOCALAPPDATA'), 'Programs\VSCodium');
-    AddWin(GetEnvironmentVariable('ProgramFiles'), 'VSCodium');
-    AddWin(GetEnvironmentVariable('LOCALAPPDATA'), 'Programs\cursor');
+    AddWin(EnvironmentVariable('LOCALAPPDATA'), 'Programs\VSCodium');
+    AddWin(EnvironmentVariable('ProgramFiles'), 'VSCodium');
+    AddWin(EnvironmentVariable('LOCALAPPDATA'), 'Programs\cursor');
     {$ELSEIF DEFINED(DARWIN)}
     AddMac('Visual Studio Code.app');
     AddMac('Visual Studio Code - Insiders.app');

@@ -386,6 +386,8 @@ type
       to start and FComposeMade made. }
     FSplitItem, FComposeItem: TMenuItem;
     FComposing: boolean;
+    { The Compose dialog is open: no second one over it. }
+    FComposeOpen: boolean;
     FComposeLeft, FComposeMade: integer;
     { Commit > Put Changes into Their Commits... (umain.absorb.inc). }
     FAbsorbItem: TMenuItem;
@@ -1542,6 +1544,7 @@ type
     procedure MenuCmdLogClick(Sender: TObject);
     procedure MenuSearchClick(Sender: TObject);
     procedure SearchAsk(Sender: TObject);
+    procedure SearchEdited(Sender: TObject);
     procedure SearchJobDone(Sender: TObject);
     procedure AbandonSearchJob;
     procedure SearchOpen(Sender: TObject; const APath: string; ARow, ACol: integer;
@@ -3199,6 +3202,8 @@ resourcestring
     'Compose Commits has the rest';
   rsComposeChanged = 'Commit All stopped after %d of the plan''s commits, since the ' +
     'changes left have no message: Commit > Compose Commits has them';
+  rsPlanStale = 'The changes are not as the plan had them, so nothing was included: ' +
+    'look at Commit > Compose Commits again';
   rsPlanOne = '%s sees the changes as one commit';
   rsFixLink = '✦ Fix';
   rsFixStopLink = 'Stop Fixing';
@@ -8117,6 +8122,10 @@ begin
     Exit;
   end;
   FRepo.OpenAt(Job.Root, Job.GitDir);
+  { The commit a terminal link's id was found to be (TermLinkCommit) is
+    the repository's before. }
+  FTermLinkId := '';
+  FTermLinkCommit := '';
   { The commands of an extension whose @repos names this root. }
   QueueRebuildExtMenu;
   ShowSidebar(True);

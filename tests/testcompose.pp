@@ -29,9 +29,11 @@ type
     procedure TestMove;
     procedure TestOnePerFile;
     procedure TestSync;
+    procedure TestSyncTwins;
     procedure TestInput;
     procedure TestParse;
     procedure TestParseCase;
+    procedure TestParseNames;
   end;
 
 implementation
@@ -229,6 +231,73 @@ begin
   AssertEquals(0, Length(Plan));
 end;
 
+{ The same edit twice in a file, in two commits: each commit keeps its
+  own when lines come in over both, and when one of them is gone. }
+procedure TComposeTest.TestSyncTwins;
+var
+  C, Now: TGittanChanges;
+  Plan: TGittanComposePlan;
+  i: integer;
+begin
+  Lines([' a', '-x', '+y', ' b', ' c', ' d', ' e', ' f', ' g', ' h', '-x', '+y', ' i']);
+  C := FileChangesOf('t.txt', FLines, True, 2, 2);
+  AssertEquals(2, Length(C));
+  AssertTrue('the same content', SameChange(C[0], C[1]));
+  Plan := OneCommitPlan(C, 'Upper');
+  MoveChange(Plan, 0, 1, 1);
+  Plan[1].Message := 'Lower';
+  AssertEquals(2, Plan[0].Changes[0].Line);
+  AssertEquals(10, Plan[1].Changes[0].Line);
+  { Seven lines come in at the top, in a block of their own: the lower
+    twin's old line (10) is now nearer the upper one (9) than its own
+    (17). }
+  FLines.Clear;
+  for i := 1 to 7 do
+    FLines.Add('+new');
+  FLines.AddStrings([' a', '-x', '+y', ' b', ' c', ' d', ' e', ' f', ' g', ' h', '-x', '+y',
+    ' i']);
+  Now := FileChangesOf('t.txt', FLines, True, 9, 2);
+  AssertEquals(3, Length(Now));
+  SyncPlan(Plan, Now);
+  AssertEquals(3, Length(Plan));
+  AssertEquals('Upper', Plan[0].Message);
+  AssertEquals(9, Plan[0].Changes[0].Line);
+  AssertEquals('Lower', Plan[1].Message);
+  AssertEquals(17, Plan[1].Changes[0].Line);
+  AssertEquals('the new lines in a commit of their own', 1, Plan[2].Changes[0].Line);
+  { The upper one is committed: the lower commit keeps the one left. }
+  Lines([' a', ' y', ' b', ' c', ' d', ' e', ' f', ' g', ' h', '-x', '+y', ' i']);
+  Now := FileChangesOf('t.txt', FLines, True, 1, 1);
+  Plan := Copy(Plan, 0, 2);
+  Plan[0].Changes[0].Line := 2;
+  Plan[1].Changes[0].Line := 10;
+  SyncPlan(Plan, Now);
+  AssertEquals(1, Length(Plan));
+  AssertEquals('Lower', Plan[0].Message);
+  AssertEquals(10, Plan[0].Changes[0].Line);
+  { And the lower one: the upper commit keeps its own. A commit that is
+    followed is found where it went, or said to be gone. }
+  Plan := OneCommitPlan(C, 'Upper');
+  MoveChange(Plan, 0, 1, 1);
+  Plan[1].Message := 'Lower';
+  Lines([' a', '-x', '+y', ' b', ' c', ' d', ' e', ' f', ' g', ' h', ' y', ' i']);
+  Now := FileChangesOf('t.txt', FLines, True, 1, 1);
+  i := 1;
+  SyncPlan(Plan, Now, i);
+  AssertEquals(1, Length(Plan));
+  AssertEquals('Upper', Plan[0].Message);
+  AssertEquals('the lower commit is gone', -1, i);
+  Plan := OneCommitPlan(C, 'Upper');
+  MoveChange(Plan, 0, 1, 1);
+  Plan[1].Message := 'Lower';
+  Lines([' a', ' y', ' b', ' c', ' d', ' e', ' f', ' g', ' h', '-x', '+y', ' i']);
+  Now := FileChangesOf('t.txt', FLines, True, 1, 1);
+  i := 1;
+  SyncPlan(Plan, Now, i);
+  AssertEquals('the lower commit moved up', 0, i);
+  AssertEquals('Lower', Plan[i].Message);
+end;
+
 procedure TComposeTest.TestInput;
 var
   Text: string;
@@ -299,6 +368,45 @@ begin
   C := FileChangesOf('notes#2', nil, False, 1, 0);
   AssertTrue(ParseComposePlan('[{"changes": ["notes#2"], "message": "n"}]', C, 10, Plan));
   AssertEquals('n', Plan[0].Message);
+end;
+
+{ No two changes have one name, and a name is read as it was given. }
+procedure TComposeTest.TestParseNames;
+var
+  C, More: TGittanChanges;
+  Plan: TGittanComposePlan;
+begin
+  { A file called what the first block of another is. }
+  Lines([' one', '-two', '+TWO', ' three', ' four', ' five', ' six', ' seven', ' eight',
+    ' nine', '+ten']);
+  C := FileChangesOf('notes', FLines, True, 2, 1);
+  More := FileChangesOf('notes#1', nil, False, 1, 0);
+  Insert(More[0], C, Length(C));
+  AssertEquals('notes#1~', ChangeName(C, 0));
+  AssertEquals('notes#2', ChangeName(C, 1));
+  AssertEquals('notes#1', ChangeName(C, 2));
+  AssertTrue(ParseComposePlan('[{"changes": ["notes#1~"], "message": "block"}, ' +
+    '{"changes": ["notes#1"], "message": "file"}, {"changes": ["notes"], ' +
+    '"message": "rest"}]', C, 10, Plan));
+  AssertEquals(3, Length(Plan));
+  AssertEquals('notes', Plan[0].Changes[0].Path);
+  AssertEquals(1, Plan[0].Changes[0].Block);
+  AssertEquals('notes#1', Plan[1].Changes[0].Path);
+  AssertEquals('the file''s path is what is left of it', 2, Plan[2].Changes[0].Block);
+  { Two files that differ in a blank at the end, each with two blocks,
+    so a path names every block of one: the name as given first. }
+  C := FileChangesOf('draft ', FLines, True, 2, 1);
+  More := FileChangesOf('draft', FLines, True, 2, 1);
+  Insert(More[0], C, Length(C));
+  Insert(More[1], C, Length(C));
+  AssertTrue(ParseComposePlan('[{"changes": ["draft "], "message": "blank"}, ' +
+    '{"changes": [" draft#2", "draft#1 "], "message": "plain"}]', C, 10, Plan));
+  AssertEquals(2, Length(Plan));
+  AssertEquals(2, Length(Plan[0].Changes));
+  AssertEquals('draft ', Plan[0].Changes[0].Path);
+  AssertEquals('draft ', Plan[0].Changes[1].Path);
+  AssertEquals('tidied when it names nothing as given', 2, Length(Plan[1].Changes));
+  AssertEquals('draft', Plan[1].Changes[0].Path);
 end;
 
 initialization

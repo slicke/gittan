@@ -11,7 +11,8 @@ unit gittan.cmdlog;
   since the last one it has (Since) and learns from First what the log
   dropped meanwhile. A password in an address (https://me:secret@host)
   is starred before the command is kept; the environment and what was
-  written to the tool are never kept. }
+  written to the tool are never kept, and neither is what a tool wrote
+  while its caller holds CmdLogSecret (a token, the environment). }
 
 {$mode objfpc}{$H+}
 
@@ -54,7 +55,7 @@ type
     FLock: TRTLCriticalSection;
     FItems: array of TGittanCmdEntry;
     FStart, FCount: integer;
-    FSeq: QWord;
+    FSeq, FCleared: QWord;
   public
     constructor Create(AMaxEntries: integer = 1000);
     destructor Destroy; override;
@@ -63,7 +64,13 @@ type
       AStarted: boolean; AStatus: integer; const AOutput, AError: string);
     {** The commands with a number over ASeq, the oldest first. }
     function Since(ASeq: QWord): TGittanCmdEntries;
-    procedure Clear;
+    {** The same, with the number the log was last emptied at (0 when
+      never) read under the same lock: a reader that sees another one
+      than it had drops the rows it keeps. }
+    function Since(ASeq: QWord; out ACleared: QWord): TGittanCmdEntries;
+    {** Empties the log; the number of the newest command it held, which
+      a reader goes on from (a command added right after is over it). }
+    function Clear: QWord;
     {** The number of the newest command, 0 before the first. }
     function Last: QWord;
     {** The number of the oldest command kept, Last + 1 when empty. }
@@ -76,15 +83,24 @@ function CmdLog: TGittanCmdLog;
 {** The command as a line for a POSIX shell: the tool and its arguments,
   quoted where a shell would read them otherwise. For git, without the
   `-c name=value` settings Gittan puts first on every call unless
-  AFull. }
+  AFull, which also gives the tool with its path (Exe), so the line
+  runs the program that ran. }
 function CmdLogLine(const AEntry: TGittanCmdEntry; AFull: boolean = False): string;
 
 {** AArg as a POSIX shell reads it as one word. }
 function ShellWord(const AArg: string): string;
 
 {** AText with the password of an address in it (scheme://name:password@)
-  starred. }
-function HideUrlPassword(const AText: string): string;
+  starred. With ACut the text is the start of a longer one: an address
+  it ends in the middle of has what follows its colon starred too, as
+  the @ that would tell a password from a port was cut off. }
+function HideUrlPassword(const AText: string; ACut: boolean = False): string;
+
+{** While held on the calling thread (AHold True until the matching
+  False; they nest), a command is logged without what it wrote, its
+  sizes only: for a tool whose output is a secret, such as gh auth token
+  or env. }
+procedure CmdLogSecret(AHold: boolean);
 
 {** "12 ms", "1.4 s", "2 min 5 s". }
 function CmdLogDuration(AMs: integer): string;
@@ -93,6 +109,17 @@ implementation
 
 var
   GLog: TGittanCmdLog;
+
+threadvar
+  GSecret: integer;
+
+procedure CmdLogSecret(AHold: boolean);
+begin
+  if AHold then
+    Inc(GSecret)
+  else if GSecret > 0 then
+    Dec(GSecret);
+end;
 
 function CmdLog: TGittanCmdLog;
 begin
@@ -114,9 +141,10 @@ begin
   Result := AArg;
 end;
 
-function HideUrlPassword(const AText: string): string;
+function HideUrlPassword(const AText: string; ACut: boolean): string;
 var
   From, P, Colon, i: integer;
+  Ended: boolean;
 begin
   Result := AText;
   From := 1;
@@ -127,7 +155,9 @@ begin
     From := P + 3;
     { name:password@ before the first slash of what follows. }
     Colon := 0;
+    Ended := False;
     for i := From to Length(Result) do
+    begin
       case Result[i] of
         ':':
           if Colon = 0 then
@@ -139,11 +169,21 @@ begin
               Result := Copy(Result, 1, Colon) + '***' + Copy(Result, i, MaxInt);
               From := Colon + 4;
             end;
-            Break;
+            Ended := True;
           end;
         '/', ' ', #9, #10, #13, '?', '#':
-          Break;
+          Ended := True;
       end;
+      if Ended then
+        Break;
+    end;
+    { The text was cut inside this address: what is after the colon may
+      be the start of a password. }
+    if ACut and not Ended and (Colon > 0) then
+    begin
+      Result := Copy(Result, 1, Colon) + '***';
+      Break;
+    end;
   until False;
 end;
 
@@ -151,7 +191,10 @@ function CmdLogLine(const AEntry: TGittanCmdEntry; AFull: boolean): string;
 var
   i: integer;
 begin
-  Result := ShellWord(AEntry.Tool);
+  if AFull and (AEntry.Exe <> '') then
+    Result := ShellWord(AEntry.Exe)
+  else
+    Result := ShellWord(AEntry.Tool);
   i := 0;
   if not AFull and (AEntry.Tool = 'git') then
     while (i + 1 <= High(AEntry.Args)) and (AEntry.Args[i] = '-c') do
@@ -209,8 +252,11 @@ begin
   E.Ms := AMs;
   E.Started := AStarted;
   E.Status := AStatus;
-  E.Output := HideUrlPassword(Copy(AOutput, 1, CmdLogOutput));
-  E.Error := HideUrlPassword(Copy(AError, 1, CmdLogOutput));
+  if GSecret = 0 then
+  begin
+    E.Output := HideUrlPassword(Copy(AOutput, 1, CmdLogOutput), Length(AOutput) > CmdLogOutput);
+    E.Error := HideUrlPassword(Copy(AError, 1, CmdLogOutput), Length(AError) > CmdLogOutput);
+  end;
   E.OutputSize := Length(AOutput);
   E.ErrorSize := Length(AError);
   EnterCriticalSection(FLock);
@@ -234,12 +280,20 @@ end;
 
 function TGittanCmdLog.Since(ASeq: QWord): TGittanCmdEntries;
 var
+  Cleared: QWord;
+begin
+  Result := Since(ASeq, Cleared);
+end;
+
+function TGittanCmdLog.Since(ASeq: QWord; out ACleared: QWord): TGittanCmdEntries;
+var
   i, Skip: integer;
   Oldest: QWord;
 begin
   Result := nil;
   EnterCriticalSection(FLock);
   try
+    ACleared := FCleared;
     if (FCount = 0) or (ASeq >= FSeq) then
       Exit;
     Oldest := FSeq - QWord(FCount) + 1;
@@ -254,7 +308,7 @@ begin
   end;
 end;
 
-procedure TGittanCmdLog.Clear;
+function TGittanCmdLog.Clear: QWord;
 var
   i: integer;
 begin
@@ -264,6 +318,8 @@ begin
       FItems[i] := Default(TGittanCmdEntry);
     FStart := 0;
     FCount := 0;
+    FCleared := FSeq;
+    Result := FSeq;
   finally
     LeaveCriticalSection(FLock);
   end;

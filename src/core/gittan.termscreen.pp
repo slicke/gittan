@@ -88,6 +88,7 @@ type
     FHistory: array of TGittanTermRow;
     FHistStart, FHistCount, FScrollback: integer;
     FPushed: int64;
+    FUnmoved: int64;
     FClusters: TStringList;
     FClusterText: array of string;
     { The addresses of the hyperlinks, a cell's Link less one, and the
@@ -192,6 +193,11 @@ type
       included: row i is line LinesPushed + i for as long as it lasts,
       which a selection holds on to. }
     property LinesPushed: int64 read FPushed;
+    {** The first line that lost its number since the last call, High
+      when none did: a region from the top that ends over the last row
+      scrolled, which pushes lines up while the rows under it stay. What
+      holds on to a line from this one on (a selection) lets go. }
+    function TakeUnmoved: int64;
     property CursorX: integer read FX;
     property CursorY: integer read FY;
     property CursorVisible: boolean read FCursorVisible;
@@ -234,6 +240,8 @@ uses
 const
   MaxCols = 2000;
   MaxRows = 1000;
+  { The highest number a sequence gives, as in xterm. }
+  MaxParam = 65535;
   { The longest OSC or DCS string kept, in bytes. }
   MaxString = 4096;
   { The hyperlinks kept apart: text of a link past them is plain. }
@@ -334,6 +342,7 @@ begin
   FLinks.Duplicates := dupIgnore;
   FScrollback := Max(0, AScrollback);
   SetLength(FHistory, FScrollback);
+  FUnmoved := High(int64);
   FCols := EnsureRange(ACols, 2, MaxCols);
   FRows := EnsureRange(ARows, 1, MaxRows);
   Reset;
@@ -418,6 +427,8 @@ begin
   FState := psGround;
   FUtf8Need := 0;
   FTitle := '';
+  { The folder the shell before reported (OSC 7) is not the next one's. }
+  FWorkDir := '';
   ResetTabs;
   SaveCursor;
   FSaved[True] := FSaved[False];
@@ -461,6 +472,12 @@ begin
   FHistStart := 0;
   FHistCount := 0;
   Inc(FVersion);
+end;
+
+function TGittanTermScreen.TakeUnmoved: int64;
+begin
+  Result := FUnmoved;
+  FUnmoved := High(int64);
 end;
 
 function TGittanTermScreen.TakeResponse: string;
@@ -507,6 +524,10 @@ begin
     if (ATop = 0) and not FAlt then
       PushHistory(FLines[i]);
   end;
+  { The rows under the region stay where they are while the count of
+    lines pushed goes up: they are other lines from now on. }
+  if (ATop = 0) and not FAlt and (ABottom < FRows - 1) then
+    FUnmoved := Min(FUnmoved, FPushed - ACount + ABottom + 1);
   for i := ATop to ABottom - ACount do
     FLines[i] := FLines[i + ACount];
   { Fresh rows: the ones moved up still hold the old references. }
@@ -978,7 +999,10 @@ begin
   { A sub-parameter (4:3) counts as its first number. }
   if Pos(':', S) > 0 then
     S := Copy(S, 1, Pos(':', S) - 1);
-  Result := StrToIntDef(S, ADefault);
+  { No number of a sequence is over a few thousand (a row, a column, a
+    mode): cut as xterm cuts it, so a count of 2147483647 added to the
+    cursor's place cannot wrap around to a place before the row. }
+  Result := EnsureRange(StrToIntDef(S, ADefault), 0, MaxParam);
 end;
 
 procedure TGittanTermScreen.Csi(AFinal: char);

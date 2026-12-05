@@ -965,15 +965,33 @@ var
   Repo: TGittanRepo;
   Lines: TStringList;
   Parts: TGittanChanges;
+  {$IFDEF UNIX}
+  Outside: string;
+  {$ENDIF}
 begin
   WriteFile('a.txt', 'one'#10'2'#10'3'#10'4'#10'5'#10'6'#10'7'#10'8'#10'nine'#10);
   Git(['add', '.']);
   Git(['commit', '-q', '-m', 'Add a']);
   WriteFile('a.txt', 'one changed'#10'2'#10'3'#10'4'#10'5'#10'6'#10'7'#10'8'#10'nine too'#10);
   WriteFile('b.txt', 'new');
+  { A link to a file outside the repository: the agent is shown where
+    it leads, as git keeps it, never what the file there says. }
+  {$IFDEF UNIX}
+  Outside := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'gittan-split-outside-' +
+    IntToStr(GetProcessID) + '.txt';
+  with TStringList.Create do
+    try
+      Text := 'not for the agent';
+      SaveToFile(Outside);
+    finally
+      Free;
+    end;
+  AssertEquals(0, fpSymlink(PChar(Outside), PChar(IncludeTrailingPathDelimiter(FDir) +
+    'link.txt')));
+  {$ENDIF}
   TFakeAI.Reset;
-  TFakeAI.Answers := ['[{"changes": ["b.txt", "a.txt#2"], "message": "```'#10'Add b'#10'```"}, ' +
-    '{"changes": ["a.txt#1"], "message": "Change a"}]'];
+  TFakeAI.Answers := ['[{"changes": ["b.txt", "a.txt#2"], "message": "```\nAdd b\n```"}, ' +
+    '{"changes": ["a.txt#1", "link.txt"], "message": "Change a"}]'];
   AI := TFakeAI.Create('', '', 'fake');
   Repo := TGittanRepo.Create;
   Lines := TStringList.Create;
@@ -984,6 +1002,12 @@ begin
     AssertEquals(2, Length(Parts));
     AssertTrue(Repo.FileChanges('b.txt', Lines));
     Insert(FileChangesOf('b.txt', Lines, False, 1, 0)[0], Parts, 2);
+    {$IFDEF UNIX}
+    AssertTrue(Repo.FileChanges('link.txt', Lines));
+    AssertEquals(1, Lines.Count);
+    AssertEquals('+' + Outside, Lines[0]);
+    Insert(FileChangesOf('link.txt', Lines, False, 1, 0)[0], Parts, 3);
+    {$ENDIF}
     Job := TGittanSplitJob.Create(FDir, AI, Parts);
   finally
     Lines.Free;
@@ -1003,6 +1027,10 @@ begin
     AssertTrue('a block under its name', Pos('=== a.txt#1' + LineEnding + '@@ line 1 @@'#10 +
       '-one'#10'+one changed', TFakeAI.Inputs[0]) > 0);
     AssertTrue('the untracked file', Pos('+new', TFakeAI.Inputs[0]) > 0);
+    {$IFDEF UNIX}
+    AssertTrue('the link', Pos('=== link.txt' + LineEnding, TFakeAI.Inputs[0]) > 0);
+    AssertEquals('not what it leads to', 0, Pos('not for the agent', TFakeAI.Inputs[0]));
+    {$ENDIF}
     AssertTrue('the names', Pos('The names:' + LineEnding + 'a.txt#1' + LineEnding +
       'a.txt#2' + LineEnding + 'b.txt', TFakeAI.Inputs[0]) > 0);
     AssertEquals(2, Length(Job.Plan));
@@ -1014,6 +1042,9 @@ begin
     AssertEquals(1, Job.Plan[1].Changes[0].Block);
   finally
     Job.Free;
+    {$IFDEF UNIX}
+    DeleteFile(Outside);
+    {$ENDIF}
   end;
 end;
 

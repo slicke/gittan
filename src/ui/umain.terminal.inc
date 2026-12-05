@@ -168,6 +168,7 @@ begin
     FSearchView.Parent := FBottomPanel;
     FSearchView.Align := alClient;
     FSearchView.OnSearch := @SearchAsk;
+    FSearchView.OnEdited := @SearchEdited;
     FSearchView.OnOpen := @SearchOpen;
     FSearchView.OnLeave := @SearchLeave;
     FSearchView.Font.Assign(Edit.Font);
@@ -263,6 +264,12 @@ begin
   FSearchJob.Start;
 end;
 
+{ The field's text changed: the search that runs is for the one before. }
+procedure TRepoFrame.SearchEdited(Sender: TObject);
+begin
+  AbandonSearchJob;
+end;
+
 procedure TRepoFrame.SearchJobDone(Sender: TObject);
 var
   Job: TGittanSearchJob;
@@ -295,6 +302,15 @@ var
   Y: integer;
   Row: string;
 begin
+  { git grep looks in the work tree. With two commits compared, the
+    file the tree shows is the right commit's, where the hit may be on
+    another row or not there at all: the work tree's file is shown
+    then. Compared with the work tree, the change view has that file. }
+  if FRepo.IsRange and not ((FView = gvFile) and (ShownRelPath = APath)) then
+  begin
+    FileTree.Selected := nil;
+    OpenFile(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath));
+  end;
   ShowFileLine(APath, ARow);
   { The caret at the match: git counts bytes, the editor UTF-16 units. }
   if (ACol > 1) and Edit.Visible and (ShownRelPath = APath) and (Edit.Carets.Count > 0) then

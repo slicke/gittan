@@ -704,7 +704,8 @@ begin
   FCommitMemo.Enabled := not Continuing;
   FCommitTopRow.Visible := FOperation = '';
   FCommitAmend.Enabled := not Busy;
-  FComposeButton.Enabled := CanCompose and (FChoosableCount > 0) and not FComposing;
+  FComposeButton.Enabled := CanCompose and (FChoosableCount > 0) and not FComposing and
+    ((FSplitJob = nil) or FComposeOpen);
   { A merge's commit takes them too, but there the chevron shows only
     with an option on; carrying on with a rebase or a cherry-pick does
     not commit through Commit. }
@@ -1449,7 +1450,17 @@ begin
       Application.QueueAsyncCall(@ComposeNextAsync, 0);
     end
     else
+    begin
+      { A commit that failed ends Commit All, with the options that were
+        kept for the commits after it. }
       FComposing := False;
+      if FComposeMade > 0 then
+      begin
+        FSkipHooks := False;
+        FCoAuthors := nil;
+        UpdateCommitOptions;
+      end;
+    end;
 end;
 
 procedure TRepoFrame.ShowCommitFailure(const AError: string);
