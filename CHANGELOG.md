@@ -11,6 +11,7 @@
 - The color themes of VS Code, VS Code Insiders, VSCodium and Cursor, those that come with the program and those you installed, are listed under View > Syntax Theme and in the settings beside Gittan's own. A theme colors the code in the appearance it is made for, a dark one in dark mode, and Gittan's default theme colors it in the other; the menu greys out the themes that do not fit the current appearance.
 
 - Commit > Compose Commits... lays the changes out as the commits they will become before any is made: a list of commits with their messages, and for each the changes it takes. A changed file is listed block by block, so a fix and a refactoring in the same file can go into different commits; move a change to another commit, or to a new one, with Move To or by dragging it onto the commit. The dialog first asks how to start (split by hand, one commit per file, or let the agent suggest), and its commits are steps: one is checked off once it has a message, Next goes to the next one that lacks its message, and the last step sums up what will be made. Commit All makes the commits from the top, and Show in Commit Section puts one of them in the Commit section to look at in the change view first. The Commit section has Compose... for it beside Amend.
+- A syntax theme of Gittan's own under View > Syntax Theme and in the settings: Gittan, in the colors of the new icon, with red and green left to the diff.
 
 ### Changed
 
@@ -20,6 +21,7 @@
 - The message field of the Commit section grows with the message, so a message of several lines is read without scrolling, and is small again after the commit.
 - A review comment in the change view is easier to read: each author has a colored tile with their letter, the name stands apart from the dimmed age, the text is indented under the name, an app's name has a "bot" label in place of "[bot]", and a code block or a suggested change is a box of its own, the suggestion in green. Resolved and Outdated are labels, and an outdated comment at the top of the file says which line it was on.
 - The line numbers of the change view have the same margins as the file view's. The editor draws them itself now, through an event that Gittan added to ATSynEdit (`OnCalcLineNumber`). ATSynEdit also has Gittan's fix for a text that showed cut off after another one, and two options of Gittan's that keep a line's strip and number, and the lines down a block of code, off the review comments under it, so Gittan no longer works around any of them (ATSynEdit updated).
+- A new icon and wordmark: a moose whose antlers are git's branch sign, in place of the window with a red and a green line. The dialogs and the welcome view show it too.
 
 ### Fixed
 

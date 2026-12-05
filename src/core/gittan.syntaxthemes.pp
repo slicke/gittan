@@ -62,7 +62,7 @@ const
   { Role order: Text, Variable, Type, Function, Constant, Keyword, Control,
     Error, String, Regex, Comment, Preproc, Number, Value, TagBound, Tag,
     Attribute. }
-  BuiltinSyntaxThemes: array[0..4] of TSyntaxTheme = (
+  BuiltinSyntaxThemes: array[0..5] of TSyntaxTheme = (
     { VS Code's Light+ and Dark+ token colors. }
     (Name: 'VS Code';
      Light: (NoColor, $001080, $267F99, $795E26, $0070C1, $0000FF, $AF00DB,
@@ -111,7 +111,19 @@ const
      Dark: (NoColor, $67B7A4, $5DD8FF, $67B7A4, $A167E6, $FC5FA3, $FC5FA3,
        $FF8170, $FC6A5D, $FC6A5D, $6C7986, $FD8F3F, $D0BF69, $D0BF69,
        NoColor, $FC5FA3, $BF8555);
-     Bold: [trKeyword, trControl]; Italic: []; Side: tsBoth)
+     Bold: [trKeyword, trControl]; Italic: []; Side: tsBoth),
+    { Gittan's own, the colors of its identity (spec/icon.md) on the
+      icon's dark blue and on white: blue keywords, violet control flow,
+      amber strings, teal types and numbers, grey comments in italics.
+      Red and green are left to the diff; only an error is red. }
+    (Name: 'Gittan';
+     Light: (NoColor, NoColor, $00736B, $0B4FA8, $B5431B, $1F5FD0, $7A3FC8,
+       $D22B3A, $8F5400, $B5431B, $5E6A82, $7A3FC8, $00736B, $8F5400,
+       $5E6A82, $1F5FD0, $00736B);
+     Dark: (NoColor, NoColor, $5FD4C8, $9FD0FF, $FF9E7A, $7AA7FF, $C49BFF,
+       $FF4B58, $F2C879, $FF9E7A, $8C98AF, $C49BFF, $5FD4C8, $F2C879,
+       $8C98AF, $7AA7FF, $5FD4C8);
+     Bold: []; Italic: [trComment]; Side: tsBoth)
   );
 
   {** How many of SyntaxThemes are Gittan's own; the rest were added. }
