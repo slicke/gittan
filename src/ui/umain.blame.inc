@@ -180,6 +180,7 @@ begin
   AbandonTimelapseJob;
   AbandonChangeJob;
   AbandonSignJob;
+  AbandonSearchJob;
   if FTrustJob <> nil then
   begin
     FTrustJob.Stop(False);

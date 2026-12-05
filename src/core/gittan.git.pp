@@ -1444,6 +1444,13 @@ function RunTool(const AExe, ADir: string; const AArgs, ASkip, AEnv: array of st
   git waited for its end as long as the command lived. }
 procedure SpawnProcess(AProcess: TProcess);
 
+{** Takes (AHold) and gives back the lock SpawnProcess starts a process
+  under, for a descriptor made elsewhere that no process Gittan starts
+  may inherit (gittan.pty's terminal and its report pipe): made and set
+  close-on-exec while it is held, no fork comes in between. Nothing on
+  Windows, where a handle is made not inheritable. }
+procedure HoldSpawn(AHold: boolean);
+
 {** Runs a command line tool (AExe: a forge's, gh) in ADir with AArgs and
   AEnv ("NAME=value") added to the environment, and answers whether it
   exited with 0, with its standard output in AOutput and, on failure,
@@ -1695,7 +1702,7 @@ implementation
 
 uses
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}BaseUnix,{$ENDIF}
-  Pipes, md5, StrUtils, DateUtils, gittan.textfile;
+  Pipes, md5, StrUtils, DateUtils, gittan.textfile, gittan.cmdlog;
 
 constructor TGittanDeadline.Create(ASeconds: integer);
 begin
@@ -1940,6 +1947,7 @@ const
 var
   Found, Output, Err, Entry, Name: string;
   Status, p: integer;
+  Ran: boolean;
 {$endif}
 begin
   Result := TGitRun.Create;
@@ -1951,8 +1959,15 @@ begin
   Found := Trim(Found);
   if (Found = '') or (Found = Shim) or not FileExists(Found) then
     Exit;
-  if not RunTool(Xcrun, GetTempDir, ['/usr/bin/env', '-0'], [], [], Output, Err,
-    Status, nil) or (Status <> 0) then
+  { The environment is not for the Git Log. }
+  CmdLogSecret(True);
+  try
+    Ran := RunTool(Xcrun, GetTempDir, ['/usr/bin/env', '-0'], [], [], Output, Err,
+      Status, nil);
+  finally
+    CmdLogSecret(False);
+  end;
+  if not Ran or (Status <> 0) then
     Exit;
   for Entry in Output.Split([#0]) do
   begin
@@ -2633,6 +2648,16 @@ begin
 end;
 {$endif}
 
+procedure HoldSpawn(AHold: boolean);
+begin
+  {$ifdef unix}
+  if AHold then
+    EnterCriticalSection(GSpawnLock)
+  else
+    LeaveCriticalSection(GSpawnLock);
+  {$endif}
+end;
+
 procedure SpawnProcess(AProcess: TProcess);
 begin
   {$ifdef unix}
@@ -2649,6 +2674,22 @@ begin
   {$endif}
 end;
 
+{ The exit code the log shows for RunTool's status, which on Unix is the
+  raw wait status (1 is 256 there): the code, 128 + the signal, or -1
+  for a tool that did not run to its end. }
+function LogStatus(ARan: boolean; AStatus: integer): integer;
+begin
+  Result := AStatus;
+  if not ARan then
+    Exit(-1);
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  if wifexited(AStatus) then
+    Result := wexitstatus(AStatus)
+  else if wifsignaled(AStatus) then
+    Result := 128 + wtermsig(AStatus);
+  {$ENDIF}
+end;
+
 function RunTool(const AExe, ADir: string; const AArgs, ASkip, AEnv: array of string;
   out AOutput, AError: string; out AStatus: integer;
   AOnOutput: TGittanOutputEvent; const AInput: string = '';
@@ -2658,14 +2699,18 @@ var
   Writer: TToolInputWriter;
   Skip: array of string;
   i: integer;
-  Got, OutOpen, ErrOpen: boolean;
+  Got, OutOpen, ErrOpen, Spawned: boolean;
   OutLen, ErrLen: SizeInt;
+  Began: QWord;
 begin
   AOutput := '';
   AError := '';
   OutLen := 0;
   ErrLen := 0;
   AStatus := -1;
+  Result := False;
+  Spawned := False;
+  Began := GetTickCount64;
   { An argument is passed as a C string (Windows: in the command line),
     which a NUL ends: the tool would get less than the caller checked
     or meant. }
@@ -2721,6 +2766,7 @@ begin
     except
       Exit(False);
     end;
+    Spawned := True;
     { The input ends once AInput is written (at once without one): a
       hook or an alias that reads it would otherwise wait for ever, and
       the app with it. }
@@ -2760,6 +2806,16 @@ begin
     { The buffers to what was read, on every way out. }
     SetLength(AOutput, OutLen);
     SetLength(AError, ErrLen);
+    { The Git Log panel's line (gittan.cmdlog); the log is gone while
+      the program ends. A log that cannot take the line (no memory)
+      must not keep the tool from being cleaned up below, nor turn a
+      command that worked into one that raised. }
+    try
+      if CmdLog <> nil then
+        CmdLog.Add(AExe, ADir, AArgs, integer(GetTickCount64 - Began), Spawned,
+          LogStatus(Result, AStatus), AOutput, AError);
+    except
+    end;
     { The tool has ended (or was ended); the writer is told to stop, as
       the pipe may still be held by what the tool left behind. }
     if Writer <> nil then
@@ -9475,9 +9531,9 @@ end;
   file under its new path, which is how the file tree lists it. }
 function TGittanRepo.FileChanges(const APath: string; ALines: TStrings): boolean;
 var
-  Output, Line, FileName, Tracked: string;
+  Output, Line, FileName, Tracked, Target: string;
   Raw: TStringList;
-  InHunk: boolean;
+  InHunk, IsLink: boolean;
   Marker: char;
 begin
   ALines.Clear;
@@ -9508,7 +9564,8 @@ begin
         Exit;
       end;
       FileName := FullPath(APath);
-      if FileExists(FileName) then
+      IsLink := ReadLinkAt(FileName, Target);
+      if IsLink or FileExists(FileName) then
       begin
         if RunGit(FRoot, ['--literal-pathspecs', 'ls-files', '--', APath], Tracked,
           CompareIndex) and
@@ -9516,9 +9573,18 @@ begin
           Marker := ' '
         else
           Marker := '+';
-        SplitLf(ReadFileBytes(FileName), Raw);
-        for Line in Raw do
-          ALines.Add(Marker + BareLine(Line));
+        { A symbolic link is where it leads, which is what git keeps of
+          it and diffs, never the text of the file there: that file may
+          lie outside the repository, and these lines are shown, and
+          sent to an agent that plans commits. }
+        if IsLink then
+          ALines.Add(Marker + Target)
+        else
+        begin
+          SplitLf(ReadFileBytes(FileName), Raw);
+          for Line in Raw do
+            ALines.Add(Marker + BareLine(Line));
+        end;
       end;
       Exit;
     end;

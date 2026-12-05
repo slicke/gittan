@@ -140,7 +140,9 @@ end;
   nothing and hid the Changes and Commit headings): first the tick tip
   goes, it can be read again with more room, then the message box
   shrinks down to CommitMemoMin. A note that says something of this
-  commit stays. }
+  commit stays. The message box asks for the height of its text
+  (CommitMemoWanted), so a message of many lines is read without
+  scrolling while there is room. }
 procedure TRepoFrame.FitCommitPanel;
 var
   Avail, Full, Over, MemoFull, MemoLeast: integer;
@@ -165,7 +167,8 @@ begin
     FTipHeight := FCommitNote.HeightFor(FCommitNote.Parent.ClientWidth -
       FCommitNote.BorderSpacing.Left - FCommitNote.BorderSpacing.Right -
       2 * FCommitNote.BorderSpacing.Around) + FCommitNote.BorderSpacing.Top;
-  MemoFull := Px(CommitMemoHeight);
+  MemoFull := CommitMemoWanted;
+  FMemoWanted := MemoFull;
   MemoLeast := Px(CommitMemoMin);
   { The panel's height with the whole message box and the tip. }
   Full := FCommitPanel.Height;
@@ -186,6 +189,43 @@ begin
   finally
     FFittingCommit := False;
   end;
+end;
+
+{ The height the message box would take: CommitMemoHeight, or what its
+  text needs once that is more, up to CommitMemoMax and a third of the
+  tree panel. The widgetset says what the text needs where it can
+  (Cocoa's layout, the lines of a Windows edit control); elsewhere the
+  text is measured as wrapped at the box's width, which may be a line
+  off. }
+function TRepoFrame.CommitMemoWanted: integer;
+var
+  Need, Most: integer;
+  {$IF not (defined(LCLCocoa) or defined(LCLWin32))}
+  C: TCanvas;
+  R: TRect;
+  S: string;
+  {$ENDIF}
+begin
+  Result := Px(CommitMemoHeight);
+  if not FCommitMemo.HandleAllocated then
+    Exit;
+  {$IF defined(LCLCocoa)}
+  Need := MemoFullHeight(FCommitMemo.Handle);
+  {$ELSEIF defined(LCLWin32)}
+  Need := MemoFullHeight(FCommitMemo);
+  {$ELSE}
+  S := FCommitMemo.Text;
+  { A line break at the end is a line to write on. }
+  if (S = '') or (S[Length(S)] in [#10, #13]) then
+    S := S + 'X';
+  C := MeasureCanvas(FCommitMemo.Font);
+  R := Rect(0, 0, Max(FCommitMemo.ClientWidth - Px(12), Px(40)), 0);
+  DrawText(C.Handle, PChar(S), Length(S), R,
+    DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX or DT_EDITCONTROL);
+  Need := R.Bottom + FCommitMemo.Height - FCommitMemo.ClientHeight + Px(10);
+  {$ENDIF}
+  Most := Max(Result, Min(Px(CommitMemoMax), FTreePanel.ClientHeight div 3));
+  Result := EnsureRange(Need, Result, Most);
 end;
 
 procedure TRepoFrame.LayoutRepoFiles;

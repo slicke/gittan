@@ -2,8 +2,30 @@
 
 ## Unreleased
 
+### Added
+
+- A terminal under the editor on macOS, Linux and Windows (PowerShell): View > Terminal (Cmd+J on macOS, Ctrl+J elsewhere) opens your shell in the repository's folder, with colors, full-screen programs such as vim and less, scrollback, selection and copy and paste. A button at the right end of the status bar shows and hides it.
+- In the terminal, a file's name, a commit's id and a web address are underlined under the mouse, and a click with Cmd (Ctrl on Linux and Windows) opens them: the file in Gittan at the line a compiler, grep or a stack trace wrote after it (`src/a.pp:12:5`, `a.pp(12,5)`), the commit against its parent, the address in the browser. Hyperlinks a program makes itself (`ls --hyperlink`, `gh`) work the same way.
+- View > Git Log lists every git and gh command Gittan runs in the repository, in a tab beside the terminal: when it ran, how long it took and the command as you would type it, with a red dot when it did not end with 0. A click on a row shows where it ran, its exit code and what it wrote; Copy copies the command, with every setting Gittan gave it, to run it yourself. A password in an address is hidden.
+- Edit > Find in Repository... (Cmd+Alt+Shift+F on macOS, Ctrl+Alt+Shift+F elsewhere) searches every file of the repository for a text, in a Search tab beside the terminal: the hits are listed under their files as you type, with the match marked, and a click shows the file at that line. Switches beside the field match the case, whole words only or a regular expression. Untracked files are searched too; ignored and binary files are not. A text selected in the editor is searched for at once.
+- The color themes of VS Code, VS Code Insiders, VSCodium and Cursor, those that come with the program and those you installed, are listed under View > Syntax Theme and in the settings beside Gittan's own. A theme colors the code in the appearance it is made for, a dark one in dark mode, and Gittan's default theme colors it in the other; the menu greys out the themes that do not fit the current appearance.
+
+- Commit > Compose Commits... lays the changes out as the commits they will become before any is made: a list of commits with their messages, and for each the changes it takes. A changed file is listed block by block, so a fix and a refactoring in the same file can go into different commits; move a change to another commit, or to a new one, with Move To or by dragging it onto the commit. The dialog first asks how to start (split by hand, one commit per file, or let the agent suggest), and its commits are steps: one is checked off once it has a message, Next goes to the next one that lacks its message, and the last step sums up what will be made. Commit All makes the commits from the top, and Show in Commit Section puts one of them in the Commit section to look at in the change view first. The Commit section has Compose... for it beside Amend.
+
+### Changed
+
+- AI > Split into Commits... shows its plan in the Compose Commits dialog instead of a list to pick from, and the agent may now put the blocks of one file in different commits. The plan can be changed before it is used, and Commit All makes every commit of it.
+- In the Commit section, Amend has a row of its own with Compose..., and the menu with Sign Off, Skip Hooks and Co-authors is named More, at the left of the Commit button.
+- The Commit button is the Commit section's main button: it fills its row in the accent color, as Push does in the status bar, and says how many files it commits ("Commit 2 Files"). While nothing can be committed it is dimmed, its tooltip says what is missing, and a click on it without a message puts the caret in the message field.
+- The message field of the Commit section grows with the message, so a message of several lines is read without scrolling, and is small again after the commit.
+- A review comment in the change view is easier to read: each author has a colored tile with their letter, the name stands apart from the dimmed age, the text is indented under the name, an app's name has a "bot" label in place of "[bot]", and a code block or a suggested change is a box of its own, the suggestion in green. Resolved and Outdated are labels, and an outdated comment at the top of the file says which line it was on.
+- The line numbers of the change view have the same margins as the file view's. The editor draws them itself now, through an event that Gittan added to ATSynEdit (`OnCalcLineNumber`). ATSynEdit also has Gittan's fix for a text that showed cut off after another one, and two options of Gittan's that keep a line's strip and number, and the lines down a block of code, off the review comments under it, so Gittan no longer works around any of them (ATSynEdit updated).
+
 ### Fixed
 
+- Two review comments at the top of a file, or two on one line from a pull request and an AI review, no longer paint over each other.
+- A new symbolic link that git does not track yet shows as the one line git keeps of it, where it leads. It showed the text of the file it leads to, which may lie outside the repository.
+- The editor's zoom is kept for the next start. A zoom applies to every tab, so a tab left at another zoom no longer puts that one back when Gittan closes.
 - The output of a hook shows hidden text, double underline and overline as a terminal does, and a color for the underline no longer turns the text after it dim, italic or underlined.
 
 ## 1.1 (build-149, 2026-12-01)

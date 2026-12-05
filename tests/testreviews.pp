@@ -26,6 +26,7 @@ type
     procedure TestMapLineChanged;
     procedure TestMapLineRemoved;
     procedure TestReviewAge;
+    procedure TestAuthorTile;
     procedure TestRelativeAge;
     procedure TestCommentMarkdown;
     procedure TestCommentMarkdownCode;
@@ -201,6 +202,28 @@ begin
   AssertEquals('a removed line goes to the line before the removal', 23, MapLine(Diff, 20));
   AssertEquals(23, MapLine(Diff, 21));
   AssertEquals(1, MapLine('@@ -1 +0,0 @@'#10'-x'#10, 1));
+end;
+
+procedure TReviewsTest.TestAuthorTile;
+var
+  Bot: boolean;
+begin
+  AssertEquals('ada', AuthorName('ada', Bot));
+  AssertFalse(Bot);
+  AssertEquals('coderabbitai', AuthorName('coderabbitai[bot]', Bot));
+  AssertTrue(Bot);
+  AssertEquals('[bot]', AuthorName('[bot]', Bot));
+  AssertFalse(Bot);
+  AssertEquals('A', AuthorInitial('ada'));
+  AssertEquals('S', AuthorInitial('-sam'));
+  AssertEquals('7', AuthorInitial('7up'));
+  AssertEquals('ö', AuthorInitial('örjan'));
+  AssertEquals('?', AuthorInitial(''));
+  AssertEquals('?', AuthorInitial('--'));
+  AssertEquals(AuthorColorIndex('Ada', 8), AuthorColorIndex('ada', 8));
+  AssertTrue(AuthorColorIndex('ada', 8) in [0..7]);
+  AssertTrue(AuthorColorIndex('ada', 8) <> AuthorColorIndex('adb', 8));
+  AssertEquals(0, AuthorColorIndex('ada', 0));
 end;
 
 procedure TReviewsTest.TestReviewAge;

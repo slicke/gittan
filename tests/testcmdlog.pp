@@ -1,0 +1,240 @@
+unit testcmdlog;
+
+{** Tests of gittan.cmdlog: the log of the commands Gittan runs, and
+  that gittan.git's RunTool writes to it. }
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes, SysUtils, fpcunit, testregistry, gittan.cmdlog, gittan.git;
+
+type
+  TCmdLogTest = class(TTestCase)
+  published
+    procedure TestRing;
+    procedure TestLine;
+    procedure TestHidePassword;
+    procedure TestDuration;
+    procedure TestCutPassword;
+    procedure TestSecret;
+    procedure TestCleared;
+    procedure TestRunToolLogs;
+  end;
+
+implementation
+
+procedure TCmdLogTest.TestRing;
+var
+  Log: TGittanCmdLog;
+  E: TGittanCmdEntries;
+  i: integer;
+begin
+  Log := TGittanCmdLog.Create(3);
+  try
+    AssertEquals(0, Log.Last);
+    AssertEquals(1, Log.First);
+    AssertEquals(0, Length(Log.Since(0)));
+    for i := 1 to 5 do
+      Log.Add('/usr/bin/git', '/repo', ['status', IntToStr(i)], i, True, 0, 'out', '');
+    { The last three are kept, under the numbers they got. }
+    AssertEquals(5, Log.Last);
+    AssertEquals(3, Log.First);
+    E := Log.Since(0);
+    AssertEquals(3, Length(E));
+    AssertEquals(3, E[0].Seq);
+    AssertEquals('3', E[0].Args[1]);
+    AssertEquals('5', E[2].Args[1]);
+    AssertEquals('git', E[0].Tool);
+    AssertEquals('/repo', E[0].Dir);
+    E := Log.Since(4);
+    AssertEquals(1, Length(E));
+    AssertEquals(5, E[0].Seq);
+    AssertEquals(0, Length(Log.Since(5)));
+    AssertEquals(0, Length(Log.Since(9)));
+    { What a command wrote is cut, its size kept. }
+    Log.Add('gh.exe', '', [], 0, False, -1, StringOfChar('x', CmdLogOutput + 10), 'e');
+    E := Log.Since(5);
+    AssertEquals('gh', E[0].Tool);
+    AssertEquals(CmdLogOutput, Length(E[0].Output));
+    AssertEquals(CmdLogOutput + 10, E[0].OutputSize);
+    AssertFalse(E[0].Started);
+    Log.Clear;
+    AssertEquals(0, Length(Log.Since(0)));
+    AssertEquals(6, Log.Last);
+    Log.Add('git', '', ['a'], 0, True, 0, '', '');
+    AssertEquals(7, Log.Since(6)[0].Seq);
+  finally
+    Log.Free;
+  end;
+end;
+
+procedure TCmdLogTest.TestLine;
+var
+  Log: TGittanCmdLog;
+  E: TGittanCmdEntry;
+begin
+  Log := TGittanCmdLog.Create(2);
+  try
+    Log.Add('/usr/bin/git', '', ['-c', 'core.quotepath=false', '-c', 'a.b=c d', 'commit', '-m',
+      'It''s done', '--', 'my file.txt', '*.pp'], 0, True, 0, '', '');
+    E := Log.Since(0)[0];
+    AssertEquals('git commit -m ''It''\''''s done'' -- ''my file.txt'' ''*.pp''', CmdLogLine(E));
+    { In full, with the path of the program that ran. }
+    AssertEquals('/usr/bin/git -c core.quotepath=false -c ''a.b=c d'' commit -m ' +
+      '''It''\''''s done'' -- ''my file.txt'' ''*.pp''', CmdLogLine(E, True));
+    { Only git's own leading settings are left out. }
+    Log.Add('/opt/gh', '', ['-c', 'x', 'pr', 'view'], 0, True, 0, '', '');
+    AssertEquals('gh -c x pr view', CmdLogLine(Log.Since(1)[0]));
+  finally
+    Log.Free;
+  end;
+  AssertEquals('''''', ShellWord(''));
+  AssertEquals('HEAD^', ShellWord('HEAD^'));
+  AssertEquals('''HEAD~1''', ShellWord('HEAD~1'));
+  AssertEquals('räksmörgås', ShellWord('räksmörgås'));
+end;
+
+procedure TCmdLogTest.TestHidePassword;
+begin
+  AssertEquals('https://me:***@host/x.git', HideUrlPassword('https://me:secret@host/x.git'));
+  AssertEquals('https://me@host/x.git', HideUrlPassword('https://me@host/x.git'));
+  AssertEquals('https://host:8080/a@b', HideUrlPassword('https://host:8080/a@b'));
+  AssertEquals('a https://u:***@h b ssh://v:***@i', HideUrlPassword('a https://u:p@h b ssh://v:q@i'));
+  AssertEquals('git@github.com:me/x.git', HideUrlPassword('git@github.com:me/x.git'));
+  AssertEquals('', HideUrlPassword(''));
+end;
+
+{ A stream cut inside an address keeps no start of its password. }
+procedure TCmdLogTest.TestCutPassword;
+const
+  Url = 'https://me:secretsecret@host/x.git';
+var
+  Log: TGittanCmdLog;
+  E: TGittanCmdEntries;
+  Lead: string;
+  Cut: integer;
+begin
+  AssertEquals('to https://me:***', HideUrlPassword('to https://me:sec', True));
+  AssertEquals('to https://me:sec', HideUrlPassword('to https://me:sec', False));
+  AssertEquals('https://u:***@h and https://host:***',
+    HideUrlPassword('https://u:p@h and https://host:80', True));
+  AssertEquals('https://host/pa', HideUrlPassword('https://host/pa', True));
+  AssertEquals('https://me', HideUrlPassword('https://me', True));
+  Log := TGittanCmdLog.Create(2);
+  try
+    { The limit at every place in the address. }
+    for Cut := 1 to Length(Url) do
+    begin
+      Lead := StringOfChar('x', CmdLogOutput - Cut - 1) + ' ';
+      Log.Clear;
+      Log.Add('git', '', [], 0, True, 0, Lead + Url + ' more', Lead + Url);
+      E := Log.Since(0);
+      AssertEquals('cut at ' + IntToStr(Cut), 0, Pos('sec', E[0].Output));
+      AssertEquals('cut at ' + IntToStr(Cut), 0, Pos('sec', E[0].Error));
+      AssertEquals(Length(Lead + Url + ' more'), E[0].OutputSize);
+    end;
+  finally
+    Log.Free;
+  end;
+end;
+
+{ What a tool wrote under CmdLogSecret is not kept, its sizes are. }
+procedure TCmdLogTest.TestSecret;
+var
+  Log: TGittanCmdLog;
+  E: TGittanCmdEntries;
+begin
+  Log := TGittanCmdLog.Create(4);
+  try
+    CmdLogSecret(True);
+    try
+      CmdLogSecret(True);
+      CmdLogSecret(False);
+      Log.Add('gh', '', ['auth', 'token'], 0, True, 0, 'gho_token', 'warning');
+    finally
+      CmdLogSecret(False);
+    end;
+    Log.Add('gh', '', ['pr', 'list'], 0, True, 0, 'list', '');
+    E := Log.Since(0);
+    AssertEquals('', E[0].Output);
+    AssertEquals('', E[0].Error);
+    AssertEquals(9, E[0].OutputSize);
+    AssertEquals('token', E[0].Args[1]);
+    AssertEquals('list', E[1].Output);
+  finally
+    Log.Free;
+  end;
+end;
+
+{ Where the log was emptied comes with what is new. }
+procedure TCmdLogTest.TestCleared;
+var
+  Log: TGittanCmdLog;
+  E: TGittanCmdEntries;
+  Cleared: QWord;
+begin
+  Log := TGittanCmdLog.Create(4);
+  try
+    Log.Add('git', '', ['a'], 0, True, 0, '', '');
+    Log.Add('git', '', ['b'], 0, True, 0, '', '');
+    E := Log.Since(0, Cleared);
+    AssertEquals(2, Length(E));
+    AssertEquals(0, Cleared);
+    AssertEquals(2, Log.Clear);
+    { One added right after is over the number Clear gave. }
+    Log.Add('git', '', ['c'], 0, True, 0, '', '');
+    E := Log.Since(2, Cleared);
+    AssertEquals(1, Length(E));
+    AssertEquals('c', E[0].Args[0]);
+    AssertEquals(2, Cleared);
+    { A reader that was at 1 gets the new one alone, and the mark. }
+    E := Log.Since(1, Cleared);
+    AssertEquals(1, Length(E));
+    AssertEquals(2, Cleared);
+  finally
+    Log.Free;
+  end;
+end;
+
+procedure TCmdLogTest.TestDuration;
+begin
+  AssertEquals('12 ms', CmdLogDuration(12));
+  AssertEquals('1.4 s', CmdLogDuration(1450));
+  AssertEquals('2 min 5 s', CmdLogDuration(125000));
+end;
+
+procedure TCmdLogTest.TestRunToolLogs;
+var
+  Output, Error: string;
+  Before: QWord;
+  E: TGittanCmdEntries;
+  i: integer;
+  Found: boolean;
+begin
+  Before := CmdLog.Last;
+  AssertTrue(RunGitIn(GetTempDir, ['version'], Output, Error));
+  { Other threads may run git too: the entry is among the new ones. }
+  E := CmdLog.Since(Before);
+  Found := False;
+  for i := 0 to High(E) do
+    if (CmdLogLine(E[i]) = 'git version') and E[i].Started and (E[i].Status = 0) and
+      (Pos('git version', E[i].Output) = 1) then
+      Found := True;
+  AssertTrue('git version is in the log', Found);
+  { The exit code, not Unix's wait status (256 for 1). }
+  Before := CmdLog.Last;
+  RunGitIn(GetTempDir, ['rev-parse', '--verify', '--quiet', 'no-such-ref'], Output, Error);
+  E := CmdLog.Since(Before);
+  Found := False;
+  for i := 0 to High(E) do
+    if (Pos('no-such-ref', CmdLogLine(E[i])) > 0) and E[i].Started and
+      (E[i].Status > 0) and (E[i].Status < 256) then
+      Found := True;
+  AssertTrue('the exit code is decoded', Found);
+end;
+
+initialization
+  RegisterTest(TCmdLogTest);
+end.

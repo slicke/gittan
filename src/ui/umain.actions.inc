@@ -427,8 +427,7 @@ end;
 procedure TRepoFrame.MenuZoomResetClick(Sender: TObject);
 begin
   Edit.OptScaleFont := 0;
-  FEditOld.OptScaleFont := 0;
-  EditorMetricsChanged;
+  EditChangeZoom(Edit);
 end;
 
 procedure TRepoFrame.MenuFontClick(Sender: TObject);
@@ -451,6 +450,12 @@ begin
   FEditOld.Font.Assign(AFont);
   if FCommandPage <> nil then
     FCommandPage.Console.Font.Assign(AFont);
+  if FTermView <> nil then
+  begin
+    FTermView.Font.Assign(AFont);
+    FCmdLogView.Font.Assign(AFont);
+    FSearchView.Font.Assign(AFont);
+  end;
   Edit.Update(True);
   FEditOld.Update(True);
   EditorMetricsChanged;
@@ -740,7 +745,7 @@ procedure TRepoFrame.PreviewSettings(AFont: TFont; ATheme, ATabSize: integer);
 begin
   if not Edit.Font.IsEqual(AFont) then
     ApplyEditorFont(AFont);
-  if ATheme <> FSyntaxTheme then
+  if (ATheme >= 0) and (ATheme <> FSyntaxTheme) then
     SetSyntaxTheme(ATheme);
   ApplyTabSize(ATabSize);
 end;
@@ -1261,7 +1266,6 @@ var
   Down: boolean;
   R: TRect;
 begin
-  DrawGapGutter(TATSynEdit(Sender), C);
   DrawBlame(TATSynEdit(Sender), C);
   DrawInitials(TATSynEdit(Sender), C);
   DrawDiscard(TATSynEdit(Sender), C);
@@ -2839,7 +2843,8 @@ end;
   pull, push, fetch and the commit graph; the transport buttons take
   their step (UpdateStatusTransport); the cross after the base ends the
   comparison; the pull request drops its list;
-  the name and the file count go back to the summary. }
+  the name and the file count go back to the summary; the terminal's
+  button shows or hides its panel. }
 procedure TRepoFrame.StatusPartClick(Sender: TObject; APart: TGittanStatusPart;
   const AScreenRect: TRect);
 begin
@@ -2860,6 +2865,8 @@ begin
       PullChipClick(AScreenRect);
     spUpdate:
       UpdateDialog;
+    spTerminal:
+      TerminalButtonClick;
     spLeft, spPrimary, spRight:
       StatusStepClick(FStatusSteps[APart], AScreenRect);
   end;
