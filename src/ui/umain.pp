@@ -130,6 +130,10 @@ type
   TCommitMemo = class(TMemo)
   protected
     procedure InitializeWnd; override;
+    {$IFDEF LCLCocoa}
+    { The subject's length stays in the corner (gittan.memohint). }
+    procedure Resize; override;
+    {$ENDIF}
     {$IFDEF LCLWin32}
     { The scroll bar only while the text overflows (gittan.memoscroll). }
     procedure Change; override;
@@ -602,7 +606,7 @@ type
     FCheckImages: TImageList;
     FCommitOn, FCommitOff: TStringList;
     FCommitPanel, FCommitBox, FCommitRow, FCommitTopRow: TPanel;
-    FComposeButton: TLabel;
+    FComposeButton: TGittanMainButton;
     FCommitHeader: TGittanSectionHeader;
     { Whether there is nothing to commit, and whether the section folded
       itself for that (umain.commit.inc, UpdateCommitState). }
@@ -3166,9 +3170,8 @@ resourcestring
   rsCommitAmendButton = 'Amend Commit';
   rsCommitAmend = 'Amend';
   rsCommitMore = 'More';
-  rsComposeButton = 'Compose...';
-  rsComposeButtonHint = 'Lay the changes out as several commits before any is made ' +
-    '(Commit > Compose Commits...).';
+  rsComposeButton = 'Compose';
+  rsComposeButtonHint = 'Lay the changes out as several commits before any is made';
   rsSignOffItem = 'Sign Off';
   rsSkipHooksItem = 'Skip Hooks';
   rsCoAuthorsItem = 'Co-authors...';
@@ -4610,11 +4613,23 @@ begin
   inherited InitializeWnd;
   {$IFDEF LCLCocoa}
   SetMemoPlaceholder(Handle, TextHint);
+  { A text set before the field had its view is styled now. }
+  if Owner is TRepoFrame then
+    TRepoFrame(Owner).UpdateSubjectCount;
   {$ENDIF}
   {$IFDEF LCLWin32}
   FitMemoScrollBar(Self);
   {$ENDIF}
 end;
+
+{$IFDEF LCLCocoa}
+procedure TCommitMemo.Resize;
+begin
+  inherited Resize;
+  if HandleAllocated then
+    PlaceMemoCorner(Handle);
+end;
+{$ENDIF}
 
 {$IFDEF LCLWin32}
 procedure TCommitMemo.Change;

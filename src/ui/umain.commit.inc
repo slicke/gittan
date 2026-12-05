@@ -90,9 +90,10 @@ begin
   FCommitRow.Top := 1000;
   FCommitRow.BorderSpacing.Top := 6;
   FCommitRow.Parent := FCommitBox;
-  { A row of its own over the Commit button's: Amend at the left and
-    Compose, which opens the Compose Commits dialog (umain.ai.inc), at
-    the right. Shown while nothing is in progress, as Amend is. }
+  { A row of its own over the Commit button's, what the commit is
+    made with: Amend at the left, More and its menu at the right, the
+    subject's length before it. The button has its row to itself, so
+    "Commit 12 Files" fits. }
   FCommitTopRow := TPanel.Create(Self);
   FCommitTopRow.BevelOuter := bvNone;
   FCommitTopRow.Caption := '';
@@ -106,27 +107,16 @@ begin
   FCommitAmend.Align := alLeft;
   FCommitAmend.OnClick := @CommitAmendClick;
   FCommitAmend.Parent := FCommitTopRow;
-  { A label as More is, in the dim color: Commit is the section's one
-    button. }
-  FComposeButton := TLabel.Create(Self);
-  FComposeButton.Caption := rsComposeButton;
-  FComposeButton.Align := alRight;
-  FComposeButton.Layout := tlCenter;
-  FComposeButton.Cursor := crHandPoint;
-  FComposeButton.ShowHint := True;
-  FComposeButton.Hint := rsComposeButtonHint;
-  FComposeButton.Enabled := False;
-  FComposeButton.OnClick := @MenuComposeClick;
-  FComposeButton.Parent := FCommitTopRow;
+  { A label in the dim color: Commit is the section's one button. }
   FCommitOptions := TLabel.Create(Self);
-  FCommitOptions.Align := alLeft;
-  FCommitOptions.Left := 500;
+  FCommitOptions.Align := alRight;
+  FCommitOptions.Left := 3000;
   FCommitOptions.Layout := tlCenter;
   FCommitOptions.Cursor := crHandPoint;
   FCommitOptions.ShowHint := True;
   FCommitOptions.Hint := rsCommitOptionsHint;
   FCommitOptions.OnClick := @CommitOptionsClick;
-  FCommitOptions.Parent := FCommitRow;
+  FCommitOptions.Parent := FCommitTopRow;
   FCommitOptionsMenu := TPopupMenu.Create(Self);
   FSignOffItem := TMenuItem.Create(FCommitOptionsMenu);
   FSignOffItem.Caption := rsSignOffItem;
@@ -158,24 +148,45 @@ begin
   FSkipButton.OnClick := @SkipOperationClick;
   FSkipButton.Parent := FCommitRow;
   { The section's main button (gittan.mainbutton) takes what the row
-    has left of More, Abort and Skip. It is clicked while no commit can
+    has left of Compose, or of Abort and Skip. It is clicked while no commit can
     be made too, and its hint says why not (UpdateCommitState). }
+  { Compose at the row's right end, a quiet button of the same kind
+    in a tint of the accent: the Compose Commits dialog (umain.ai.inc),
+    which is Gittan's own and would not be found in a menu. Created
+    before Commit, which takes what is left. Not Ready while there is
+    nothing to compose (UpdateCommitState). }
+  FComposeButton := TGittanMainButton.Create(Self);
+  FComposeButton.Caption := rsComposeButton;
+  FComposeButton.Quiet := True;
+  FComposeButton.Align := alRight;
+  FComposeButton.Left := 5000;
+  FComposeButton.AutoSize := True;
+  FComposeButton.BorderSpacing.Left := 6;
+  FComposeButton.ShowHint := True;
+  FComposeButton.Hint := rsComposeButtonHint;
+  FComposeButton.Ready := False;
+  FComposeButton.OnClick := @MenuComposeClick;
+  FComposeButton.Parent := FCommitRow;
   FCommitButton := TGittanMainButton.Create(Self);
   FCommitButton.Caption := rsCommitButton;
   FCommitButton.Align := alClient;
   FCommitButton.ShowHint := True;
   FCommitButton.OnClick := @CommitButtonClick;
   FCommitButton.Parent := FCommitRow;
-  { After the row's other controls at the left, before the button. }
+  { The subject's length where the field cannot show it itself, which
+    is everywhere but Cocoa (UpdateSubjectCount): in Amend's row, before
+    More. Of two alRight controls the one with
+    the smaller Left is the left one, and this one is shown later, when
+    More has its place, so it starts from 0. }
   FSubjectCount := TLabel.Create(Self);
-  FSubjectCount.Align := alLeft;
-  FSubjectCount.Left := 3000;
+  FSubjectCount.Align := alRight;
+  FSubjectCount.Left := 0;
   FSubjectCount.Layout := tlCenter;
-  FSubjectCount.BorderSpacing.Left := 8;
+  FSubjectCount.BorderSpacing.Right := 10;
   FSubjectCount.ShowHint := True;
   FSubjectCount.Hint := Format(rsSubjectCountHint, [DefaultSubjectHard]);
   FSubjectCount.Visible := False;
-  FSubjectCount.Parent := FCommitRow;
+  FSubjectCount.Parent := FCommitTopRow;
   FCommitNote := TGittanHintBox.Create(Self);
   FCommitNote.Align := alTop;
   FCommitNote.Top := 2000;
@@ -218,27 +229,47 @@ end;
 procedure TRepoFrame.UpdateSubjectCount;
 var
   Len: integer;
+  Shown: boolean;
+  Over, Ink: TColor;
 begin
   if FSubjectCount = nil then
     Exit;
   Len := 0;
   if FCommitMemo.Lines.Count > 0 then
     Len := UTF8Length(TrimRight(FCommitMemo.Lines[0]));
-  FSubjectCount.Visible := Len > FRepoConfig.SubjectSoft;
-  if not FSubjectCount.Visible then
+  Shown := Len > FRepoConfig.SubjectSoft;
+  if FDark then
+    Over := RGBToColor(232, 170, 70)
+  else
+    Over := RGBToColor(178, 106, 0);
+  if Len > FRepoConfig.SubjectHard then
+    Ink := Over
+  else if FDark then
+    Ink := RGBToColor(150, 150, 150)
+  else
+    Ink := RGBToColor(110, 110, 110);
+  {$IFDEF LCLCocoa}
+  { On Cocoa the field itself shows the message's form
+    (gittan.memohint): the subject in bold, what is past the hard limit
+    in the warning color, and the length in the box's corner, where the
+    message is, in place of the label in Amend's row. }
+  FSubjectCount.Visible := False;
+  if not FCommitMemo.HandleAllocated then
+    Exit;
+  StyleMemoSubject(FCommitMemo.Handle, FRepoConfig.SubjectHard, Red(Over), Green(Over),
+    Blue(Over));
+  if Shown then
+    SetMemoCorner(FCommitMemo.Handle, Format(rsSubjectCount, [Len,
+      FRepoConfig.SubjectHard]), Red(Ink), Green(Ink), Blue(Ink))
+  else
+    SetMemoCorner(FCommitMemo.Handle, '', 0, 0, 0);
+  {$ELSE}
+  FSubjectCount.Visible := Shown;
+  if not Shown then
     Exit;
   FSubjectCount.Caption := Format(rsSubjectCount, [Len, FRepoConfig.SubjectHard]);
-  if Len > FRepoConfig.SubjectHard then
-  begin
-    if FDark then
-      FSubjectCount.Font.Color := RGBToColor(232, 170, 70)
-    else
-      FSubjectCount.Font.Color := RGBToColor(178, 106, 0);
-  end
-  else if FDark then
-    FSubjectCount.Font.Color := RGBToColor(150, 150, 150)
-  else
-    FSubjectCount.Font.Color := RGBToColor(110, 110, 110);
+  FSubjectCount.Font.Color := Ink;
+  {$ENDIF}
 end;
 
 { The Push the banner after a commit offers: as Repository > Push, while
@@ -269,7 +300,7 @@ begin
   FCommitNote.LinkColor := P.Accent;
   FCommitNote.SetColors(P.NoteInfo, P.NoteInfoLine, P.NoteError, P.NoteErrorLine);
   FCommitNote.GlyphColor := P.Dim;
-  FComposeButton.Font.Color := P.Dim;
+  FComposeButton.SetColors(P.Shade, P.Accent, P.Text, P.Dim);
   UpdateCommitOptions;
   FBisectNote.Font.Color := FCommitNote.Font.Color;
   FBisectNote.SetColors(P.NoteInfo, P.NoteInfoLine, P.NoteError, P.NoteErrorLine);
@@ -702,15 +733,19 @@ begin
     Amend waits, since a pull may move HEAD, whose message it reads. }
   FCommitMemo.ReadOnly := (FCommitJob <> nil) or Continuing;
   FCommitMemo.Enabled := not Continuing;
-  FCommitTopRow.Visible := FOperation = '';
+  FCommitAmend.Visible := FOperation = '';
   FCommitAmend.Enabled := not Busy;
-  FComposeButton.Enabled := CanCompose and (FChoosableCount > 0) and not FComposing and
+  FComposeButton.Visible := FOperation = '';
+  FComposeButton.Ready := CanCompose and (FChoosableCount > 0) and not FComposing and
     ((FSplitJob = nil) or FComposeOpen);
   { A merge's commit takes them too, but there the chevron shows only
     with an option on; carrying on with a rebase or a cherry-pick does
     not commit through Commit. }
   FCommitOptions.Visible := not Continuing and ((FOperation = '') or FHasCommitOption);
   FCommitOptions.Enabled := not Busy;
+  { Amend's row goes with all that is in it. }
+  FCommitTopRow.Visible := FCommitAmend.Visible or FCommitOptions.Visible or
+    FSubjectCount.Visible;
   { A squash merge is no operation of git's, and is given up all the
     same: its conflicts leave no other way back. }
   FAbortButton.Visible := ((FOperation <> '') and (FOperation <> 'bisecting')) or
@@ -719,8 +754,7 @@ begin
   FSkipButton.Visible := Continuing;
   FSkipButton.Enabled := not Busy;
   { A gap before the button only with something at its left. }
-  if FCommitOptions.Visible or FAbortButton.Visible or FSkipButton.Visible or
-    FSubjectCount.Visible then
+  if FAbortButton.Visible or FSkipButton.Visible then
     FCommitButton.BorderSpacing.Left := 8
   else
     FCommitButton.BorderSpacing.Left := 0;
@@ -868,9 +902,9 @@ end;
 
 { "⌄" alone, or the option that is on ("2 options" for both) before it
   in the accent, so a commit that would be signed off or skip the hooks
-  says so beside Amend. Without Amend beside it (a merge) a bare chevron
-  would say nothing, and a caption would not fit beside Abort and Commit
-  Merge: it shows only while an option is on (UpdateCommitState). }
+  says so in Amend's row. Without Amend in the row (a merge) a bare
+  chevron would have a row to itself and say nothing: it shows only
+  while an option is on (UpdateCommitState). }
 procedure TRepoFrame.UpdateCommitOptions;
 var
   Shown: string;
@@ -890,8 +924,8 @@ begin
     Shown := rsSkipHooksShort;
     Inc(Count);
   end;
-  { One co-author by first name, "+Ada", while that fits beside Amend
-    and Commit; more, or a long name, as their count, "+2". }
+  { One co-author by first name, "+Ada", while that fits beside
+    Amend; more, or a long name, as their count, "+2". }
   if Length(FCoAuthors) = 1 then
   begin
     Shown := Trim(Copy(FCoAuthors[0], 1, Pos(' ', FCoAuthors[0] + ' ') - 1));
@@ -906,7 +940,7 @@ begin
     Shown := Format(rsCoAuthorsShort, [Length(FCoAuthors)]);
     Inc(Count);
   end;
-  { Two would not fit beside Amend and Commit; the menu says which. }
+  { Two would not fit beside Amend; the menu says which. }
   if Count > 1 then
     Shown := Format(rsCommitOptionsCount, [Count]);
   FHasCommitOption := Shown <> '';

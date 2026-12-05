@@ -1,4 +1,8 @@
-{ A placeholder for a TMemo on macOS.
+{ A placeholder for a TMemo on macOS, and what the commit message field
+  shows of the message's form there: its first line, the subject, in
+  bold with a little room under it, what is past the subject's limit in
+  a warning color, and the subject's length in the box's lower right
+  corner (StyleMemoSubject, SetMemoCorner).
 
   The LCL's Cocoa widgetset shows TextHint for a single-line edit, an
   NSTextField, but not for a memo: its handle is an NSScrollView around
@@ -27,6 +31,21 @@ procedure ShowMemoPlaceholder(AScrollView: PtrUInt; AShow: boolean);
 {** The height the memo needs to show all of its text at the width it
   has, its border with it, in points; 0 when it cannot be told. }
 function MemoFullHeight(AScrollView: PtrUInt): integer;
+{** Draws the text's first line in bold, with a gap under it while more
+  lines follow, and its characters past AHard in the color given, the
+  rest in the view's font and color. Only how the text is drawn: the
+  text, the selection and the undo history are left alone. Called after
+  every change of the text, its font or its color. }
+procedure StyleMemoSubject(AScrollView: PtrUInt; AHard: integer;
+  AOverRed, AOverGreen, AOverBlue: byte);
+{** Shows AText small in the lower right corner of the memo, in the
+  color given, on a strip the text keeps clear of; empty takes both
+  away. }
+procedure SetMemoCorner(AScrollView: PtrUInt; const AText: string;
+  ARed, AGreen, ABlue: byte);
+{** Puts SetMemoCorner's label back in the corner after the memo was
+  sized. }
+procedure PlaceMemoCorner(AScrollView: PtrUInt);
 
 implementation
 
@@ -43,6 +62,10 @@ type
 const
   { The label's tag, so it is found again among the view's subviews. }
   HintTag = $67686E74;
+  { The corner label's, among the scroll view's subviews. }
+  CornerTag = $67636E72;
+  { Under the subject, in points. }
+  SubjectGap = 5;
 
 function TextViewOf(AScrollView: PtrUInt): NSTextView;
 var
@@ -82,6 +105,22 @@ end;
 function TGittanHintLabel.tag: NSInteger;
 begin
   Result := HintTag;
+end;
+
+type
+  TGittanCornerLabel = objcclass(NSTextField)
+    function hitTest(aPoint: NSPoint): NSView; override;
+    function tag: NSInteger; override;
+  end;
+
+function TGittanCornerLabel.hitTest(aPoint: NSPoint): NSView;
+begin
+  Result := nil;
+end;
+
+function TGittanCornerLabel.tag: NSInteger;
+begin
+  Result := CornerTag;
 end;
 
 procedure SetMemoPlaceholder(AScrollView: PtrUInt; const AText: string);
@@ -147,7 +186,159 @@ begin
   View.layoutManager.ensureLayoutForTextContainer(View.textContainer);
   Used := View.layoutManager.usedRectForTextContainer(View.textContainer);
   Result := Ceil(Used.size.height + 2 * View.textContainerInset.height +
-    Scroll.frame.size.height - Scroll.contentSize.height);
+    Scroll.frame.size.height - Scroll.contentSize.height +
+    Scroll.contentInsets.bottom);
+end;
+
+function ColorOf(ARed, AGreen, ABlue: byte): NSColor;
+begin
+  Result := NSColor.colorWithCalibratedRed_green_blue_alpha(ARed / 255, AGreen / 255,
+    ABlue / 255, 1);
+end;
+
+{ The attributes go into the text storage, since a temporary attribute
+  of the layout manager takes no font. A plain text view gives the font
+  and color of its first character as its own, so the font is read with
+  the bold taken off again, and the color before anything is colored
+  (the first character is past the limit only with a limit of 0). }
+procedure StyleMemoSubject(AScrollView: PtrUInt; AHard: integer;
+  AOverRed, AOverGreen, AOverBlue: byte);
+var
+  View: NSTextView;
+  Store: NSTextStorage;
+  Base, Bold: NSFont;
+  Ink: NSColor;
+  Para: NSMutableParagraphStyle;
+  Len, LineStart, LineEnd, TextEnd: NSUInteger;
+begin
+  View := TextViewOf(AScrollView);
+  if (View = nil) or (View.textStorage = nil) or (View.font = nil) then
+    Exit;
+  { Not under a composition of an input method, which has attributes
+    of its own; the change that ends it comes here again. }
+  if View.hasMarkedText then
+    Exit;
+  Store := View.textStorage;
+  Len := Store.length;
+  if Len = 0 then
+    Exit;
+  Base := NSFontManager.sharedFontManager.convertFont_toNotHaveTrait(View.font,
+    NSBoldFontMask);
+  Bold := NSFontManager.sharedFontManager.convertFont_toHaveTrait(Base, NSBoldFontMask);
+  Ink := View.textColor;
+  if Ink = nil then
+    Ink := NSColor.textColor;
+  LineStart := 0;
+  LineEnd := 0;
+  TextEnd := 0;
+  Store.string_.getLineStart_end_contentsEnd_forRange(@LineStart, @LineEnd, @TextEnd,
+    NSMakeRange(0, 0));
+  Store.beginEditing;
+  Store.addAttribute_value_range(NSFontAttributeName, Base, NSMakeRange(0, Len));
+  Store.addAttribute_value_range(NSForegroundColorAttributeName, Ink,
+    NSMakeRange(0, Len));
+  Store.removeAttribute_range(NSParagraphStyleAttributeName, NSMakeRange(0, Len));
+  if TextEnd > 0 then
+    Store.addAttribute_value_range(NSFontAttributeName, Bold, NSMakeRange(0, TextEnd));
+  if (AHard >= 0) and (TextEnd > NSUInteger(AHard)) then
+    Store.addAttribute_value_range(NSForegroundColorAttributeName,
+      ColorOf(AOverRed, AOverGreen, AOverBlue),
+      NSMakeRange(AHard, TextEnd - NSUInteger(AHard)));
+  { The gap only under a subject with something after it, so a message
+    of one line is no taller than it was. }
+  if LineEnd < Len then
+  begin
+    Para := NSMutableParagraphStyle.alloc.init;
+    Para.setParagraphSpacing(SubjectGap);
+    Store.addAttribute_value_range(NSParagraphStyleAttributeName, Para,
+      NSMakeRange(0, LineEnd));
+    Para.release;
+  end;
+  Store.endEditing;
+end;
+
+{ A label over the scroll view, not in the text, so it stays in the
+  corner as the text scrolls; the scroll view's bottom inset keeps the
+  last line over it. }
+procedure SetMemoCorner(AScrollView: PtrUInt; const AText: string;
+  ARed, AGreen, ABlue: byte);
+var
+  View: NSTextView;
+  Scroll: NSScrollView;
+  V: NSView;
+  Lbl: NSTextField;
+  S: NSString;
+  Inset: NSEdgeInsets;
+  Size: NSSize;
+begin
+  View := TextViewOf(AScrollView);
+  if View = nil then
+    Exit;
+  Scroll := NSScrollView(AScrollView);
+  Lbl := nil;
+  V := Scroll.viewWithTag(CornerTag);
+  if (V <> nil) and V.isKindOfClass(NSTextField) then
+    Lbl := NSTextField(V);
+  Inset := Scroll.contentInsets;
+  if AText = '' then
+  begin
+    if Lbl <> nil then
+    begin
+      Lbl.removeFromSuperview;
+      Inset.bottom := 0;
+      Scroll.setContentInsets(Inset);
+    end;
+    Exit;
+  end;
+  if Lbl = nil then
+  begin
+    Lbl := TGittanCornerLabel.alloc.initWithFrame(NSMakeRect(0, 0, 10, 10));
+    Lbl.setEditable(False);
+    Lbl.setSelectable(False);
+    Lbl.setBordered(False);
+    Lbl.setBezeled(False);
+    Lbl.setDrawsBackground(False);
+    Lbl.setFont(NSFont.systemFontOfSize(NSFont.smallSystemFontSize));
+    Scroll.addSubview(Lbl);
+    Lbl.release;
+    Scroll.setAutomaticallyAdjustsContentInsets(False);
+  end;
+  S := NSString.alloc.initWithUTF8String(PAnsiChar(AText));
+  Lbl.setStringValue(S);
+  S.release;
+  Lbl.setTextColor(ColorOf(ARed, AGreen, ABlue));
+  Lbl.sizeToFit;
+  Size := Lbl.frame.size;
+  PlaceMemoCorner(AScrollView);
+  if Inset.bottom <> Size.height then
+  begin
+    Inset.bottom := Size.height;
+    Scroll.setContentInsets(Inset);
+  end;
+end;
+
+{ At the right and bottom edges. The memo calls this as it is sized:
+  the LCL's scroll view does not move a subview by its autoresizing
+  mask. }
+procedure PlaceMemoCorner(AScrollView: PtrUInt);
+var
+  Scroll: NSScrollView;
+  V: NSView;
+  Size: NSSize;
+  Y: Double;
+begin
+  if TextViewOf(AScrollView) = nil then
+    Exit;
+  Scroll := NSScrollView(AScrollView);
+  V := Scroll.viewWithTag(CornerTag);
+  if V = nil then
+    Exit;
+  Size := V.frame.size;
+  if Scroll.isFlipped then
+    Y := Scroll.bounds.size.height - Size.height - 2
+  else
+    Y := 2;
+  V.setFrameOrigin(NSMakePoint(Scroll.bounds.size.width - Size.width - 4, Y));
 end;
 
 procedure ShowMemoPlaceholder(AScrollView: PtrUInt; AShow: boolean);

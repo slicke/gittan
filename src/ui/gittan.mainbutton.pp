@@ -10,7 +10,12 @@ unit gittan.mainbutton;
   and still under the mouse, so its hint can say what is missing and a
   click can lead there (the owner's OnClick looks at Ready itself). A
   caption that does not fit gives way to ShortCaption. It takes the
-  focus, with a ring around it, and Space or Return clicks it. }
+  focus, with a ring around it, and Space or Return clicks it.
+
+  A Quiet one stands beside the main button for the section's second
+  action (Compose beside Commit): the same pill in a tint of the accent
+  with its caption in the accent, so the two are told apart by color
+  and only one of them calls. }
 
 {$mode objfpc}{$H+}
 
@@ -26,11 +31,12 @@ type
   TGittanMainButton = class(TCustomControl)
   private
     FCaption, FShortCaption: string;
-    FReady, FHot, FDown: boolean;
+    FReady, FHot, FDown, FQuiet: boolean;
     FBack, FAccent, FText, FDim: TColor;
     procedure SetCaption(const AValue: string);
     procedure SetShortCaption(const AValue: string);
     procedure SetReady(AValue: boolean);
+    procedure SetQuiet(AValue: boolean);
     procedure SetHot(AValue: boolean);
   protected
     procedure CalculatePreferredSize(var PreferredWidth, PreferredHeight: integer;
@@ -59,6 +65,9 @@ type
     property ShortCaption: string read FShortCaption write SetShortCaption;
     {** Whether a click would do something: the accent, else dim. }
     property Ready: boolean read FReady write SetReady;
+    {** A tint of the accent in place of the accent, for a second
+      button beside the main one. }
+    property Quiet: boolean read FQuiet write SetQuiet;
     property OnClick;
   end;
 
@@ -127,6 +136,14 @@ begin
   Invalidate;
 end;
 
+procedure TGittanMainButton.SetQuiet(AValue: boolean);
+begin
+  if FQuiet = AValue then
+    Exit;
+  FQuiet := AValue;
+  Invalidate;
+end;
+
 procedure TGittanMainButton.SetHot(AValue: boolean);
 begin
   if FHot = AValue then
@@ -156,7 +173,18 @@ begin
   Canvas.Brush.Color := FBack;
   Canvas.FillRect(ClientRect);
   R := ClientRect;
-  if FReady then
+  if FReady and FQuiet then
+  begin
+    if FDown then
+      Fill := MixColor(FBack, FAccent, 0.42)
+    else if FHot then
+      Fill := MixColor(FBack, FAccent, 0.34)
+    else
+      Fill := MixColor(FBack, FAccent, 0.24);
+    { The accent alone is faint on its own tint. }
+    Ink := MixColor(FAccent, FText, 0.35);
+  end
+  else if FReady then
   begin
     Fill := FAccent;
     if FDown then

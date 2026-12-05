@@ -700,10 +700,10 @@ begin
     second dialog over this one's. }
   FComposeItem.Enabled := CanCompose and Any and not FComposing and
     ((FSplitJob = nil) or FComposeOpen);
-  { The Commit section's label with it, as the job starts and ends
+  { The Commit section's button with it, as the job starts and ends
     without the section being gone through (UpdateCommitState). }
   if FComposeButton <> nil then
-    FComposeButton.Enabled := CanCompose and (FChoosableCount > 0) and not FComposing and
+    FComposeButton.Ready := CanCompose and (FChoosableCount > 0) and not FComposing and
       ((FSplitJob = nil) or FComposeOpen);
   FSplitItem.Visible := AIAvailable;
   if FSplitJob <> nil then
@@ -734,8 +734,8 @@ end;
 
 procedure TRepoFrame.MenuComposeClick(Sender: TObject);
 begin
-  { The Commit section's label takes a click while it is dimmed too. }
-  if (Sender = FComposeButton) and not FComposeButton.Enabled then
+  { The Commit section's button takes a click while it is dim too. }
+  if (Sender = FComposeButton) and not FComposeButton.Ready then
     Exit;
   ShowPlan;
 end;
