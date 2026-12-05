@@ -906,27 +906,40 @@ end;
   (FAutoFetchTried): the next waits AutoFetchMinutes, twice that after
   two failures in a row and so on, up to AutoFetchBackoffMax times; a
   repository without a remote waits as after a failure. Nothing runs
-  git before the wait is over. }
+  git before the wait is over.
+
+  View > Refresh asks for one at once (AForce): whatever the setting,
+  the wait and the time since the last fetch, as the user asked to see
+  how things are now. It is as silent as the timer's. }
 procedure TRepoFrame.AutoFetchTimerTimer(Sender: TObject);
+begin
+  StartAutoFetch(False);
+end;
+
+procedure TRepoFrame.StartAutoFetch(AForce: boolean);
 const
   AutoFetchBackoffMax = 8;
 var
   Last: TDateTime;
   Wait: integer;
 begin
-  if not App.Settings.AutoFetch or (FRepo.Root = '') or (FAutoFetchJob <> nil) or
-    (FRemoteJob <> nil) then
+  if (FRepo.Root = '') or (FAutoFetchJob <> nil) or (FRemoteJob <> nil) then
     Exit;
-  if FAutoFetchFails > 0 then
+  if not AForce then
   begin
-    Wait := App.Settings.AutoFetchMinutes * Min(AutoFetchBackoffMax,
-      1 shl Min(FAutoFetchFails - 1, 3));
-    if (Now - FAutoFetchTried) * MinsPerDay < Wait then
+    if not App.Settings.AutoFetch then
+      Exit;
+    if FAutoFetchFails > 0 then
+    begin
+      Wait := App.Settings.AutoFetchMinutes * Min(AutoFetchBackoffMax,
+        1 shl Min(FAutoFetchFails - 1, 3));
+      if (Now - FAutoFetchTried) * MinsPerDay < Wait then
+        Exit;
+    end;
+    Last := FRepo.LastFetch;
+    if (Last > 0) and ((Now - Last) * MinsPerDay < App.Settings.AutoFetchMinutes) then
       Exit;
   end;
-  Last := FRepo.LastFetch;
-  if (Last > 0) and ((Now - Last) * MinsPerDay < App.Settings.AutoFetchMinutes) then
-    Exit;
   FAutoFetchTried := Now;
   if FRepo.RemoteFor('') = '' then
   begin

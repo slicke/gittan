@@ -1649,6 +1649,7 @@ type
     procedure LfsInstallClick(Sender: TObject);
     procedure LfsPullClick(Sender: TObject);
     procedure AutoFetchTimerTimer(Sender: TObject);
+    procedure StartAutoFetch(AForce: boolean);
     procedure AutoFetchDone(Sender: TObject);
     procedure RunPendingRemote;
     procedure ShowBinaryFile(const AFileName: string);
@@ -8625,6 +8626,11 @@ procedure TRepoFrame.MenuRefreshClick(Sender: TObject);
 begin
   RefreshRepository;
   StartPullJob(True);
+  { What the remote has since the last fetch, without waiting for the
+    background fetch's turn; only when the user asked (SettingsChanged
+    calls this with nil, in every tab). }
+  if Sender <> nil then
+    StartAutoFetch(True);
   if FRepo.Root <> '' then
   begin
     StartSubmoduleJobs;
