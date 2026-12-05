@@ -68,19 +68,22 @@ begin
   FDone := True;
 end;
 
+{ The bytes as given: a TStringList would end the lines with CR LF on
+  Windows, and git's $ is before the LF, so "needles$" found nothing
+  there. }
 procedure TRepoSearchTest.Save(const AName, AText: string);
 var
-  S: TStringList;
+  F: TFileStream;
   Path: string;
 begin
   Path := IncludeTrailingPathDelimiter(FDir) + SetDirSeparators(AName);
   ForceDirectories(ExtractFileDir(Path));
-  S := TStringList.Create;
+  F := TFileStream.Create(Path, fmCreate);
   try
-    S.Text := AText;
-    S.SaveToFile(Path);
+    if AText <> '' then
+      F.WriteBuffer(AText[1], Length(AText));
   finally
-    S.Free;
+    F.Free;
   end;
 end;
 
