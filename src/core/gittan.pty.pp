@@ -184,6 +184,9 @@ uses
 const
   { BaseUnix has it on Darwin, not on Linux; 1 on every POSIX system. }
   CloseOnExec = 1;
+  { fcntl's F_DUPFD, a copy of a descriptor at a number or above it,
+    which the Linux RTL has no name for. }
+  DupFdFrom = {$ifdef HAIKU}1{$else}0{$endif};
 
 function posix_openpt(AFlags: cint): cint; cdecl; external 'c';
 function grantpt(AFd: cint): cint; cdecl; external 'c';
@@ -665,6 +668,25 @@ begin
       FMaster := -1;
       Exit;
     end;
+    { Past the standard three, which the child gives the terminal: a
+      Gittan started with those closed got the pipe there, and the
+      child's word of a failed start went to the terminal instead. }
+    for i := 0 to 1 do
+      if Report[i] <= 2 then
+      begin
+        Fd := FpFcntl(Report[i], DupFdFrom, 3);
+        if Fd < 0 then
+        begin
+          FError := 'pipe: ' + SysErrorMessage(fpgeterrno);
+          FpClose(Report[0]);
+          FpClose(Report[1]);
+          FpClose(FMaster);
+          FMaster := -1;
+          Exit;
+        end;
+        FpClose(Report[i]);
+        Report[i] := Fd;
+      end;
     FpFcntl(Report[0], F_SETFD, CloseOnExec);
     FpFcntl(Report[1], F_SETFD, CloseOnExec);
   finally
