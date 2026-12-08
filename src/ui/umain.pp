@@ -9334,6 +9334,33 @@ var
   LastDirPath: string;
   i, Start, Sep: integer;
   Kind, FolderKind: TGittanChangeKind;
+
+  { A folder whose one row is a file or another folder shares that
+    row's line, "src/ui" or "assets/logo.bin": the row moves up in the
+    folder's place with the folder's name before its own, so its path
+    (GetTextPath) is what it was, and so on down while the folder it
+    made has one row too. }
+  procedure Compact(ANode: TTreeNode);
+  var
+    Child, Next: TTreeNode;
+  begin
+    while (ANode.Data = nil) and (ANode.Count = 1) do
+    begin
+      Child := ANode.GetFirstChild;
+      Child.Text := ANode.Text + '/' + Child.Text;
+      Child.MoveTo(ANode, naInsert);
+      ANode.Delete;
+      ANode := Child;
+    end;
+    Child := ANode.GetFirstChild;
+    while Child <> nil do
+    begin
+      Next := Child.GetNextSibling;
+      Compact(Child);
+      Child := Next;
+    end;
+  end;
+
 begin
   FileTree.BeginUpdate;
   try
@@ -9400,6 +9427,13 @@ begin
         Node.SelectedIndex := Node.ImageIndex;
         Node := Node.Parent;
       end;
+    end;
+    Node := FileTree.Items.GetFirstNode;
+    while Node <> nil do
+    begin
+      LastDir := Node.GetNextSibling;
+      Compact(Node);
+      Node := LastDir;
     end;
     FileTree.CustomSort(@CompareTreeNodes);
     { Every changed file is in view from the start. }
