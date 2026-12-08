@@ -4376,7 +4376,9 @@ end;
 
 { ReadLinkAt for what reads a file's text to show it: on Windows too,
   where a symbolic link made in the work tree would be read as the
-  file it leads to, with the slashes git keeps a target with. }
+  file it leads to, with the slashes git keeps a target with. A link
+  to nothing is none there: FPC 3.2.2's FileGetSymLinkTarget raises for
+  one (later ones say False), and there is no file to read either. }
 function LinkTargetAt(const AFull: string; out ATarget: string): boolean;
 {$IFDEF WINDOWS}
 var
@@ -4384,7 +4386,12 @@ var
 begin
   ATarget := '';
   Raw := '';
-  Result := FileGetSymLinkTarget(RawByteString(AFull), Raw) and (Raw <> '');
+  try
+    Result := FileGetSymLinkTarget(RawByteString(AFull), Raw) and (Raw <> '');
+  except
+    on Exception do
+      Result := False;
+  end;
   if Result then
     ATarget := StringReplace(Raw, '\', '/', [rfReplaceAll]);
 end;
