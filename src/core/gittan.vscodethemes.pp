@@ -624,13 +624,21 @@ var
   Ref: TVSCodeThemeRef;
   Path, Fallback: string;
   Nls: TJSONObject;
-  NlsRead: boolean;
+  NlsRead, TooLarge: boolean;
+  SR: TSearchRec;
 begin
   Nls := nil;
   NlsRead := False;
   if not FileExists(AExtDir + 'package.json') then
     Exit;
-  { Most extensions bring no theme; their package.json is not parsed. }
+  { Most extensions bring no theme; their package.json is not parsed,
+    and one past what ReadJsonFile takes is not read at all. }
+  if (FindFirst(AExtDir + 'package.json', faAnyFile, SR) <> 0) then
+    Exit;
+  TooLarge := SR.Size > MaxJsonBytes;
+  FindClose(SR);
+  if TooLarge then
+    Exit;
   try
     S := ReadFileBytes(AExtDir + 'package.json');
   except
