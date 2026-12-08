@@ -120,7 +120,13 @@ begin
   AssertEquals('grep -z -n --column -I --untracked --no-color -F -i -e a b -- .',
     string.Join(' ', A));
   A := SearchArgs(Opt('-x', True, True, True));
-  AssertEquals('grep -z -n --column -I --untracked --no-color -E -w -e -x -- .',
+  { A regular expression's matches are colored, and nothing else. }
+  AssertEquals('-c color.grep.filename=normal -c color.grep.linenumber=normal ' +
+    '-c color.grep.column=normal -c color.grep.separator=normal ' +
+    '-c color.grep.selected=normal -c color.grep.context=normal ' +
+    '-c color.grep.function=normal -c color.grep.match=bold red ' +
+    '-c color.grep.matchSelected=bold red -c color.grep.matchContext=bold red ' +
+    'grep -z -n --column -I --untracked --color=always -E -w -e -x -- .',
     string.Join(' ', A));
 end;
 
@@ -189,19 +195,41 @@ begin
 end;
 
 procedure TRepoSearchTest.TestRegexLength;
+const
+  On = #27'[1;31m';
+  Off = #27'[m';
 var
   H: TGittanSearchHits;
   More: boolean;
 begin
-  H := ParseSearch(Rec('a', 1, 5, 'x = foo123;'), Opt('FOO[0-9]+', False, False, True), 10, More);
+  { The match is what git colored at its column; the colors are not the
+    row's. }
+  H := ParseSearch(Rec('a', 1, 5, 'x = ' + On + 'foo123' + Off + '; ' + On + 'foo9' + Off + '.'),
+    Opt('foo[0-9]+', False, False, True), 10, More);
+  AssertEquals('x = foo123; foo9.', H[0].Line);
+  AssertEquals(5, H[0].Start);
   AssertEquals('foo123', Copy(H[0].Line, H[0].Start, H[0].Len));
-  { With the case: no match here, so nothing to mark but the place. }
-  H := ParseSearch(Rec('a', 1, 5, 'x = foo123;'), Opt('FOO[0-9]+', True, False, True), 10, More);
+  { Two matches with nothing between them, and a match to the row's
+    end. }
+  H := ParseSearch(Rec('a', 1, 1, On + 'ab' + Off + On + 'ab' + Off),
+    Opt('ab', False, False, True), 10, More);
+  AssertEquals('abab', H[0].Line);
+  AssertEquals(2, H[0].Len);
+  { Nothing colored at the column: the place alone, the row as it
+    came. }
+  H := ParseSearch(Rec('a', 1, 5, 'x = foo123;'), Opt('x*', True, False, True), 10, More);
   AssertEquals(5, H[0].Start);
   AssertEquals(0, H[0].Len);
-  { An expression that cannot be read here marks nothing. }
-  H := ParseSearch(Rec('a', 1, 1, 'abc'), Opt('a(b', False, False, True), 10, More);
-  AssertEquals(1, Length(H));
+  AssertEquals('x = foo123;', H[0].Line);
+  { An escape sequence of the file's own before the match stays, as a
+    blank each control character. }
+  H := ParseSearch(Rec('a', 1, 6, 'a'#27'[m ' + On + 'b' + Off), Opt('b', False, False, True),
+    10, More);
+  AssertEquals('a [m b', H[0].Line);
+  AssertEquals('b', Copy(H[0].Line, H[0].Start, H[0].Len));
+  { A color without its end marks nothing. }
+  H := ParseSearch(Rec('a', 1, 1, On + 'abc'), Opt('abc', False, False, True), 10, More);
+  AssertEquals('abc', H[0].Line);
   AssertEquals(0, H[0].Len);
 end;
 
@@ -247,7 +275,22 @@ begin
   AssertEquals(2, Length(H));
   H := Search('ne+dles$', False, False, True, Err);
   AssertEquals(1, Length(H));
+  AssertEquals('needles', H[0].Line);
   AssertEquals('needles', Copy(H[0].Line, H[0].Start, H[0].Len));
+  { The length is git's own, whatever color.grep the user has, and an
+    expression that a backtracking reader never finishes (this one took
+    RegExpr 2^40 steps on the row) costs nothing. }
+  Save('aaa.txt', 'x ' + StringOfChar('a', 40) + ' y');
+  if not RunGitIn(FDir, ['config', 'color.grep.filename', 'green'], Output, Err) or
+    not RunGitIn(FDir, ['config', 'color.grep.matchSelected', 'blue'], Output, Err) then
+    Fail('git config failed: ' + Err);
+  H := Search('(a+)+b|a{5,}', True, False, True, Err);
+  AssertEquals('', Err);
+  AssertEquals(1, Length(H));
+  AssertEquals('aaa.txt', H[0].Path);
+  AssertEquals(3, H[0].Col);
+  AssertEquals('x ' + StringOfChar('a', 40) + ' y', H[0].Line);
+  AssertEquals(40, H[0].Len);
   H := Search('nothing like it', False, False, False, Err);
   AssertEquals(0, Length(H));
   AssertEquals('', Err);

@@ -9,7 +9,10 @@ unit gittan.reposearch;
   an extended regular expression, the case ignored unless asked for,
   whole words only when asked), ParseSearch reads what git printed into
   hits (the file, the row, the row's text cut to fit a list and where on
-  it the match is), and TGittanSearchJob does both on a thread. A text
+  it the match is: for a regular expression git colors its matches, and
+  the colors say how long the first is, so no second reader of the
+  expression has to agree with git's or be kept from running on and
+  on), and TGittanSearchJob does both on a thread. A text
   that is on most rows would print the whole repository: the job ends
   git once it has written MaxSearchBytes and says there was more (More),
   as it does when there are more hits than asked for. }
@@ -44,7 +47,7 @@ type
       where something was cut). }
     Line: string;
     {** The match in Line: its first byte from 1 and its bytes, 0 when
-      it is not known (a regular expression this unit cannot read). }
+      it is not known (a regular expression's match git did not mark). }
     Start, Len: integer;
   end;
 
@@ -77,13 +80,16 @@ type
   end;
 
 {** The arguments of the `git grep` that searches for AOptions, run in
-  the root. }
+  the root. For a regular expression the matches are colored and
+  nothing else is, whatever the user's color.grep says. }
 function SearchArgs(const AOptions: TGittanSearchOptions): TStringArray;
 
 {** The hits in AOutput, what the git of SearchArgs printed (`-z -n
   --column`: the path, the row, the column and the text, NUL separated,
-  one row per line), at most AMax of them; AMore when there were more. A
-  last row that was cut off (git ended while writing) is left out. }
+  one row per line; for a regular expression with the matches between
+  a color's escape sequence and the reset), at most AMax of them; AMore
+  when there were more. A last row that was cut off (git ended while
+  writing) is left out. }
 function ParseSearch(const AOutput: string; const AOptions: TGittanSearchOptions;
   AMax: integer; out AMore: boolean): TGittanSearchHits;
 
@@ -97,7 +103,7 @@ function SearchSummary(AHits, AFiles: integer; AMore: boolean): string;
 implementation
 
 uses
-  RegExpr;
+  StrUtils;
 
 resourcestring
   rsSearchNone = 'No results';
@@ -109,16 +115,21 @@ resourcestring
   rsSearchMoreMany = 'More than %d results in %d files';
 
 const
-  { A regular expression is tried on a row no longer than this, to find
-    how long its match is. }
-  MaxRegexLine = 2000;
+  { What git colors a regular expression's matches with, and the slots
+    of color.grep it gives no color at all. }
+  MatchColor = 'bold red';
+  PlainSlots: array[0..6] of string = ('filename', 'linenumber', 'column', 'separator',
+    'selected', 'context', 'function');
+  MatchSlots: array[0..2] of string = ('match', 'matchSelected', 'matchContext');
+  { The end of a color, as git writes it. }
+  ColorReset = #27'[m';
   { What is kept of a long row before its match. }
   LeadBytes = 40;
   Dots = '...';
 
 function SearchArgs(const AOptions: TGittanSearchOptions): TStringArray;
 var
-  n: integer;
+  n, i: integer;
 
   procedure Add(const AArg: string);
   begin
@@ -128,20 +139,40 @@ var
 
 begin
   Result := nil;
-  SetLength(Result, 14);
+  SetLength(Result, 14 + 2 * (Length(PlainSlots) + Length(MatchSlots)));
   n := 0;
+  if AOptions.Regex then
+  begin
+    for i := 0 to High(PlainSlots) do
+    begin
+      Add('-c');
+      Add('color.grep.' + PlainSlots[i] + '=normal');
+    end;
+    for i := 0 to High(MatchSlots) do
+    begin
+      Add('-c');
+      Add('color.grep.' + MatchSlots[i] + '=' + MatchColor);
+    end;
+  end;
   Add('grep');
   Add('-z');
   Add('-n');
   Add('--column');
   Add('-I');
   Add('--untracked');
-  { color.ui or color.grep set to always would color the matches. }
-  Add('--no-color');
+  { color.ui or color.grep set to always would color the matches of a
+    text; a regular expression's are colored to be measured
+    (UnmarkLine). }
   if AOptions.Regex then
-    Add('-E')
+  begin
+    Add('--color=always');
+    Add('-E');
+  end
   else
+  begin
+    Add('--no-color');
     Add('-F');
+  end;
   if not AOptions.MatchCase then
     Add('-i');
   if AOptions.WholeWord then
@@ -161,22 +192,57 @@ begin
     Inc(Result);
 end;
 
-{ How many bytes the expression matches at ACol of ALine, 0 when it does
-  not or cannot be read: git's expressions are POSIX's, read here by
-  RegExpr, which takes most of them the same way. }
-function RegexLen(ARegex: TRegExpr; const ALine: string; ACol: integer): integer;
+{ ALine, a row as git printed it with its matches colored, becomes the
+  row as the file has it, and the result is how many bytes its first
+  match has, the one at ACol; 0, with the row left as it came, when no
+  color starts there (an empty match). Nothing comes before the first
+  match but the file's own bytes, so the color at ACol is git's, and
+  what it is there is what is taken out further on, each with the
+  reset after it. A row with that very sequence in it loses it from
+  the list's text; the file is opened by its row and column all the
+  same. }
+function UnmarkLine(var ALine: string; ACol: integer): integer;
+var
+  Mark, Plain: string;
+  P, E: integer;
+  First: boolean;
 begin
   Result := 0;
-  if (ARegex = nil) or (Length(ALine) > MaxRegexLine) then
+  if (ACol < 1) or (ACol + 2 > Length(ALine)) or (ALine[ACol] <> #27) or
+    (ALine[ACol + 1] <> '[') then
     Exit;
-  try
-    ARegex.InputString := ALine;
-    if ARegex.ExecPos(ACol) and (ARegex.MatchPos[0] = ACol) then
-      Result := ARegex.MatchLen[0];
-  except
-    on ERegExpr do
-      Result := 0;
+  E := ACol + 2;
+  while (E <= Length(ALine)) and (ALine[E] in ['0'..'9', ';']) do
+    Inc(E);
+  if (E > Length(ALine)) or (ALine[E] <> 'm') then
+    Exit;
+  Mark := Copy(ALine, ACol, E - ACol + 1);
+  if Mark = ColorReset then
+    Exit;
+  Plain := Copy(ALine, 1, ACol - 1);
+  P := ACol;
+  First := True;
+  while P > 0 do
+  begin
+    Inc(P, Length(Mark));
+    E := PosEx(ColorReset, ALine, P);
+    if E = 0 then
+    begin
+      Plain := Plain + Copy(ALine, P, MaxInt);
+      Break;
+    end;
+    if First then
+      Result := E - P;
+    First := False;
+    Plain := Plain + Copy(ALine, P, E - P);
+    E := E + Length(ColorReset);
+    P := PosEx(Mark, ALine, E);
+    if P = 0 then
+      Plain := Plain + Copy(ALine, E, MaxInt)
+    else
+      Plain := Plain + Copy(ALine, E, P - E);
   end;
+  ALine := Plain;
 end;
 
 { AText, a file's row with its match at ACol for ALen bytes, as a hit
@@ -234,69 +300,51 @@ end;
 function ParseSearch(const AOutput: string; const AOptions: TGittanSearchOptions;
   AMax: integer; out AMore: boolean): TGittanSearchHits;
 var
-  Regex: TRegExpr;
   P, Z1, Z2, Z3, Stop, n, Row, Col, Len: integer;
   Line: string;
 begin
   Result := nil;
   AMore := False;
   n := 0;
-  Regex := nil;
-  if AOptions.Regex then
+  P := 1;
+  while P <= Length(AOutput) do
   begin
-    Regex := TRegExpr.Create;
-    try
-      Regex.ModifierI := not AOptions.MatchCase;
-      Regex.Expression := AOptions.Text;
-      Regex.Compile;
-    except
-      on ERegExpr do
-        FreeAndNil(Regex);
-    end;
-  end;
-  try
-    P := 1;
-    while P <= Length(AOutput) do
+    Z1 := Pos(#0, AOutput, P);
+    if Z1 = 0 then
+      Break;
+    Z2 := Pos(#0, AOutput, Z1 + 1);
+    if Z2 = 0 then
+      Break;
+    Z3 := Pos(#0, AOutput, Z2 + 1);
+    if Z3 = 0 then
+      Break;
+    Stop := Pos(#10, AOutput, Z3 + 1);
+    { Without its end the row was cut off. }
+    if Stop = 0 then
+      Break;
+    Row := StrToIntDef(Copy(AOutput, Z1 + 1, Z2 - Z1 - 1), 0);
+    Col := StrToIntDef(Copy(AOutput, Z2 + 1, Z3 - Z2 - 1), 0);
+    if Row > 0 then
     begin
-      Z1 := Pos(#0, AOutput, P);
-      if Z1 = 0 then
-        Break;
-      Z2 := Pos(#0, AOutput, Z1 + 1);
-      if Z2 = 0 then
-        Break;
-      Z3 := Pos(#0, AOutput, Z2 + 1);
-      if Z3 = 0 then
-        Break;
-      Stop := Pos(#10, AOutput, Z3 + 1);
-      { Without its end the row was cut off. }
-      if Stop = 0 then
-        Break;
-      Row := StrToIntDef(Copy(AOutput, Z1 + 1, Z2 - Z1 - 1), 0);
-      Col := StrToIntDef(Copy(AOutput, Z2 + 1, Z3 - Z2 - 1), 0);
-      if Row > 0 then
+      if n >= AMax then
       begin
-        if n >= AMax then
-        begin
-          AMore := True;
-          Break;
-        end;
-        if n = Length(Result) then
-          SetLength(Result, n * 2 + 64);
-        Line := Copy(AOutput, Z3 + 1, Stop - Z3 - 1);
-        if AOptions.Regex then
-          Len := RegexLen(Regex, Line, Col)
-        else
-          Len := Length(AOptions.Text);
-        Result[n].Path := Copy(AOutput, P, Z1 - P);
-        Result[n].Row := Row;
-        Result[n].Col := Col;
-        FitLine(Line, Col, Len, Result[n]);
-        Inc(n);
+        AMore := True;
+        Break;
       end;
-      P := Stop + 1;
+      if n = Length(Result) then
+        SetLength(Result, n * 2 + 64);
+      Line := Copy(AOutput, Z3 + 1, Stop - Z3 - 1);
+      if AOptions.Regex then
+        Len := UnmarkLine(Line, Col)
+      else
+        Len := Length(AOptions.Text);
+      Result[n].Path := Copy(AOutput, P, Z1 - P);
+      Result[n].Row := Row;
+      Result[n].Col := Col;
+      FitLine(Line, Col, Len, Result[n]);
+      Inc(n);
     end;
-  finally
-    Regex.Free;
+    P := Stop + 1;
   end;
   SetLength(Result, n);
 end;
