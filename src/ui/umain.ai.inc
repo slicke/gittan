@@ -663,8 +663,11 @@ end;
 { A diff per file, as the commit takes it (FileChanges): at most
   ComposeMaxDiffs of them, the files past that whole and without lines
   to show, so a tree with thousands of changed files still opens. A file
-  whose key (ComposeKey) is what it was the last time is taken from
-  then (FComposeMemos). }
+  the plan has in blocks is diffed past that too: whole, it would be no
+  commit's any more (SyncPlan), and the commits that had only its blocks
+  would go with their messages, once a file changed before it took its
+  place among those diffed. A file whose key (ComposeKey) is what it was
+  the last time is taken from then (FComposeMemos). }
 function TRepoFrame.ComposeChanges: TGittanChanges;
 const
   ComposeMaxDiffs = 400;
@@ -675,6 +678,19 @@ var
   Key: string;
   i, j, Diffs: integer;
   Got, Diff, Found: boolean;
+
+  function PlannedInBlocks(const APath: string): boolean;
+  var
+    c, n: integer;
+  begin
+    for c := 0 to High(FCommitPlan) do
+      for n := 0 to High(FCommitPlan[c].Changes) do
+        if (FCommitPlan[c].Changes[n].Block <> 0) and
+          (FCommitPlan[c].Changes[n].Path = APath) then
+          Exit(True);
+    Result := False;
+  end;
+
 begin
   Result := nil;
   Memos := nil;
@@ -685,7 +701,8 @@ begin
     begin
       if FStats[i].Kind = ckConflict then
         Continue;
-      Diff := not FStats[i].Binary and (Diffs < ComposeMaxDiffs);
+      Diff := not FStats[i].Binary and ((Diffs < ComposeMaxDiffs) or
+        PlannedInBlocks(FStats[i].Path));
       if Diff then
         Inc(Diffs);
       Key := ComposeKey(FStats[i], Diff);
