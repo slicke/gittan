@@ -398,10 +398,16 @@ begin
   Invalidate;
 end;
 
+{ The rows have another height: the top row is one of them still, as
+  after a resize (a smaller font left the rows above the view). }
 procedure TGittanCmdLogView.FontChanged(Sender: TObject);
 begin
   inherited FontChanged(Sender);
   Measure;
+  if FFollow then
+    FTop := MaxTop
+  else
+    FTop := EnsureRange(FTop, 0, MaxTop);
   Invalidate;
 end;
 
