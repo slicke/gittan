@@ -1001,11 +1001,23 @@ const
     Result := (Length(S) = 1) and (S[1] in Breaks);
   end;
 
+  function RowCells(ALine: int64): integer;
+  var
+    Index: integer;
+  begin
+    Result := 0;
+    Index := integer(ALine - FScreen.LinesPushed);
+    if (Index >= -FScreen.HistoryCount) and (Index < FScreen.Rows) then
+      Result := Length(FScreen[Index]^.Cells);
+  end;
+
 begin
   if FSelLines then
   begin
     A.Col := 0;
-    B.Col := FScreen.Cols - 1;
+    { All of the row's cells: one in the history keeps those it had on
+      a wider screen, which a copy takes too (Paint clips to the view). }
+    B.Col := Max(FScreen.Cols, RowCells(B.Line)) - 1;
     Exit;
   end;
   if not IsBreak(CharAt(A.Line, A.Col)) then
