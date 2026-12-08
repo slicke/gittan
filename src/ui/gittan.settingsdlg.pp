@@ -373,6 +373,10 @@ type
     FFontLabel: TLabel;
     FSizeEdit, FTabEdit, FAutoFetchEdit: TSpinEdit;
     FThemeBox: TComboBox;
+    { The appearance the dialog was last themed for, and the timer that
+      asks whether it is another. }
+    FDark: boolean;
+    FDarkTimer: TTimer;
     FEditorEdit, FTerminalEdit, FGitEdit, FAgentEdit, FKeyEdit, FModelEdit: TEdit;
     FGitNote, FAgentLabel, FAgentNote, FKeyLabel, FKeyNote, FModelNote: TLabel;
     FAIBox, FSiblingsBox, FAutoFetchBox, FChangesBox, FChecksBox, FPicturesBox: TCheckBox;
@@ -476,6 +480,8 @@ type
     {** Picks ATheme, added to the list when it is one of the other
       appearance (the one chosen before the appearance changed). }
     procedure PickTheme(ATheme: integer);
+    procedure FillThemes;
+    procedure DarkTimerTimer(Sender: TObject);
     procedure ToolChange(Sender: TObject);
     procedure AIChange(Sender: TObject);
     procedure HostingChange(Sender: TObject);
@@ -627,13 +633,15 @@ begin
   AddLabel(rsSyntaxTheme, 16);
   FThemeBox := TComboBox.Create(Self);
   FThemeBox.Style := csDropDownList;
-  { The themes of the other appearance would show the default's colors
-    (a combo box cannot grey out an item, so they are left out). }
-  for i := 0 to High(SyntaxThemes) do
-    if SyntaxThemeFits(i, IsDarkMode) then
-      FThemeBox.Items.AddObject(SyntaxThemes[i].Name, TObject(PtrInt(i)));
+  FillThemes;
   FThemeBox.OnChange := @ThemeChange;
   Place(FThemeBox, 4);
+  { The desktop's appearance may change while the dialog is open; the
+    LCL has no event for it, so a timer asks, as the main window's
+    does. }
+  FDarkTimer := TTimer.Create(Self);
+  FDarkTimer.Interval := 2000;
+  FDarkTimer.OnTimer := @DarkTimerTimer;
 
   { The language buttons, left to right (alLeft orders by Left), then the
     sample. }
@@ -1129,6 +1137,7 @@ var
   Link: TLabel;
 begin
   Dark := IsDarkMode;
+  FDark := Dark;
   { The main window's accent. }
   if Dark then
     FLinkColor := RGBToColor(100, 160, 240)
@@ -1566,6 +1575,41 @@ begin
     Result := -1
   else
     Result := PtrInt(FThemeBox.Items.Objects[FThemeBox.ItemIndex]);
+end;
+
+{ The themes of the other appearance would show the default's colors
+  (a combo box cannot grey out an item, so they are left out); the one
+  picked stays picked, in the list or not. }
+procedure TSettingsForm.FillThemes;
+var
+  i, Picked: integer;
+  Was: boolean;
+begin
+  Picked := PickedTheme;
+  Was := FLoading;
+  FLoading := True;
+  FThemeBox.Items.BeginUpdate;
+  try
+    FThemeBox.Items.Clear;
+    for i := 0 to High(SyntaxThemes) do
+      if SyntaxThemeFits(i, IsDarkMode) then
+        FThemeBox.Items.AddObject(SyntaxThemes[i].Name, TObject(PtrInt(i)));
+  finally
+    FThemeBox.Items.EndUpdate;
+  end;
+  PickTheme(Picked);
+  FLoading := Was;
+end;
+
+{ Light to dark or back while the dialog is open: the themes to pick
+  from are the new appearance's, and the dialog's own shades follow. }
+procedure TSettingsForm.DarkTimerTimer(Sender: TObject);
+begin
+  if IsDarkMode = FDark then
+    Exit;
+  FillThemes;
+  ApplyTheme;
+  StyleSample;
 end;
 
 procedure TSettingsForm.PickTheme(ATheme: integer);
