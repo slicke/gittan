@@ -139,14 +139,18 @@ end;
   did (the page rows, the filter field and a tall tip left the tree
   nothing and hid the Changes and Commit headings): first the tick tip
   goes, it can be read again with more room, then the message box
-  shrinks down to CommitMemoMin. A note that says something of this
-  commit stays. The message box asks for the height of its text
+  shrinks down to CommitMemoMin. The tip goes sooner than that: as soon
+  as it would hide a row of the tree, since nine changed files in a
+  window 900 high had the last one out of sight under it. A note that
+  says something of this commit stays. The message box asks for the
+  height of its text
   (CommitMemoWanted), so a message of many lines is read without
   scrolling while there is room. }
 procedure TRepoFrame.FitCommitPanel;
 var
-  Avail, Full, Over, MemoFull, MemoLeast: integer;
+  Avail, Full, Over, MemoFull, MemoLeast, TreeRows: integer;
   TipWanted, TipShown, NoRoom: boolean;
+  Node: TTreeNode;
 begin
   if FFittingCommit or (FCommitPanel = nil) or not FCommitPanel.Visible then
     Exit;
@@ -178,6 +182,19 @@ begin
     Inc(Full, FTipHeight);
   Over := Full - Avail;
   NoRoom := TipWanted and (Over > 0);
+  if TipWanted and not NoRoom then
+  begin
+    { What the tree's rows take past MinFileTree, which Avail left it. }
+    TreeRows := 0;
+    Node := FileTree.Items.GetFirstVisibleNode;
+    while Node <> nil do
+    begin
+      Inc(TreeRows);
+      Node := Node.GetNextVisible;
+    end;
+    NoRoom := Over + TreeRows * Max(FileTree.DefaultItemHeight, 8) + 4 -
+      Px(MinFileTree) > 0;
+  end;
   if NoRoom then
     Dec(Over, FTipHeight);
   FFittingCommit := True;

@@ -57,7 +57,8 @@ begin
   FSubTree.BorderStyle := bsNone;
   FSubTree.Images := TreeImages;
   FSubTree.ReadOnly := True;
-  FSubTree.Options := FileTree.Options;
+  { A flat list: no row has a fold arrow to keep room for. }
+  FSubTree.Options := FileTree.Options - [tvoShowRoot];
   FSubTree.ScrollBars := FileTree.ScrollBars;
   FSubTree.OnSelectionChanged := @SubTreeSelectionChanged;
   FSubTree.ShowHint := True;
