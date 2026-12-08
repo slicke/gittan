@@ -113,6 +113,17 @@ begin
     HideUrlPassword('https://0123456789abcdef0123456789abcdef@host/r.git'));
   AssertEquals('a https://***@h b https://me@i',
     HideUrlPassword('a https://github_pat_11AB@h b https://me@i'));
+  { A token as the name, with a filler as the password. }
+  AssertEquals('https://***:***@github.com/o/r.git',
+    HideUrlPassword('https://ghp_AbC123dEf456:x-oauth-basic@github.com/o/r.git'));
+  AssertEquals('a https://***:***@h b https://me:***@i',
+    HideUrlPassword('a https://glpat-xYz789:x@h b https://me:pw@i'));
+  { The header of http.extraheader, to the end of its line. }
+  AssertEquals('http.extraheader=Authorization: ***',
+    HideAuthHeader('http.extraheader=Authorization: Basic QWxhZGRpbg=='));
+  AssertEquals('a AUTHORIZATION: ***'#10'b authorization: ***'#10'c',
+    HideAuthHeader('a AUTHORIZATION: Bearer x'#10'b authorization:y'#10'c'));
+  AssertEquals('no header', HideAuthHeader('no header'));
 end;
 
 { A stream cut inside an address keeps no start of its password. }

@@ -10,7 +10,8 @@ unit gittan.cmdlog;
   has a number that only goes up (Seq), so a reader asks for what came
   since the last one it has (Since) and learns from First what the log
   dropped meanwhile. A password in an address (https://me:secret@host)
-  is starred before the command is kept; the environment and what was
+  is starred before the command is kept, a token that is the name there
+  and what follows "Authorization:" as well; the environment and what was
   written to the tool are never kept, and neither is what a tool wrote
   while its caller holds CmdLogSecret (a token, the environment). }
 
@@ -96,6 +97,11 @@ function ShellWord(const AArg: string): string;
   it ends in the middle of has what follows its colon starred too, as
   the @ that would tell a password from a port was cut off. }
 function HideUrlPassword(const AText: string; ACut: boolean = False): string;
+
+{** AText with what follows "Authorization:" on its line starred, in any
+  case: the header git sends from http.extraheader, as a `-c` argument
+  or as what `git config` wrote. }
+function HideAuthHeader(const AText: string): string;
 
 {** While held on the calling thread (AHold True until the matching
   False; they nest), a command is logged without what it wrote, its
@@ -184,8 +190,18 @@ begin
           begin
             if Colon > 0 then
             begin
-              Result := Copy(Result, 1, Colon) + '***' + Copy(Result, i, MaxInt);
-              From := Colon + 4;
+              { A token may be the name with a filler as the password
+                (ghp_...:x-oauth-basic@): the name goes too then. }
+              if LooksLikeToken(Copy(Result, From, Colon - From)) then
+              begin
+                Result := Copy(Result, 1, From - 1) + '***:***' + Copy(Result, i, MaxInt);
+                From := From + 7;
+              end
+              else
+              begin
+                Result := Copy(Result, 1, Colon) + '***' + Copy(Result, i, MaxInt);
+                From := Colon + 4;
+              end;
             end
             else if LooksLikeToken(Copy(Result, From, i - From)) then
             begin
@@ -205,7 +221,10 @@ begin
     if ACut and not Ended then
       if Colon > 0 then
       begin
-        Result := Copy(Result, 1, Colon) + '***';
+        if LooksLikeToken(Copy(Result, From, Colon - From)) then
+          Result := Copy(Result, 1, From - 1) + '***:***'
+        else
+          Result := Copy(Result, 1, Colon) + '***';
         Break;
       end
       else if LooksLikeToken(Copy(Result, From, MaxInt)) then
@@ -214,6 +233,29 @@ begin
         Break;
       end;
   until False;
+end;
+
+function HideAuthHeader(const AText: string): string;
+const
+  Name = 'authorization:';
+var
+  Lower: string;
+  P, Stop: integer;
+begin
+  Result := AText;
+  Lower := LowerCase(Result);
+  P := Pos(Name, Lower);
+  while P > 0 do
+  begin
+    Inc(P, Length(Name));
+    Stop := P;
+    while (Stop <= Length(Result)) and not (Result[Stop] in [#10, #13]) do
+      Inc(Stop);
+    Result := Copy(Result, 1, P - 1) + ' ***' + Copy(Result, Stop, MaxInt);
+    { As long as Result again, for the next one's place. }
+    Lower := Copy(Lower, 1, P - 1) + ' ***' + Copy(Lower, Stop, MaxInt);
+    P := Pos(Name, Lower, P);
+  end;
 end;
 
 function CmdLogLine(const AEntry: TGittanCmdEntry; AFull: boolean): string;
@@ -277,14 +319,16 @@ begin
   E.Dir := ADir;
   SetLength(E.Args, Length(AArgs));
   for i := 0 to High(AArgs) do
-    E.Args[i] := HideUrlPassword(AArgs[i]);
+    E.Args[i] := HideAuthHeader(HideUrlPassword(AArgs[i]));
   E.Ms := AMs;
   E.Started := AStarted;
   E.Status := AStatus;
   if GSecret = 0 then
   begin
-    E.Output := HideUrlPassword(Copy(AOutput, 1, CmdLogOutput), Length(AOutput) > CmdLogOutput);
-    E.Error := HideUrlPassword(Copy(AError, 1, CmdLogOutput), Length(AError) > CmdLogOutput);
+    E.Output := HideAuthHeader(HideUrlPassword(Copy(AOutput, 1, CmdLogOutput),
+      Length(AOutput) > CmdLogOutput));
+    E.Error := HideAuthHeader(HideUrlPassword(Copy(AError, 1, CmdLogOutput),
+      Length(AError) > CmdLogOutput));
   end;
   E.OutputSize := Length(AOutput);
   E.ErrorSize := Length(AError);

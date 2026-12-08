@@ -213,8 +213,9 @@ begin
   if Value = FRoot then
     Exit;
   FRoot := Value;
-  { From the log's start again, under the new folder. }
-  FCount := 0;
+  { From the log's start again, under the new folder; the rows of the
+    old one let go of first, what they wrote with them. }
+  Forget;
   FLast := 0;
   FSel := -1;
   FSelSeq := 0;
