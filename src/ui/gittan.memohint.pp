@@ -209,7 +209,9 @@ var
   Base, Bold: NSFont;
   Ink: NSColor;
   Para: NSMutableParagraphStyle;
-  Len, LineStart, LineEnd, TextEnd: NSUInteger;
+  Len, LineStart, LineEnd, TextEnd, HardAt: NSUInteger;
+  Left: integer;
+  Code: unichar;
 begin
   View := TextViewOf(AScrollView);
   if (View = nil) or (View.textStorage = nil) or (View.font = nil) then
@@ -240,10 +242,23 @@ begin
   Store.removeAttribute_range(NSParagraphStyleAttributeName, NSMakeRange(0, Len));
   if TextEnd > 0 then
     Store.addAttribute_value_range(NSFontAttributeName, Bold, NSMakeRange(0, TextEnd));
-  if (AHard >= 0) and (TextEnd > NSUInteger(AHard)) then
+  { AHard counts characters as the counter does, the range UTF-16
+    units: an emoji is one of the first and two of the second. }
+  HardAt := 0;
+  Left := AHard;
+  while (Left > 0) and (HardAt < TextEnd) do
+  begin
+    Code := Store.string_.characterAtIndex(HardAt);
+    if (Code >= $D800) and (Code <= $DBFF) and (HardAt + 1 < TextEnd) then
+      Inc(HardAt, 2)
+    else
+      Inc(HardAt);
+    Dec(Left);
+  end;
+  if (AHard >= 0) and (Left <= 0) and (TextEnd > HardAt) then
     Store.addAttribute_value_range(NSForegroundColorAttributeName,
       ColorOf(AOverRed, AOverGreen, AOverBlue),
-      NSMakeRange(AHard, TextEnd - NSUInteger(AHard)));
+      NSMakeRange(HardAt, TextEnd - HardAt));
   { The gap only under a subject with something after it, so a message
     of one line is no taller than it was. }
   if LineEnd < Len then
