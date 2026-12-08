@@ -80,7 +80,9 @@ begin
     Log.Add('/usr/bin/git', '', ['-c', 'core.quotepath=false', '-c', 'a.b=c d', 'commit', '-m',
       'It''s done', '--', 'my file.txt', '*.pp'], 0, True, 0, '', '');
     E := Log.Since(0)[0];
-    AssertEquals('git commit -m ''It''\''''s done'' -- ''my file.txt'' ''*.pp''', CmdLogLine(E));
+    { The settings of every call go, the command's own stays. }
+    AssertEquals('git -c ''a.b=c d'' commit -m ''It''\''''s done'' -- ''my file.txt'' ''*.pp''',
+      CmdLogLine(E));
     { In full, with the path of the program that ran. }
     AssertEquals('/usr/bin/git -c core.quotepath=false -c ''a.b=c d'' commit -m ' +
       '''It''\''''s done'' -- ''my file.txt'' ''*.pp''', CmdLogLine(E, True));

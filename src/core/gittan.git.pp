@@ -2872,6 +2872,8 @@ begin
   Run := GGitRun;
   SetLength(Args, 6 + Length(AArgs));
   Args[0] := '-c';
+  { The three settings here are the ones the Git Log leaves out of its
+    short line (EveryCallSetting in gittan.cmdlog). }
   Args[1] := 'core.quotepath=false';
   { With it git writes a blank context line as an empty line, not a
     space, and the readers of a hunk would lose the line. }

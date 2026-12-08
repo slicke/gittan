@@ -258,6 +258,15 @@ begin
   end;
 end;
 
+{ A setting RunGitEnv in gittan.git puts first on every call of git,
+  which says nothing of the command; one a command brings itself
+  (tag.gpgSign=false) says why it did what it did. }
+function EveryCallSetting(const ASetting: string): boolean;
+begin
+  Result := (ASetting = 'core.quotepath=false') or
+    (ASetting = 'diff.suppressBlankEmpty=false') or (ASetting = 'log.showSignature=false');
+end;
+
 function CmdLogLine(const AEntry: TGittanCmdEntry; AFull: boolean): string;
 var
   i: integer;
@@ -268,7 +277,8 @@ begin
     Result := ShellWord(AEntry.Tool);
   i := 0;
   if not AFull and (AEntry.Tool = 'git') then
-    while (i + 1 <= High(AEntry.Args)) and (AEntry.Args[i] = '-c') do
+    while (i + 1 <= High(AEntry.Args)) and (AEntry.Args[i] = '-c') and
+      EveryCallSetting(AEntry.Args[i + 1]) do
       Inc(i, 2);
   while i <= High(AEntry.Args) do
   begin

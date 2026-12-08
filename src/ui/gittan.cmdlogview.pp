@@ -560,9 +560,14 @@ begin
     Exit;
   end;
   Right := ClientWidth - Px(Pad) - Px(ScrollBarWidth);
-  First := Max(0, RowAt(0));
-  if (FSel >= 0) and (First > FSel) then
-    First := FSel;
+  { From the row at the top; the picked one when the top is inside
+    what shows under it, never the rows between it and the view. }
+  First := RowAt(0);
+  if First < 0 then
+    if (FSel >= 0) and (FTop > RowTop(FSel)) then
+      First := FSel
+    else
+      First := 0;
   for i := First to FCount - 1 do
   begin
     Y := RowTop(i) - FTop;
