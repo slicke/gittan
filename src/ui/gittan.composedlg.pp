@@ -79,6 +79,9 @@ type
     asks how to start with. }
   TGittanComposeSetup = record
     Agent, Who, Options: string;
+    {** The repository's commit template ('' for none): a message that
+      is the template alone counts as none, as it does for Commit. }
+    Template: string;
     OnWho: TGittanComposeWho;
     OnPlan: TGittanComposeAsk;
     OnStopPlan: TGittanComposeStop;
@@ -260,6 +263,8 @@ type
     procedure FillCommits(ASelect: integer);
     procedure FillChanges;
     procedure UpdateState;
+    function NoMessage(AIndex: integer): boolean;
+    function SubjectOf(AIndex: integer): string;
     function FirstBlank(AAfter: integer): integer;
     procedure ShowSummary(AKeepScroll: boolean = False);
     procedure ShowStart(AShown: boolean);
@@ -452,7 +457,7 @@ begin
   Count := Length(FForm.FPlan);
   Blank := 0;
   for i := 0 to Count - 1 do
-    if Trim(FForm.FPlan[i].Message) = '' then
+    if FForm.NoMessage(i) then
       Inc(Blank);
   { A row per commit and one more, the last step, where they are made. }
   for i := 0 to Count do
@@ -482,7 +487,7 @@ begin
     end
     else
     begin
-      Subject := MessageSubject(TrimLeft(FForm.FPlan[i].Message));
+      Subject := FForm.SubjectOf(i);
       Has := Subject <> '';
     end;
     { A step that is done has a filled dot with a check, one that is
@@ -921,7 +926,7 @@ function TComposeForm.CommitRow(AIndex: integer): string;
 var
   Subject: string;
 begin
-  Subject := MessageSubject(TrimLeft(FPlan[AIndex].Message));
+  Subject := SubjectOf(AIndex);
   if Subject = '' then
     Subject := rsComposeNoMessage;
   Result := Format(rsComposeRow, [AIndex + 1, Subject]);
@@ -988,6 +993,24 @@ end;
 { The buttons and the note follow the plan and what is selected. }
 { The first commit without a message after AAfter, around to the top;
   -1 when each has one. }
+{ Whether the plan's commit AIndex has no message: none at all, or the
+  commit template as it came, which the Commit section does not commit
+  with either (its MessageBlank), so Commit All would stop at it. }
+function TComposeForm.NoMessage(AIndex: integer): boolean;
+begin
+  Result := (Trim(FPlan[AIndex].Message) = '') or ((Trim(FSetup.Template) <> '') and
+    (Trim(AdjustLineBreaks(FPlan[AIndex].Message)) = Trim(AdjustLineBreaks(FSetup.Template))));
+end;
+
+{ The subject of the commit AIndex, '' while it has no message. }
+function TComposeForm.SubjectOf(AIndex: integer): string;
+begin
+  if NoMessage(AIndex) then
+    Result := ''
+  else
+    Result := MessageSubject(TrimLeft(FPlan[AIndex].Message));
+end;
+
 function TComposeForm.FirstBlank(AAfter: integer): integer;
 var
   i, k: integer;
@@ -996,7 +1019,7 @@ begin
   for k := 1 to Length(FPlan) do
   begin
     i := (Max(AAfter, -1) + k) mod Length(FPlan);
-    if Trim(FPlan[i].Message) = '' then
+    if NoMessage(i) then
       Exit(i);
   end;
 end;
@@ -1068,7 +1091,7 @@ begin
         Inc(Added, FPlan[i].Changes[j].Added);
         Inc(Deleted, FPlan[i].Changes[j].Deleted);
       end;
-      Subject := MessageSubject(TrimLeft(FPlan[i].Message));
+      Subject := SubjectOf(i);
       if Subject = '' then
         Subject := rsComposeNoMessage;
       if Length(FPlan[i].Changes) = 1 then

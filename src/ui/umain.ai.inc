@@ -921,6 +921,7 @@ begin
   if AIAvailable and (FSplitJob = nil) then
     Setup.Agent := AgentName;
   Setup.Who := CommitterLine;
+  Setup.Template := FCommitTemplate;
   Setup.OnWho := @ComposeWho;
   Setup.OnPlan := @ComposePlan;
   Setup.OnStopPlan := @ComposeStopPlan;
@@ -1070,7 +1071,10 @@ begin
   { The plan was agreed to for the branch it was shown on. }
   else if ComposeBranch <> FComposeBranch then
     ComposeEnd(rsComposeBranch)
-  else if Trim(FCommitPlan[0].Message) = '' then
+  { The template alone is no message either (MessageBlank): StartCommit
+    would start nothing. }
+  else if (Trim(FCommitPlan[0].Message) = '') or ((Trim(FCommitTemplate) <> '') and
+    (Trim(AdjustLineBreaks(FCommitPlan[0].Message)) = Trim(AdjustLineBreaks(FCommitTemplate)))) then
     ComposeEnd(rsComposeChanged)
   else
   begin
