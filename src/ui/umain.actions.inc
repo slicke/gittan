@@ -714,7 +714,8 @@ begin
     AbandonWhyJob;
     AbandonSummaryJob;
     FAINotice.Close;
-    FCommitPlan := nil;
+    { The plan stays: Compose Commits makes one by hand without an
+      agent, and an agent's is as good with the agent gone. }
   end;
   UpdateFindAction;
   UpdateCommitState;

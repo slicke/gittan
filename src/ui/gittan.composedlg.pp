@@ -261,7 +261,7 @@ type
     procedure FillChanges;
     procedure UpdateState;
     function FirstBlank(AAfter: integer): integer;
-    procedure ShowSummary;
+    procedure ShowSummary(AKeepScroll: boolean = False);
     procedure ShowStart(AShown: boolean);
     procedure StartClick(Sender: TObject);
     procedure AskPlan;
@@ -1044,7 +1044,7 @@ end;
 
 { The last step: what will be made, as whom and with which options,
   and what still stands in the way. }
-procedure TComposeForm.ShowSummary;
+procedure TComposeForm.ShowSummary(AKeepScroll: boolean);
 var
   Shown: TStringBuilder;
   i, j, Added, Deleted, Blank: integer;
@@ -1085,7 +1085,8 @@ begin
     if Blank >= 0 then
       Shown.Append(LineEnding).Append(Format(rsComposeSummaryBlank, [Blank + 1]));
     FSummaryText.Caption := Shown.ToString;
-    FSummaryScroll.VertScrollBar.Position := 0;
+    if not AKeepScroll then
+      FSummaryScroll.VertScrollBar.Position := 0;
   finally
     Shown.Free;
   end;
@@ -1351,7 +1352,10 @@ begin
     FPreview.ModeReadOnly := False;
     FPreview.Text := UTF8Decode(Shown.ToString);
     FPreview.ModeReadOnly := True;
+    { The marks are in the second list, which a new text does not
+      empty: a row marked for the block before stayed colored. }
     FPreview.BookmarkDeleteAll;
+    FPreview.BookmarkDeleteAll_2;
     for i := 0 to High(FRowKinds) do
       if (FRowKinds[i] <> 0) and (i < FPreview.Strings.Count) then
         FPreview.BookmarkSetForLine_2(i, FRowKinds[i], '', TATBookmarkAutoDelete.DontDelete,
@@ -1538,6 +1542,9 @@ procedure TComposeForm.WhoClick(Sender: TObject);
 begin
   if Assigned(FOnWho) then
     FWho.Caption := FOnWho();
+  { The summary names who commits. }
+  if FSummary.Visible then
+    ShowSummary(True);
 end;
 
 procedure TComposeForm.WhoEnter(Sender: TObject);

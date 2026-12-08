@@ -1349,6 +1349,8 @@ begin
     files. }
   Moved := Job.Branch <> '';
   Amended := FCommitAmend.Checked and not Moved;
+  if Job.Ok and not Moved and not Amended then
+    CarryComposeMemos(Job.Id, Job.Paths);
   if Job.Ok then
   begin
     { The job's: the field may have been changed since. }

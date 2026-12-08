@@ -1757,6 +1757,8 @@ begin
     Base := EmptyTreeId;
   Paths := TStringList.Create;
   try
+    { A.pas and a.pas are two files where the case counts. }
+    Paths.CaseSensitive := True;
     for i := 0 to High(AChanges) do
       if Paths.IndexOf(AChanges[i].Path) < 0 then
         Paths.Add(AChanges[i].Path);

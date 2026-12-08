@@ -285,6 +285,8 @@ type
     made of (ComposeKey). }
   TComposeMemo = record
     Key: string;
+    {** The file, and the HEAD its changes were read against. }
+    Path, Head: string;
     Part: TGittanChanges;
   end;
   TComposeMemos = array of TComposeMemo;
@@ -1985,6 +1987,7 @@ type
     {** The changes a plan is made of: every changed file but the
       conflicts, a modified text file as its blocks. }
     function ComposeKey(const AStat: TGittanFileStat; ADiff: boolean): string;
+    procedure CarryComposeMemos(const AId: string; APaths: TStrings);
     function ComposeChanges: TGittanChanges;
     procedure MenuComposeClick(Sender: TObject);
     {** The plan in the dialog (gittan.composedlg), brought in step with

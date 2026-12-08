@@ -30,6 +30,9 @@ type
     procedure TestOnePerFile;
     procedure TestSync;
     procedure TestSyncTwins;
+    procedure TestSyncWholeToBlocks;
+    procedure TestSyncMany;
+    procedure TestWholeCut;
     procedure TestInput;
     procedure TestParse;
     procedure TestParseCase;
@@ -197,6 +200,87 @@ begin
   AssertEquals('src/b.pas', Plan[2].Changes[0].Path);
   AssertEquals('', Plan[1].Message);
   AssertEquals(0, Length(OnePerFilePlan(nil)));
+end;
+
+{ A file past the limit of files diffed is planned whole; once a commit
+  before it brings it within the limit it comes in blocks, and those
+  stay in the commit the file was in. }
+procedure TComposeTest.TestSyncWholeToBlocks;
+var
+  Now, Part: TGittanChanges;
+  Plan: TGittanComposePlan;
+begin
+  Now := nil;
+  Insert(FileChangesOf('a.txt', nil, False, 1, 0)[0], Now, 0);
+  Insert(FileChangesOf('z.pas', nil, False, 2, 0)[0], Now, 1);
+  Plan := OnePerFilePlan(Now);
+  Plan[0].Message := 'A';
+  Plan[1].Message := 'Z';
+  Lines(['+one', ' two', ' three', ' four', ' five', ' six', ' seven', ' eight', '+nine']);
+  Part := FileChangesOf('z.pas', FLines, True, 2, 0);
+  AssertEquals(2, Length(Part));
+  Now := nil;
+  Insert(FileChangesOf('a.txt', nil, False, 1, 0)[0], Now, 0);
+  Insert(Part[0], Now, 1);
+  Insert(Part[1], Now, 2);
+  SyncPlan(Plan, Now);
+  AssertEquals('no commit without a message', 2, Length(Plan));
+  AssertEquals('Z', Plan[1].Message);
+  AssertEquals(2, Length(Plan[1].Changes));
+  AssertEquals(1, Plan[1].Changes[0].Block);
+  AssertEquals(2, Plan[1].Changes[1].Block);
+end;
+
+{ Thousands of one edit in a file: paired without a table of them
+  squared. }
+procedure TComposeTest.TestSyncMany;
+const
+  Count = 6000;
+var
+  Now: TGittanChanges;
+  Plan: TGittanComposePlan;
+  i: integer;
+begin
+  FLines.Clear;
+  for i := 1 to Count do
+  begin
+    FLines.Add('-old');
+    FLines.Add('+new');
+    FLines.Add(' same');
+  end;
+  Now := FileChangesOf('big.sql', FLines, True, Count, Count);
+  AssertEquals(Count, Length(Now));
+  Plan := OneCommitPlan(Now, 'All');
+  SyncPlan(Plan, Now);
+  AssertEquals(1, Length(Plan));
+  AssertEquals(Count, Length(Plan[0].Changes));
+  AssertEquals(Count, Plan[0].Changes[Count - 1].Block);
+  { One fewer now: over the table's limit, in order from the start. }
+  Delete(Now, Count - 1, 1);
+  SyncPlan(Plan, Now);
+  AssertEquals(1, Length(Plan));
+  AssertEquals(Count - 1, Length(Plan[0].Changes));
+end;
+
+{ Blocks left out of a whole file's text are said to be. }
+procedure TComposeTest.TestWholeCut;
+var
+  C: TGittanChanges;
+  i: integer;
+begin
+  FLines.Clear;
+  { With its heading and the three lines after it. }
+  for i := 1 to ComposeWholeLines - 4 do
+    FLines.Add('+new');
+  C := FileChangesOf('new.txt', FLines, False, ComposeWholeLines - 4, 0);
+  AssertTrue('all of it', Pos('not shown', C[0].Text) = 0);
+  { The first block and its heading fill the limit; the second is
+    skipped. }
+  for i := 1 to 10 do
+    FLines.Add(' same');
+  FLines.Add('+last');
+  C := FileChangesOf('new.txt', FLines, False, ComposeWholeLines - 3, 0);
+  AssertTrue('cut', Pos('not shown', C[0].Text) > 0);
 end;
 
 procedure TComposeTest.TestSync;

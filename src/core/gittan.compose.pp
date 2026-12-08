@@ -174,8 +174,10 @@ var
   Text, Whole: TStringList;
   Change: TGittanChange;
   i, First, NewLine, Seen, n: integer;
+  Skipped: boolean;
 begin
   Result := nil;
+  Skipped := False;
   Text := TStringList.Create;
   Whole := TStringList.Create;
   try
@@ -208,7 +210,9 @@ begin
       Text.Clear;
       AddBlockText(ALines, First, i - 1, NewLine, Text);
       if Whole.Count < ComposeWholeLines then
-        Whole.AddStrings(Text);
+        Whole.AddStrings(Text)
+      else
+        Skipped := True;
       if ASplit then
       begin
         Change.Block := n;
@@ -223,7 +227,7 @@ begin
     Change.Path := APath;
     Change.Added := AAdded;
     Change.Deleted := ADeleted;
-    if Whole.Count > ComposeWholeLines then
+    if Skipped or (Whole.Count > ComposeWholeLines) then
     begin
       while Whole.Count > ComposeWholeLines do
         Whole.Delete(Whole.Count - 1);
@@ -336,6 +340,8 @@ end;
 function PairInOrder(const APlanned, ANow: array of integer): TIntegerDynArray;
 const
   Far = High(integer) div 2;
+  { The most cells of the table: 16 MB of them. }
+  MaxCells = 4 * 1024 * 1024;
 var
   Cost: array of array of integer;
   Swap: boolean;
@@ -376,6 +382,16 @@ begin
   end;
   if m = 0 then
     Exit;
+  { As many of each go together one way only, which is every time
+    nothing came or went. A group too large for the table (thousands
+    of one edit in a generated file) is paired from its start, in order
+    still, rather than by the nearest lines. }
+  if (m = n) or (int64(m + 1) * (n + 1) > MaxCells) then
+  begin
+    for a := 0 to m - 1 do
+      Result[a] := a;
+    Exit;
+  end;
   { Cost[a, b]: the least for the first a of the shorter among the
     first b of the longer. }
   Cost := nil;
@@ -423,6 +439,7 @@ var
   Same: array of TPlace;
   Place: TPlace;
   Rest: TGittanChanges;
+  Blocks: array of TGittanChanges;
   Planned, Lines, Fresh, Pairs: TIntegerDynArray;
   i, j, k, p, q: integer;
 begin
@@ -484,11 +501,28 @@ begin
           APlan[Same[k].Commit].Changes[Same[k].Change] := ANow[Fresh[Pairs[k]]];
         end;
     end;
+  { A file planned whole that is in blocks now (one past the limit of
+    files diffed, which a commit before it brought within it): the file
+    is the same, and its blocks take its place in its commit. }
+  Blocks := nil;
+  SetLength(Blocks, Length(APlan));
+  for i := 0 to High(APlan) do
+    for j := 0 to High(APlan[i].Changes) do
+      if Gone[i][j] and (APlan[i].Changes[j].Block = 0) then
+        for k := 0 to High(ANow) do
+          if not Taken[k] and (ANow[k].Block <> 0) and
+            (ANow[k].Path = APlan[i].Changes[j].Path) then
+          begin
+            Taken[k] := True;
+            Insert(ANow[k], Blocks[i], Length(Blocks[i]));
+          end;
   for i := High(APlan) downto 0 do
   begin
     for j := High(APlan[i].Changes) downto 0 do
       if Gone[i][j] then
         Delete(APlan[i].Changes, j, 1);
+    for k := 0 to High(Blocks[i]) do
+      PlaceChange(APlan[i].Changes, Blocks[i][k]);
     if APlan[i].Changes = nil then
     begin
       Delete(APlan, i, 1);

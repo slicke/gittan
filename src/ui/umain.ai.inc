@@ -580,7 +580,8 @@ begin
 end;
 
 { What a file's changes are made of: its line in FStats, what it is
-  compared with, and its size and time; '' for a file written in the last
+  compared with (the HEAD apart, in the memo's Head), and its size and
+  time; '' for a file written in the last
   seconds, which is diffed every time, as its time may stay the same
   through another edit (seconds alone are kept). }
 function TRepoFrame.ComposeKey(const AStat: TGittanFileStat; ADiff: boolean): string;
@@ -601,7 +602,24 @@ begin
   Result := AStat.Path + #0 + IntToStr(Ord(AStat.Kind)) + #0 + IntToStr(AStat.Added) + #0 +
     IntToStr(AStat.Deleted) + #0 + BoolToStr(AStat.Binary, '1', '0') + #0 +
     BoolToStr(ADiff, '1', '0') + #0 + IntToStr(Size) + #0 + IntToStr(Time) + #0 +
-    FSnapHead + #0 + FRepo.Base + #0 + BoolToStr(FRepo.IgnoreWhitespace, '1', '0');
+    FRepo.Base + #0 + BoolToStr(FRepo.IgnoreWhitespace, '1', '0');
+end;
+
+{ A commit made here moved HEAD to AId: the files it did not take are
+  in HEAD as they were, so what was read of them holds against the new
+  one. Without this every commit of Commit All had the files left
+  diffed again, a hundred files five thousand times. Another move of
+  HEAD (a checkout, a pull) carries nothing over. }
+procedure TRepoFrame.CarryComposeMemos(const AId: string; APaths: TStrings);
+var
+  i: integer;
+begin
+  if (AId = '') or (FSnapHead = '') then
+    Exit;
+  for i := 0 to High(FComposeMemos) do
+    if (FComposeMemos[i].Head = FSnapHead) and
+      (APaths.IndexOf(FComposeMemos[i].Path) < 0) then
+      FComposeMemos[i].Head := AId;
 end;
 
 { A diff per file, as the commit takes it (FileChanges): at most
@@ -636,7 +654,7 @@ begin
       Found := False;
       if Key <> '' then
         for j := 0 to High(FComposeMemos) do
-          if FComposeMemos[j].Key = Key then
+          if (FComposeMemos[j].Key = Key) and (FComposeMemos[j].Head = FSnapHead) then
           begin
             Part := FComposeMemos[j].Part;
             Found := True;
@@ -669,6 +687,8 @@ begin
       begin
         SetLength(Memos, Length(Memos) + 1);
         Memos[High(Memos)].Key := Key;
+        Memos[High(Memos)].Path := FStats[i].Path;
+        Memos[High(Memos)].Head := FSnapHead;
         Memos[High(Memos)].Part := Part;
       end;
       for j := 0 to High(Part) do
