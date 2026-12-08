@@ -32,6 +32,8 @@ type
     procedure TestSyncTwins;
     procedure TestSyncWholeToBlocks;
     procedure TestSyncMany;
+    procedure TestSyncManyFirstGone;
+    procedure TestSyncManyDistinct;
     procedure TestWholeCut;
     procedure TestNoNewline;
     procedure TestInput;
@@ -261,6 +263,85 @@ begin
   SyncPlan(Plan, Now);
   AssertEquals(1, Length(Plan));
   AssertEquals(Count - 1, Length(Plan[0].Changes));
+end;
+
+{ The first of thousands of one edit committed, the others in another
+  commit: they are where they were, so each stays in its commit, over
+  the table's limit too, where pairing from the start gave the commit
+  made the next one's first. }
+procedure TComposeTest.TestSyncManyFirstGone;
+const
+  Count = 6000;
+var
+  Now: TGittanChanges;
+  Plan: TGittanComposePlan;
+  i, Second: integer;
+begin
+  FLines.Clear;
+  for i := 1 to Count do
+  begin
+    FLines.Add('-old');
+    FLines.Add('+new');
+    FLines.Add(' same');
+  end;
+  Now := FileChangesOf('big.sql', FLines, True, Count, Count);
+  Plan := OneCommitPlan(Now, 'Rest');
+  AssertEquals(1, MoveChange(Plan, 0, 0, 1));
+  { The first is in a new commit after the others: the first made. }
+  Plan[1].Message := 'First';
+  AssertEquals(0, MoveCommit(Plan, 1, -1));
+  Second := Now[1].Line;
+  Delete(Now, 0, 1);
+  SyncPlan(Plan, Now);
+  AssertEquals('the commit made is gone', 1, Length(Plan));
+  AssertEquals('Rest', Plan[0].Message);
+  AssertEquals(Count - 1, Length(Plan[0].Changes));
+  AssertEquals(Second, Plan[0].Changes[0].Line);
+  { And the last: the others stay as well. }
+  Delete(Now, High(Now), 1);
+  SyncPlan(Plan, Now);
+  AssertEquals(1, Length(Plan));
+  AssertEquals(Count - 2, Length(Plan[0].Changes));
+  AssertEquals(Second, Plan[0].Changes[0].Line);
+end;
+
+{ Thousands of different edits in a file, in two commits by turns: each
+  is held against those of its content alone and stays in its commit,
+  with lines come in above them all. }
+procedure TComposeTest.TestSyncManyDistinct;
+const
+  Count = 8000;
+var
+  Now: TGittanChanges;
+  Plan: TGittanComposePlan;
+  i: integer;
+begin
+  FLines.Clear;
+  for i := 1 to Count do
+  begin
+    FLines.Add('-old ' + IntToStr(i));
+    FLines.Add('+new ' + IntToStr(i));
+    FLines.Add(' same');
+  end;
+  Now := FileChangesOf('big.sql', FLines, True, Count, Count);
+  AssertEquals(Count, Length(Now));
+  Plan := nil;
+  SetLength(Plan, 2);
+  Plan[0].Message := 'Odd';
+  Plan[1].Message := 'Even';
+  for i := 0 to Count - 1 do
+    Insert(Now[i], Plan[i mod 2].Changes, Length(Plan[i mod 2].Changes));
+  FLines.Insert(0, ' above');
+  FLines.Insert(0, ' above');
+  Now := FileChangesOf('big.sql', FLines, True, Count, Count);
+  SyncPlan(Plan, Now);
+  AssertEquals(2, Length(Plan));
+  AssertEquals(Count div 2, Length(Plan[0].Changes));
+  AssertEquals(Count div 2, Length(Plan[1].Changes));
+  AssertEquals(3, Plan[0].Changes[0].Line);
+  AssertEquals(1, Plan[0].Changes[0].Block);
+  AssertEquals(2, Plan[1].Changes[0].Block);
+  AssertEquals(Count, Plan[1].Changes[Count div 2 - 1].Block);
 end;
 
 { Blocks left out of a whole file's text are said to be. }

@@ -356,7 +356,7 @@ const
 var
   Cost: array of array of integer;
   Swap: boolean;
-  m, n, a, b: integer;
+  m, n, a, b, p, q, k: integer;
 
   function Short(AIndex: integer): integer;
   begin
@@ -372,6 +372,14 @@ var
       Result := APlanned[AIndex]
     else
       Result := ANow[AIndex];
+  end;
+
+  procedure Put(AShort, ALong: integer);
+  begin
+    if Swap then
+      Result[ALong] := AShort
+    else
+      Result[AShort] := ALong;
   end;
 
 begin
@@ -394,13 +402,43 @@ begin
   if m = 0 then
     Exit;
   { As many of each go together one way only, which is every time
-    nothing came or went. A group too large for the table (thousands
-    of one edit in a generated file) is paired from its start, in order
-    still, rather than by the nearest lines. }
-  if (m = n) or (int64(m + 1) * (n + 1) > MaxCells) then
+    nothing came or went. }
+  if m = n then
   begin
     for a := 0 to m - 1 do
       Result[a] := a;
+    Exit;
+  end;
+  { A group too large for the table (thousands of one edit in a
+    generated file): the lines that are where they were go together
+    first, which is all that are left after a commit took some of them
+    (the work tree's lines stay), and between two such the rest from
+    the start, in order still, rather than by the nearest lines. }
+  if int64(m + 1) * (n + 1) > MaxCells then
+  begin
+    a := 0;
+    b := 0;
+    while a < m do
+    begin
+      p := a;
+      q := b;
+      while (p < m) and (q < n) and (Short(p) <> Long(q)) do
+        if Short(p) < Long(q) then
+          Inc(p)
+        else
+          Inc(q);
+      if (p >= m) or (q >= n) then
+      begin
+        p := m;
+        q := n;
+      end;
+      for k := 0 to Min(p - a, q - b) - 1 do
+        Put(a + k, b + k);
+      if p < m then
+        Put(p, q);
+      a := p + 1;
+      b := q + 1;
+    end;
     Exit;
   end;
   { Cost[a, b]: the least for the first a of the shorter among the
@@ -421,14 +459,47 @@ begin
       Dec(b)
     else
     begin
-      if Swap then
-        Result[b - 1] := a - 1
-      else
-        Result[a - 1] := b - 1;
+      Put(a - 1, b - 1);
       Dec(a);
       Dec(b);
     end;
 end;
+
+{ A number of what SameChange compares, the same for two changes it
+  calls the same (FNV-1a, which wraps around). }
+{$PUSH}{$Q-}{$R-}
+function ChangeHash(const AChange: TGittanChange): cardinal;
+
+  procedure Mix(AByte: byte);
+  begin
+    Result := (Result xor AByte) * 16777619;
+  end;
+
+  procedure MixText(const AText: string);
+  var
+    i: integer;
+  begin
+    for i := 1 to Length(AText) do
+      Mix(Ord(AText[i]));
+    Mix(0);
+  end;
+
+var
+  i: integer;
+begin
+  Result := 2166136261;
+  MixText(AChange.Path);
+  Mix(Ord(AChange.Block = 0));
+  for i := 0 to High(AChange.Pairs) do
+  begin
+    Mix(Ord(AChange.Pairs[i].HasOld) + 2 * Ord(AChange.Pairs[i].HasNew));
+    if AChange.Pairs[i].HasOld then
+      MixText(AChange.Pairs[i].Old);
+    if AChange.Pairs[i].HasNew then
+      MixText(AChange.Pairs[i].New);
+  end;
+end;
+{$POP}
 
 procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges);
 var
@@ -452,7 +523,10 @@ var
   Rest: TGittanChanges;
   Blocks: array of TGittanChanges;
   Planned, Lines, Fresh, Pairs: TIntegerDynArray;
-  i, j, k, p, q: integer;
+  Flat: array of TPlace;
+  FlatKey, NowKey: array of cardinal;
+  FlatHead, FlatNext, NowHead, NowNext: TIntegerDynArray;
+  i, j, k, p, q, f, g, Total, Size: integer;
 begin
   Taken := nil;
   SetLength(Taken, Length(ANow));
@@ -465,53 +539,117 @@ begin
     SetLength(Done[i], Length(APlan[i].Changes));
     SetLength(Gone[i], Length(APlan[i].Changes));
   end;
+  { The plan's changes and those there are now, each in the list of its
+    content's hash (ChangeHash), in their order: a change is held
+    against those of its list alone. Each against every other was 500
+    million comparisons for a file of 16,000 blocks, at every showing of
+    the plan. }
+  Total := 0;
+  for i := 0 to High(APlan) do
+    Inc(Total, Length(APlan[i].Changes));
+  Size := 16;
+  while Size < 2 * (Total + Length(ANow)) do
+    Size := Size * 2;
+  Flat := nil;
+  SetLength(Flat, Total);
+  FlatKey := nil;
+  SetLength(FlatKey, Total);
+  FlatNext := nil;
+  SetLength(FlatNext, Total);
+  NowKey := nil;
+  SetLength(NowKey, Length(ANow));
+  NowNext := nil;
+  SetLength(NowNext, Length(ANow));
+  FlatHead := nil;
+  SetLength(FlatHead, Size);
+  NowHead := nil;
+  SetLength(NowHead, Size);
+  for k := 0 to Size - 1 do
+  begin
+    FlatHead[k] := -1;
+    NowHead[k] := -1;
+  end;
+  f := 0;
   for i := 0 to High(APlan) do
     for j := 0 to High(APlan[i].Changes) do
     begin
-      if Done[i][j] then
-        Continue;
-      { The same edit may be in a file twice, and in two commits: the
-        plan's changes with this content and those there are now, each
-        by line, go together in that order. The nearest alone would
-        swap two of them once lines came in over both (10 and 20, now
-        110 and 120: the second is nearer 110). }
-      Same := nil;
-      Planned := nil;
-      for p := i to High(APlan) do
-        for q := 0 to High(APlan[p].Changes) do
-          if not Done[p][q] and SameChange(APlan[i].Changes[j], APlan[p].Changes[q]) then
-          begin
-            Done[p][q] := True;
-            Place.Commit := p;
-            Place.Change := q;
-            k := Length(Same);
-            while (k > 0) and (APlan[p].Changes[q].Line <
-              APlan[Same[k - 1].Commit].Changes[Same[k - 1].Change].Line) do
-              Dec(k);
-            Insert(Place, Same, k);
-            Insert(APlan[p].Changes[q].Line, Planned, k);
-          end;
-      Fresh := nil;
-      Lines := nil;
-      for k := 0 to High(ANow) do
-        if not Taken[k] and SameChange(APlan[i].Changes[j], ANow[k]) then
-        begin
-          p := Length(Fresh);
-          while (p > 0) and (ANow[k].Line < Lines[p - 1]) do
-            Dec(p);
-          Insert(k, Fresh, p);
-          Insert(ANow[k].Line, Lines, p);
-        end;
-      Pairs := PairInOrder(Planned, Lines);
-      for k := 0 to High(Same) do
-        if Pairs[k] < 0 then
-          Gone[Same[k].Commit][Same[k].Change] := True
-        else
-        begin
-          Taken[Fresh[Pairs[k]]] := True;
-          APlan[Same[k].Commit].Changes[Same[k].Change] := ANow[Fresh[Pairs[k]]];
-        end;
+      Flat[f].Commit := i;
+      Flat[f].Change := j;
+      FlatKey[f] := ChangeHash(APlan[i].Changes[j]);
+      Inc(f);
     end;
+  for f := Total - 1 downto 0 do
+  begin
+    k := FlatKey[f] and cardinal(Size - 1);
+    FlatNext[f] := FlatHead[k];
+    FlatHead[k] := f;
+  end;
+  for g := High(ANow) downto 0 do
+  begin
+    NowKey[g] := ChangeHash(ANow[g]);
+    k := NowKey[g] and cardinal(Size - 1);
+    NowNext[g] := NowHead[k];
+    NowHead[k] := g;
+  end;
+  for f := 0 to Total - 1 do
+  begin
+    i := Flat[f].Commit;
+    j := Flat[f].Change;
+    if Done[i][j] then
+      Continue;
+    { The same edit may be in a file twice, and in two commits: the
+      plan's changes with this content and those there are now, each
+      by line, go together in that order. The nearest alone would
+      swap two of them once lines came in over both (10 and 20, now
+      110 and 120: the second is nearer 110). }
+    Same := nil;
+    Planned := nil;
+    g := FlatHead[FlatKey[f] and cardinal(Size - 1)];
+    while g >= 0 do
+    begin
+      p := Flat[g].Commit;
+      q := Flat[g].Change;
+      if (FlatKey[g] = FlatKey[f]) and not Done[p][q] and
+        SameChange(APlan[i].Changes[j], APlan[p].Changes[q]) then
+      begin
+        Done[p][q] := True;
+        Place.Commit := p;
+        Place.Change := q;
+        k := Length(Same);
+        while (k > 0) and (APlan[p].Changes[q].Line <
+          APlan[Same[k - 1].Commit].Changes[Same[k - 1].Change].Line) do
+          Dec(k);
+        Insert(Place, Same, k);
+        Insert(APlan[p].Changes[q].Line, Planned, k);
+      end;
+      g := FlatNext[g];
+    end;
+    Fresh := nil;
+    Lines := nil;
+    g := NowHead[FlatKey[f] and cardinal(Size - 1)];
+    while g >= 0 do
+    begin
+      if (NowKey[g] = FlatKey[f]) and not Taken[g] and
+        SameChange(APlan[i].Changes[j], ANow[g]) then
+      begin
+        p := Length(Fresh);
+        while (p > 0) and (ANow[g].Line < Lines[p - 1]) do
+          Dec(p);
+        Insert(g, Fresh, p);
+        Insert(ANow[g].Line, Lines, p);
+      end;
+      g := NowNext[g];
+    end;
+    Pairs := PairInOrder(Planned, Lines);
+    for k := 0 to High(Same) do
+      if Pairs[k] < 0 then
+        Gone[Same[k].Commit][Same[k].Change] := True
+      else
+      begin
+        Taken[Fresh[Pairs[k]]] := True;
+        APlan[Same[k].Commit].Changes[Same[k].Change] := ANow[Fresh[Pairs[k]]];
+      end;
+  end;
   { A file planned whole that is in blocks now (one past the limit of
     files diffed, which a commit before it brought within it): the file
     is the same, and its blocks take its place in its commit. }
