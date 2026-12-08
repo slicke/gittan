@@ -179,6 +179,13 @@ begin
   H := ParseSearch(Rec('a', 1, Length(Line) - 5, Line), Opt('needle'), 10, More);
   AssertEquals('needle', Copy(H[0].Line, H[0].Start, H[0].Len));
   AssertTrue(Ord(H[0].Line[4]) and $C0 <> $80);
+  { The cut falls on byte 171, here the second of an å: the row starts
+    after it, one byte further on. }
+  Line := StringOfChar('x', 169) + 'å' + StringOfChar('x', 28) + 'ååååå needle';
+  H := ParseSearch(Rec('a', 1, Length(Line) - 5, Line), Opt('needle'), 10, More);
+  AssertEquals('...xx', Copy(H[0].Line, 1, 5));
+  AssertEquals(43, H[0].Start);
+  AssertEquals('needle', Copy(H[0].Line, H[0].Start, H[0].Len));
 end;
 
 procedure TRepoSearchTest.TestRegexLength;

@@ -70,6 +70,8 @@ type
     procedure BuildRows;
     procedure Measure;
     procedure PlaceBox;
+    function BarHeight: integer;
+    function Narrow: boolean;
     function HeadHeight: integer;
     function SwitchRect(ASwitch: TGittanSearchSwitch): TRect;
     function SwitchAt(X, Y: integer): integer;
@@ -162,6 +164,8 @@ const
   TypingPause = 300;
   { A shorter text waits for Return. }
   MinTyped = 2;
+  { The least width for what was found beside the switches. }
+  SummaryMin = 120;
   SwitchText: array[TGittanSearchSwitch] of string = ('Aa', 'ab', '.*');
 
 { TGittanSearchView }
@@ -274,7 +278,11 @@ begin
   if FBox.Edit.Text = '' then
     Ask
   else if Length(FBox.Edit.Text) >= MinTyped then
-    FTimer.Enabled := True;
+    FTimer.Enabled := True
+  else
+    { Waiting for Return: the hits listed are another text's, and a
+      pick among them would look like this one's. }
+    Clear;
 end;
 
 procedure TGittanSearchView.Tick(Sender: TObject);
@@ -409,9 +417,25 @@ begin
   FNumW := Canvas.TextWidth('000');
 end;
 
-function TGittanSearchView.HeadHeight: integer;
+{ The field's and the switches' row. }
+function TGittanSearchView.BarHeight: integer;
 begin
   Result := FBox.Height + Px(12);
+end;
+
+{ Too little room beside the switches for what was found (or git's
+  word on an expression it cannot read): that has a row under them. }
+function TGittanSearchView.Narrow: boolean;
+begin
+  Result := SwitchRect(High(TGittanSearchSwitch)).Right + Px(Pad) + Px(4) + Px(SummaryMin) >
+    ClientWidth - Px(Pad) - Px(ScrollBarWidth);
+end;
+
+function TGittanSearchView.HeadHeight: integer;
+begin
+  Result := BarHeight;
+  if Narrow then
+    Inc(Result, FRowH);
 end;
 
 procedure TGittanSearchView.PlaceBox;
@@ -425,7 +449,7 @@ var
   X, Y: integer;
 begin
   X := FBox.Left + FBox.Width + Px(Pad) + Ord(ASwitch) * (Px(SwitchWidth) + Px(4));
-  Y := (HeadHeight - Px(SwitchHeight)) div 2;
+  Y := (BarHeight - Px(SwitchHeight)) div 2;
   Result := Rect(X, Y, X + Px(SwitchWidth), Y + Px(SwitchHeight));
 end;
 
@@ -743,7 +767,10 @@ begin
   else
     Canvas.Font.Color := FDim;
   Canvas.Brush.Style := bsClear;
-  if X < Right then
+  if Narrow then
+    Canvas.TextRect(Rect(Px(Pad), BarHeight - Px(4), Right, Head - 1), Px(Pad),
+      Head - 1 - FRowH + (FRowH - TextH) div 2, Summary)
+  else if X < Right then
     Canvas.TextRect(Rect(X, 0, Right, Head - 1), X, (Head - TextH) div 2, Summary);
 end;
 
