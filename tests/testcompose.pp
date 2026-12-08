@@ -9,7 +9,7 @@ unit testcompose;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, gittan.keep, gittan.leaveout, gittan.compose;
+  Classes, SysUtils, fpcunit, testregistry, gittan.keep, gittan.leaveout, gittan.compose, gittan.textfile;
 
 type
   TComposeTest = class(TTestCase)
@@ -33,6 +33,7 @@ type
     procedure TestSyncWholeToBlocks;
     procedure TestSyncMany;
     procedure TestWholeCut;
+    procedure TestNoNewline;
     procedure TestInput;
     procedure TestParse;
     procedure TestParseCase;
@@ -283,6 +284,19 @@ begin
   AssertTrue('cut', Pos('not shown', C[0].Text) > 0);
 end;
 
+{ A side that ends without a newline says so in the block's text. }
+procedure TComposeTest.TestNoNewline;
+var
+  C: TGittanChanges;
+begin
+  Lines([' one', '-two', '+two']);
+  FLines.Objects[1] := NoNewlineMark;
+  C := FileChangesOf('a.txt', FLines, True, 1, 1);
+  AssertEquals('@@ line 2 @@'#10' one'#10'-two'#10 + NoNewlineNote + #10'+two'#10, C[0].Text);
+  AssertEquals(1, C[0].Added);
+  AssertEquals(1, C[0].Deleted);
+end;
+
 procedure TComposeTest.TestSync;
 var
   C, Now: TGittanChanges;
@@ -447,6 +461,15 @@ begin
     '{"changes": ["SRC/b.PAS", "src/b.pas"], "message": "Small"}]', C, 10, Plan));
   AssertEquals('src/B.pas', Plan[0].Changes[0].Path);
   AssertEquals('the ambiguous one skipped', 1, Length(Plan[1].Changes));
+  AssertEquals('src/b.pas', Plan[1].Changes[0].Path);
+  { The third spelling alone and first, where taking either file for
+    it would show: its commit holds nothing and is not made. }
+  AssertTrue(ParseComposePlan('[{"changes": ["SRC/b.PAS"], "message": "Odd"}, ' +
+    '{"changes": ["src/B.pas"], "message": "Big"}, ' +
+    '{"changes": ["src/b.pas"], "message": "Small"}]', C, 10, Plan));
+  AssertEquals('Big', Plan[0].Message);
+  AssertEquals('src/B.pas', Plan[0].Changes[0].Path);
+  AssertEquals('Small', Plan[1].Message);
   AssertEquals('src/b.pas', Plan[1].Changes[0].Path);
   { A path with a # in it is a path first. }
   C := FileChangesOf('notes#2', nil, False, 1, 0);

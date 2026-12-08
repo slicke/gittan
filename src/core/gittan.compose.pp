@@ -21,6 +21,11 @@ uses
   Classes, SysUtils, gittan.keep;
 
 const
+  {** The line after one that ends its side of a diff without a newline,
+    in a change's Text. }
+  NoNewlineNote = '\ No newline at end of file';
+
+const
   {** The unchanged lines a block's text has before and after it. }
   ComposeContext = 3;
   {** The most lines of a file taken whole that its text holds. }
@@ -134,7 +139,7 @@ function ParseComposePlan(const AText: string; const AChanges: TGittanChanges;
 implementation
 
 uses
-  Math, Types, fpjson, jsonparser;
+  Math, Types, fpjson, jsonparser, gittan.textfile;
 
 resourcestring
   rsComposeCut = '(the rest of the file''s changes are not shown)';
@@ -156,7 +161,13 @@ begin
     Inc(Till);
   AText.Add(Format('@@ line %d @@', [ANewLine]));
   for i := From to Till do
+  begin
     AText.Add(ALines[i]);
+    { As git writes it: an edit of the last line's ending alone is two
+      lines of the same text otherwise. }
+    if HasNoNewline(ALines, i) then
+      AText.Add(NoNewlineNote);
+  end;
 end;
 
 function JoinLines(AText: TStrings): string;
