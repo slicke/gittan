@@ -1210,7 +1210,19 @@ begin
   begin
     Thread := BeginThread(TThreadFunc(@CloseConsoleThread), Console);
     if Thread = 0 then
-      ClosePseudoConsole(Console)
+    begin
+      { No thread to close it on: not here, as before Windows 11 24H2
+        the close waits for the output to be read, which the caller
+        (the reader) would then never do. The console is kept, so the
+        next call tries again and Destroy closes it after the pipe. }
+      FLock.Enter;
+      try
+        if FConsole = nil then
+          FConsole := Console;
+      finally
+        FLock.Leave;
+      end;
+    end
     else
       CloseThread(Thread);
   end;
