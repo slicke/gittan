@@ -407,6 +407,9 @@ type
       its commit being started was laid out from (ComposeAsSeen). }
     FComposeBranch: string;
     FComposeSeen: TGittanChanges;
+    { A file the plan has in blocks whose diff ComposeChanges could not
+      read the last time, '' for none: the plan is left as it is then. }
+    FComposeUnread: string;
     { Commit > Put Changes into Their Commits... (umain.absorb.inc). }
     FAbsorbItem: TMenuItem;
     FSplitJob: TGittanSplitJob;
@@ -3239,6 +3242,9 @@ resourcestring
     'branch is checked out now: Commit > Compose Commits has the rest';
   rsComposeChanged = 'Commit All stopped after %d of the plan''s commits, since the ' +
     'changes left have no message: Commit > Compose Commits has them';
+  rsPlanUnread = 'The changes of %s could not be read, so the plan was left as it is';
+  rsComposeUnread = 'Commit All stopped after %d of the plan''s commits, since the ' +
+    'changes of a file in the plan could not be read';
   rsPlanStale = 'The changes are not as the plan had them, so nothing was included: ' +
     'look at Commit > Compose Commits again';
   rsPlanOne = '%s sees the changes as one commit';

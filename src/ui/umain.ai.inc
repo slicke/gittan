@@ -647,6 +647,8 @@ begin
   if ComposeBranch <> FComposeBranch then
     Exit(False);
   Now := ComposeChanges;
+  if FComposeUnread <> '' then
+    Exit(False);
   j := 0;
   for i := 0 to High(Now) do
   begin
@@ -670,8 +672,11 @@ end;
   the plan has in blocks is diffed past that too: whole, it would be no
   commit's any more (SyncPlan), and the commits that had only its blocks
   would go with their messages, once a file changed before it took its
-  place among those diffed. A file whose key (ComposeKey) is what it was
-  the last time is taken from then (FComposeMemos). }
+  place among those diffed. Such a file whose diff cannot be read (git
+  failed) would lose its place the same way, so it is named in
+  FComposeUnread, and what asked leaves the plan as it is. A file whose
+  key (ComposeKey) is what it was the last time is taken from then
+  (FComposeMemos). }
 function TRepoFrame.ComposeChanges: TGittanChanges;
 const
   ComposeMaxDiffs = 400;
@@ -699,6 +704,7 @@ begin
   Result := nil;
   Memos := nil;
   Diffs := 0;
+  FComposeUnread := '';
   Lines := nil;
   try
     for i := 0 to High(FStats) do
@@ -730,6 +736,8 @@ begin
             Screen.BeginWaitCursor;
           end;
           Got := FRepo.FileChanges(FStats[i].Path, Lines);
+          if not Got and (FComposeUnread = '') and PlannedInBlocks(FStats[i].Path) then
+            FComposeUnread := FStats[i].Path;
         end;
         { Only a modified file is split: a new, deleted or renamed one is
           one block, the whole of it. }
@@ -929,6 +937,13 @@ begin
     StatusNote(rsComposeNothing);
     Exit;
   end;
+  { Synced with a file whole that the plan has in blocks, the plan
+    would lose those blocks from their commits. }
+  if FComposeUnread <> '' then
+  begin
+    StatusNote(Format(rsPlanUnread, [FComposeUnread]), True);
+    Exit;
+  end;
   { Without a plan, one commit of everything with the message written
     so far, for the user to take apart. }
   if FCommitPlan = nil then
@@ -997,14 +1012,20 @@ begin
           other commit's and left out of this one; a commit that lost a
           change or got one is looked at again before it is included. }
         Had := Length(FCommitPlan[Index].Changes);
-        SyncPlan(FCommitPlan, ComposeChanges, Index);
-        if (Index < 0) or (Length(FCommitPlan[Index].Changes) <> Had) then
-          StatusNote(rsPlanStale, True)
+        Changes := ComposeChanges;
+        if FComposeUnread <> '' then
+          StatusNote(Format(rsPlanUnread, [FComposeUnread]), True)
         else
         begin
-          ApplyPlannedCommit(Index);
-          if Length(FCommitPlan) > 1 then
-            StatusNote(Format(rsPlanTicked, [Index + 1, Length(FCommitPlan)]));
+          SyncPlan(FCommitPlan, Changes, Index);
+          if (Index < 0) or (Length(FCommitPlan[Index].Changes) <> Had) then
+            StatusNote(rsPlanStale, True)
+          else
+          begin
+            ApplyPlannedCommit(Index);
+            if Length(FCommitPlan) > 1 then
+              StatusNote(Format(rsPlanTicked, [Index + 1, Length(FCommitPlan)]));
+          end;
         end;
       end;
   end;
@@ -1084,6 +1105,13 @@ begin
   if not FComposing then
     Exit;
   FComposeSeen := ComposeChanges;
+  { The plan is not read against a file it has in blocks that came
+    whole, its diff not read: it stays as it is for another try. }
+  if FComposeUnread <> '' then
+  begin
+    ComposeEnd(rsComposeUnread);
+    Exit;
+  end;
   SyncPlan(FCommitPlan, FComposeSeen);
   if FCommitPlan = nil then
     ComposeEnd('')
