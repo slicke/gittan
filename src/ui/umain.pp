@@ -8681,6 +8681,25 @@ var
   View: TGittanView;
   TopLine, CaretY: integer;
 
+  { Whether ANode was folded before: a row of several folders ("src/lib",
+    FillFileTree's Compact) for any of them, as a folder left with one
+    row shares that row's line and its own is gone. }
+  function WasCollapsed(ANode: TTreeNode): boolean;
+  var
+    Full: string;
+    i: integer;
+  begin
+    Full := ANode.GetTextPath;
+    Result := Collapsed.IndexOf(Full) >= 0;
+    i := Length(Full) - Length(ANode.Text) + 1;
+    while not Result and (i <= Length(Full)) do
+    begin
+      if Full[i] = '/' then
+        Result := Collapsed.IndexOf(Copy(Full, 1, i - 1)) >= 0;
+      Inc(i);
+    end;
+  end;
+
   procedure RestoreScroll;
   begin
     if Edit.Strings.Count = 0 then
@@ -8736,7 +8755,7 @@ begin
         Node := FileTree.Items.GetFirstNode;
         while Node <> nil do
         begin
-          if (Node.Data = nil) and (Collapsed.IndexOf(Node.GetTextPath) >= 0) then
+          if (Node.Data = nil) and WasCollapsed(Node) then
             Node.Collapse(False);
           Node := Node.GetNext;
         end;

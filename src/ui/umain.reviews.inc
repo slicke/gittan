@@ -1505,7 +1505,7 @@ procedure TRepoFrame.FileTreeAdvancedCustomDrawItem(Sender: TCustomTreeView;
 var
   R: TRect;
   C: TCanvas;
-  Open, All, W, X, Right, Stat, Y: integer;
+  Open, All, W, X, Right, Stat, Y, Mark: integer;
   Num, Path, Plus, Minus: string;
   Tint: TColor;
   P: TGittanPalette;
@@ -1517,6 +1517,20 @@ begin
   R := Node.DisplayRect(False);
   C := Sender.Canvas;
   Right := R.Right - 8;
+  { The comments' mark first: it has the room before the counts, which
+    are left out when the row holds only one of the two, rather than
+    drawn under the mark. }
+  FileThreads(Path, Open, All);
+  Num := '';
+  if Open > 0 then
+    Num := IntToStr(Open);
+  Mark := 0;
+  if All > 0 then
+  begin
+    Mark := R.Height - 4 + 8;
+    if Num <> '' then
+      Inc(Mark, 3 + C.TextWidth(Num));
+  end;
   Stat := StatIndexOf(Path);
   if (Stat >= 0) and not FStats[Stat].Binary then
   begin
@@ -1529,7 +1543,7 @@ begin
     W := C.TextWidth(Plus) + C.TextWidth(Minus);
     if (Plus <> '') and (Minus <> '') then
       Inc(W, 5);
-    if (W > 0) and (Right - W >= Node.DisplayTextRight + 8) then
+    if (W > 0) and (Right - W - Mark >= Node.DisplayTextRight + 8) then
     begin
       P := Palette;
       Y := R.Top + (R.Height - C.TextHeight('0')) div 2;
@@ -1542,7 +1556,6 @@ begin
       Right := Right - W - 8;
     end;
   end;
-  FileThreads(Path, Open, All);
   if All = 0 then
     Exit;
   if Open > 0 then
@@ -1551,9 +1564,6 @@ begin
     Tint := RGBToColor(150, 150, 150)
   else
     Tint := RGBToColor(110, 110, 110);
-  Num := '';
-  if Open > 0 then
-    Num := IntToStr(Open);
   { The icon takes a square 4 px smaller than the row (see DrawStatusIcon). }
   W := R.Height - 4;
   if Num <> '' then
