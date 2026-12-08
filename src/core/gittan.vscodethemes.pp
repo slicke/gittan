@@ -496,8 +496,10 @@ begin
   begin
     ATheme.Light[R] := NoColor;
     Probes := ProbesOf(R);
-    { The font style comes from the scope the color came from: Monokai
-      colors keyword and storage.type alike but slants only the latter. }
+    { The font style is looked for apart from the color, in the scopes
+      up to the one the color came from: Monokai colors keyword and
+      storage.type alike but slants only the latter, while a scope
+      before the color's may give the style alone. }
     Last := High(Probes);
     for i := 0 to High(Probes) do
     begin
