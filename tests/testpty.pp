@@ -222,7 +222,12 @@ begin
   AssertEquals(50, FPty.Cols);
   AssertEquals(10, FPty.Rows);
   AssertTrue('write', FPty.Write('go'#13));
-  AssertTrue(FOutput, ReadUntil(' 50'#13#10, 10000));
+  { mode con's answer ends cmd. The width stands last on its line (the
+    word before it is in the system's language): the line's end comes
+    right after it, or, where conhost draws the screen again after the
+    resize (seen on Windows on Arm), an erase to the line's end first. }
+  AssertTrue('read to end', ReadToEnd(10000));
+  AssertTrue(FOutput, (Pos(' 50'#13#10, FOutput) > 0) or (Pos(' 50'#27'[K', FOutput) > 0));
   {$else}
   StartSh('trap "stty size; exit 0" WINCH; echo ready; ' +
     'while :; do sleep 0.1; done');
