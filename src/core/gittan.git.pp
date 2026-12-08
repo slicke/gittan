@@ -4372,6 +4372,26 @@ begin
   Result := ReadLinkAt(AFull, Target);
 end;
 
+{ ReadLinkAt for what reads a file's text to show it: on Windows too,
+  where a symbolic link made in the work tree would be read as the
+  file it leads to, with the slashes git keeps a target with. }
+function LinkTargetAt(const AFull: string; out ATarget: string): boolean;
+{$IFDEF WINDOWS}
+var
+  Raw: RawByteString;
+begin
+  ATarget := '';
+  Raw := '';
+  Result := FileGetSymLinkTarget(RawByteString(AFull), Raw) and (Raw <> '');
+  if Result then
+    ATarget := StringReplace(Raw, '\', '/', [rfReplaceAll]);
+end;
+{$ELSE}
+begin
+  Result := ReadLinkAt(AFull, ATarget);
+end;
+{$ENDIF}
+
 function TGittanRepo.RevertFiles(APaths, ASaved: TStrings): boolean;
 var
   Output, Entry, Path, Id, ListFile, Target: string;
@@ -9564,7 +9584,7 @@ begin
         Exit;
       end;
       FileName := FullPath(APath);
-      IsLink := ReadLinkAt(FileName, Target);
+      IsLink := LinkTargetAt(FileName, Target);
       if IsLink or FileExists(FileName) then
       begin
         if RunGit(FRoot, ['--literal-pathspecs', 'ls-files', '--', APath], Tracked,
