@@ -403,6 +403,10 @@ type
     { The Compose dialog is open: no second one over it. }
     FComposeOpen: boolean;
     FComposeLeft, FComposeMade: integer;
+    {** The branch Commit All commits on (ComposeBranch), and the changes
+      its commit being started was laid out from (ComposeAsSeen). }
+    FComposeBranch: string;
+    FComposeSeen: TGittanChanges;
     { Commit > Put Changes into Their Commits... (umain.absorb.inc). }
     FAbsorbItem: TMenuItem;
     FSplitJob: TGittanSplitJob;
@@ -1988,6 +1992,8 @@ type
       conflicts, a modified text file as its blocks. }
     function ComposeKey(const AStat: TGittanFileStat; ADiff: boolean): string;
     procedure CarryComposeMemos(const AId: string; APaths: TStrings);
+    function ComposeBranch: string;
+    function ComposeAsSeen(APaths: TStrings): boolean;
     function ComposeChanges: TGittanChanges;
     procedure MenuComposeClick(Sender: TObject);
     {** The plan in the dialog (gittan.composedlg), brought in step with
@@ -3227,6 +3233,8 @@ resourcestring
   rsComposeDone = 'Committed %d commits of the plan';
   rsComposeStopped = 'Commit All stopped after %d of the plan''s commits: Commit > ' +
     'Compose Commits has the rest';
+  rsComposeBranch = 'Commit All stopped after %d of the plan''s commits, since another ' +
+    'branch is checked out now: Commit > Compose Commits has the rest';
   rsComposeChanged = 'Commit All stopped after %d of the plan''s commits, since the ' +
     'changes left have no message: Commit > Compose Commits has them';
   rsPlanStale = 'The changes are not as the plan had them, so nothing was included: ' +

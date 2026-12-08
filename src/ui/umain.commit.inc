@@ -1219,6 +1219,10 @@ begin
     ChosenCommitPaths(Paths);
     if not LockedCommitAsk(Paths, FCommitAmend.Checked) then
       Exit;
+    { One of Commit All's: not if its files changed since it was laid
+      out, while the question above was open. ComposeNext stops then. }
+    if FComposing and not ComposeAsSeen(Paths) then
+      Exit;
     { The files with changes left out go in as their text without them
       (see umain.leaveout.inc). }
     if not CommitParts(Paths, Parts, Err) then

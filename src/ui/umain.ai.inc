@@ -622,6 +622,44 @@ begin
       FComposeMemos[i].Head := AId;
 end;
 
+{ The branch checked out, asked of git now; one name for every detached
+  HEAD, whose own moves with each commit. }
+function TRepoFrame.ComposeBranch: string;
+var
+  Detached: boolean;
+begin
+  Result := FRepo.Branch(Detached);
+  if Detached then
+    Result := #0;
+end;
+
+{ Whether the changes of APaths are still what ComposeNext laid its
+  commit out from (FComposeSeen). A question StartCommit asks (a locked
+  file) leaves time for an edit, and a block that came meanwhile is in
+  no list of what the commit leaves out, so it would go in with it. }
+function TRepoFrame.ComposeAsSeen(APaths: TStrings): boolean;
+var
+  Now: TGittanChanges;
+  i, j: integer;
+begin
+  Now := ComposeChanges;
+  j := 0;
+  for i := 0 to High(Now) do
+  begin
+    if APaths.IndexOf(Now[i].Path) < 0 then
+      Continue;
+    while (j <= High(FComposeSeen)) and (APaths.IndexOf(FComposeSeen[j].Path) < 0) do
+      Inc(j);
+    if (j > High(FComposeSeen)) or not SameChange(Now[i], FComposeSeen[j]) or
+      (Now[i].Block <> FComposeSeen[j].Block) or (Now[i].Line <> FComposeSeen[j].Line) then
+      Exit(False);
+    Inc(j);
+  end;
+  while (j <= High(FComposeSeen)) and (APaths.IndexOf(FComposeSeen[j].Path) < 0) do
+    Inc(j);
+  Result := j > High(FComposeSeen);
+end;
+
 { A diff per file, as the commit takes it (FileChanges): at most
   ComposeMaxDiffs of them, the files past that whole and without lines
   to show, so a tree with thousands of changed files still opens. A file
@@ -914,6 +952,7 @@ begin
   Look.ListAdded := Palette.Added;
   Look.ListDeleted := Palette.Deleted;
   FComposeOpen := True;
+  FComposeBranch := ComposeBranch;
   try
     Answer := ComposeCommits(FCommitPlan, Setup, Look, Index);
   finally
@@ -1010,7 +1049,9 @@ begin
   UpdateCommitState;
 end;
 
-{ The plan's first commit, as the Commit button would make it. The
+{ The plan's first commit, as the Commit button would make it, on the
+  branch the dialog was opened on (FComposeBranch): a checkout from
+  outside meanwhile, or between two of the commits, stops it. The
   plan is read against the changes again first: the commit made before
   is gone from it then, and so is what the user changed meanwhile. It
   stops at a commit without a message (changes that came since the
@@ -1020,11 +1061,15 @@ procedure TRepoFrame.ComposeNext;
 begin
   if not FComposing then
     Exit;
-  SyncPlan(FCommitPlan, ComposeChanges);
+  FComposeSeen := ComposeChanges;
+  SyncPlan(FCommitPlan, FComposeSeen);
   if FCommitPlan = nil then
     ComposeEnd('')
   else if (FComposeLeft <= 0) or not CanCompose then
     ComposeEnd(rsComposeStopped)
+  { The plan was agreed to for the branch it was shown on. }
+  else if ComposeBranch <> FComposeBranch then
+    ComposeEnd(rsComposeBranch)
   else if Trim(FCommitPlan[0].Message) = '' then
     ComposeEnd(rsComposeChanged)
   else
