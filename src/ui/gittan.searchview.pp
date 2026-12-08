@@ -57,6 +57,8 @@ type
     FSel, FTop: integer;
     FOn: array[TGittanSearchSwitch] of boolean;
     FHot: integer;
+    { The switch the keys go to, -1 while they go to the rows. }
+    FKeySwitch: integer;
     FBusy, FMore, FSearched: boolean;
     FError: string;
     FRowH, FNumW: integer;
@@ -76,6 +78,8 @@ type
     function SwitchRect(ASwitch: TGittanSearchSwitch): TRect;
     function SwitchAt(X, Y: integer): integer;
     procedure SetHot(AValue: integer);
+    procedure SetKeySwitch(AValue: integer);
+    function SwitchKeyDown(var Key: word; Shift: TShiftState): boolean;
     procedure Toggle(ASwitch: TGittanSearchSwitch);
     function ListHeight: integer;
     function MaxTop: integer;
@@ -189,6 +193,7 @@ begin
   ShowHint := True;
   FSel := -1;
   FHot := -1;
+  FKeySwitch := -1;
   FRowH := 18;
   FBox := TGittanSearchBox.Create(Self);
   FBox.Parent := Self;
@@ -304,6 +309,59 @@ begin
   Invalidate;
   if Assigned(FOnSearch) then
     FOnSearch(Self);
+end;
+
+procedure TGittanSearchView.SetKeySwitch(AValue: integer);
+begin
+  if FKeySwitch = AValue then
+    Exit;
+  FKeySwitch := AValue;
+  Invalidate;
+end;
+
+{ The keys while a switch has them (Tab from the field): the arrows go
+  between the three, Space and Return turn one on or off, Tab goes on
+  to the rows and Shift+Tab or Escape back to the field. False for a
+  key that is not theirs. }
+function TGittanSearchView.SwitchKeyDown(var Key: word; Shift: TShiftState): boolean;
+begin
+  Result := True;
+  case Key of
+    VK_LEFT: SetKeySwitch(Max(FKeySwitch - 1, Ord(Low(TGittanSearchSwitch))));
+    VK_RIGHT: SetKeySwitch(Min(FKeySwitch + 1, Ord(High(TGittanSearchSwitch))));
+    VK_SPACE, VK_RETURN: Toggle(TGittanSearchSwitch(FKeySwitch));
+    VK_TAB:
+      if ssShift in Shift then
+      begin
+        SetKeySwitch(-1);
+        if FBox.Edit.CanFocus then
+          FBox.Edit.SetFocus;
+      end
+      else
+      begin
+        { No rows to go to: the next control's, as Tab is elsewhere. }
+        SetKeySwitch(-1);
+        if Length(FRows) = 0 then
+          Exit(False);
+        if FSel < 0 then
+          Pick(0);
+      end;
+    VK_DOWN:
+      begin
+        SetKeySwitch(-1);
+        if (FSel < 0) and (Length(FRows) > 0) then
+          Pick(0);
+      end;
+    VK_ESCAPE:
+      begin
+        SetKeySwitch(-1);
+        if FBox.Edit.CanFocus then
+          FBox.Edit.SetFocus;
+      end;
+    else
+      Exit(False);
+  end;
+  Key := 0;
 end;
 
 procedure TGittanSearchView.Toggle(ASwitch: TGittanSearchSwitch);
@@ -760,6 +818,14 @@ begin
       Canvas.Pen.Color := Canvas.Font.Color;
       Canvas.Line(X - 1, Y + TextH, X + W + 1, Y + TextH);
     end;
+    { The one the keys go to, in a frame. }
+    if (FKeySwitch = Ord(S)) and Focused then
+    begin
+      Canvas.Brush.Style := bsClear;
+      Canvas.Pen.Color := FText;
+      Canvas.RoundRect(R.Left - Px(2), R.Top - Px(2), R.Right + Px(2), R.Bottom + Px(2),
+        Px(8), Px(8));
+    end;
   end;
   X := SwitchRect(High(TGittanSearchSwitch)).Right + Px(Pad) + Px(4);
   if (FError <> '') and not FBusy then
@@ -793,6 +859,15 @@ begin
     VK_ESCAPE:
       if Assigned(FOnLeave) then
         FOnLeave(Self);
+    VK_TAB:
+      { On to the switches, which only the mouse reached before. }
+      if (ssShift in Shift) or not CanFocus then
+        Exit
+      else
+      begin
+        SetKeySwitch(Ord(Low(TGittanSearchSwitch)));
+        SetFocus;
+      end;
     else
       Exit;
   end;
@@ -804,8 +879,19 @@ var
   Page: integer;
 begin
   inherited KeyDown(Key, Shift);
+  if FKeySwitch >= 0 then
+  begin
+    SwitchKeyDown(Key, Shift);
+    Exit;
+  end;
   Page := Max(1, ListHeight div FRowH - 1);
   case Key of
+    VK_TAB:
+      { Back from the rows to the last switch. }
+      if ssShift in Shift then
+        SetKeySwitch(Ord(High(TGittanSearchSwitch)))
+      else
+        Exit;
     VK_UP:
       if FSel <= 0 then
       begin
@@ -841,6 +927,7 @@ var
 begin
   inherited MouseDown(Button, Shift, X, Y);
   At := SwitchAt(X, Y);
+  FKeySwitch := -1;
   if At >= 0 then
   begin
     if Button = mbLeft then
@@ -896,6 +983,7 @@ end;
 procedure TGittanSearchView.DoExit;
 begin
   inherited DoExit;
+  FKeySwitch := -1;
   Invalidate;
 end;
 
