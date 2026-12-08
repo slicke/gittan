@@ -62,11 +62,18 @@ end;
 procedure TRepoFrame.MenuSearchClick(Sender: TObject);
 var
   Sel: string;
+  From: TATSynEdit;
 begin
   Sel := '';
+  { The old side of Side by Side has a selection of its own. }
+  From := nil;
   if Edit.Visible and Edit.Focused then
+    From := Edit
+  else if (FEditOld <> nil) and FEditOld.Visible and FEditOld.Focused then
+    From := FEditOld;
+  if From <> nil then
   begin
-    Sel := Trim(UTF8Encode(Edit.TextSelected));
+    Sel := Trim(UTF8Encode(From.TextSelected));
     if (Length(Sel) > SearchSelection) or (Pos(#10, Sel) > 0) or (Pos(#13, Sel) > 0) then
       Sel := '';
   end;
