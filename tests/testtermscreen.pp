@@ -526,6 +526,14 @@ begin
   FScreen.Write(Esc + '#8');
   AssertEquals('EEEEEEEEEE', FScreen.RowText(0));
   AssertTrue(FScreen[0]^.Cells[0].Link = 0);
+  { A linked wide character cut by a narrower screen leaves a blank
+    cell that is no link's. }
+  FScreen.Write(Esc + '[2J' + Esc + '[1;9H' + Esc + ']8;;http://w' + #7 + '字' + Esc + ']8;;' + #7);
+  AssertTrue(FScreen[0]^.Cells[8].Link <> 0);
+  FScreen.Resize(9, 4);
+  AssertEquals('', FScreen.RowText(0));
+  AssertTrue(FScreen[0]^.Cells[8].Link = 0);
+  FScreen.Resize(10, 4);
   AssertEquals('', FScreen.LinkText(99));
   AssertEquals('/tmp/a b', DecodeFileUrl('file:///tmp/a%20b'));
   AssertEquals('', DecodeFileUrl('http://x'));
@@ -581,6 +589,14 @@ begin
   FScreen.Write(Esc + '[?7l0123456789ab');
   AssertEquals('012345678b', FScreen.RowText(0));
   CheckCursor(9, 0);
+  { The cursor is on the cell written last then, which a combining
+    character goes into; after a move it is the one before again. }
+  FScreen.Write(#$CC#$8A);
+  AssertEquals('b'#$CC#$8A, FScreen.CellText(FScreen[0]^.Cells[9]));
+  AssertEquals('8', FScreen.CellText(FScreen[0]^.Cells[8]));
+  FScreen.Write(Esc + '[1;10H'#$CC#$8A);
+  AssertEquals('8'#$CC#$8A, FScreen.CellText(FScreen[0]^.Cells[8]));
+  FScreen.Write(Esc + '[?7h');
   { The bell rings, and shows nothing. }
   FScreen.Write(#7);
   AssertEquals(1, FScreen.Bells);

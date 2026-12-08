@@ -98,6 +98,9 @@ type
     FLink: cardinal;
     FX, FY: integer;
     FWrapNext: boolean;
+    { The cursor is on the cell written last though no wrap waits: the
+      last column with autowrap off. }
+    FOnLast: boolean;
     FStyle: TGittanTermStyle;
     FTop, FBottom: integer;
     FTabs: array of boolean;
@@ -132,6 +135,7 @@ type
     procedure LineFeed;
     procedure ReverseIndex;
     procedure CarriageReturn;
+    procedure LeaveLast;
     procedure MoveTo(AX, AY: integer);
     procedure Print(ACode: cardinal);
     procedure Attach(ACode: cardinal);
@@ -409,7 +413,7 @@ begin
   FAlt := False;
   FX := 0;
   FY := 0;
-  FWrapNext := False;
+  LeaveLast;
   FTop := 0;
   FBottom := FRows - 1;
   FCharsets[0] := 'B';
@@ -456,7 +460,7 @@ begin
   FCharsets[0] := 'B';
   FCharsets[1] := 'B';
   FShift := 0;
-  FWrapNext := False;
+  LeaveLast;
   SaveCursor;
 end;
 
@@ -562,7 +566,7 @@ begin
     ScrollUp(FTop, FBottom, 1)
   else if FY < FRows - 1 then
     Inc(FY);
-  FWrapNext := False;
+  LeaveLast;
 end;
 
 procedure TGittanTermScreen.ReverseIndex;
@@ -571,13 +575,21 @@ begin
     ScrollDown(FTop, FBottom, 1)
   else if FY > 0 then
     Dec(FY);
+  LeaveLast;
+end;
+
+{ The cursor moved, or what is under it went: no wrap waits, and the
+  cell written last is the one before the cursor again. }
+procedure TGittanTermScreen.LeaveLast;
+begin
   FWrapNext := False;
+  FOnLast := False;
 end;
 
 procedure TGittanTermScreen.CarriageReturn;
 begin
   FX := 0;
-  FWrapNext := False;
+  LeaveLast;
 end;
 
 procedure TGittanTermScreen.MoveTo(AX, AY: integer);
@@ -587,7 +599,7 @@ begin
     FY := EnsureRange(AY, FTop, FBottom)
   else
     FY := EnsureRange(AY, 0, FRows - 1);
-  FWrapNext := False;
+  LeaveLast;
 end;
 
 { A wide character cut in two by what was written at (AY, AX): its
@@ -659,7 +671,9 @@ begin
     Result := TermUtf8(ACell.Ch);
 end;
 
-{ A combining character: into the cell written last. }
+{ A combining character: into the cell written last, which the cursor
+  is still on at the right edge, with a wrap waiting or with autowrap
+  off (FOnLast), and has passed elsewhere. }
 procedure TGittanTermScreen.Attach(ACode: cardinal);
 var
   X: integer;
@@ -667,7 +681,7 @@ var
   S: string;
 begin
   FJoinNext := ACode = $200D;
-  if FWrapNext then
+  if FWrapNext or FOnLast then
     X := FX
   else
     X := FX - 1;
@@ -767,9 +781,13 @@ begin
   begin
     FX := FCols - 1;
     FWrapNext := FAutoWrap;
+    FOnLast := not FAutoWrap;
   end
   else
+  begin
     FX := i;
+    FOnLast := False;
+  end;
   Inc(FVersion);
 end;
 
@@ -786,7 +804,7 @@ begin
   end;
   if AMode in [0, 2] then
     FLines[FY].Wrapped := False;
-  FWrapNext := False;
+  LeaveLast;
   Inc(FVersion);
 end;
 
@@ -812,7 +830,7 @@ begin
         FLines[i] := NewRow(FCols);
     3: ClearHistory;
   end;
-  FWrapNext := False;
+  LeaveLast;
   Inc(FVersion);
 end;
 
@@ -840,7 +858,7 @@ begin
     if Cut then
       Cells[FCols - 1] := BlankCell;
   end;
-  FWrapNext := False;
+  LeaveLast;
   Inc(FVersion);
 end;
 
@@ -860,7 +878,7 @@ begin
     if Cells[FX].Ch = TermWideTail then
       Cells[FX] := BlankCell;
   end;
-  FWrapNext := False;
+  LeaveLast;
   Inc(FVersion);
 end;
 
@@ -919,6 +937,7 @@ begin
     { A wrap waiting at the right edge, which a wider screen since has
       moved away from the column. }
     FWrapNext := WrapNext and (FX = FCols - 1);
+    FOnLast := False;
     FCharsets[0] := Charsets[0];
     FCharsets[1] := Charsets[1];
     FShift := Shift;
@@ -1186,7 +1205,7 @@ begin
   { A tab forward keeps a wrap that is due, as in xterm: the cursor stays
     in the last column and the next character still starts a new line. }
   if AFinal in ['A'..'G', '`', 'a', 'd', 'e', 'Z'] then
-    FWrapNext := False;
+    LeaveLast;
   { The cursor may have moved with nothing else changed: it is drawn
     anew. }
   Inc(FVersion);
@@ -1308,7 +1327,7 @@ begin
       wrap. }
     #8:
       begin
-        FWrapNext := False;
+        LeaveLast;
         if FX > 0 then
           Dec(FX);
       end;
@@ -1527,9 +1546,13 @@ var
     Old := Length(ARow.Cells);
     if Old = ACols then
       Exit;
-    { A wide character cut at the edge. }
+    { A wide character cut at the edge: its head is blank, and no
+      link's, or the empty cell would still be one to click. }
     if (ACols < Old) and (ARow.Cells[ACols].Ch = TermWideTail) then
+    begin
       ARow.Cells[ACols - 1].Ch := 0;
+      ARow.Cells[ACols - 1].Link := 0;
+    end;
     SetLength(ARow.Cells, ACols);
     for k := Old to ACols - 1 do
     begin
@@ -1628,7 +1651,7 @@ begin
   FBottom := FRows - 1;
   FX := Min(FX, FCols - 1);
   FY := EnsureRange(FY, 0, FRows - 1);
-  FWrapNext := False;
+  LeaveLast;
   for i := 0 to 1 do
   begin
     FSaved[i = 1].X := Min(FSaved[i = 1].X, FCols - 1);
