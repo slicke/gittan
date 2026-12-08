@@ -250,6 +250,8 @@ const
   MaxSeqParams = 256;
   { The hyperlinks kept apart: text of a link past them is plain. }
   MaxLinks = 20000;
+  { The most clusters a screen keeps (ClusterIndex). }
+  MaxClusters = 65536;
   { The longest cluster, in bytes: a family emoji with skin tones and a
     flag of a region fit; more marks on one character are dropped, so a
     base with thousands of accents cannot fill memory with its prefixes. }
@@ -608,6 +610,10 @@ begin
   i := FClusters.IndexOf(AText);
   if i < 0 then
   begin
+    { Kept for as long as the terminal: no more than MaxClusters, far
+      over what text has, so output made to fill it stops here. }
+    if Length(FClusterText) >= MaxClusters then
+      Exit(0);
     SetLength(FClusterText, Length(FClusterText) + 1);
     FClusterText[High(FClusterText)] := AText;
     FClusters.AddObject(AText, TObject(PtrInt(High(FClusterText))));
@@ -657,6 +663,7 @@ end;
 procedure TGittanTermScreen.Attach(ACode: cardinal);
 var
   X: integer;
+  Index: cardinal;
   S: string;
 begin
   FJoinNext := ACode = $200D;
@@ -675,7 +682,11 @@ begin
     S := CellText(Cells[X]) + TermUtf8(ACode);
     if Length(S) > MaxCluster then
       Exit;
-    Cells[X].Ch := ClusterIndex(S);
+    Index := ClusterIndex(S);
+    { No room for another: the cell stays as it was. }
+    if Index = 0 then
+      Exit;
+    Cells[X].Ch := Index;
     { A variation selector 16 asks for the emoji, two cells wide. }
     if (ACode = $FE0F) and (X < FCols - 1) and (Cells[X + 1].Ch <> TermWideTail) and
       not FWrapNext and (X = FX - 1) then
@@ -905,7 +916,9 @@ begin
     else
       FY := Min(Y, FRows - 1);
     FStyle := Style;
-    FWrapNext := WrapNext;
+    { A wrap waiting at the right edge, which a wider screen since has
+      moved away from the column. }
+    FWrapNext := WrapNext and (FX = FCols - 1);
     FCharsets[0] := Charsets[0];
     FCharsets[1] := Charsets[1];
     FShift := Shift;
@@ -1259,6 +1272,7 @@ begin
             begin
               FLines[i].Cells[j].Ch := Ord('E');
               FLines[i].Cells[j].Style := DefaultTermStyle;
+              FLines[i].Cells[j].Link := 0;
             end;
           FTop := 0;
           FBottom := FRows - 1;

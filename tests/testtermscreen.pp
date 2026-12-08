@@ -375,6 +375,15 @@ begin
   FScreen.Write(Esc + '[999999999I' + Esc + '[999999999Z');
   AssertTrue('at once', GetTickCount64 - Start < 100);
   CheckCursor(0, 1);
+  { A wrap due that was saved is not due on a wider screen since: the
+    next character goes on the row, not under it. }
+  FScreen.Write(Esc + '[2J' + Esc + '[H0123456789' + Esc + '7');
+  FScreen.Resize(20, 4);
+  FScreen.Write(Esc + '8Z');
+  AssertEquals('', FScreen.RowText(1));
+  AssertEquals('012345678Z', FScreen.RowText(0));
+  FScreen.Resize(10, 4);
+  FScreen.Write(Esc + '[2J');
 end;
 
 procedure TTermScreenTest.TestRestoreInRegion;
@@ -510,6 +519,12 @@ begin
   AssertTrue(FScreen[0]^.Cells[1].Link = 0);
   { A reset ends a link left open. }
   FScreen.Write(Esc + ']8;;http://y' + #7 + Esc + 'c' + 'e');
+  AssertTrue(FScreen[0]^.Cells[0].Link = 0);
+  { The screen filled for lining up (DECALN) holds no link. }
+  FScreen.Write(Esc + '[H' + Esc + ']8;;http://z' + #7 + 'f' + Esc + ']8;;' + #7);
+  AssertTrue(FScreen[0]^.Cells[0].Link <> 0);
+  FScreen.Write(Esc + '#8');
+  AssertEquals('EEEEEEEEEE', FScreen.RowText(0));
   AssertTrue(FScreen[0]^.Cells[0].Link = 0);
   AssertEquals('', FScreen.LinkText(99));
   AssertEquals('/tmp/a b', DecodeFileUrl('file:///tmp/a%20b'));
