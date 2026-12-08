@@ -634,14 +634,18 @@ begin
 end;
 
 { Whether the changes of APaths are still what ComposeNext laid its
-  commit out from (FComposeSeen). A question StartCommit asks (a locked
-  file) leaves time for an edit, and a block that came meanwhile is in
-  no list of what the commit leaves out, so it would go in with it. }
+  commit out from (FComposeSeen), on the branch the plan was agreed to
+  for. A question StartCommit asks (a locked file), or an extension's
+  in commit.before, leaves time for an edit or a checkout from outside,
+  and a block that came meanwhile is in no list of what the commit
+  leaves out, so it would go in with it. }
 function TRepoFrame.ComposeAsSeen(APaths: TStrings): boolean;
 var
   Now: TGittanChanges;
   i, j: integer;
 begin
+  if ComposeBranch <> FComposeBranch then
+    Exit(False);
   Now := ComposeChanges;
   j := 0;
   for i := 0 to High(Now) do
@@ -1101,7 +1105,11 @@ begin
     if FCommitJob = nil then
     begin
       Inc(FComposeLeft);
-      ComposeEnd(rsComposeStopped);
+      { StartCommit asks again after its questions. }
+      if ComposeBranch <> FComposeBranch then
+        ComposeEnd(rsComposeBranch)
+      else
+        ComposeEnd(rsComposeStopped);
     end;
   end;
 end;

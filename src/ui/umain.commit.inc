@@ -1220,7 +1220,8 @@ begin
     if not LockedCommitAsk(Paths, FCommitAmend.Checked) then
       Exit;
     { One of Commit All's: not if its files changed since it was laid
-      out, while the question above was open. ComposeNext stops then. }
+      out, or another branch was checked out, while the question above
+      was open. ComposeNext stops then. }
     if FComposing and not ComposeAsSeen(Paths) then
       Exit;
     { The files with changes left out go in as their text without them
@@ -1231,10 +1232,18 @@ begin
       Exit;
     end;
     { An extension may stop the commit (commit.before). }
-    if ExtListens('commit.before') and not ExtFire('commit.before',
-      TJSONObject.Create(['message', WithCoAuthors(FCommitMemo.Text, FCoAuthors),
-      'paths', ListJson(Paths), 'amend', FCommitAmend.Checked])) then
-      Exit;
+    if ExtListens('commit.before') then
+    begin
+      if not ExtFire('commit.before',
+        TJSONObject.Create(['message', WithCoAuthors(FCommitMemo.Text, FCoAuthors),
+        'paths', ListJson(Paths), 'amend', FCommitAmend.Checked])) then
+        Exit;
+      { A listener may have shown an alert, which leaves the same time
+        for an edit as the question did: a file without changes left
+        out goes in as it is on disk. }
+      if FComposing and not ComposeAsSeen(Paths) then
+        Exit;
+    end;
     Options := [];
     if FSignOff then
       Include(Options, coSignOff);
