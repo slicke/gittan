@@ -61,6 +61,9 @@ begin
   AssertEquals('url http://x.org/a [http://x.org/a]', Links('(http://x.org/a).'));
   AssertEquals('url https://x.org/a_(b) [https://x.org/a_(b)]', Links('at https://x.org/a_(b), then'));
   AssertEquals('url https://x.org [https://x.org]', Links('<https://x.org>'));
+  { A bracket closes one of its own kind only. }
+  AssertEquals('url https://x.org/a(b [https://x.org/a(b]', Links('[https://x.org/a(b]'));
+  AssertEquals('url http://[::1]:8080/a [http://[::1]:8080/a]', Links('(http://[::1]:8080/a)'));
   AssertEquals('url file:///tmp/a%20b [file:///tmp/a%20b]', Links('"file:///tmp/a%20b"'));
   AssertEquals('url http://a.se [http://a.se]|url http://b.se [http://b.se]',
     Links('http://a.se http://b.se'));

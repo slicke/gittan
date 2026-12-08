@@ -397,16 +397,32 @@ end;
   none; the answers are kept (FTermLinks), since the mouse asks at every
   cell. }
 function TRepoFrame.TermLinkCommit(const AId: string): string;
+const
+  { How long an id that named no commit is taken to name none. }
+  MissMs = 5000;
 var
-  i: integer;
+  i, At: integer;
 begin
+  At := -1;
   for i := 0 to High(FTermLinks) do
     if FTermLinks[i].Id = AId then
-      Exit(FTermLinks[i].Commit);
+    begin
+      if (FTermLinks[i].Commit <> '') or (GetTickCount64 - FTermLinks[i].Asked < MissMs) then
+        Exit(FTermLinks[i].Commit);
+      { The id of "git ls-remote", fetched since: asked for again, in
+        the place it has. }
+      At := i;
+      Break;
+    end;
   Result := FRepo.CommitId(AId);
-  FTermLinks[FTermLinkNext].Id := AId;
-  FTermLinks[FTermLinkNext].Commit := Result;
-  FTermLinkNext := (FTermLinkNext + 1) mod Length(FTermLinks);
+  if At < 0 then
+  begin
+    At := FTermLinkNext;
+    FTermLinkNext := (FTermLinkNext + 1) mod Length(FTermLinks);
+  end;
+  FTermLinks[At].Id := AId;
+  FTermLinks[At].Commit := Result;
+  FTermLinks[At].Asked := GetTickCount64;
 end;
 
 function TRepoFrame.TermLinkCheck(Sender: TObject; const ALink: TGittanTermLink): boolean;
@@ -429,7 +445,7 @@ end;
   file). }
 procedure TRepoFrame.TermLinkClick(Sender: TObject; const ALink: TGittanTermLink);
 var
-  Full, Root, Id: string;
+  Full, Root, Id, Rel: string;
 begin
   case ALink.Kind of
     tlCommit:
@@ -461,8 +477,19 @@ begin
         if FRepo.Root <> '' then
           Root := IncludeTrailingPathDelimiter(ExpandFileName(FRepo.Root));
         if (Root <> '') and (Copy(Full, 1, Length(Root)) = Root) and not DirectoryExists(Full) then
-          ShowFileLine(StringReplace(Copy(Full, Length(Root) + 1, MaxInt), PathDelim, '/',
-            [rfReplaceAll]), ALink.Line)
+        begin
+          Rel := StringReplace(Copy(Full, Length(Root) + 1, MaxInt), PathDelim, '/',
+            [rfReplaceAll]);
+          { The terminal names the work tree's file, a compiler's line in
+            it: with two commits compared that file is shown, not the
+            right commit's, as for a hit of the search (SearchOpen). }
+          if FRepo.IsRange and not ((FView = gvFile) and (ShownRelPath = Rel)) then
+          begin
+            FileTree.Selected := nil;
+            OpenFile(Full);
+          end;
+          ShowFileLine(Rel, ALink.Line);
+        end
         else if (Trim(App.Settings.EditorCommand) = '') or DirectoryExists(Full) then
           OpenDocument(Full)
         else

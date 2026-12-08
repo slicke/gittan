@@ -120,24 +120,31 @@ var
   function Url(APos: integer): integer;
   var
     Stop, i, Open: integer;
+    Opens, Closes: char;
   begin
     Stop := APos;
     while (Stop <= Length(AText)) and not (AText[Stop] in UrlEnds) do
       Inc(Stop);
     { The sentence's own punctuation after it, and a bracket that
-      closes one opened before the address. }
+      closes one opened before the address: one of its own kind, so the
+      "]" of "[https://host/a(b]" is not taken for the "(" 's. }
     while Stop > APos do
       case AText[Stop - 1] of
         '.', ',', ';', ':', '!', '?':
           Dec(Stop);
         ')', ']':
           begin
+            Closes := AText[Stop - 1];
+            if Closes = ')' then
+              Opens := '('
+            else
+              Opens := '[';
             Open := 0;
             for i := APos to Stop - 1 do
-              case AText[i] of
-                '(', '[': Inc(Open);
-                ')', ']': Dec(Open);
-              end;
+              if AText[i] = Opens then
+                Inc(Open)
+              else if AText[i] = Closes then
+                Dec(Open);
             if Open >= 0 then
               Break;
             Dec(Stop);

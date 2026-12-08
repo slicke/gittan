@@ -946,9 +946,11 @@ type
       commit it names ('' for none), the oldest written over first
       (FTermLinkNext): the mouse asks again and again, along a log's
       column of ids too, and each asking is a git process and a row of
-      the Git Log. }
+      the Git Log. An id that named none is asked for again after a few
+      seconds (Asked, a tick count): a fetch may have brought it. }
     FTermLinks: array[0..63] of record
       Id, Commit: string;
+      Asked: QWord;
     end;
     FTermLinkNext: integer;
     FProjectStale, FProjectReloadQueued: boolean;
