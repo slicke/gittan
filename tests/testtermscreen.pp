@@ -224,6 +224,11 @@ begin
   FScreen.Write(Esc + '[?1049l');
   AssertFalse(FScreen.AltScreen);
   AssertEquals(2, FScreen.AltSwitches);
+  { A reset there is a switch too. }
+  FScreen.Write(Esc + '[?1049h' + Esc + 'c');
+  AssertFalse(FScreen.AltScreen);
+  AssertEquals(4, FScreen.AltSwitches);
+  FScreen.Write('shell$ vim');
   CheckRows(['shell$ vim', '', '', '']);
   { The wrap still due after the tenth character comes back too. }
   CheckCursor(9, 0);
@@ -257,6 +262,9 @@ begin
   { A joiner does not wait past a move of the cursor. }
   FScreen.Write(Esc + '[2J' + Esc + '[H' + 'A' + #$E2#$80#$8D + #13#10'B');
   AssertEquals('B', FScreen.RowText(1));
+  { Nor does one with no character before it take the next. }
+  FScreen.Write(Esc + '[2J' + Esc + '[H' + #$E2#$80#$8D + 'A');
+  AssertEquals('A', FScreen.RowText(0));
 end;
 
 procedure TTermScreenTest.TestStyles;
@@ -376,7 +384,9 @@ begin
   AssertEquals('Y', FScreen.RowText(1));
   { A huge count stops at the edge. }
   Start := GetTickCount64;
-  FScreen.Write(Esc + '[999999999I' + Esc + '[999999999Z');
+  FScreen.Write(Esc + '[999999999I');
+  CheckCursor(9, 1);
+  FScreen.Write(Esc + '[999999999Z');
   AssertTrue('at once', GetTickCount64 - Start < 100);
   CheckCursor(0, 1);
   { A wrap due that was saved is not due on a wider screen since: the
@@ -480,6 +490,10 @@ begin
   { A broken character is shown as U+FFFD. }
   FScreen.Write(#$E6'x');
   AssertEquals('r日!'#$EF#$BF#$BD'x', FScreen.RowText(0));
+  { So is half of a surrogate pair, a character spelled longer than
+    it need be and one past the last there is. }
+  FScreen.Write(#13 + Esc + '[2K' + #$ED#$A0#$80 + #$E0#$80#$AF + #$F4#$90#$80#$80 + '.');
+  AssertEquals(#$EF#$BF#$BD#$EF#$BF#$BD#$EF#$BF#$BD'.', FScreen.RowText(0));
 end;
 
 procedure TTermScreenTest.TestOsc;

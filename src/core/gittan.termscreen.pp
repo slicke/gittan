@@ -125,6 +125,8 @@ type
     FStringCut: boolean;
     FUtf8Code: cardinal;
     FUtf8Need: integer;
+    { The least code its lead byte's length may spell. }
+    FUtf8Min: cardinal;
     FResponse: string;
     FTitle, FWorkDir: string;
     FBells: integer;
@@ -416,6 +418,9 @@ begin
     FLines[i] := NewRow(FCols);
     FOther[i] := NewRow(FCols);
   end;
+  { A reset on the alternate screen leaves it, as a switch does. }
+  if FAlt then
+    Inc(FAltSwitches);
   FAlt := False;
   FX := 0;
   FY := 0;
@@ -689,7 +694,7 @@ var
   Index: cardinal;
   S: string;
 begin
-  FJoinNext := ACode = $200D;
+  FJoinNext := False;
   if FWrapNext or FOnLast then
     X := FX
   else
@@ -710,6 +715,9 @@ begin
     if Index = 0 then
       Exit;
     Cells[X].Ch := Index;
+    { A joiner that found its character takes the next one too; one
+      that found none joins nothing. }
+    FJoinNext := ACode = $200D;
     { A variation selector 16 asks for the emoji, two cells wide. }
     if (ACode = $FE0F) and (X < FCols - 1) and (Cells[X + 1].Ch <> TermWideTail) and
       not FWrapNext and (X = FX - 1) then
@@ -1388,6 +1396,11 @@ begin
         Dec(FUtf8Need);
         if FUtf8Need = 0 then
         begin
+          { No character: half of a surrogate pair, one spelled longer
+            than it need be, or one past the last. }
+          if ((FUtf8Code >= $D800) and (FUtf8Code <= $DFFF)) or (FUtf8Code < FUtf8Min) or
+            (FUtf8Code > $10FFFF) then
+            FUtf8Code := $FFFD;
           if FState in [psOsc, psDcs] then
           begin
             U := TermUtf8(FUtf8Code);
@@ -1416,16 +1429,19 @@ begin
             begin
               FUtf8Code := B and $1F;
               FUtf8Need := 1;
+              FUtf8Min := $80;
             end;
           $E0..$EF:
             begin
               FUtf8Code := B and $0F;
               FUtf8Need := 2;
+              FUtf8Min := $800;
             end;
           $F0..$F4:
             begin
               FUtf8Code := B and $07;
               FUtf8Need := 3;
+              FUtf8Min := $10000;
             end;
           else
             Print($FFFD);
@@ -1511,16 +1527,19 @@ begin
             begin
               FUtf8Code := B and $1F;
               FUtf8Need := 1;
+              FUtf8Min := $80;
             end;
           $E0..$EF:
             begin
               FUtf8Code := B and $0F;
               FUtf8Need := 2;
+              FUtf8Min := $800;
             end;
           $F0..$F4:
             begin
               FUtf8Code := B and $07;
               FUtf8Need := 3;
+              FUtf8Min := $10000;
             end;
           else
             if Length(FString) < MaxString then
