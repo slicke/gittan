@@ -986,8 +986,6 @@ begin
     finally
       Free;
     end;
-  AssertEquals(0, fpSymlink(PChar(Outside), PChar(IncludeTrailingPathDelimiter(FDir) +
-    'link.txt')));
   {$ENDIF}
   TFakeAI.Reset;
   TFakeAI.Answers := ['[{"changes": ["b.txt", "a.txt#2"], "message": "```\nAdd b\n```"}, ' +
@@ -995,7 +993,13 @@ begin
   AI := TFakeAI.Create('', '', 'fake');
   Repo := TGittanRepo.Create;
   Lines := TStringList.Create;
+  Job := nil;
   try
+    {$IFDEF UNIX}
+    { In here, so that the file outside goes when this fails too. }
+    AssertEquals(0, fpSymlink(PChar(Outside), PChar(IncludeTrailingPathDelimiter(FDir) +
+      'link.txt')));
+    {$ENDIF}
     AssertTrue(Repo.Open(FDir));
     AssertTrue(Repo.FileChanges('a.txt', Lines));
     Parts := FileChangesOf('a.txt', Lines, True, 2, 2);

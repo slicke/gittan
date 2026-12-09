@@ -117,6 +117,11 @@ var
   A: TStringArray;
 begin
   A := SearchArgs(Opt('a b'));
+  { A text with a blank is one argument, after -e and before the --. }
+  AssertEquals(13, Length(A));
+  AssertEquals('-e', A[9]);
+  AssertEquals('a b', A[10]);
+  AssertEquals('--', A[11]);
   AssertEquals('grep -z -n --column -I --untracked --no-color -F -i -e a b -- .',
     string.Join(' ', A));
   A := SearchArgs(Opt('-x', True, True, True));
