@@ -97,7 +97,7 @@ function ComposeCommits(var APlan: TGittanComposePlan; const ASetup: TGittanComp
 implementation
 
 uses
-  Math, LCLType, LazUTF8, gittan.theme, ec_SyntAnal, ATSynEdit_Adapter_EControl, ATSynEdit_Globals, ATSynEdit_Bookmarks,
+  Math, LCLType, LazUTF8, gittan.theme, gittan.textfile, ec_SyntAnal, ATSynEdit_Adapter_EControl, ATSynEdit_Globals, ATSynEdit_Bookmarks,
   ATStringProc;
 
 const
@@ -1319,7 +1319,10 @@ begin
   Lines := TStringList.Create;
   Shown := TStringBuilder.Create;
   try
-    Lines.Text := AChange.Text;
+    { At LF only, as the lines were cut: a lone CR is inside its line. }
+    SplitLf(AChange.Text, Lines);
+    for i := 0 to Lines.Count - 1 do
+      Lines[i] := BareLine(Lines[i]);
     if (Lines.Count = 0) and (AChange.Path <> '') then
       Lines.Add(rsComposeNoPreview);
     FRowNumbers := nil;
