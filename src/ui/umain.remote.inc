@@ -713,6 +713,8 @@ end;
   it, as a pull stopped halfway would leave a mess; a push is waited for
   until it has been silent for a minute (TGittanRemoteJob.Leave). }
 procedure TRepoFrame.StopRemoteJob(AWait: boolean);
+var
+  Job: TGittanRemoteJob;
 begin
   FPendingRemote := False;
   StopLfsLocks;
@@ -744,20 +746,26 @@ begin
   end
   else
   begin
-    FRemoteJob.Leave(AWait, FNoticeHook);
+    { The job is let go of before the wait below, whose CheckSynchronize
+      would otherwise run its RemoteJobDone. }
+    Job := FRemoteJob;
+    FRemoteJob := nil;
+    Job.Leave(AWait, FNoticeHook);
+    Job.OnDone := nil;
+    Job.OnOutput := nil;
     { git may wait for a password nobody can give while this waits: the
       questions are given up until it ends. }
     if AWait then
-      while not FRemoteJob.Finished do
+      while not Job.Finished do
       begin
         CancelAskpassQuestions;
         CheckSynchronize(50);
       end;
-    FRemoteJob.Stop(AWait);
+    Job.Stop(AWait);
     if AWait then
-      FRemoteJob.Free
+      Job.Free
     else
-      FBlameZombies.Add(FRemoteJob);
+      FBlameZombies.Add(Job);
   end;
   FRemoteJob := nil;
 end;
