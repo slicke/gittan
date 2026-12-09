@@ -25,6 +25,8 @@ type
     FRects: array of TRect;
     FCloseRect: TRect;
     FIndex, FHot: integer;
+    { What the left button went down on (TabAt). }
+    FPressed: integer;
     FBack, FText, FDim, FAccent, FLine: TColor;
     FOnPick, FOnClose: TNotifyEvent;
     procedure SetIndex(AValue: integer);
@@ -34,6 +36,7 @@ type
     procedure Paint; override;
     procedure MouseMove(Shift: TShiftState; X, Y: integer); override;
     procedure MouseLeave; override;
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: integer); override;
     procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: integer); override;
   public
     constructor Create(AOwner: TComponent); override;
@@ -183,6 +186,13 @@ begin
   SetHot(-1);
 end;
 
+procedure TGittanPanelTabs.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: integer);
+begin
+  inherited MouseDown(Button, Shift, X, Y);
+  if Button = mbLeft then
+    FPressed := TabAt(X, Y);
+end;
+
 procedure TGittanPanelTabs.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: integer);
 var
   At: integer;
@@ -191,6 +201,11 @@ begin
   if Button <> mbLeft then
     Exit;
   At := TabAt(X, Y);
+  { A click is a press and a release on the same part: a tab dragged
+    to the cross does not close the panel. }
+  if At <> FPressed then
+    At := -1;
+  FPressed := -1;
   if At = HotClose then
   begin
     if Assigned(FOnClose) then
