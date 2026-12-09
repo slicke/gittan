@@ -625,6 +625,12 @@ begin
   AssertEquals(2, Length(Plan));
   AssertEquals(1, Length(Plan[0].Changes));
   AssertEquals(1, Plan[0].Changes[0].Block);
+  { And with a diff's prefix put to it. }
+  AssertTrue(ParseComposePlan('[{"changes": ["a/notes#1~"], "message": "block"}]', C, 10, Plan));
+  AssertEquals(2, Length(Plan));
+  AssertEquals(1, Length(Plan[0].Changes));
+  AssertEquals('notes', Plan[0].Changes[0].Path);
+  AssertEquals(1, Plan[0].Changes[0].Block);
   AssertTrue(ParseComposePlan('[{"changes": ["notes#1~"], "message": "block"}, ' +
     '{"changes": ["notes#1"], "message": "file"}, {"changes": ["notes"], ' +
     '"message": "rest"}]', C, 10, Plan));

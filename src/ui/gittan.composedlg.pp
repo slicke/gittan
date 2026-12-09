@@ -1359,7 +1359,10 @@ begin
       end;
       if Rows > 0 then
         Shown.Append(#10);
-      Shown.Append(Line);
+      { The editor breaks a line at a lone CR too, which would put the
+        rows after it out of step with their numbers and colors: it is
+        shown as the symbol for it. }
+      Shown.Append(StringReplace(Line, #13, '␍', [rfReplaceAll]));
       Inc(Rows);
     end;
     SetLength(FRowNumbers, Rows);

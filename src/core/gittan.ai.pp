@@ -1745,7 +1745,7 @@ function SplitInput(const ARoot: string; const AChanges: TGittanChanges;
   out AText, AError: string): boolean;
 var
   Paths: TStringList;
-  Base, Stat, Diff, Subjects, Output: string;
+  Base, Stat, Diff, Names, Subjects, Output: string;
   HasHead, HasParent: boolean;
   i: integer;
 begin
@@ -1776,10 +1776,9 @@ begin
     AText := 'Recent commit subjects of the repository, newest first:' + LineEnding +
       Subjects + LineEnding;
   { The names last and whole, whatever of the changes' text is cut. }
-  Diff := ComposeInput(AChanges);
-  i := Pos(LineEnding + 'The names:' + LineEnding, Diff);
+  Diff := ComposeInput(AChanges, Names);
   AText := AText + 'The changes (git diff --stat):' + LineEnding + Stat + LineEnding +
-    KeepDiff(Copy(Diff, 1, i - 1) + LineEnding) + Copy(Diff, i, MaxInt);
+    KeepDiff(Diff + LineEnding) + Names;
 end;
 
 function WhyInput(const ARoot, APath, ARef: string; AFrom, ATo: integer;

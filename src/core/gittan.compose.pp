@@ -127,6 +127,11 @@ function MessageSubject(const AMessage: string): string;
   (ChangeName) with its text, then the names alone, a line each. }
 function ComposeInput(const AChanges: TGittanChanges): string;
 
+{** ComposeInput in its two parts: the changes under their names, and
+  in ANames the names alone after a blank line, apart since a path may
+  hold any line, the one that heads the names too. }
+function ComposeInput(const AChanges: TGittanChanges; out ANames: string): string;
+
 {** The plan in AText, the agent's answer: a JSON array of objects with
   changes (or files), the names ComposeInput gave, and message; it may
   come inside a code fence or after a sentence. A name is taken with
@@ -820,6 +825,13 @@ end;
 
 function ComposeInput(const AChanges: TGittanChanges): string;
 var
+  Names: string;
+begin
+  Result := ComposeInput(AChanges, Names) + Names;
+end;
+
+function ComposeInput(const AChanges: TGittanChanges; out ANames: string): string;
+var
   Text: TStringBuilder;
   Names: TStringArray;
   i: integer;
@@ -836,10 +848,12 @@ begin
       else
         Text.Append(AChanges[i].Text);
     end;
+    Result := Text.ToString;
+    Text.Clear;
     Text.Append(LineEnding).Append('The names:').Append(LineEnding);
     for i := 0 to High(AChanges) do
       Text.Append(Names[i]).Append(LineEnding);
-    Result := Text.ToString;
+    ANames := Text.ToString;
   finally
     Text.Free;
   end;
@@ -988,6 +1002,14 @@ begin
           if Index.Find(Name, t) then
             Named := PtrInt(Index.Objects[t]);
           Found := (Named >= 0) or ResolveName(AChanges, Name, Path, Block);
+          { A given name with a diff's prefix put to it (a/notes#1~),
+            which ResolveName cannot read as a path and a number. }
+          if not Found and ((Copy(Name, 1, 2) = 'a/') or (Copy(Name, 1, 2) = 'b/')) and
+            Index.Find(Copy(Name, 3, MaxInt), t) then
+          begin
+            Named := PtrInt(Index.Objects[t]);
+            Found := True;
+          end;
           if Found then
             Break;
         end;
