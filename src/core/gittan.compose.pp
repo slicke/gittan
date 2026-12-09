@@ -74,6 +74,10 @@ function SameChange(const A, B: TGittanChange): boolean;
   (notes#1 beside a file notes#1) gets a "~" after it. }
 function ChangeName(const AChanges: TGittanChanges; AIndex: integer): string;
 
+{** The name of every change in AChanges (ChangeName), from one look at
+  the list: for the many blocks of a large file. }
+function ChangeNames(const AChanges: TGittanChanges): TStringArray;
+
 {** A plan of one commit that takes every change, with AMessage; as in
   every commit of a plan, the changes go by path and line. Nil without
   changes. }
@@ -289,6 +293,39 @@ begin
     if Other then
       Result := Result + '~';
   until not Other;
+end;
+
+function ChangeNames(const AChanges: TGittanChanges): TStringArray;
+var
+  Paths: TStringList;
+  i, At: integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(AChanges));
+  { Each path once, with how many changes are of it. }
+  Paths := TStringList.Create;
+  try
+    Paths.UseLocale := False;
+    Paths.CaseSensitive := True;
+    Paths.Sorted := True;
+    for i := 0 to High(AChanges) do
+      if Paths.Find(AChanges[i].Path, At) then
+        Paths.Objects[At] := TObject(PtrInt(Paths.Objects[At]) + 1)
+      else
+        Paths.AddObject(AChanges[i].Path, TObject(PtrInt(1)));
+    for i := 0 to High(AChanges) do
+    begin
+      Result[i] := AChanges[i].Path;
+      if (AChanges[i].Block = 0) or not Paths.Find(Result[i], At) or
+        (PtrInt(Paths.Objects[At]) < 2) then
+        Continue;
+      Result[i] := Result[i] + '#' + IntToStr(AChanges[i].Block);
+      while Paths.Find(Result[i], At) do
+        Result[i] := Result[i] + '~';
+    end;
+  finally
+    Paths.Free;
+  end;
 end;
 
 { Whether A comes before B in a commit: by path, then by line. }
@@ -784,14 +821,16 @@ end;
 function ComposeInput(const AChanges: TGittanChanges): string;
 var
   Text: TStringBuilder;
+  Names: TStringArray;
   i: integer;
 begin
+  Names := ChangeNames(AChanges);
   Text := TStringBuilder.Create;
   try
     Text.Append('The changes, each under the name to give it:').Append(LineEnding);
     for i := 0 to High(AChanges) do
     begin
-      Text.Append('=== ').Append(ChangeName(AChanges, i)).Append(LineEnding);
+      Text.Append('=== ').Append(Names[i]).Append(LineEnding);
       if AChanges[i].Text = '' then
         Text.Append('(no text to show: see the summary)').Append(LineEnding)
       else
@@ -799,7 +838,7 @@ begin
     end;
     Text.Append(LineEnding).Append('The names:').Append(LineEnding);
     for i := 0 to High(AChanges) do
-      Text.Append(ChangeName(AChanges, i)).Append(LineEnding);
+      Text.Append(Names[i]).Append(LineEnding);
     Result := Text.ToString;
   finally
     Text.Free;
@@ -834,50 +873,44 @@ begin
 end;
 
 { The file a name is of, in the list's spelling, and the block it names
-  (0 for the file: every change of it); False for a name of nothing.
-  The name is tried as it was given before it is tidied (blanks off its
-  ends, a backslash as a slash, "./" off): "draft " and "draft" may be
-  two files. }
-function ResolveName(const AChanges: TGittanChanges; const AName: string; out APath: string;
+  (0 for the file: every change of it); False for a name of nothing. }
+function ResolveName(const AChanges: TGittanChanges; AName: string; out APath: string;
   out ABlock: integer): boolean;
-
-  function Resolve(AText: string): boolean;
-  var
-    i, Hash: integer;
-    Path: string;
-  begin
-    { The name as it is, then without a diff's prefix; each as a path
-      first, since a path may hold a #, then as a path and a number. }
-    for i := 0 to 1 do
-    begin
-      if i = 1 then
-        if (Copy(AText, 1, 2) = 'a/') or (Copy(AText, 1, 2) = 'b/') then
-          Delete(AText, 1, 2)
-        else
-          Break;
-      if HasPath(AChanges, AText, APath) then
-        Exit(True);
-      Hash := LastDelimiter('#', AText);
-      if Hash > 1 then
-      begin
-        Path := Copy(AText, 1, Hash - 1);
-        ABlock := StrToIntDef(Copy(AText, Hash + 1, MaxInt), 0);
-        if (ABlock > 0) and HasPath(AChanges, Path, APath) then
-          Exit(True);
-        ABlock := 0;
-      end;
-    end;
-    Result := False;
-  end;
-
 var
-  Tidy: string;
+  i, Hash: integer;
+  Path: string;
 begin
   ABlock := 0;
-  Tidy := StringReplace(Trim(AName), '\', '/', [rfReplaceAll]);
-  if Copy(Tidy, 1, 2) = './' then
-    Delete(Tidy, 1, 2);
-  Result := Resolve(AName) or ((Tidy <> AName) and Resolve(Tidy));
+  { The name as it is, then without a diff's prefix; each as a path
+    first, since a path may hold a #, then as a path and a number. }
+  for i := 0 to 1 do
+  begin
+    if i = 1 then
+      if (Copy(AName, 1, 2) = 'a/') or (Copy(AName, 1, 2) = 'b/') then
+        Delete(AName, 1, 2)
+      else
+        Break;
+    if HasPath(AChanges, AName, APath) then
+      Exit(True);
+    Hash := LastDelimiter('#', AName);
+    if Hash > 1 then
+    begin
+      Path := Copy(AName, 1, Hash - 1);
+      ABlock := StrToIntDef(Copy(AName, Hash + 1, MaxInt), 0);
+      if (ABlock > 0) and HasPath(AChanges, Path, APath) then
+        Exit(True);
+      ABlock := 0;
+    end;
+  end;
+  Result := False;
+end;
+
+{ A name tidied: blanks off its ends, a backslash as a slash, "./" off. }
+function TidyName(const AName: string): string;
+begin
+  Result := StringReplace(Trim(AName), '\', '/', [rfReplaceAll]);
+  if Copy(Result, 1, 2) = './' then
+    Delete(Result, 1, 2);
 end;
 
 function ParseComposePlan(const AText: string; const AChanges: TGittanChanges;
@@ -888,8 +921,10 @@ var
   Taken: array of boolean;
   Commit: TGittanComposedCommit;
   Given: TStringArray;
-  First, Last, i, j, k, Block, Named: integer;
+  Index: TStringList;
+  First, Last, i, j, k, t, Block, Named: integer;
   Path, Name: string;
+  Found: boolean;
 begin
   APlan := nil;
   First := Pos('[', AText);
@@ -901,17 +936,24 @@ begin
   except
     Exit(False);
   end;
+  Index := TStringList.Create;
   try
     Result := Data is TJSONArray;
     if not Result then
       Exit;
     Taken := nil;
     SetLength(Taken, Length(AChanges));
-    { The names the agent was given, each of one change. }
-    Given := nil;
-    SetLength(Given, Length(AChanges));
-    for k := 0 to High(AChanges) do
-      Given[k] := ChangeName(AChanges, k);
+    { The names the agent was given, each of one change, and where each
+      is in the list. }
+    Given := ChangeNames(AChanges);
+    Index.UseLocale := False;
+    Index.CaseSensitive := True;
+    Index.Sorted := True;
+    for k := 0 to High(Given) do
+      if Index.Find(Given[k], t) then
+        Index.Objects[t] := TObject(PtrInt(k))
+      else
+        Index.AddObject(Given[k], TObject(PtrInt(k)));
     for i := 0 to Data.Count - 1 do
     begin
       if Length(APlan) >= AMax then
@@ -932,11 +974,25 @@ begin
         Name := Names.Items[j].AsString;
         { A name as it was given is that change and no other, whatever
           else it could be read as (a block notes#1 beside a file of
-          that name). }
+          that name). It is tried as it was given before it is tidied:
+          "draft " and "draft" may be two files. }
         Named := -1;
-        for k := 0 to High(Given) do
-          if Given[k] = Name then
-            Named := k;
+        for k := 0 to 1 do
+        begin
+          if k = 1 then
+          begin
+            if TidyName(Name) = Name then
+              Break;
+            Name := TidyName(Name);
+          end;
+          if Index.Find(Name, t) then
+            Named := PtrInt(Index.Objects[t]);
+          Found := (Named >= 0) or ResolveName(AChanges, Name, Path, Block);
+          if Found then
+            Break;
+        end;
+        if not Found then
+          Continue;
         if Named >= 0 then
         begin
           if not Taken[Named] then
@@ -946,8 +1002,6 @@ begin
           end;
           Continue;
         end;
-        if not ResolveName(AChanges, Name, Path, Block) then
-          Continue;
         for k := 0 to High(AChanges) do
           if not Taken[k] and (AChanges[k].Path = Path) and
             ((Block = 0) or (AChanges[k].Block = Block)) then
@@ -970,6 +1024,7 @@ begin
     if Commit.Changes <> nil then
       Insert(Commit, APlan, Length(APlan));
   finally
+    Index.Free;
     Data.Free;
   end;
 end;

@@ -614,6 +614,13 @@ begin
   AssertEquals('notes#1~', ChangeName(C, 0));
   AssertEquals('notes#2', ChangeName(C, 1));
   AssertEquals('notes#1', ChangeName(C, 2));
+  AssertEquals('every name at once', 'notes#1~|notes#2|notes#1', string.Join('|', ChangeNames(C)));
+  { A tidied name is that change too, before it is read as a path and
+    a number. }
+  AssertTrue(ParseComposePlan('[{"changes": ["./notes#1~"], "message": "block"}]', C, 10, Plan));
+  AssertEquals(2, Length(Plan));
+  AssertEquals(1, Length(Plan[0].Changes));
+  AssertEquals(1, Plan[0].Changes[0].Block);
   AssertTrue(ParseComposePlan('[{"changes": ["notes#1~"], "message": "block"}, ' +
     '{"changes": ["notes#1"], "message": "file"}, {"changes": ["notes"], ' +
     '"message": "rest"}]', C, 10, Plan));
