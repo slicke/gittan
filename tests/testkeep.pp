@@ -36,6 +36,7 @@ type
     procedure TestNoNewlineMarks;
     procedure TestKeeps;
     procedure TestMatch;
+    procedure TestMatchManyAlike;
     procedure TestLinear;
     procedure TestLineMap;
   end;
@@ -281,6 +282,110 @@ begin
   AssertEquals(0, M[2]);
   AssertEquals(1, M[3]);
   AssertEquals(-1, M[4]);
+end;
+
+{ Pairs alike in great numbers, as a generated file has them: each
+  keep takes what it took when every keep looked at every pair (the
+  nearest free one, the one before it when two are as near, the first
+  on a line), and 8,000 keeps over 16,000 blocks are quick (they took
+  940 ms that way). }
+procedure TKeepTest.TestMatchManyAlike;
+const
+  Texts: array[0..2] of string = ('x', 'y', '');
+var
+  Starts, M, Want: TIntegerDynArray;
+  Blocks: TGittanKeepArrays;
+  Keeps: array of TGittanKeep;
+  Taken: array of array of boolean;
+  i, b, k, n, Round, Best, BestB, BestK, Dist, Old: integer;
+  T: QWord;
+begin
+  RandSeed := 7;
+  for Round := 1 to 200 do
+  begin
+    FLines.Clear;
+    FLines.Add(' top');
+    for b := 0 to 1 + Random(8) do
+    begin
+      for k := 0 to Random(3) do
+        FLines.Add('-' + Texts[Random(2)]);
+      for k := 0 to Random(3) - 1 do
+        FLines.Add('+' + Texts[Random(2)]);
+      for k := 0 to Random(2) do
+        FLines.Add(' c');
+    end;
+    Starts := nil;
+    for i := 0 to FLines.Count - 1 do
+      if (FLines[i][1] <> ' ') and (FLines[i - 1][1] = ' ') then
+        Insert(i, Starts, Length(Starts));
+    Blocks := BlockPairsOf(FLines, Starts);
+    Keeps := nil;
+    for k := 0 to Random(6) do
+      Insert(Keep(Texts[Random(3)], Texts[Random(3)], 1 + Random(12)), Keeps, Length(Keeps));
+    for k := 0 to High(Keeps) do
+      if not Keeps[k].HasOld and not Keeps[k].HasNew then
+        Keeps[k] := Keep('x', '', Keeps[k].Line);
+    { Every keep against every pair, as it was. }
+    Want := nil;
+    SetLength(Want, FLines.Count);
+    for i := 0 to High(Want) do
+      Want[i] := -1;
+    Taken := nil;
+    SetLength(Taken, Length(Blocks));
+    for b := 0 to High(Blocks) do
+      SetLength(Taken[b], Length(Blocks[b]));
+    for n := 0 to High(Keeps) do
+    begin
+      Best := -1;
+      BestB := -1;
+      BestK := -1;
+      for b := 0 to High(Blocks) do
+        for k := 0 to High(Blocks[b]) do
+          if not Taken[b][k] and SameKeep(Blocks[b][k], Keeps[n]) then
+          begin
+            Dist := Abs(Blocks[b][k].Line - Keeps[n].Line);
+            if (Best < 0) or (Dist < Best) then
+            begin
+              Best := Dist;
+              BestB := b;
+              BestK := k;
+            end;
+          end;
+      if BestB < 0 then
+        Continue;
+      Taken[BestB][BestK] := True;
+      Old := 0;
+      while FLines[Starts[BestB] + Old][1] = '-' do
+        Inc(Old);
+      if Blocks[BestB][BestK].HasOld then
+        Want[Starts[BestB] + BestK] := n;
+      if Blocks[BestB][BestK].HasNew then
+        Want[Starts[BestB] + Old + BestK] := n;
+    end;
+    M := MatchKeeps(FLines, Keeps);
+    for i := 0 to FLines.Count - 1 do
+      AssertEquals('round ' + IntToStr(Round) + ', line ' + IntToStr(i), Want[i], M[i]);
+  end;
+
+  FLines.Clear;
+  for b := 0 to 15999 do
+  begin
+    FLines.Add(' c');
+    FLines.Add('-x');
+    FLines.Add('+y');
+  end;
+  Keeps := nil;
+  SetLength(Keeps, 8000);
+  for k := 0 to High(Keeps) do
+    Keeps[k] := Keep('x', 'y', 1 + (k * 7919) mod 48000);
+  T := GetTickCount64;
+  M := MatchKeeps(FLines, Keeps);
+  AssertTrue('took ' + IntToStr(GetTickCount64 - T) + ' ms', GetTickCount64 - T < 300);
+  n := 0;
+  for i := 0 to High(M) do
+    if M[i] >= 0 then
+      Inc(n);
+  AssertEquals('both lines of every keep', 16000, n);
 end;
 
 { Every block's pairs with a running count are those BlockPairs counts

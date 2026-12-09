@@ -258,6 +258,32 @@ begin
   end;
 end;
 
+{ What a keep is matched by: its sides, each only when it has it, as
+  SameKeep compares them. }
+function KeepKey(const AKeep: TGittanKeep): string;
+begin
+  if AKeep.HasOld then
+    Result := 'o' + AKeep.Old + #0
+  else
+    Result := '-'#0;
+  if AKeep.HasNew then
+    Result := Result + 'n' + AKeep.New
+  else
+    Result := Result + '-';
+end;
+
+{ FNV-1a of AText. }
+{$PUSH}{$Q-}{$R-}
+function KeyHash(const AText: string): cardinal;
+var
+  i: integer;
+begin
+  Result := 2166136261;
+  for i := 1 to Length(AText) do
+    Result := (Result xor Ord(AText[i])) * 16777619;
+end;
+{$POP}
+
 function MatchKeeps(ALines: TStrings; const AKeeps: array of TGittanKeep): TIntegerDynArray;
 type
   TCandidate = record
@@ -267,7 +293,62 @@ type
 var
   Cands: array of TCandidate;
   Pairs: TGittanKeepArray;
-  i, j, k, n, Best, Dist, Old, NewLine, Seen: integer;
+  Keys: TStringArray;
+  KeyOf, Head, Next, Group, First, Count, Members, FreeL, FreeR: TIntegerDynArray;
+  i, j, k, n, Old, NewLine, Seen, Size, Groups, G, Lo, Hi, Mid, L, R, At, Base: integer;
+  Key: string;
+
+  { The nearest member of a group not taken at or after AAt (Count of
+    the group when none), and at or before it (-1 when none), each
+    pointer moved on past the taken ones it went over. }
+  function FreeRight(AAt: integer): integer;
+  var
+    x, y: integer;
+  begin
+    x := AAt;
+    while FreeR[Base + x] <> x do
+      x := FreeR[Base + x];
+    while AAt <> x do
+    begin
+      y := FreeR[Base + AAt];
+      FreeR[Base + AAt] := x;
+      AAt := y;
+    end;
+    Result := x;
+  end;
+
+  function FreeLeft(AAt: integer): integer;
+  var
+    x, y: integer;
+  begin
+    x := AAt;
+    while (x >= 0) and (FreeL[Base + x + 1] <> x) do
+      x := FreeL[Base + x + 1];
+    while (AAt >= 0) and (AAt <> x) do
+    begin
+      y := FreeL[Base + AAt + 1];
+      FreeL[Base + AAt + 1] := x;
+      AAt := y;
+    end;
+    Result := x;
+  end;
+
+  { The first member of group G on line ALine or after it. }
+  function LowerBound(ALine: integer): integer;
+  begin
+    Lo := 0;
+    Hi := Count[G];
+    while Lo < Hi do
+    begin
+      Mid := (Lo + Hi) div 2;
+      if Cands[Members[First[G] + Mid]].Pair.Line < ALine then
+        Lo := Mid + 1
+      else
+        Hi := Mid;
+    end;
+    Result := Lo;
+  end;
+
 begin
   Result := nil;
   SetLength(Result, ALines.Count);
@@ -302,19 +383,101 @@ begin
     while (i < ALines.Count) and (ALines[i][1] <> ' ') do
       Inc(i);
   end;
-  { Each keep takes the nearest pair with its content that no keep took. }
+  { The candidates in groups of one content each, in the diff's order,
+    which is by line. Each keep against every candidate was 128 million
+    comparisons for 8,000 keeps of a generated file's 16,000 blocks. }
+  Size := 16;
+  while Size < 2 * Length(Cands) do
+    Size := Size * 2;
+  Head := nil;
+  SetLength(Head, Size);
+  for k := 0 to Size - 1 do
+    Head[k] := -1;
+  Keys := nil;
+  Next := nil;
+  KeyOf := nil;
+  SetLength(KeyOf, Length(Cands));
+  Groups := 0;
+  for k := 0 to High(Cands) do
+  begin
+    Key := KeepKey(Cands[k].Pair);
+    i := KeyHash(Key) and cardinal(Size - 1);
+    G := Head[i];
+    while (G >= 0) and (Keys[G] <> Key) do
+      G := Next[G];
+    if G < 0 then
+    begin
+      G := Groups;
+      Inc(Groups);
+      SetLength(Keys, Groups);
+      SetLength(Next, Groups);
+      Keys[G] := Key;
+      Next[G] := Head[i];
+      Head[i] := G;
+    end;
+    KeyOf[k] := G;
+  end;
+  First := nil;
+  SetLength(First, Groups + 1);
+  Count := nil;
+  SetLength(Count, Groups);
+  for k := 0 to High(Cands) do
+    Inc(Count[KeyOf[k]]);
+  for G := 1 to Groups do
+    First[G] := First[G - 1] + Count[G - 1];
+  Members := nil;
+  SetLength(Members, Length(Cands));
+  for G := 0 to Groups - 1 do
+    Count[G] := 0;
+  for k := 0 to High(Cands) do
+  begin
+    G := KeyOf[k];
+    Members[First[G] + Count[G]] := k;
+    Inc(Count[G]);
+  end;
+  { Per group, one past each member to the right (FreeR) and one before
+    each to the left (FreeL, shifted by one, -1 for none): a member
+    points at itself while it is free. }
+  FreeR := nil;
+  SetLength(FreeR, Length(Cands) + Groups);
+  FreeL := nil;
+  SetLength(FreeL, Length(Cands) + Groups);
+  for G := 0 to Groups - 1 do
+  begin
+    Base := First[G] + G;
+    for k := 0 to Count[G] do
+      FreeR[Base + k] := k;
+    for k := -1 to Count[G] - 1 do
+      FreeL[Base + k + 1] := k;
+  end;
+  { Each keep takes the nearest pair with its content that no keep took,
+    the one before it when two are as near, the first of those on one
+    line. }
   for j := 0 to High(AKeeps) do
   begin
-    Best := -1;
-    for k := 0 to High(Cands) do
-      if (Cands[k].Keep < 0) and SameKeep(Cands[k].Pair, AKeeps[j]) then
-      begin
-        Dist := Abs(Cands[k].Pair.Line - AKeeps[j].Line);
-        if (Best < 0) or (Dist < Abs(Cands[Best].Pair.Line - AKeeps[j].Line)) then
-          Best := k;
-      end;
-    if Best >= 0 then
-      Cands[Best].Keep := j;
+    Key := KeepKey(AKeeps[j]);
+    G := Head[KeyHash(Key) and cardinal(Size - 1)];
+    while (G >= 0) and (Keys[G] <> Key) do
+      G := Next[G];
+    if G < 0 then
+      Continue;
+    Base := First[G] + G;
+    At := LowerBound(AKeeps[j].Line);
+    R := FreeRight(At);
+    L := FreeLeft(At - 1);
+    if L >= 0 then
+      { The first free one on that line. }
+      L := FreeRight(LowerBound(Cands[Members[First[G] + L]].Pair.Line));
+    if (L >= 0) and ((R >= Count[G]) or (AKeeps[j].Line - Cands[Members[First[G] + L]].Pair.Line <=
+      Cands[Members[First[G] + R]].Pair.Line - AKeeps[j].Line)) then
+      At := L
+    else if R < Count[G] then
+      At := R
+    else
+      Continue;
+    Cands[Members[First[G] + At]].Keep := j;
+    FreeR[Base + At] := At + 1;
+    FreeL[Base + At + 1] := At - 1;
   end;
   { A pair's deleted line is the Index-th of its block, its added line
     the Index-th after the deleted ones. }
