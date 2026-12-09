@@ -54,6 +54,8 @@ type
     FHits: TGittanSearchHits;
     FFiles: array of TFileRow;
     FRows: array of TRow;
+    { The largest line number among the hits. }
+    FMaxRow: integer;
     FSel, FTop: integer;
     FOn: array[TGittanSearchSwitch] of boolean;
     FHot: integer;
@@ -419,11 +421,10 @@ end;
 
 procedure TGittanSearchView.BuildRows;
 var
-  i, j, n, MaxRow: integer;
+  i, j, n: integer;
 begin
   SetLength(FRows, Length(FFiles) + Length(FHits));
   n := 0;
-  MaxRow := 0;
   for i := 0 to High(FFiles) do
   begin
     FRows[n].FileIndex := i;
@@ -439,12 +440,13 @@ begin
     end;
   end;
   SetLength(FRows, n);
+  FMaxRow := 0;
   for i := 0 to High(FHits) do
-    MaxRow := Max(MaxRow, FHits[i].Row);
+    FMaxRow := Max(FMaxRow, FHits[i].Row);
   if HandleAllocated then
   begin
     Canvas.Font := Font;
-    FNumW := Canvas.TextWidth(IntToStr(Max(MaxRow, 100)));
+    FNumW := Canvas.TextWidth(IntToStr(Max(FMaxRow, 100)));
   end;
   if FSel > High(FRows) then
     FSel := High(FRows);
@@ -472,7 +474,8 @@ begin
     Exit;
   Canvas.Font := Font;
   FRowH := Canvas.TextHeight('Mg') + Px(4);
-  FNumW := Canvas.TextWidth('000');
+  { Room for the largest line number listed, three digits at least. }
+  FNumW := Canvas.TextWidth(IntToStr(Max(FMaxRow, 100)));
 end;
 
 { The field's and the switches' row. }
@@ -629,6 +632,10 @@ begin
     Fold(FRows[FSel].FileIndex, not FFiles[FRows[FSel].FileIndex].Folded);
     Exit;
   end;
+  { A search waiting or running is for another text than the hits
+    listed: one opened now would look like that text's. }
+  if FTimer.Enabled or FBusy then
+    Exit;
   H := FHits[FRows[FSel].Hit];
   if Assigned(FOnOpen) then
     FOnOpen(Self, H.Path, H.Row, H.Col, AFocus);
