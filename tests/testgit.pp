@@ -4884,6 +4884,10 @@ var
   Lines: TStringList;
   Block: TGittanDiscard;
   Err: string;
+  {$ifdef windows}
+  Made: string;
+  Code: integer;
+  {$endif}
 begin
   MakeHistory;
   WriteFile('cr.txt', 'a'#13' b'#10'c'#10'd'#10'e'#10);
@@ -4912,6 +4916,23 @@ begin
     AssertEquals(0, fpSymlink('target', PChar(IncludeTrailingPathDelimiter(FDir) + 'cr.txt')));
     AssertTrue(FRepo.FileChanges('cr.txt', Lines));
     AssertEquals('-a'#13' b|-c|-d|-e|+target|', Joined(Lines));
+    {$endif}
+    { On Windows a link new to git is where it was written to lead,
+      not that made whole from its folder, and so is one to nothing.
+      Without the right to make links there is nothing to check. }
+    {$ifdef windows}
+    ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'sub');
+    WriteFile('real.txt', 'not shown'#10);
+    if (RunCommandIndir(FDir, 'cmd', ['/c', 'mklink', 'sub\rel.txt', '..\real.txt'], Made, Code,
+      [poStderrToOutPut]) = 0) and (Code = 0) and
+      (RunCommandIndir(FDir, 'cmd', ['/c', 'mklink', 'gone.txt', 'no\where'], Made, Code,
+      [poStderrToOutPut]) = 0) and (Code = 0) then
+    begin
+      AssertTrue(FRepo.FileChanges('sub/rel.txt', Lines));
+      AssertEquals('+../real.txt|', Joined(Lines));
+      AssertTrue(FRepo.FileChanges('gone.txt', Lines));
+      AssertEquals('+no/where|', Joined(Lines));
+    end;
     {$endif}
   finally
     Lines.Free;

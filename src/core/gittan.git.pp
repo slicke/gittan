@@ -1729,6 +1729,14 @@ function GetEnvironmentStringsW: PWideChar; stdcall;
   external 'kernel32' name 'GetEnvironmentStringsW';
 function FreeEnvironmentStringsW(ABlock: PWideChar): LongBool; stdcall;
   external 'kernel32' name 'FreeEnvironmentStringsW';
+function CreateFileW(AName: PWideChar; AAccess, AShare: cardinal; ASecurity: Pointer;
+  ACreation, AFlags: cardinal; ATemplate: THandle): THandle; stdcall;
+  external 'kernel32' name 'CreateFileW';
+function DeviceIoControl(AHandle: THandle; ACode: cardinal; AIn: Pointer; AInSize: cardinal;
+  AOut: Pointer; AOutSize: cardinal; out AGot: cardinal; AOverlapped: Pointer): LongBool; stdcall;
+  external 'kernel32' name 'DeviceIoControl';
+function CloseHandle(AHandle: THandle): LongBool; stdcall;
+  external 'kernel32' name 'CloseHandle';
 {$endif}
 
 function EnvironmentVariable(const AName: string): string;
@@ -4379,24 +4387,61 @@ end;
 
 { ReadLinkAt for what reads a file's text to show it: on Windows too,
   where a symbolic link made in the work tree would be read as the
-  file it leads to, with the slashes git keeps a target with. A link
-  to nothing is none there: FPC 3.2.2's FileGetSymLinkTarget raises for
-  one (later ones say False), and there is no file to read either. }
+  file it leads to, with the slashes git keeps a target with. The
+  target is read from the link itself (its reparse data), as it was
+  written: FPC's FileGetSymLinkTarget makes a relative one whole from
+  the link's folder, and has none for a link to nothing. A junction is
+  a folder to git and no link here. }
 function LinkTargetAt(const AFull: string; out ATarget: string): boolean;
 {$IFDEF WINDOWS}
+const
+  GetReparsePoint = $000900A8;
+  TagSymlink = $A000000C;
+  OpenReparsePoint = $00200000;
+  BackupSemantics = $02000000;
+  ShareAll = 7;
+  OpenExisting = 3;
+  { The most reparse data a file has. }
+  MaxData = 16384;
+type
+  { REPARSE_DATA_BUFFER as a symbolic link has it; the names follow,
+    at their offsets from Names. }
+  TLinkData = packed record
+    Tag: cardinal;
+    DataLength, Reserved: word;
+    SubstituteOffset, SubstituteLength, PrintOffset, PrintLength: word;
+    Flags: cardinal;
+    Names: array[0..MaxData div 2 - 1] of WideChar;
+  end;
 var
-  Raw: RawByteString;
+  Handle: THandle;
+  Data: TLinkData;
+  Got: cardinal;
+  Name: UnicodeString;
 begin
   ATarget := '';
-  Raw := '';
+  Result := False;
+  Handle := CreateFileW(PWideChar(UTF8Decode(AFull)), 0, ShareAll, nil, OpenExisting,
+    OpenReparsePoint or BackupSemantics, 0);
+  if Handle = THandle(-1) then
+    Exit;
   try
-    Result := FileGetSymLinkTarget(RawByteString(AFull), Raw) and (Raw <> '');
-  except
-    on Exception do
-      Result := False;
+    Got := 0;
+    if not DeviceIoControl(Handle, GetReparsePoint, nil, 0, @Data, MaxData, Got, nil) then
+      Exit;
+    if (Got < 20) or (Data.Tag <> TagSymlink) or
+      (20 + cardinal(Data.SubstituteOffset) + Data.SubstituteLength > Got) then
+      Exit;
+    SetString(Name, PWideChar(@Data.Names[Data.SubstituteOffset div 2]),
+      Data.SubstituteLength div 2);
+    { A whole path is kept as the kernel's: \??\C:\there. }
+    if Copy(Name, 1, 4) = '\??\' then
+      Delete(Name, 1, 4);
+    ATarget := StringReplace(UTF8Encode(Name), '\', '/', [rfReplaceAll]);
+    Result := ATarget <> '';
+  finally
+    CloseHandle(Handle);
   end;
-  if Result then
-    ATarget := StringReplace(Raw, '\', '/', [rfReplaceAll]);
 end;
 {$ELSE}
 begin
