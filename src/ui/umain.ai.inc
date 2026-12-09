@@ -700,7 +700,7 @@ function TRepoFrame.ComposeChanges(AFresh: TStrings): TGittanChanges;
 const
   ComposeMaxDiffs = 400;
 var
-  Lines, Kept: TStringList;
+  Lines, Kept, Split: TStringList;
   Part: TGittanChanges;
   Memos: TComposeMemos;
   Key: string;
@@ -709,14 +709,9 @@ var
 
   function PlannedInBlocks(const APath: string): boolean;
   var
-    c, n: integer;
+    At: integer;
   begin
-    for c := 0 to High(FCommitPlan) do
-      for n := 0 to High(FCommitPlan[c].Changes) do
-        if (FCommitPlan[c].Changes[n].Block <> 0) and
-          (FCommitPlan[c].Changes[n].Path = APath) then
-          Exit(True);
-    Result := False;
+    Result := Split.Find(APath, At);
   end;
 
 begin
@@ -725,8 +720,10 @@ begin
   Diffs := 0;
   FComposeUnread := '';
   Lines := nil;
-  { Where each file's memo is: one look per file, not one at every
-    memo, which was 200 million comparisons for 20,000 files. }
+  { Where each file's memo is, and the files the plan has in blocks:
+    one look per file, not one at every memo or change of the plan,
+    which was 200 million comparisons for 20,000 files. }
+  Split := nil;
   Kept := TStringList.Create;
   try
     Kept.UseLocale := False;
@@ -735,6 +732,15 @@ begin
     Kept.Duplicates := dupIgnore;
     for i := 0 to High(FComposeMemos) do
       Kept.AddObject(FComposeMemos[i].Path, TObject(PtrInt(i)));
+    Split := TStringList.Create;
+    Split.UseLocale := False;
+    Split.CaseSensitive := True;
+    Split.Sorted := True;
+    Split.Duplicates := dupIgnore;
+    for i := 0 to High(FCommitPlan) do
+      for j := 0 to High(FCommitPlan[i].Changes) do
+        if FCommitPlan[i].Changes[j].Block <> 0 then
+          Split.Add(FCommitPlan[i].Changes[j].Path);
     for i := 0 to High(FStats) do
     begin
       if FStats[i].Kind = ckConflict then
@@ -792,6 +798,7 @@ begin
         Insert(Part[j], Result, Length(Result));
     end;
   finally
+    Split.Free;
     Kept.Free;
     if Lines <> nil then
     begin

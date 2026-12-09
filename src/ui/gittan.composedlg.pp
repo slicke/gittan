@@ -97,7 +97,7 @@ function ComposeCommits(var APlan: TGittanComposePlan; const ASetup: TGittanComp
 implementation
 
 uses
-  Math, LCLType, LazUTF8, gittan.theme, gittan.textfile, ec_SyntAnal, ATSynEdit_Adapter_EControl, ATSynEdit_Globals, ATSynEdit_Bookmarks,
+  Math, LCLType, LazUTF8, gittan.theme, gittan.textfit, gittan.textfile, ec_SyntAnal, ATSynEdit_Adapter_EControl, ATSynEdit_Globals, ATSynEdit_Bookmarks,
   ATStringProc;
 
 const
@@ -431,18 +431,11 @@ var
   Subject, Number, Counted: string;
   Has, Last: boolean;
 
-  { AText cut with an ellipsis to fit AWidth. }
+  { AText cut with an ellipsis to fit AWidth: by halves, as a subject
+    pasted on one line may be any length. }
   function Fit(const AText: string; AWidth: integer): string;
-  var
-    n: integer;
   begin
-    Result := AText;
-    n := UTF8Length(AText);
-    while (n > 1) and (C.TextWidth(Result) > AWidth) do
-    begin
-      Dec(n);
-      Result := UTF8Copy(AText, 1, n) + '…';
-    end;
+    Result := FitTextRight(C, AText, AWidth);
   end;
 
 begin
