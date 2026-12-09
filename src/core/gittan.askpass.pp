@@ -10,12 +10,14 @@ unit gittan.askpass;
   read the answer from its output. That program is a small shell script
   TGittanAskpass writes into a folder of its own (readable by the user
   alone): it makes a FIFO named after its process id, puts the question
-  in a file beside it (`<id>.ask`, the kind ssh gives in
-  SSH_ASKPASS_PROMPT on the first line) and waits on the FIFO. Gittan
-  finds the file (Next), asks, and writes the answer into the FIFO
-  (Answer) or gives the question up (Cancel), so the answer is never
-  written to a file. An ssh notice with nothing to answer (kind "none",
-  a security key waiting for a touch) is not asked.
+  in a file beside it (`<id>.ask`: the process id of the git or ssh that
+  asks on the first line, the kind ssh gives in SSH_ASKPASS_PROMPT on the
+  second) and waits on the FIFO. Gittan finds the file (Next), asks, and
+  writes the answer into the FIFO (Answer) or gives the question up
+  (Cancel), so the answer is never written to a file. An ssh notice with
+  nothing to answer (kind "none", a security key waiting for a touch) is
+  not asked, nor a question whose git or ssh has gone since (a fetch
+  given up, its git ended but not the script it ran).
 
   Unix only (macOS, Linux, the BSDs, Haiku): Windows has no FIFO a
   shell script can wait on, and Git for Windows asks through its own
@@ -52,7 +54,8 @@ type
       'https://ann@example.com': ", "Enter passphrase for key
       '/Users/ann/.ssh/id_ed25519': "), AKind ssh's SSH_ASKPASS_PROMPT
       ('' from git, "confirm" for a yes that the exit status gives).
-      False when none waits. Each question is given once. }
+      False when none waits. Each question is given once; one whose git
+      or ssh is gone is given up instead. }
     function Next(out AId, APrompt, AKind: string): boolean;
     {** Gives AText to the question AId as its answer. False when the
       question is gone (git or ssh no longer waits). }
@@ -286,7 +289,7 @@ const
     '# here an answer written into the FIFO is kept until it is read.' + LineEnding +
     'exec 3<>"$f" || exit 1' + LineEnding +
     '[ -e "$d/closed" ] && exit 1' + LineEnding +
-    'printf ''%%s\n%%s'' "$k" "$1" > "$d/$$.tmp" && mv "$d/$$.tmp" "$d/$$.ask" || exit 1' + LineEnding +
+    'printf ''%%s\n%%s\n%%s'' "$PPID" "$k" "$1" > "$d/$$.tmp" && mv "$d/$$.tmp" "$d/$$.ask" || exit 1' + LineEnding +
     'IFS= read -r r <&3 || exit 1' + LineEnding +
     'case "$r" in' + LineEnding +
     '  1*) printf ''%%s\n'' "${r#1}" ;;' + LineEnding +
@@ -383,11 +386,23 @@ begin
   Result := FScript <> '';
 end;
 
+{ Whether the process APid still runs; True when that cannot be told (no
+  number, or another user's process). }
+function Alive(APid: integer): boolean;
+begin
+  {$IFDEF UNIX}
+  Result := (APid <= 0) or (FpKill(APid, 0) = 0) or (FpGetErrno <> ESysESRCH);
+  {$ELSE}
+  Result := True;
+  {$ENDIF}
+end;
+
 function TGittanAskpass.Next(out AId, APrompt, AKind: string): boolean;
 var
   Info: TSearchRec;
   Text: TStringList;
   Path, Id: string;
+  Asker: integer;
 begin
   AId := '';
   APrompt := '';
@@ -413,6 +428,16 @@ begin
       end;
       { Taken: the script waits on its FIFO from here. }
       DeleteFile(Path);
+      if Text.Count > 0 then
+      begin
+        Asker := StrToIntDef(Text[0], 0);
+        Text.Delete(0);
+        if not Alive(Asker) then
+        begin
+          WriteAnswer(FDir, Id, '0', 1);
+          Continue;
+        end;
+      end;
       AId := Id;
       if Text.Count > 0 then
       begin

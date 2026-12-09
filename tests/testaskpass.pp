@@ -29,6 +29,7 @@ type
     procedure TestRemoteEnvironment;
     procedure TestStaleLeavesOthers;
     procedure TestUnreadableQuestion;
+    procedure TestGoneAsker;
   end;
 
 implementation
@@ -390,9 +391,9 @@ begin
     Exit;
   Dir := ExtractFileDir(FAsk.Script);
   { A question no one may read, and one after it. }
-  WriteText(Dir + '/1.ask', #10'Lost: ');
+  WriteText(Dir + '/1.ask', IntToStr(GetProcessID) + #10#10'Lost: ');
   AssertEquals(0, FpChmod(Dir + '/1.ask', 0));
-  WriteText(Dir + '/2.ask', #10'Password: ');
+  WriteText(Dir + '/2.ask', IntToStr(GetProcessID) + #10#10'Password: ');
   AssertTrue('the next question is reached', FAsk.Next(Id, Prompt, Kind));
   AssertEquals('2', Id);
   AssertEquals('Password:', Prompt);
@@ -400,6 +401,56 @@ begin
     up by this call or the one before. }
   AssertFalse(FAsk.Next(Id, Prompt, Kind));
   AssertFalse('the unreadable one is gone', FileExists(Dir + '/1.ask'));
+  {$ENDIF}
+end;
+
+{ A question whose asker has ended (a fetch given up: git ended, not the
+  script it ran) is not asked, and the script ends. }
+procedure TAskpassTest.TestGoneAsker;
+{$IFDEF UNIX}
+var
+  P: TProcess;
+  Dir, Id, Prompt, Kind: string;
+  Info: TSearchRec;
+  i: integer;
+  Left: boolean;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  if not FAsk.Ok then
+    Fail('no askpass');
+  Dir := ExtractFileDir(FAsk.Script);
+  { The shell waits on the script, as git does, and is ended once the
+    question is out; the script is not. }
+  P := Started(['/bin/sh', '-c', '"$0" "Password: " </dev/null >/dev/null 2>&1 & wait', FAsk.Script],
+    ['SSH_ASKPASS_PROMPT=']);
+  try
+    for i := 1 to 100 do
+    begin
+      if FindFirst(Dir + '/*.ask', faAnyFile, Info) = 0 then
+      begin
+        FindClose(Info);
+        Break;
+      end;
+      Sleep(50);
+    end;
+    P.Terminate(1);
+    P.WaitOnExit;
+  finally
+    P.Free;
+  end;
+  AssertFalse('not asked', FAsk.Next(Id, Prompt, Kind));
+  { The script was given the question up: its FIFO goes as it ends. }
+  for i := 1 to 100 do
+  begin
+    Left := FindFirst(Dir + '/*.answer', faAnyFile, Info) = 0;
+    if Left then
+      FindClose(Info)
+    else
+      Break;
+    Sleep(50);
+  end;
+  AssertFalse('the script ended', Left);
   {$ENDIF}
 end;
 
