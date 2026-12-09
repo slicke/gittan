@@ -195,6 +195,9 @@ const
   ChunkSize = 16384;
   { Ticks of the timer a program may hold its drawing back (mode 2026). }
   MaxSyncTicks = 12;
+  { The most input the program may leave unread while the screen's own
+    answers are still added to it. }
+  MaxUnreadReplies = 65536;
   WheelLines = 3;
   { The rows of one wrapped line read on either side of the mouse's
     row for a link. }
@@ -342,8 +345,12 @@ begin
   begin
     { The link under the mouse may be other text now. }
     ClearHover;
+    { The screen's answers to what the program asked, unless it reads
+      nothing: one that asks for the cursor's place over and over
+      without taking the answers would have them kept without end.
+      What the user typed is kept all the same. }
     R := FScreen.TakeResponse;
-    if R <> '' then
+    if (R <> '') and (FPty.PendingSize < MaxUnreadReplies) then
       FPty.Write(R);
     { A selection does not carry over to the other screen: its lines
       would name other text there. }
@@ -457,6 +464,14 @@ begin
   if FScroll > 0 then
     FScroll := Max(0, FScroll + integer(FScreen.LinesPushed - Before));
   FScroll := Min(FScroll, FScreen.HistoryCount);
+  { A selection that reaches rows the screen no longer has would name
+    what is written there once it grows again. Rows that went into the
+    history are still theirs. }
+  if FHasSel and (Max(FSelA.Line, FSelB.Line) >= FScreen.LinesPushed + FScreen.Rows) then
+  begin
+    FHasSel := False;
+    FSelecting := False;
+  end;
   Invalidate;
 end;
 
@@ -1349,6 +1364,11 @@ begin
           At := Length(Line) + Ord(R^.Cells[C].Ch <> TermWideTail);
         S := FScreen.CellText(R^.Cells[C]);
         if S = '' then
+          Continue;
+        { The last cell of a row that goes on, never written: left
+          empty for a wide character that did not fit, and no blank in
+          the address it is in the middle of. }
+        if (R^.Cells[C].Ch = 0) and R^.Wrapped and (Row < Last) and (C = FScreen.Cols - 1) then
           Continue;
         SetLength(Map, Length(Line) + Length(S));
         for i := Length(Line) to High(Map) do

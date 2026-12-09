@@ -98,6 +98,8 @@ type
     function Flush: boolean;
     {** True while Write kept something back. }
     function HasPending: boolean;
+    {** How many bytes Write has kept back. }
+    function PendingSize: integer;
     {** Tells the program the terminal is now ACols by ARows. }
     procedure Resize(ACols, ARows: integer);
     {** True while the program runs; finds its exit code once it ended. }
@@ -1060,6 +1062,20 @@ begin
   {$else}
   FPending := FPending + AData;
   Result := Flush;
+  {$endif}
+end;
+
+function TGittanPty.PendingSize: integer;
+begin
+  {$ifdef windows}
+  FLock.Enter;
+  try
+    Result := Length(FPending);
+  finally
+    FLock.Leave;
+  end;
+  {$else}
+  Result := Length(FPending);
   {$endif}
 end;
 
