@@ -994,29 +994,37 @@ begin
   Repo := TGittanRepo.Create;
   Lines := TStringList.Create;
   Job := nil;
+  { The file outside goes when the setup fails too: TearDown removes
+    only FDir. }
   try
+    try
+      {$IFDEF UNIX}
+      AssertEquals(0, fpSymlink(PChar(Outside), PChar(IncludeTrailingPathDelimiter(FDir) +
+        'link.txt')));
+      {$ENDIF}
+      AssertTrue(Repo.Open(FDir));
+      AssertTrue(Repo.FileChanges('a.txt', Lines));
+      Parts := FileChangesOf('a.txt', Lines, True, 2, 2);
+      AssertEquals(2, Length(Parts));
+      AssertTrue(Repo.FileChanges('b.txt', Lines));
+      Insert(FileChangesOf('b.txt', Lines, False, 1, 0)[0], Parts, 2);
+      {$IFDEF UNIX}
+      AssertTrue(Repo.FileChanges('link.txt', Lines));
+      AssertEquals(1, Lines.Count);
+      AssertEquals('+' + Outside, Lines[0]);
+      Insert(FileChangesOf('link.txt', Lines, False, 1, 0)[0], Parts, 3);
+      {$ENDIF}
+      Job := TGittanSplitJob.Create(FDir, AI, Parts);
+    finally
+      Lines.Free;
+      Repo.Free;
+      AI.Free;
+    end;
+  except
     {$IFDEF UNIX}
-    { In here, so that the file outside goes when this fails too. }
-    AssertEquals(0, fpSymlink(PChar(Outside), PChar(IncludeTrailingPathDelimiter(FDir) +
-      'link.txt')));
+    DeleteFile(Outside);
     {$ENDIF}
-    AssertTrue(Repo.Open(FDir));
-    AssertTrue(Repo.FileChanges('a.txt', Lines));
-    Parts := FileChangesOf('a.txt', Lines, True, 2, 2);
-    AssertEquals(2, Length(Parts));
-    AssertTrue(Repo.FileChanges('b.txt', Lines));
-    Insert(FileChangesOf('b.txt', Lines, False, 1, 0)[0], Parts, 2);
-    {$IFDEF UNIX}
-    AssertTrue(Repo.FileChanges('link.txt', Lines));
-    AssertEquals(1, Lines.Count);
-    AssertEquals('+' + Outside, Lines[0]);
-    Insert(FileChangesOf('link.txt', Lines, False, 1, 0)[0], Parts, 3);
-    {$ENDIF}
-    Job := TGittanSplitJob.Create(FDir, AI, Parts);
-  finally
-    Lines.Free;
-    Repo.Free;
-    AI.Free;
+    raise;
   end;
   try
     Job.OnDone := @JobDone;

@@ -764,7 +764,7 @@ begin
     Exit(ReviewLineHeight(RowKind(ALines.Objects[I])));
   C := FReviewMeasure.Canvas;
   ReviewFont(C, rlBody);
-  Result := HTMLTextExtentOpt(C, Rect(0, 0, Max(40, AInner - ReviewRowIndent(ALines.Objects[I])),
+  Result := HTMLTextExtentOpt(C, Rect(0, 0, Max(1, AInner - ReviewRowIndent(ALines.Objects[I])),
     100000), [], ALines[I], ReviewInkOptions, FReviewInk).cy + 4;
 end;
 

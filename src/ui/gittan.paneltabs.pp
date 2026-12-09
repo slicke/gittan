@@ -136,31 +136,34 @@ begin
   Canvas.Brush.Color := FBack;
   Canvas.FillRect(ClientRect);
   TextH := Canvas.TextHeight('Tg');
+  { The cross's place first: in a narrow panel the tabs stop short of
+    it, cut, so that a click on one never closes the panel. }
+  H := Px(CloseSize);
+  C := ClientWidth - Px(Pad) - H;
+  FCloseRect := Rect(C - Px(6), 0, ClientWidth, ClientHeight);
   X := Px(Pad) div 2;
   Canvas.Brush.Style := bsClear;
   for i := 0 to High(FTabs) do
   begin
     W := Canvas.TextWidth(FTabs[i]) + 2 * Px(Pad);
-    FRects[i] := Rect(X, 0, X + W, ClientHeight);
+    FRects[i] := Rect(Min(X, FCloseRect.Left), 0, Min(X + W, FCloseRect.Left), ClientHeight);
     if (i = FIndex) or (i = FHot) then
       Canvas.Font.Color := FText
     else
       Canvas.Font.Color := FDim;
-    Canvas.TextOut(X + Px(Pad), (ClientHeight - TextH) div 2, FTabs[i]);
-    if i = FIndex then
+    if not IsRectEmpty(FRects[i]) then
+      Canvas.TextRect(FRects[i], X + Px(Pad), (ClientHeight - TextH) div 2, FTabs[i]);
+    if (i = FIndex) and (X + Px(Pad) < FRects[i].Right - Px(Pad)) then
     begin
       Canvas.Brush.Style := bsSolid;
       Canvas.Brush.Color := FAccent;
-      Canvas.FillRect(Rect(X + Px(Pad), ClientHeight - Max(2, Px(2)), X + W - Px(Pad),
+      Canvas.FillRect(Rect(X + Px(Pad), ClientHeight - Max(2, Px(2)), FRects[i].Right - Px(Pad),
         ClientHeight));
       Canvas.Brush.Style := bsClear;
     end;
     Inc(X, W);
   end;
   { The cross. }
-  H := Px(CloseSize);
-  C := ClientWidth - Px(Pad) - H;
-  FCloseRect := Rect(C - Px(6), 0, ClientWidth, ClientHeight);
   if FHot = HotClose then
     Canvas.Pen.Color := FText
   else

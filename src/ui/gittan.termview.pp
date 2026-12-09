@@ -1269,7 +1269,13 @@ begin
       press, as the mouse moving over another link in between made that
       one the link under the mouse. }
     FLinkDown := False;
-    CellAt(X, Y, Col, Row);
+    { Released outside the view: nothing, though the cell is the
+      nearest one at its edge. }
+    if not CellAt(X, Y, Col, Row) then
+    begin
+      ClearHover;
+      Exit;
+    end;
     UpdateHover(Col, Row, Shift);
     if FHover and (FHoverLink.Target = FDownTarget) and
       (FHoverA.Line = FDownA.Line) and (FHoverA.Col = FDownA.Col) and
@@ -1354,10 +1360,13 @@ begin
     Line := '';
     Map := nil;
     At := 0;
+    { A row of the history keeps the width it was written at, wider
+      than the screen after it narrowed: all of it is read, as a name
+      cut at the screen's edge would be another file's. }
     for Row := First to Last do
     begin
       R := FScreen[Row];
-      for C := 0 to Min(FScreen.Cols, Length(R^.Cells)) - 1 do
+      for C := 0 to High(R^.Cells) do
       begin
         if (Row = Index) and (C = ACol) then
           { A wide character's tail has no text: its head's place. }
@@ -1367,9 +1376,14 @@ begin
           Continue;
         { The last cell of a row that goes on, never written: left
           empty for a wide character that did not fit, and no blank in
-          the address it is in the middle of. }
-        if (R^.Cells[C].Ch = 0) and R^.Wrapped and (Row < Last) and (C = FScreen.Cols - 1) then
+          the address it is in the middle of, nor a place on the link
+          after it. }
+        if (R^.Cells[C].Ch = 0) and R^.Wrapped and (Row < Last) and (C = High(R^.Cells)) then
+        begin
+          if (Row = Index) and (C = ACol) then
+            At := 0;
           Continue;
+        end;
         SetLength(Map, Length(Line) + Length(S));
         for i := Length(Line) to High(Map) do
         begin

@@ -1595,6 +1595,7 @@ type
     procedure AbandonSearchJob;
     procedure SearchOpen(Sender: TObject; const APath: string; ARow, ACol: integer;
       AFocus: boolean);
+    procedure ShowWorkFile(const APath: string);
     procedure SearchLeave(Sender: TObject);
     procedure ShowBottom(AShow: boolean; ATab: integer = -1);
     procedure BottomFollowRepo;

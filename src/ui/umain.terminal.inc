@@ -312,6 +312,27 @@ begin
   FBlameZombies.FreeFinished(False);
 end;
 
+{ The work tree's APath shown for a line of it that git grep or the
+  terminal named, unless what shows that path numbers its lines as the
+  work tree does (the file, its changes against the work tree, the
+  Merge Editor, which ShowFileLine sees to). With two commits compared,
+  the file the tree shows is the right commit's, where the line may be
+  another or not there at all; Code History and a file of a commit show
+  the path with lines of their own. Another path is ShowFileLine's to
+  show. }
+procedure TRepoFrame.ShowWorkFile(const APath: string);
+var
+  Shown: boolean;
+begin
+  Shown := ShownRelPath = APath;
+  if (FRepo.IsRange and not ((FView = gvFile) and Shown)) or
+    (Shown and not (FView in [gvFile, gvChanges, gvMerge])) then
+  begin
+    FileTree.Selected := nil;
+    OpenFile(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath));
+  end;
+end;
+
 { A hit picked: its file at its row. A click keeps the focus in the
   list, so the arrows go on to the next hit; Return and a double click
   leave it in the editor. }
@@ -321,15 +342,8 @@ var
   Y: integer;
   Row: string;
 begin
-  { git grep looks in the work tree. With two commits compared, the
-    file the tree shows is the right commit's, where the hit may be on
-    another row or not there at all: the work tree's file is shown
-    then. Compared with the work tree, the change view has that file. }
-  if FRepo.IsRange and not ((FView = gvFile) and (ShownRelPath = APath)) then
-  begin
-    FileTree.Selected := nil;
-    OpenFile(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath));
-  end;
+  { git grep looks in the work tree. }
+  ShowWorkFile(APath);
   { The search read the file as it is saved: with changes in the editor
     that are not, the row may be another by now, which is said. }
   if (FEditPath <> '') and Edit.Modified and (ShownRelPath = APath) then
@@ -385,8 +399,12 @@ begin
     Exit;
   if Copy(Path, 1, 2) = '~' + PathDelim then
     Exit(IsFile(IncludeTrailingPathDelimiter(GetUserDir) + Copy(Path, 3, MaxInt)));
-  if (Path[1] = PathDelim) or ((Length(Path) > 2) and (Path[2] = ':')) then
+  if Path[1] = PathDelim then
     Exit(IsFile(Path));
+  {$IFDEF WINDOWS}
+  if (Length(Path) > 2) and (Path[2] = ':') then
+    Exit(IsFile(Path));
+  {$ENDIF}
   Dir := FTermView.Screen.WorkDir;
   if (Dir = '') or not DirectoryExists(Dir) then
     Dir := FTermView.Dir;
@@ -492,13 +510,8 @@ begin
           Rel := StringReplace(Copy(Full, Length(Root) + 1, MaxInt), PathDelim, '/',
             [rfReplaceAll]);
           { The terminal names the work tree's file, a compiler's line in
-            it: with two commits compared that file is shown, not the
-            right commit's, as for a hit of the search (SearchOpen). }
-          if FRepo.IsRange and not ((FView = gvFile) and (ShownRelPath = Rel)) then
-          begin
-            FileTree.Selected := nil;
-            OpenFile(Full);
-          end;
+            it, as the search does (SearchOpen). }
+          ShowWorkFile(Rel);
           ShowFileLine(Rel, ALink.Line);
         end
         else if (Trim(App.Settings.EditorCommand) = '') or DirectoryExists(Full) then
