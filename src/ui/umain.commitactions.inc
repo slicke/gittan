@@ -306,11 +306,12 @@ begin
   Add(nil, rsCaTag, caTag);
   { The branches on the commit, to leave out of the graph or show alone:
     a local branch with the remote ones of its name, as its chip shows
-    them. The branch HEAD is on stays. }
+    them. The branch HEAD is on stays (GraphCommits), so it has none. }
   Labels := GroupGraphRefs(ACommit.Refs, FGraph.RemoteNames);
   Sub := nil;
   for i := 0 to High(Labels) do
-    if (Labels[i].Kind in [grBranch, grRemote]) and not AnsiEndsStr('/HEAD', Labels[i].Name) then
+    if (Labels[i].Kind in [grBranch, grRemote]) and not AnsiEndsStr('/HEAD', Labels[i].Name) and
+      not ((Labels[i].Kind = grBranch) and (Labels[i].Name = FBranch)) then
     begin
       if Sub = nil then
       begin
