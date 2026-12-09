@@ -86,6 +86,9 @@ type
     { The screen a selection was made on: one from the other screen is
       dropped when they switch. }
     FAltSwitches: integer;
+    { The input left unread at the last tick, to tell a program that
+      reads it, however slowly, from one that reads none. }
+    FUnreadWas: integer;
     FSelWords, FSelLines: boolean;
     FMouseButton: integer;
     { The cell the program last heard the mouse at, so a move inside a
@@ -190,9 +193,12 @@ const
   ScrollBarWidth = 4;
   { Of the 15 ms between ticks, at most this long goes to reading what
     came, in pieces of ChunkSize, so a program that writes fast leaves
-    the window time to answer; the rest waits in the reader. }
+    the window time to answer; the rest waits in the reader. A piece is
+    small, since a short command may change a whole screen: 16 KB of
+    scrolls by 40 rows were 16 million cells before the clock was
+    looked at. }
   ReadMs = 8;
-  ChunkSize = 16384;
+  ChunkSize = 2048;
   { Ticks of the timer a program may hold its drawing back (mode 2026). }
   MaxSyncTicks = 12;
   { The most input the program may leave unread while the screen's own
@@ -321,13 +327,17 @@ var
   S, R: string;
   Before, Unmoved: int64;
   Began: QWord;
-  Took, WasEnded: boolean;
+  Took, WasEnded, Reads: boolean;
+  Unread: integer;
 begin
   if FReader = nil then
     Exit;
   { What the shell could not take yet of a paste or the keys. }
   if FPty.HasPending then
     FPty.Flush;
+  Unread := FPty.PendingSize;
+  Reads := Unread < FUnreadWas;
+  FUnreadWas := Unread;
   Took := False;
   { Asked before the reading: the reader sets it after its last piece,
     so with it set and nothing to take, nothing is left to show. }
@@ -348,10 +358,15 @@ begin
     { The screen's answers to what the program asked, unless it reads
       nothing: one that asks for the cursor's place over and over
       without taking the answers would have them kept without end.
-      What the user typed is kept all the same. }
+      Past the limit they still go to one that took some of what waits
+      since the last tick (a long paste it works through), which may
+      wait for the answer. What the user typed is kept all the same. }
     R := FScreen.TakeResponse;
-    if (R <> '') and (FPty.PendingSize < MaxUnreadReplies) then
+    if (R <> '') and ((FPty.PendingSize < MaxUnreadReplies) or Reads) then
+    begin
       FPty.Write(R);
+      FUnreadWas := FPty.PendingSize;
+    end;
     { A selection does not carry over to the other screen: its lines
       would name other text there. }
     if FScreen.AltSwitches <> FAltSwitches then
