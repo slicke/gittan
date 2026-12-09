@@ -199,8 +199,10 @@ var
 begin
   if (FRoot = '') or (AEntry.Dir = '') then
     Exit(True);
-  Dir := IncludeTrailingPathDelimiter(AEntry.Dir);
-  Result := Copy(Dir, 1, Length(FRoot)) = FRoot;
+  { As the file system compares names: an extension may name the
+    repository with another case or with backslashes on Windows. }
+  Dir := IncludeTrailingPathDelimiter(ExpandFileName(AEntry.Dir));
+  Result := SameFileName(Copy(Dir, 1, Length(FRoot)), FRoot);
 end;
 
 procedure TGittanCmdLogView.SetRoot(const AValue: string);
@@ -209,7 +211,7 @@ var
 begin
   Value := AValue;
   if Value <> '' then
-    Value := IncludeTrailingPathDelimiter(Value);
+    Value := IncludeTrailingPathDelimiter(ExpandFileName(Value));
   if Value = FRoot then
     Exit;
   FRoot := Value;

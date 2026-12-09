@@ -764,21 +764,25 @@ begin
       begin
         FpIOCtl(Slave, TIOCSCTTY, nil);
         FpIOCtl(Slave, TIOCSWINSZ, @Size);
-        FpDup2(Slave, 0);
-        FpDup2(Slave, 1);
-        FpDup2(Slave, 2);
-        { Gittan's own files, its pipes and the other terminals' masters
-          stay with Gittan; the report pipe stays until the exec. }
-        for Fd := 3 to LastFd do
-          if Fd <> Report[1] then
-            FpClose(Fd);
-        { A folder that is gone fails the start rather than starting the
-          shell in Gittan's own. }
-        Failed[0] := 2;
-        if (Dir = '') or (FpChdir(PChar(Dir)) = 0) then
+        { A shell without the terminal as one of its streams is no start
+          either, said as the terminal's failure. }
+        Failed[0] := 1;
+        if (FpDup2(Slave, 0) >= 0) and (FpDup2(Slave, 1) >= 0) and (FpDup2(Slave, 2) >= 0) then
         begin
-          Failed[0] := 3;
-          FpExecve(ArgV[0], PPChar(@ArgV[0]), PPChar(@EnvV[0]));
+          { Gittan's own files, its pipes and the other terminals'
+            masters stay with Gittan; the report pipe stays until the
+            exec. }
+          for Fd := 3 to LastFd do
+            if Fd <> Report[1] then
+              FpClose(Fd);
+          { A folder that is gone fails the start rather than starting
+            the shell in Gittan's own. }
+          Failed[0] := 2;
+          if (Dir = '') or (FpChdir(PChar(Dir)) = 0) then
+          begin
+            Failed[0] := 3;
+            FpExecve(ArgV[0], PPChar(@ArgV[0]), PPChar(@EnvV[0]));
+          end;
         end;
       end
       else
