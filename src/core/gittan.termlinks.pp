@@ -50,7 +50,8 @@ const
     '%', '#', #128..#255];
   UrlEnds = [#0..' ', '<', '>', '"', '''', '`', #127];
   MinCommit = 7;
-  MaxCommit = 40;
+  { A whole id of a SHA-256 repository. }
+  MaxCommit = 64;
 
 function IsHex(const S: string): boolean;
 var

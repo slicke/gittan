@@ -102,6 +102,10 @@ begin
   AssertEquals('commit 62a8e2d0ff8b11dab287bf30368e105f9b6d0c95 ' +
     '[62a8e2d0ff8b11dab287bf30368e105f9b6d0c95]',
     Links('62a8e2d0ff8b11dab287bf30368e105f9b6d0c95'));
+  { A whole id of a SHA-256 repository. }
+  AssertEquals('commit 62a8e2d0ff8b11dab287bf30368e105f9b6d0c9562a8e2d0ff8b11dab287bf30 ' +
+    '[62a8e2d0ff8b11dab287bf30368e105f9b6d0c9562a8e2d0ff8b11dab287bf30]',
+    Links('62a8e2d0ff8b11dab287bf30368e105f9b6d0c9562a8e2d0ff8b11dab287bf30'));
   AssertEquals('commit a197f86 [a197f86]|commit 62a8e2d [62a8e2d]', Links('a197f86..62a8e2d'));
   AssertEquals('commit a197f86 [a197f86]|commit 62a8e2d [62a8e2d]', Links('a197f86...62a8e2d'));
   { Too short, a word of letters, and one with a line after it. }
