@@ -325,6 +325,8 @@ begin
 end;
 
 procedure TTermScreenTest.TestResizeAltScreen;
+var
+  Mode: string;
 begin
   FScreen.Write('1'#13#10'2'#13#10'3'#13#10'4');
   FScreen.Write(Esc + '[?1049h');
@@ -342,6 +344,16 @@ begin
   CheckRows(['1', '2', '3', '4']);
   CheckCursor(1, 3);
   AssertEquals(0, FScreen.HistoryCount);
+  { 47 and 1047 save no cursor: the main screen's row is still known,
+    wherever the program's own cursor is. }
+  for Mode in TStringArray.Create('47', '1047') do
+  begin
+    FScreen.Resize(10, 4);
+    FScreen.Write(Esc + '[H' + Esc + '7' + Esc + '[4;2H' + Esc + '[?' + Mode + 'h' + Esc + '[H');
+    FScreen.Resize(10, 2);
+    FScreen.Write(Esc + '[?' + Mode + 'l');
+    CheckRows(['3', '4']);
+  end;
 end;
 
 procedure TTermScreenTest.TestEraseWide;

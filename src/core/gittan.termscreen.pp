@@ -108,6 +108,9 @@ type
     FCharsets: array[0..1] of char;
     FShift: integer;
     FSaved: array[boolean] of TSaved;
+    { The main screen's cursor row while the alternate screen is shown,
+      kept for every way there (47 and 1047 save no cursor), for Resize. }
+    FMainY: integer;
     FLastChar: cardinal;
     FJoinNext: boolean;
     { Modes. }
@@ -969,6 +972,8 @@ var
 begin
   if AOn = FAlt then
     Exit;
+  if AOn then
+    FMainY := FY;
   T := FLines;
   FLines := FOther;
   FOther := T;
@@ -1667,11 +1672,12 @@ begin
   if (ACols = FCols) and (ARows = FRows) then
     Exit;
   { The rows first, at the old width. While the alternate screen is
-    shown the main one is FOther, its cursor the saved one. }
+    shown the main one is FOther, its cursor where it was left. }
   if ARows <> FRows then
     if FAlt then
     begin
-      D := FitMain(FOther, FSaved[False].Y);
+      D := FitMain(FOther, FMainY);
+      FMainY := EnsureRange(FMainY + D, 0, ARows - 1);
       Inc(FSaved[False].Y, D);
       FitAlt(FLines);
     end
