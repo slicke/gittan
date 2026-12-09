@@ -276,6 +276,10 @@ begin
     Dec(FCount, Drop);
     if FSel >= 0 then
     begin
+      { The open row goes with its detail: what of that was over the
+        view's top goes from FTop as the rows do. }
+      if (FSel < Drop) and not FFollow then
+        Dec(FTop, EnsureRange(FTop - (FSel + 1) * FRowH, 0, DetailHeight));
       Dec(FSel, Drop);
       if FSel < 0 then
       begin
@@ -525,7 +529,9 @@ begin
   FMenu.Items[0].Enabled := FSel >= 0;
   FMenu.Items[1].Enabled := (FSel >= 0) and
     ((FEntries[FSel].Output <> '') or (FEntries[FSel].Error <> ''));
-  FMenu.Items[3].Enabled := FCount > 0;
+  { Clear empties the log every tab shares, whatever of it is listed
+    here. }
+  FMenu.Items[3].Enabled := True;
 end;
 
 procedure TGittanCmdLogView.MenuCopyClick(Sender: TObject);
