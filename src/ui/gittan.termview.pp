@@ -442,13 +442,20 @@ begin
 end;
 
 procedure TGittanTermView.FitScreen;
+var
+  Before: int64;
 begin
   Measure;
   if (ClientWidth <= 0) or (ClientHeight <= 0) then
     Exit;
+  Before := FScreen.LinesPushed;
   FScreen.Resize(GridCols, GridRows);
   if FPty <> nil then
     FPty.Resize(FScreen.Cols, FScreen.Rows);
+  { Scrolled back, the view stays on its lines when rows go to the
+    history or come back from it. }
+  if FScroll > 0 then
+    FScroll := Max(0, FScroll + integer(FScreen.LinesPushed - Before));
   FScroll := Min(FScroll, FScreen.HistoryCount);
   Invalidate;
 end;
@@ -723,7 +730,7 @@ var
   Mods: integer;
   App: boolean;
   S: string;
-  Mac, Ctrl, Alt: boolean;
+  Mac, Ctrl, Alt, Copied: boolean;
 
   function Cursor(AFinal: char): string;
   begin
@@ -871,14 +878,21 @@ begin
     VK_A..VK_Z:
       if Ctrl and not Alt then
       begin
-        { Ctrl+C copies what is selected, as Windows Terminal does. }
+        { Ctrl+C copies what is selected, as Windows Terminal does. A
+          selection of lines the history has lost is no text: the key
+          is the shell's then. }
         if not Mac and (Key = VK_C) and FHasSel and not (ssShift in Shift) then
         begin
-          CopySelection;
+          Copied := SelectedText <> '';
+          if Copied then
+            CopySelection;
           FHasSel := False;
           Invalidate;
-          Key := 0;
-          Exit;
+          if Copied then
+          begin
+            Key := 0;
+            Exit;
+          end;
         end;
         S := Chr(Key - VK_A + 1);
       end
