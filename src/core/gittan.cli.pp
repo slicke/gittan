@@ -133,11 +133,22 @@ begin
 end;
 
 function SameDir(const A, B: string; AIgnoreCase: boolean): boolean;
+
+  { Without the separator a PATH's folder may end with, either one:
+    what this platform takes for a separator does not say what the
+    value's are. }
+  function Bare(const ADir: string): string;
+  begin
+    Result := ADir;
+    if (Result <> '') and (Result[Length(Result)] in ['/', '\']) then
+      SetLength(Result, Length(Result) - 1);
+  end;
+
 begin
   if AIgnoreCase then
-    Result := SameText(ExcludeTrailingPathDelimiter(A), ExcludeTrailingPathDelimiter(B))
+    Result := SameText(Bare(A), Bare(B))
   else
-    Result := ExcludeTrailingPathDelimiter(A) = ExcludeTrailingPathDelimiter(B);
+    Result := Bare(A) = Bare(B);
 end;
 
 function PathListHas(const APath, ADir: string; ASep: char;

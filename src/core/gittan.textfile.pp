@@ -717,6 +717,11 @@ end;
 {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
 initialization
   InitCriticalSection(PrivateTempLock);
+  { A backslash is part of a name here, as git and the system have it:
+    FPC takes it for a separator everywhere, so SetDirSeparators and
+    ExpandFileName made "a\b.txt" a file b.txt in a folder a. With
+    this they leave it, in every unit: they read this set. }
+  AllowDirectorySeparators := ['/'];
 
 finalization
   DoneCriticalSection(PrivateTempLock);

@@ -4912,6 +4912,12 @@ begin
     { A tracked file made a link: git gives two diffs, and the second's
       header is no line of the first. }
     {$ifdef unix}
+    { A backslash is part of a file's name, no separator. }
+    WriteFile('back\slash.txt', 'text'#10);
+    AssertTrue(FileExists(IncludeTrailingPathDelimiter(FDir) + SetDirSeparators('back\slash.txt')));
+    AssertEquals('back\slash.txt', ExtractFileName(ExpandFileName(IncludeTrailingPathDelimiter(FDir) + SetDirSeparators('back\slash.txt'))));
+    AssertTrue(FRepo.FileChanges('back\slash.txt', Lines));
+    AssertEquals('+text|', Joined(Lines));
     DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'cr.txt');
     AssertEquals(0, fpSymlink('target', PChar(IncludeTrailingPathDelimiter(FDir) + 'cr.txt')));
     AssertTrue(FRepo.FileChanges('cr.txt', Lines));
