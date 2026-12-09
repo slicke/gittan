@@ -344,6 +344,10 @@ begin
   AssertEquals(Count - 1, Length(Plan[1].Changes));
   AssertEquals('the one more has no commit', 1, Length(Plan[2].Changes));
   AssertEquals('', Plan[2].Message);
+  { Paired from the start: the first commit has the first that is
+    left, and the one without a commit is the last. }
+  AssertEquals(Now[0].Line, Plan[0].Changes[0].Line);
+  AssertEquals(Now[High(Now)].Line, Plan[2].Changes[0].Line);
 end;
 
 { Thousands of different edits in a file, in two commits by turns: each
