@@ -1249,6 +1249,10 @@ begin
       Include(Options, coSignOff);
     if FSkipHooks then
       Include(Options, coNoVerify);
+    { One of Commit All's takes its files alone: a merge begun since
+      it was laid out would make it a commit of the whole index. }
+    if FComposing then
+      Include(Options, coNoOperation);
     FCommitJob := TGittanCommitJob.Create(FRepo.Root, WithCoAuthors(FCommitMemo.Text,
       FCoAuthors), Paths, FCommitAmend.Checked, Parts, Options);
     FCommitJob.Draft := FCommitMemo.Text;

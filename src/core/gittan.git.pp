@@ -284,9 +284,12 @@ type
   TGittanCommitParts = array of TGittanCommitPart;
 
   {** How a commit is made besides its message and files: with a
-    Signed-off-by line of the committer (`--signoff`), and without the
-    pre-commit and commit-msg hooks (`--no-verify`). }
-  TGittanCommitOption = (coSignOff, coNoVerify);
+    Signed-off-by line of the committer (`--signoff`), without the
+    pre-commit and commit-msg hooks (`--no-verify`), and not at all
+    while a merge or another operation is in progress (coNoOperation):
+    for a commit laid out as its files alone, which a merge begun
+    meanwhile would turn into a commit of the whole index. }
+  TGittanCommitOption = (coSignOff, coNoVerify, coNoOperation);
   TGittanCommitOptions = set of TGittanCommitOption;
 
   {** One opened repository. Open finds the work tree root for a folder, and
@@ -5057,6 +5060,11 @@ begin
   if FRoot = '' then
     Exit(False);
   Op := Operation;
+  if (coNoOperation in AOptions) and (Op <> '') then
+  begin
+    FError := 'Not committed: the repository is ' + Op + ' now.';
+    Exit(False);
+  end;
   Whole := (Op = 'merging') or (Op = 'cherry-picking') or (Op = 'reverting');
   if (APaths.Count = 0) and not AAmend and not Whole then
   begin

@@ -2578,6 +2578,10 @@ begin
   try
     Paths.Add('a.txt');
     Paths.Add('extra.txt');
+    { A commit laid out as its files alone is not made of a merge. }
+    AssertFalse(FRepo.Commit('planned', Paths, False, Id, nil, [coNoOperation]));
+    AssertTrue(FRepo.Error, Pos('merging', FRepo.Error) > 0);
+    AssertEquals('merging', FRepo.Operation);
     AssertFalse(FRepo.Commit('merged', Paths, False, Id));
     AssertTrue(FRepo.Error, Pos('a.txt', FRepo.Error) > 0);
     Git(['add', 'a.txt']);

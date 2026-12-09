@@ -633,20 +633,38 @@ begin
     Result := #0;
 end;
 
+{ What tells an edit of a file taken whole (a binary, a file past the
+  limit of those diffed), which has no lines to compare: its size and
+  time, '-' when it is not there. }
+function TRepoFrame.ComposeStamp(const APath: string): string;
+var
+  Size, Time: int64;
+begin
+  if FileStamp(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath), Size, Time) then
+    Result := IntToStr(Size) + '/' + IntToStr(Time)
+  else
+    Result := '-';
+end;
+
 { Whether the changes of APaths are still what ComposeNext laid its
   commit out from (FComposeSeen), on the branch the plan was agreed to
-  for. A question StartCommit asks (a locked file), or an extension's
-  in commit.before, leaves time for an edit or a checkout from outside,
-  and a block that came meanwhile is in no list of what the commit
-  leaves out, so it would go in with it. }
+  for and with no merge or the like begun. A question StartCommit asks
+  (a locked file), or an extension's in commit.before, leaves time for
+  an edit, a checkout or a merge from outside, and a block that came
+  meanwhile is in no list of what the commit leaves out, so it would go
+  in with it. The files asked about are diffed anew, not taken from
+  what was kept of them (FComposeMemos), which goes by size and time: a
+  file whose changes the commit takes all of goes in as it is on disk,
+  whatever was read of it before. A file taken whole is told by its
+  size and time (FComposeStamps). }
 function TRepoFrame.ComposeAsSeen(APaths: TStrings): boolean;
 var
   Now: TGittanChanges;
   i, j: integer;
 begin
-  if ComposeBranch <> FComposeBranch then
+  if (ComposeBranch <> FComposeBranch) or (FRepo.Operation <> '') then
     Exit(False);
-  Now := ComposeChanges;
+  Now := ComposeChanges(APaths);
   if FComposeUnread <> '' then
     Exit(False);
   j := 0;
@@ -658,6 +676,8 @@ begin
       Inc(j);
     if (j > High(FComposeSeen)) or not SameChange(Now[i], FComposeSeen[j]) or
       (Now[i].Block <> FComposeSeen[j].Block) or (Now[i].Line <> FComposeSeen[j].Line) then
+      Exit(False);
+    if (Now[i].Block = 0) and (ComposeStamp(Now[i].Path) <> FComposeStamps[j]) then
       Exit(False);
     Inc(j);
   end;
@@ -676,8 +696,9 @@ end;
   failed) would lose its place the same way, so it is named in
   FComposeUnread, and what asked leaves the plan as it is. A file whose
   key (ComposeKey) is what it was the last time is taken from then
-  (FComposeMemos). }
-function TRepoFrame.ComposeChanges: TGittanChanges;
+  (FComposeMemos), unless it is one of AFresh, the files to read anew
+  whatever was kept. }
+function TRepoFrame.ComposeChanges(AFresh: TStrings): TGittanChanges;
 const
   ComposeMaxDiffs = 400;
 var
@@ -717,7 +738,7 @@ begin
         Inc(Diffs);
       Key := ComposeKey(FStats[i], Diff);
       Found := False;
-      if Key <> '' then
+      if (Key <> '') and ((AFresh = nil) or (AFresh.IndexOf(FStats[i].Path) < 0)) then
         for j := 0 to High(FComposeMemos) do
           if (FComposeMemos[j].Key = Key) and (FComposeMemos[j].Head = FSnapHead) then
           begin
@@ -1101,9 +1122,19 @@ end;
   plan was made), when the commit cannot start, and after as many
   commits as the plan had, should one leave its changes behind. }
 procedure TRepoFrame.ComposeNext;
+var
+  i: integer;
 begin
   if not FComposing then
     Exit;
+  { The plan was agreed to for the branch it was shown on, and is not
+    read against another one's changes: after a stash and a checkout
+    there are none, and the plan would be emptied for good. }
+  if ComposeBranch <> FComposeBranch then
+  begin
+    ComposeEnd(rsComposeBranch);
+    Exit;
+  end;
   FComposeSeen := ComposeChanges;
   { The plan is not read against a file it has in blocks that came
     whole, its diff not read: it stays as it is for another try. }
@@ -1112,14 +1143,16 @@ begin
     ComposeEnd(rsComposeUnread);
     Exit;
   end;
+  FComposeStamps := nil;
+  SetLength(FComposeStamps, Length(FComposeSeen));
+  for i := 0 to High(FComposeSeen) do
+    if FComposeSeen[i].Block = 0 then
+      FComposeStamps[i] := ComposeStamp(FComposeSeen[i].Path);
   SyncPlan(FCommitPlan, FComposeSeen);
   if FCommitPlan = nil then
     ComposeEnd('')
   else if (FComposeLeft <= 0) or not CanCompose then
     ComposeEnd(rsComposeStopped)
-  { The plan was agreed to for the branch it was shown on. }
-  else if ComposeBranch <> FComposeBranch then
-    ComposeEnd(rsComposeBranch)
   { The template alone is no message either (MessageBlank): StartCommit
     would start nothing. }
   else if (Trim(FCommitPlan[0].Message) = '') or ((Trim(FCommitTemplate) <> '') and

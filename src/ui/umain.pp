@@ -407,6 +407,10 @@ type
       its commit being started was laid out from (ComposeAsSeen). }
     FComposeBranch: string;
     FComposeSeen: TGittanChanges;
+    { For each of FComposeSeen that is a file whole, the file's size and
+      time then (ComposeStamp): such a change has no lines to tell an
+      edit by. }
+    FComposeStamps: array of string;
     { A file the plan has in blocks whose diff ComposeChanges could not
       read the last time, '' for none: the plan is left as it is then. }
     FComposeUnread: string;
@@ -1999,7 +2003,8 @@ type
     procedure CarryComposeMemos(const AId: string; APaths: TStrings);
     function ComposeBranch: string;
     function ComposeAsSeen(APaths: TStrings): boolean;
-    function ComposeChanges: TGittanChanges;
+    function ComposeChanges(AFresh: TStrings = nil): TGittanChanges;
+    function ComposeStamp(const APath: string): string;
     procedure MenuComposeClick(Sender: TObject);
     {** The plan in the dialog (gittan.composedlg), brought in step with
       the changes first, a plan of one commit when there is none; then
