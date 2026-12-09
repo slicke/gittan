@@ -1605,11 +1605,18 @@ end;
   from are the new appearance's, and the dialog's own shades follow. }
 procedure TSettingsForm.DarkTimerTimer(Sender: TObject);
 begin
-  if IsDarkMode = FDark then
-    Exit;
-  FillThemes;
-  ApplyTheme;
-  StyleSample;
+  if IsDarkMode <> FDark then
+  begin
+    FillThemes;
+    ApplyTheme;
+    StyleSample;
+  end
+  { The window's own timer may be the later of the two: the sample was
+    then styled from the editor as it still was, and takes its colors
+    once they are the new appearance's. }
+  else if (FTemplate <> nil) and ((FSampleEdit.Colors.TextBG <> FTemplate.Colors.TextBG) or
+    (FSampleEdit.Colors.TextFont <> FTemplate.Colors.TextFont)) then
+    StyleSample;
 end;
 
 procedure TSettingsForm.PickTheme(ATheme: integer);
