@@ -4961,6 +4961,17 @@ begin
   { The same size, within the same second. }
   WriteFile('whole.bin', 'abd');
   AssertTrue(Was <> FileFingerprint(Name));
+  { The last byte past the hash's buffer and its words, and a zero
+    where the end is filled with zeros. }
+  WriteFile('whole.bin', StringOfChar('x', 1 shl 20) + 'a');
+  Was := FileFingerprint(Name);
+  WriteFile('whole.bin', StringOfChar('x', 1 shl 20) + 'b');
+  AssertTrue('the last byte', Was <> FileFingerprint(Name));
+  WriteFile('whole.bin', StringOfChar('x', 33));
+  Was := FileFingerprint(Name);
+  WriteFile('whole.bin', StringOfChar('x', 32) + #0);
+  AssertTrue('a zero at the end', Was <> FileFingerprint(Name));
+  WriteFile('whole.bin', 'abd');
   {$ifdef unix}
   Was := FileFingerprint(Name);
   AssertEquals(0, FpChmod(Name, &755));
