@@ -33,6 +33,7 @@ type
     procedure TestSyncWholeToBlocks;
     procedure TestSyncMany;
     procedure TestSyncManyFirstGone;
+    procedure TestSyncManyMoved;
     procedure TestSyncManyDistinct;
     procedure TestWholeCut;
     procedure TestNoNewline;
@@ -303,6 +304,46 @@ begin
   AssertEquals(1, Length(Plan));
   AssertEquals(Count - 2, Length(Plan[0].Changes));
   AssertEquals(Second, Plan[0].Changes[0].Line);
+end;
+
+{ Thousands of one edit, each a commit's own, the first gone and one
+  come after the last: none is where a planned one was but by chance
+  (the second's old place is the first's now), and every planned one
+  still gets one, in order, so no commit goes with its message. }
+procedure TComposeTest.TestSyncManyMoved;
+const
+  Count = 2100;
+var
+  Now: TGittanChanges;
+  Plan: TGittanComposePlan;
+  i: integer;
+begin
+  FLines.Clear;
+  for i := 1 to Count + 2 do
+  begin
+    FLines.Add('-old');
+    FLines.Add('+new');
+    FLines.Add(' same');
+  end;
+  Now := FileChangesOf('big.sql', FLines, True, Count + 2, Count + 2);
+  AssertEquals(Count + 2, Length(Now));
+  { Planned: all but the last two, the first in a commit of its own. }
+  Plan := nil;
+  SetLength(Plan, 2);
+  Plan[0].Message := 'First';
+  Insert(Now[0], Plan[0].Changes, 0);
+  Plan[1].Message := 'Rest';
+  for i := 1 to Count - 1 do
+    Insert(Now[i], Plan[1].Changes, i - 1);
+  { Now: all but the first. }
+  Delete(Now, 0, 1);
+  SyncPlan(Plan, Now);
+  AssertEquals(3, Length(Plan));
+  AssertEquals('First', Plan[0].Message);
+  AssertEquals(1, Length(Plan[0].Changes));
+  AssertEquals(Count - 1, Length(Plan[1].Changes));
+  AssertEquals('the one more has no commit', 1, Length(Plan[2].Changes));
+  AssertEquals('', Plan[2].Message);
 end;
 
 { Thousands of different edits in a file, in two commits by turns: each

@@ -413,7 +413,10 @@ begin
     generated file): the lines that are where they were go together
     first, which is all that are left after a commit took some of them
     (the work tree's lines stay), and between two such the rest from
-    the start, in order still, rather than by the nearest lines. }
+    the start, in order still, rather than by the nearest lines. Two
+    lines at one place go together only when those of the shorter list
+    before them, and those after, still have as many of the longer to
+    go with: every line of the shorter gets one here too. }
   if int64(m + 1) * (n + 1) > MaxCells then
   begin
     a := 0;
@@ -422,7 +425,8 @@ begin
     begin
       p := a;
       q := b;
-      while (p < m) and (q < n) and (Short(p) <> Long(q)) do
+      while (p < m) and (q < n) and ((Short(p) <> Long(q)) or (p - a > q - b) or
+        (m - p > n - q)) do
         if Short(p) < Long(q) then
           Inc(p)
         else
