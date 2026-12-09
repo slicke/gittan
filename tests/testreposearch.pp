@@ -133,6 +133,10 @@ begin
     '-c color.grep.matchSelected=bold red -c color.grep.matchContext=bold red ' +
     'grep -z -n --column -I --untracked --no-recurse-submodules --color=always -E -w -e -x -- .',
     string.Join(' ', A));
+  { Every switch at once, the most arguments there are. }
+  A := SearchArgs(Opt('x', False, True, True));
+  AssertEquals(35, Length(A));
+  AssertEquals('-i -w -e x -- .', string.Join(' ', Copy(A, 29, 6)));
 end;
 
 procedure TRepoSearchTest.TestParse;

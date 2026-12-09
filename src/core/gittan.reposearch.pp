@@ -139,7 +139,7 @@ var
 
 begin
   Result := nil;
-  SetLength(Result, 14 + 2 * (Length(PlainSlots) + Length(MatchSlots)));
+  SetLength(Result, 15 + 2 * (Length(PlainSlots) + Length(MatchSlots)));
   n := 0;
   if AOptions.Regex then
   begin
