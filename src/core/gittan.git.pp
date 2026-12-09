@@ -1688,6 +1688,12 @@ function ApplyInsteadOf(const AConfig: string): string;
   by nothing, ".git" or a slash. }
 function RemoteUrlsHold(const AUrls, ARepoPath: string): boolean;
 
+{** The bytes of the file at AFull itself, never those of a file it is
+  a link to: False for a symbolic link (on Windows a junction too),
+  also one put in the file's place between a look at it and this read,
+  and for a file that cannot be read. }
+function ReadOwnBytes(const AFull: string; out ABytes: RawByteString): boolean;
+
 {** What tells whether the file at AFull is still what it was, for a
   file a commit takes whole: its mode and what it holds (a hash of it,
   or its size and time past FingerprintMax), a symbolic link's target,
@@ -1744,6 +1750,15 @@ function DeviceIoControl(AHandle: THandle; ACode: cardinal; AIn: Pointer; AInSiz
   external 'kernel32' name 'DeviceIoControl';
 function CloseHandle(AHandle: THandle): LongBool; stdcall;
   external 'kernel32' name 'CloseHandle';
+type
+  { BY_HANDLE_FILE_INFORMATION. }
+  TByHandleInfo = record
+    Attributes: cardinal;
+    Times: array[0..5] of cardinal;
+    Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow: cardinal;
+  end;
+function GetFileInformationByHandle(AHandle: THandle; out AInfo: TByHandleInfo): LongBool;
+  stdcall; external 'kernel32' name 'GetFileInformationByHandle';
 {$endif}
 
 function EnvironmentVariable(const AName: string): string;
@@ -4456,11 +4471,12 @@ begin
 end;
 {$ENDIF}
 
-{ The bytes of the file at AFull itself, never those of a file it is a
-  link to: False for a link, also one put in the file's place between
-  a look at it and this read, and for a file that cannot be read. The
-  file opened is held against what the name is now, so a link there
-  when it was opened or after is told either way. }
+{ The file opened is held against what the name is now, so a link
+  there when it was opened or after is told either way. On Windows the
+  name itself is opened, not what a link leads to, and read through
+  that handle; a reparse point that is no link (a file of a cloud
+  folder) is opened again the usual way, and read when that is the
+  same file. }
 function ReadOwnBytes(const AFull: string; out ABytes: RawByteString): boolean;
 {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
 var
@@ -4493,6 +4509,82 @@ begin
     Stream.Free;
   finally
     FpClose(Fd);
+  end;
+end;
+{$ELSEIF DEFINED(WINDOWS)}
+const
+  GenericRead = $80000000;
+  ShareAll = 7;
+  OpenExisting = 3;
+  OpenReparsePoint = $00200000;
+  AttrDirectory = $10;
+  AttrReparsePoint = $400;
+  GetReparsePoint = $000900A8;
+  TagSymlink = $A000000C;
+  TagMountPoint = $A0000003;
+var
+  Name: UnicodeString;
+  Own, Through: THandle;
+  OwnInfo, ThroughInfo: TByHandleInfo;
+  Data: array of byte;
+  Got: cardinal;
+
+  function ReadFrom(AHandle: THandle): boolean;
+  var
+    Stream: THandleStream;
+  begin
+    Result := False;
+    Stream := THandleStream.Create(AHandle);
+    try
+      try
+        SetLength(ABytes, Stream.Size);
+        if Length(ABytes) > 0 then
+          Stream.ReadBuffer(ABytes[1], Length(ABytes));
+        Result := True;
+      except
+        on Exception do
+          ABytes := '';
+      end;
+    finally
+      Stream.Free;
+    end;
+  end;
+
+begin
+  ABytes := '';
+  Result := False;
+  Name := UTF8Decode(AFull);
+  Own := CreateFileW(PWideChar(Name), GenericRead, ShareAll, nil, OpenExisting,
+    OpenReparsePoint, 0);
+  if Own = THandle(-1) then
+    Exit;
+  try
+    if not GetFileInformationByHandle(Own, OwnInfo) or
+      (OwnInfo.Attributes and AttrDirectory <> 0) then
+      Exit;
+    if OwnInfo.Attributes and AttrReparsePoint = 0 then
+      Exit(ReadFrom(Own));
+    Data := nil;
+    SetLength(Data, 16384);
+    Got := 0;
+    if not DeviceIoControl(Own, GetReparsePoint, nil, 0, @Data[0], Length(Data), Got, nil) or
+      (Got < 4) or (PCardinal(@Data[0])^ = TagSymlink) or
+      (PCardinal(@Data[0])^ = TagMountPoint) then
+      Exit;
+    Through := CreateFileW(PWideChar(Name), GenericRead, ShareAll, nil, OpenExisting, 0, 0);
+    if Through = THandle(-1) then
+      Exit;
+    try
+      if GetFileInformationByHandle(Through, ThroughInfo) and
+        (ThroughInfo.Volume = OwnInfo.Volume) and
+        (ThroughInfo.IndexHigh = OwnInfo.IndexHigh) and
+        (ThroughInfo.IndexLow = OwnInfo.IndexLow) then
+        Result := ReadFrom(Through);
+    finally
+      CloseHandle(Through);
+    end;
+  finally
+    CloseHandle(Own);
   end;
 end;
 {$ELSE}

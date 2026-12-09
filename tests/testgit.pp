@@ -130,6 +130,7 @@ type
     procedure TestRevertLinks;
     procedure TestFileChangesLoneCR;
     procedure TestFileFingerprint;
+    procedure TestReadOwnBytes;
     procedure TestFileChangesLiteral;
     procedure TestBranchBesideTag;
     procedure TestGraphOnOrphanBranch;
@@ -4969,6 +4970,41 @@ begin
   AssertEquals(0, fpSymlink('abd', PChar(Name)));
   AssertEquals('labd', FileFingerprint(Name));
   {$endif}
+end;
+
+{$ifdef windows}
+function CreateSymbolicLinkW(ALink, ATarget: PWideChar; AFlags: cardinal): boolean; stdcall;
+  external 'kernel32' name 'CreateSymbolicLinkW';
+{$endif}
+
+{ A file's own bytes, never those of what a link in its place leads to:
+  on Windows too, where the name is opened without following it. }
+procedure TGitRepoTest.TestReadOwnBytes;
+const
+  { SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE, with Developer Mode. }
+  Unprivileged = 2;
+var
+  Root: string;
+  Bytes: RawByteString;
+begin
+  Root := IncludeTrailingPathDelimiter(FDir);
+  WriteFile('own.txt', 'mine'#10);
+  AssertTrue(ReadOwnBytes(Root + 'own.txt', Bytes));
+  AssertEquals('mine'#10, string(Bytes));
+  AssertFalse('no file', ReadOwnBytes(Root + 'none.txt', Bytes));
+  {$ifdef unix}
+  AssertEquals(0, fpSymlink('own.txt', PChar(Root + 'link.txt')));
+  {$else}
+  {$ifdef windows}
+  if not CreateSymbolicLinkW(PWideChar(UnicodeString(Root + 'link.txt')), 'own.txt',
+    Unprivileged) then
+    Ignore('no symbolic links without Developer Mode');
+  {$else}
+  Exit;
+  {$endif}
+  {$endif}
+  AssertFalse('a link', ReadOwnBytes(Root + 'link.txt', Bytes));
+  AssertEquals('', string(Bytes));
 end;
 
 procedure TGitRepoTest.TestRevertFiles;
