@@ -118,11 +118,11 @@ var
 begin
   A := SearchArgs(Opt('a b'));
   { A text with a blank is one argument, after -e and before the --. }
-  AssertEquals(13, Length(A));
-  AssertEquals('-e', A[9]);
-  AssertEquals('a b', A[10]);
-  AssertEquals('--', A[11]);
-  AssertEquals('grep -z -n --column -I --untracked --no-color -F -i -e a b -- .',
+  AssertEquals(14, Length(A));
+  AssertEquals('-e', A[10]);
+  AssertEquals('a b', A[11]);
+  AssertEquals('--', A[12]);
+  AssertEquals('grep -z -n --column -I --untracked --no-recurse-submodules --no-color -F -i -e a b -- .',
     string.Join(' ', A));
   A := SearchArgs(Opt('-x', True, True, True));
   { A regular expression's matches are colored, and nothing else. }
@@ -131,7 +131,7 @@ begin
     '-c color.grep.selected=normal -c color.grep.context=normal ' +
     '-c color.grep.function=normal -c color.grep.match=bold red ' +
     '-c color.grep.matchSelected=bold red -c color.grep.matchContext=bold red ' +
-    'grep -z -n --column -I --untracked --color=always -E -w -e -x -- .',
+    'grep -z -n --column -I --untracked --no-recurse-submodules --color=always -E -w -e -x -- .',
     string.Join(' ', A));
 end;
 

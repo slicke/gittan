@@ -160,6 +160,8 @@ begin
   Add('--column');
   Add('-I');
   Add('--untracked');
+  { With submodule.recurse set git refuses --untracked. }
+  Add('--no-recurse-submodules');
   { color.ui or color.grep set to always would color the matches of a
     text; a regular expression's are colored to be measured
     (UnmarkLine). }
