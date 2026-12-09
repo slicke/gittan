@@ -187,6 +187,9 @@ const
   { fcntl's F_DUPFD, a copy of a descriptor at a number or above it,
     which the Linux RTL has no name for. }
   DupFdFrom = {$ifdef HAIKU}1{$else}0{$endif};
+  { The most files the child closes before the exec, whatever the
+    limit: a limit of millions would hold the start up. }
+  MaxClosed = 65536;
 
 function posix_openpt(AFlags: cint): cint; cdecl; external 'c';
 function grantpt(AFd: cint): cint; cdecl; external 'c';
@@ -630,7 +633,10 @@ var
   Args, Env: TStringList;
   ArgV, EnvV: TPCharArray;
   SlaveName, Dir: string;
-  Slave, Fd, i: cint;
+  Slave, Fd, LastFd, i: cint;
+  {$IF DECLARED(FpGetRLimit) AND DECLARED(RLIMIT_NOFILE)}
+  Limit: TRLimit;
+  {$ENDIF}
   Size: TWinSize;
   Mask: TSigSet;
   Child: TPid;
@@ -727,6 +733,17 @@ begin
     ArgV := ToPChars(Args);
     EnvV := ToPChars(Env);
     FpSigEmptySet(Mask);
+    { The highest file there can be, asked for here: the child closes
+      up to it. With the limit raised past the usual 1024 a file over
+      it would stay open in the shell. }
+    LastFd := 1023;
+    {$IF DECLARED(FpGetRLimit) AND DECLARED(RLIMIT_NOFILE)}
+    if FpGetRLimit(RLIMIT_NOFILE, @Limit) = 0 then
+      if Limit.rlim_cur > MaxClosed then
+        LastFd := MaxClosed - 1
+      else if Limit.rlim_cur > 1024 then
+        LastFd := Limit.rlim_cur - 1;
+    {$ENDIF}
     Child := FpFork;
     if Child = 0 then
     begin
@@ -747,7 +764,7 @@ begin
         FpDup2(Slave, 2);
         { Gittan's own files, its pipes and the other terminals' masters
           stay with Gittan; the report pipe stays until the exec. }
-        for Fd := 3 to 1023 do
+        for Fd := 3 to LastFd do
           if Fd <> Report[1] then
             FpClose(Fd);
         { A folder that is gone fails the start rather than starting the
