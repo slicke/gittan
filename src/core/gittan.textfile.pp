@@ -56,8 +56,11 @@ resourcestring
 function ReadTomlBytes(const AFileName: string): RawByteString;
 
 {** Whether AJson nests arrays and objects deeper than MaxNesting, its
-  strings left out. }
-function JsonTooDeep(const AJson: string): boolean;
+  strings left out, and with AComments its comments too (// to the
+  line's end, /* to */), for text a parser with joComments reads: a
+  bracket in a comment is none to that parser, so "/*]*/[" a thousand
+  times is a thousand levels deep to it. }
+function JsonTooDeep(const AJson: string; AComments: boolean = False): boolean;
 
 {** GetJSON of AJson, which raises as on text that is not JSON when it
   nests deeper than MaxNesting; for JSON that others write, an
@@ -208,7 +211,7 @@ begin
   SetLength(Result, n);
 end;
 
-function JsonTooDeep(const AJson: string): boolean;
+function JsonTooDeep(const AJson: string; AComments: boolean): boolean;
 var
   i, Depth: integer;
   Quote: char;
@@ -218,6 +221,17 @@ begin
   while i <= Length(AJson) do
   begin
     case AJson[i] of
+      '/':
+        if AComments and (i < Length(AJson)) and (AJson[i + 1] = '/') then
+          while (i < Length(AJson)) and not (AJson[i + 1] in [#10, #13]) do
+            Inc(i)
+        else if AComments and (i < Length(AJson)) and (AJson[i + 1] = '*') then
+        begin
+          Inc(i, 2);
+          while (i < Length(AJson)) and not ((AJson[i] = '*') and (AJson[i + 1] = '/')) do
+            Inc(i);
+          Inc(i);
+        end;
       { GetJSON is not strict and reads a string in single quotes too. }
       '"', '''':
       begin

@@ -43,7 +43,7 @@ type
 implementation
 
 uses
-  testhelpers;
+  StrUtils, testhelpers;
 
 const
   { A dark theme as VS Code's files are written: comments, a trailing
@@ -240,6 +240,18 @@ begin
   AssertFalse(LoadVSCodeTheme(Ref, T));
   MakeExtension('a.t-1.0.0', 'T', 'vs-dark', '{"tokenColors":"./none.tmTheme"}');
   AssertFalse(LoadVSCodeTheme(Ref, T));
+  { Nested without end, which would use up the stack in the parser or
+    as the document is freed: no theme, and no crash. }
+  MakeExtension('a.t-1.0.0', 'T', 'vs-dark', '{"tokenColors":"./old.tmTheme"}');
+  WriteText(ExtDir + 'a.t-1.0.0' + PathDelim + 'themes' + PathDelim + 'old.tmTheme',
+    '<plist>' + DupeString('<dict>', 300000) + DupeString('</dict>', 300000) + '</plist>');
+  AssertFalse(LoadVSCodeTheme(Ref, T));
+  { The same in JSON, each level behind a comment that closes one for
+    a reader that takes comments for text. }
+  MakeExtension('a.t-1.0.0', 'T', 'vs-dark',
+    '{"tokenColors":[{"scope":"keyword","settings":{"foreground":"#010203"}}],"x":' +
+    DupeString('/*]*/[', 300000) + '0' + StringOfChar(']', 300000) + '}');
+  AssertFalse(LoadVSCodeTheme(FindVSCodeThemes([ExtDir])[0], T));
 end;
 
 procedure TVSCodeThemesTest.TestContextSelectorsLeftOut;

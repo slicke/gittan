@@ -170,6 +170,20 @@ begin
     JsonTooDeep('[''' + StringOfChar('[', 500) + ''']'));
   AssertTrue('a single quote in a string',
     JsonTooDeep('["''", ' + StringOfChar('[', 500)));
+  { For a parser that reads comments, a bracket in one is none: a
+    closer there does not take a level back, and openers there are no
+    levels. }
+  AssertFalse('comments are text to a strict parser',
+    JsonTooDeep('{"a":' + DupeString('/*]*/[', 500) + '0', False));
+  AssertTrue('a closer in a comment',
+    JsonTooDeep('{"a":' + DupeString('/*]*/[', 500) + '0', True));
+  AssertTrue('a closer in a line comment',
+    JsonTooDeep('{"a":' + DupeString('//]'#10'[', 500) + '0', True));
+  AssertFalse('openers in comments', JsonTooDeep('[1 /* ' + StringOfChar('[', 500) +
+    ' */, 2 // ' + StringOfChar('{', 500) + #10']', True));
+  AssertTrue('a comment left open hides nothing before it',
+    JsonTooDeep(StringOfChar('[', 500) + '/*', True));
+  AssertFalse('a slash in a string', JsonTooDeep('["//", "/*", [1]]', True));
 end;
 
 procedure TTextFileTest.TestTomlTooDeep;

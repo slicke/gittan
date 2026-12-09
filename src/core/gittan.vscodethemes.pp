@@ -145,7 +145,9 @@ begin
     { A UTF-8 byte order mark, which some theme files start with. }
     if Copy(S, 1, 3) = #$EF#$BB#$BF then
       Delete(S, 1, 3);
-    if JsonTooDeep(S) then
+    { As the parser reads it, comments left out: a bracket in one is
+      none to the parser. }
+    if JsonTooDeep(S, True) then
       Exit;
     P := TJSONParser.Create(S, [joUTF8, joComments, joIgnoreTrailingComma]);
     try
@@ -297,6 +299,7 @@ var
   Foreground, FontStyle: string;
   SR: TSearchRec;
   Size: int64;
+  Bytes: RawByteString;
 begin
   if FindFirst(AFileName, faAnyFile, SR) <> 0 then
     Exit;
@@ -308,7 +311,12 @@ begin
   Source := nil;
   try
     try
-      Source := TStringStream.Create(ReadFileBytes(AFileName));
+      Bytes := ReadFileBytes(AFileName);
+      { Elements nested without end would use up the stack, in the
+        parser and again when the document is freed. }
+      if XmlTooDeep(Bytes) then
+        Exit;
+      Source := TStringStream.Create(Bytes);
       ReadXMLFile(Doc, Source);
       if (Doc = nil) or (Doc.DocumentElement = nil) then
         Exit;
