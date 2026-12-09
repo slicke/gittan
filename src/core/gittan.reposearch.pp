@@ -288,6 +288,12 @@ begin
       AHit.Len := Stop - Start;
     if AHit.Len < 0 then
       AHit.Len := 0;
+    { Git matches bytes (a "." one byte of a longer character): a mark
+      that starts or ends inside a character would be painted as two
+      broken ones, so there is none. }
+    if (S[Start] in [#$80..#$BF]) or ((Start + AHit.Len <= Length(S)) and
+      (S[Start + AHit.Len] in [#$80..#$BF])) then
+      AHit.Len := 0;
   end;
   if (First > 1) and (Trim(Copy(S, 1, First - 1)) <> '') then
   begin

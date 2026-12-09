@@ -227,6 +227,17 @@ begin
     10, More);
   AssertEquals('a [m b', H[0].Line);
   AssertEquals('b', Copy(H[0].Line, H[0].Start, H[0].Len));
+  { A match of one byte of a longer character is not marked, nor one
+    that ends inside one; a whole character is. }
+  H := ParseSearch(Rec('a', 1, 1, On + #$C3 + Off + #$89 + 'a'), Opt('.', False, False, True),
+    10, More);
+  AssertEquals('Éa', H[0].Line);
+  AssertEquals(0, H[0].Len);
+  H := ParseSearch(Rec('a', 1, 2, #$C3 + On + #$89 + 'a' + Off), Opt('.a', False, False, True),
+    10, More);
+  AssertEquals(0, H[0].Len);
+  H := ParseSearch(Rec('a', 1, 1, On + 'É' + Off + 'a'), Opt('É', False, False, True), 10, More);
+  AssertEquals('É', Copy(H[0].Line, H[0].Start, H[0].Len));
   { A color without its end marks nothing. }
   H := ParseSearch(Rec('a', 1, 1, On + 'abc'), Opt('abc', False, False, True), 10, More);
   AssertEquals('abc', H[0].Line);
