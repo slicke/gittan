@@ -161,6 +161,12 @@ var
 begin
   if APath <> ShownRelPath then
     ShowRepoFile(APath);
+  { The Merge Editor shows the file's sides, not its lines as they are
+    numbered in the work tree: the file itself is shown for one of
+    those, as a click on it among the files would (which asks about
+    choices not saved). }
+  if (ALine > 0) and (FView = gvMerge) and (ShownRelPath = APath) then
+    OpenFile(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath));
   if (ALine <= 0) or not Edit.Visible or (ShownRelPath <> APath) then
     Exit;
   Row := RowOf(ALine);
