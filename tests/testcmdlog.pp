@@ -158,6 +158,15 @@ begin
       AssertEquals('cut at ' + IntToStr(Cut), 0, Pos('sec', E[0].Error));
       AssertEquals(Length(Lead + Url + ' more'), E[0].OutputSize);
     end;
+    { A token with no prefix to tell it by, cut one character short:
+      known for a token by the whole of it. }
+    Lead := StringOfChar('x', CmdLogOutput - 8 - 31);
+    Log.Clear;
+    Log.Add('git', '', [], 0, True, 0, Lead + 'https://' + StringOfChar('k', 32) + '@host/r',
+      Lead + 'https://' + StringOfChar('k', 32) + '@host/r');
+    E := Log.Since(0);
+    AssertEquals(0, Pos('kkk', E[0].Output));
+    AssertEquals(0, Pos('kkk', E[0].Error));
   finally
     Log.Free;
   end;

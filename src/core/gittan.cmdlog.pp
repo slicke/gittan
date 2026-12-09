@@ -297,6 +297,19 @@ begin
     Result := Format('%d min %d s', [AMs div 60000, (AMs mod 60000) div 1000]);
 end;
 
+{ The start of what a command wrote, as the log keeps it. The secrets
+  are starred in a little more than is kept and the cut made after: an
+  address whose token the cut would part is told for one by the whole
+  token (a token without its last character does not look like one),
+  and what the cut leaves of it is stars. }
+function KeptOutput(const AText: string): string;
+const
+  Ahead = 1024;
+begin
+  Result := Copy(HideAuthHeader(HideUrlPassword(Copy(AText, 1, CmdLogOutput + Ahead),
+    Length(AText) > CmdLogOutput + Ahead)), 1, CmdLogOutput);
+end;
+
 { TGittanCmdLog }
 
 constructor TGittanCmdLog.Create(AMaxEntries: integer);
@@ -335,10 +348,8 @@ begin
   E.Status := AStatus;
   if GSecret = 0 then
   begin
-    E.Output := HideAuthHeader(HideUrlPassword(Copy(AOutput, 1, CmdLogOutput),
-      Length(AOutput) > CmdLogOutput));
-    E.Error := HideAuthHeader(HideUrlPassword(Copy(AError, 1, CmdLogOutput),
-      Length(AError) > CmdLogOutput));
+    E.Output := KeptOutput(AOutput);
+    E.Error := KeptOutput(AError);
   end;
   E.OutputSize := Length(AOutput);
   E.ErrorSize := Length(AError);
