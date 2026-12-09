@@ -650,8 +650,10 @@ end;
   in with it. The files asked about are diffed anew, not taken from
   what was kept of them (FComposeMemos), which goes by size and time: a
   file whose changes the commit takes all of goes in as it is on disk,
-  whatever was read of it before. A file taken whole is told by what
-  it holds and its mode (FComposeStamps). }
+  whatever was read of it before. Each file is told by what it holds
+  and its mode too (FComposeStamps): a file taken whole has no lines to
+  compare, and the pairs of a block tell neither its mode nor the
+  newline at its end. }
 function TRepoFrame.ComposeAsSeen(APaths: TStrings): boolean;
 var
   Now: TGittanChanges;
@@ -672,7 +674,8 @@ begin
     if (j > High(FComposeSeen)) or not SameChange(Now[i], FComposeSeen[j]) or
       (Now[i].Block <> FComposeSeen[j].Block) or (Now[i].Line <> FComposeSeen[j].Line) then
       Exit(False);
-    if (Now[i].Block = 0) and (ComposeStamp(Now[i].Path) <> FComposeStamps[j]) then
+    if ((i = 0) or (Now[i - 1].Path <> Now[i].Path)) and
+      (ComposeStamp(Now[i].Path) <> FComposeStamps[j]) then
       Exit(False);
     Inc(j);
   end;
@@ -1152,8 +1155,9 @@ begin
     Exit;
   end;
   SyncPlan(FCommitPlan, FComposeSeen);
-  { The files the commit to make takes whole, as they are now: each is
-    read for it, so not those of the commits after. }
+  { The files of the commit to make, as they are now, at the first
+    change of each: each is read for it, so not those of the commits
+    after. }
   FComposeStamps := nil;
   SetLength(FComposeStamps, Length(FComposeSeen));
   if FCommitPlan <> nil then
@@ -1167,7 +1171,8 @@ begin
       for i := 0 to High(FCommitPlan[0].Changes) do
         Next.Add(FCommitPlan[0].Changes[i].Path);
       for i := 0 to High(FComposeSeen) do
-        if (FComposeSeen[i].Block = 0) and Next.Find(FComposeSeen[i].Path, At) then
+        if ((i = 0) or (FComposeSeen[i - 1].Path <> FComposeSeen[i].Path)) and
+          Next.Find(FComposeSeen[i].Path, At) then
           FComposeStamps[i] := ComposeStamp(FComposeSeen[i].Path);
     finally
       Next.Free;

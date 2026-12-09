@@ -407,10 +407,11 @@ type
       its commit being started was laid out from (ComposeAsSeen). }
     FComposeBranch: string;
     FComposeSeen: TGittanChanges;
-    { For each of FComposeSeen that is a file whole in the commit being
+    { For the first of FComposeSeen of each file in the commit being
       started, what the file held and its mode then (ComposeStamp,
-      FileFingerprint): such a change has no lines to tell an
-      edit by. }
+      FileFingerprint): a file taken whole has no lines to tell an edit
+      by, and a block's pairs tell neither a mode nor the newline at the
+      file's end. }
     FComposeStamps: array of string;
     { A file the plan has in blocks whose diff ComposeChanges could not
       read the last time, '' for none: the plan is left as it is then. }
