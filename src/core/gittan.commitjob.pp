@@ -26,7 +26,7 @@ type
     FAmend: boolean;
     FParts: TGittanCommitParts;
     FOptions: TGittanCommitOptions;
-    FBranch: string;
+    FBranch, FOnBranch: string;
     FRest: TGittanCommitParts;
     FOk, FBack: boolean;
     FId, FNote: string;
@@ -52,6 +52,11 @@ type
     {** The new branch the commit goes to (MoveTo), '' for a commit on
       the current one. }
     property Branch: string read FBranch;
+    {** Before Start: the branch the commit was agreed to for (#0 for a
+      detached HEAD), '' for whichever is checked out. The commit is
+      not made on another: asked as the thread starts it, which leaves
+      a checkout from outside the time git takes to start, no more. }
+    property OnBranch: string read FOnBranch write FOnBranch;
     {** Whether the commit was made. }
     property Ok: boolean read FOk;
     {** After MoveTo, when Ok: whether HEAD is back where it was; Error
@@ -77,6 +82,9 @@ begin
   FRoot := ARoot;
   FMessage := AMessage;
   FPaths := TStringList.Create;
+  { A.txt is not a.txt to what looks a path up here. }
+  FPaths.UseLocale := False;
+  FPaths.CaseSensitive := True;
   FPaths.AddStrings(APaths);
   FAmend := AAmend;
   FParts := Copy(AParts);
@@ -98,19 +106,34 @@ end;
 procedure TGittanCommitJob.Execute;
 var
   Repo: TGittanRepo;
+  Now: string;
+  Detached: boolean;
 begin
   Repo := TGittanRepo.Create;
   try
-    if not Repo.Open(FRoot) then
-      FOk := False
-    else if FBranch <> '' then
-      FOk := Repo.MoveToBranch(FBranch, FMessage, FPaths, FId, FBack, FParts, FRest, FOptions)
-    else
-      FOk := Repo.Commit(FMessage, FPaths, FAmend, FId, FParts, FOptions);
+    FOk := Repo.Open(FRoot);
+    if FOk and (FOnBranch <> '') then
+    begin
+      Now := Repo.Branch(Detached);
+      if Detached then
+        Now := #0;
+      FOk := Now = FOnBranch;
+      if not FOk then
+        FError := 'Not committed: another branch is checked out now.';
+    end;
     if FOk then
-      FNote := Repo.CommitNote;
-    { A move that is back may still have a file it could not write. }
-    if not FOk or (FBranch <> '') then
+    begin
+      if FBranch <> '' then
+        FOk := Repo.MoveToBranch(FBranch, FMessage, FPaths, FId, FBack, FParts, FRest, FOptions)
+      else
+        FOk := Repo.Commit(FMessage, FPaths, FAmend, FId, FParts, FOptions);
+      if FOk then
+        FNote := Repo.CommitNote;
+      { A move that is back may still have a file it could not write. }
+      if not FOk or (FBranch <> '') then
+        FError := Repo.Error;
+    end
+    else if FError = '' then
       FError := Repo.Error;
   finally
     Repo.Free;

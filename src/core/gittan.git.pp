@@ -1688,6 +1688,13 @@ function ApplyInsteadOf(const AConfig: string): string;
   by nothing, ".git" or a slash. }
 function RemoteUrlsHold(const AUrls, ARepoPath: string): boolean;
 
+{** What tells whether the file at AFull is still what it was, for a
+  file a commit takes whole: its mode and what it holds (a hash of it,
+  or its size and time past FingerprintMax), a symbolic link's target,
+  "-" for no file. Two edits within a second that keep the size differ
+  by it, and so does a change of the mode alone. }
+function FileFingerprint(const AFull: string): string;
+
 {** S quoted as the C runtime of Windows splits a command line: in double
   quotes, with a quote inside escaped and the backslashes before it or
   before the closing quote doubled; S as it is when it holds no space, tab
@@ -4449,6 +4456,91 @@ begin
 end;
 {$ENDIF}
 
+{ The bytes of the file at AFull itself, never those of a file it is a
+  link to: False for a link, also one put in the file's place between
+  a look at it and this read, and for a file that cannot be read. The
+  file opened is held against what the name is now, so a link there
+  when it was opened or after is told either way. }
+function ReadOwnBytes(const AFull: string; out ABytes: RawByteString): boolean;
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+var
+  Fd: cint;
+  Opened, Named: Stat;
+  Stream: THandleStream;
+begin
+  ABytes := '';
+  Result := False;
+  repeat
+    Fd := FpOpen(AFull, O_RDONLY);
+  until (Fd >= 0) or (fpgeterrno <> ESysEINTR);
+  if Fd < 0 then
+    Exit;
+  try
+    if (FpFStat(Fd, Opened) <> 0) or (FpLStat(AFull, Named) <> 0) or
+      FpS_ISLNK(Named.st_mode) or (Named.st_ino <> Opened.st_ino) or
+      (Named.st_dev <> Opened.st_dev) then
+      Exit;
+    Stream := THandleStream.Create(Fd);
+    try
+      SetLength(ABytes, Stream.Size);
+      if Length(ABytes) > 0 then
+        Stream.ReadBuffer(ABytes[1], Length(ABytes));
+      Result := True;
+    except
+      on Exception do
+        ABytes := '';
+    end;
+    Stream.Free;
+  finally
+    FpClose(Fd);
+  end;
+end;
+{$ELSE}
+begin
+  ABytes := '';
+  try
+    ABytes := ReadFileBytes(AFull);
+    Result := True;
+  except
+    on Exception do
+      Result := False;
+  end;
+end;
+{$ENDIF}
+
+function FileFingerprint(const AFull: string): string;
+const
+  { A larger file is told by its size and time: hashing it would hold
+    the window up. }
+  FingerprintMax = 256 * 1024 * 1024;
+var
+  Target: string;
+  Info: TSearchRec;
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  St: Stat;
+  {$ENDIF}
+begin
+  if LinkTargetAt(AFull, Target) then
+    Exit('l' + Target);
+  if not StatExact(AFull, Info) then
+    Exit('-');
+  Result := IntToStr(Info.Size);
+  try
+    if Info.Size <= FingerprintMax then
+      Result := Result + '/' + MD5Print(MD5File(AFull))
+    else
+      Result := Result + '@' + FloatToStr(Info.TimeStamp);
+  except
+    on Exception do
+      Result := Result + '?';
+  end;
+  FindClose(Info);
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  if FpStat(AFull, St) = 0 then
+    Result := Result + '/' + OctStr(St.st_mode, 6);
+  {$ENDIF}
+end;
+
 function TGittanRepo.RevertFiles(APaths, ASaved: TStrings): boolean;
 var
   Output, Entry, Path, Id, ListFile, Target: string;
@@ -5021,6 +5113,21 @@ var
       AddArg(Args, '--no-verify');
   end;
 
+  { Whether a commit that is not to be made during a merge or the like
+    (coNoOperation) finds one in progress now; FError says so then. }
+  function StoppedByOperation: boolean;
+  var
+    Now: string;
+  begin
+    Result := False;
+    if not (coNoOperation in AOptions) then
+      Exit;
+    Now := Operation;
+    Result := Now <> '';
+    if Result then
+      FError := 'Not committed: the repository is ' + Now + ' now.';
+  end;
+
   { Writes AParts over their paths in the index AIndex ('' for the
     repository's): each text goes in as a blob, through the filters of
     its path, with the mode the index has for the path, which git add
@@ -5087,9 +5194,24 @@ var
     WriteBytes(MsgFile, AMessage);
     Args := nil;
     AddCommitArgs;
+    { Asked again, the index made: git commits whatever index it is
+      given as the merge's own while one is in progress, and has no
+      word to say no with. What is left for a merge to begin in is the
+      time git takes to start. }
+    if StoppedByOperation then
+      Exit(False);
     Result := RunGit(FRoot, Args, Output, Index);
     if not Result then
       Exit;
+    { And should one have begun in just that time, the commit is its
+      merge commit: said, so that nothing goes on from it. }
+    if (coNoOperation in AOptions) and RunGit(FRoot, ['rev-list', '--parents', '-n', '1',
+      'HEAD'], Output) and (Length(Trim(Output).Split([' '])) > 2) then
+    begin
+      FError := 'A merge begun while the commit was made went into it: the last commit ' +
+        'is that merge''s, with these files alone.';
+      Exit(False);
+    end;
     Err := FError;
     if not RunUnlocked(['--literal-pathspecs', 'reset', '-q', '--pathspec-from-file=' +
       SpecFile, '--pathspec-file-nul']) then
@@ -5105,11 +5227,8 @@ begin
   if FRoot = '' then
     Exit(False);
   Op := Operation;
-  if (coNoOperation in AOptions) and (Op <> '') then
-  begin
-    FError := 'Not committed: the repository is ' + Op + ' now.';
+  if StoppedByOperation then
     Exit(False);
-  end;
   Whole := (Op = 'merging') or (Op = 'cherry-picking') or (Op = 'reverting');
   if (APaths.Count = 0) and not AAmend and not Whole then
   begin
@@ -9614,6 +9733,7 @@ end;
 function TGittanRepo.FileChanges(const APath: string; ALines: TStrings): boolean;
 var
   Output, Line, FileName, Tracked, Target: string;
+  Bytes: RawByteString;
   Raw: TStringList;
   InHunk, IsLink: boolean;
   Marker: char;
@@ -9663,9 +9783,22 @@ begin
           ALines.Add(Marker + Target)
         else
         begin
-          SplitLf(ReadFileBytes(FileName), Raw);
-          for Line in Raw do
-            ALines.Add(Marker + BareLine(Line));
+          { Not through a link put in the file's place since it was
+            looked at: that is its target's line too, and what cannot
+            be read as either is no diff. }
+          if ReadOwnBytes(FileName, Bytes) then
+          begin
+            SplitLf(Bytes, Raw);
+            for Line in Raw do
+              ALines.Add(Marker + BareLine(Line));
+          end
+          else if LinkTargetAt(FileName, Target) then
+            ALines.Add(Marker + Target)
+          else
+          begin
+            FError := 'Cannot read ' + APath + '.';
+            Exit(False);
+          end;
         end;
       end;
       Exit;

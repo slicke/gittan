@@ -634,16 +634,11 @@ begin
 end;
 
 { What tells an edit of a file taken whole (a binary, a file past the
-  limit of those diffed), which has no lines to compare: its size and
-  time, '-' when it is not there. }
+  limit of those diffed), which has no lines to compare: what it holds
+  and its mode (FileFingerprint), '-' when it is not there. }
 function TRepoFrame.ComposeStamp(const APath: string): string;
-var
-  Size, Time: int64;
 begin
-  if FileStamp(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath), Size, Time) then
-    Result := IntToStr(Size) + '/' + IntToStr(Time)
-  else
-    Result := '-';
+  Result := FileFingerprint(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath));
 end;
 
 { Whether the changes of APaths are still what ComposeNext laid its
@@ -655,8 +650,8 @@ end;
   in with it. The files asked about are diffed anew, not taken from
   what was kept of them (FComposeMemos), which goes by size and time: a
   file whose changes the commit takes all of goes in as it is on disk,
-  whatever was read of it before. A file taken whole is told by its
-  size and time (FComposeStamps). }
+  whatever was read of it before. A file taken whole is told by what
+  it holds and its mode (FComposeStamps). }
 function TRepoFrame.ComposeAsSeen(APaths: TStrings): boolean;
 var
   Now: TGittanChanges;
@@ -702,7 +697,7 @@ function TRepoFrame.ComposeChanges(AFresh: TStrings): TGittanChanges;
 const
   ComposeMaxDiffs = 400;
 var
-  Lines: TStringList;
+  Lines, Kept: TStringList;
   Part: TGittanChanges;
   Memos: TComposeMemos;
   Key: string;
@@ -727,7 +722,16 @@ begin
   Diffs := 0;
   FComposeUnread := '';
   Lines := nil;
+  { Where each file's memo is: one look per file, not one at every
+    memo, which was 200 million comparisons for 20,000 files. }
+  Kept := TStringList.Create;
   try
+    Kept.UseLocale := False;
+    Kept.CaseSensitive := True;
+    Kept.Sorted := True;
+    Kept.Duplicates := dupIgnore;
+    for i := 0 to High(FComposeMemos) do
+      Kept.AddObject(FComposeMemos[i].Path, TObject(PtrInt(i)));
     for i := 0 to High(FStats) do
     begin
       if FStats[i].Kind = ckConflict then
@@ -738,14 +742,16 @@ begin
         Inc(Diffs);
       Key := ComposeKey(FStats[i], Diff);
       Found := False;
-      if (Key <> '') and ((AFresh = nil) or (AFresh.IndexOf(FStats[i].Path) < 0)) then
-        for j := 0 to High(FComposeMemos) do
-          if (FComposeMemos[j].Key = Key) and (FComposeMemos[j].Head = FSnapHead) then
-          begin
-            Part := FComposeMemos[j].Part;
-            Found := True;
-            Break;
-          end;
+      if (Key <> '') and ((AFresh = nil) or (AFresh.IndexOf(FStats[i].Path) < 0)) and
+        Kept.Find(FStats[i].Path, j) then
+      begin
+        j := PtrInt(Kept.Objects[j]);
+        if (FComposeMemos[j].Key = Key) and (FComposeMemos[j].Head = FSnapHead) then
+        begin
+          Part := FComposeMemos[j].Part;
+          Found := True;
+        end;
+      end;
       if not Found then
       begin
         Got := False;
@@ -783,6 +789,7 @@ begin
         Insert(Part[j], Result, Length(Result));
     end;
   finally
+    Kept.Free;
     if Lines <> nil then
     begin
       Screen.EndWaitCursor;
@@ -1123,7 +1130,8 @@ end;
   commits as the plan had, should one leave its changes behind. }
 procedure TRepoFrame.ComposeNext;
 var
-  i: integer;
+  i, At: integer;
+  Next: TStringList;
 begin
   if not FComposing then
     Exit;
@@ -1143,12 +1151,28 @@ begin
     ComposeEnd(rsComposeUnread);
     Exit;
   end;
+  SyncPlan(FCommitPlan, FComposeSeen);
+  { The files the commit to make takes whole, as they are now: each is
+    read for it, so not those of the commits after. }
   FComposeStamps := nil;
   SetLength(FComposeStamps, Length(FComposeSeen));
-  for i := 0 to High(FComposeSeen) do
-    if FComposeSeen[i].Block = 0 then
-      FComposeStamps[i] := ComposeStamp(FComposeSeen[i].Path);
-  SyncPlan(FCommitPlan, FComposeSeen);
+  if FCommitPlan <> nil then
+  begin
+    Next := TStringList.Create;
+    try
+      Next.UseLocale := False;
+      Next.CaseSensitive := True;
+      Next.Sorted := True;
+      Next.Duplicates := dupIgnore;
+      for i := 0 to High(FCommitPlan[0].Changes) do
+        Next.Add(FCommitPlan[0].Changes[i].Path);
+      for i := 0 to High(FComposeSeen) do
+        if (FComposeSeen[i].Block = 0) and Next.Find(FComposeSeen[i].Path, At) then
+          FComposeStamps[i] := ComposeStamp(FComposeSeen[i].Path);
+    finally
+      Next.Free;
+    end;
+  end;
   if FCommitPlan = nil then
     ComposeEnd('')
   else if (FComposeLeft <= 0) or not CanCompose then

@@ -672,6 +672,7 @@ begin
           a notice of one is closed when another repository opens. }
         if FNoticeCommit then
         begin
+          FRetryPlanned := FNoticePlanned;
           StartCommit;
           Exit;
         end;

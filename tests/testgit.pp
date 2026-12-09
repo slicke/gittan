@@ -129,6 +129,7 @@ type
     procedure TestRevertFiles;
     procedure TestRevertLinks;
     procedure TestFileChangesLoneCR;
+    procedure TestFileFingerprint;
     procedure TestFileChangesLiteral;
     procedure TestBranchBesideTag;
     procedure TestGraphOnOrphanBranch;
@@ -4943,6 +4944,31 @@ begin
   finally
     Lines.Free;
   end;
+end;
+
+{ A file taken whole is told by what it holds and its mode, not by its
+  size and time. }
+procedure TGitRepoTest.TestFileFingerprint;
+var
+  Name, Was: string;
+begin
+  Name := IncludeTrailingPathDelimiter(FDir) + 'whole.bin';
+  AssertEquals('-', FileFingerprint(Name));
+  WriteFile('whole.bin', 'abc');
+  Was := FileFingerprint(Name);
+  AssertEquals(Was, FileFingerprint(Name));
+  { The same size, within the same second. }
+  WriteFile('whole.bin', 'abd');
+  AssertTrue(Was <> FileFingerprint(Name));
+  {$ifdef unix}
+  Was := FileFingerprint(Name);
+  AssertEquals(0, FpChmod(Name, &755));
+  AssertTrue('the mode alone', Was <> FileFingerprint(Name));
+  Was := FileFingerprint(Name);
+  DeleteFile(Name);
+  AssertEquals(0, fpSymlink('abd', PChar(Name)));
+  AssertEquals('labd', FileFingerprint(Name));
+  {$endif}
 end;
 
 procedure TGitRepoTest.TestRevertFiles;

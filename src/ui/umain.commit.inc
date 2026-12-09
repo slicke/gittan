@@ -1210,20 +1210,32 @@ var
   Parts: TGittanCommitParts;
   Options: TGittanCommitOptions;
   Err: string;
+  Planned: boolean;
 begin
+  { Commit Again of a planned commit that failed is held to the plan
+    as the commit was: Commit All itself is over by then. }
+  Planned := FComposing or FRetryPlanned;
+  FRetryPlanned := False;
   if (FCommitJob <> nil) or (FRemoteJob <> nil) or not FCanCommit or
     not EnsureIdentity then
     Exit;
   Paths := TStringList.Create;
   try
+    { A.txt is not a.txt to what looks a path up in the list. }
+    Paths.UseLocale := False;
+    Paths.CaseSensitive := True;
     ChosenCommitPaths(Paths);
     if not LockedCommitAsk(Paths, FCommitAmend.Checked) then
       Exit;
     { One of Commit All's: not if its files changed since it was laid
       out, or another branch was checked out, while the question above
       was open. ComposeNext stops then. }
-    if FComposing and not ComposeAsSeen(Paths) then
+    if Planned and not ComposeAsSeen(Paths) then
+    begin
+      if not FComposing then
+        StatusNote(rsRetryStale, True);
       Exit;
+    end;
     { The files with changes left out go in as their text without them
       (see umain.leaveout.inc). }
     if not CommitParts(Paths, Parts, Err) then
@@ -1241,8 +1253,12 @@ begin
       { A listener may have shown an alert, which leaves the same time
         for an edit as the question did: a file without changes left
         out goes in as it is on disk. }
-      if FComposing and not ComposeAsSeen(Paths) then
+      if Planned and not ComposeAsSeen(Paths) then
+      begin
+        if not FComposing then
+          StatusNote(rsRetryStale, True);
         Exit;
+      end;
     end;
     Options := [];
     if FSignOff then
@@ -1251,11 +1267,16 @@ begin
       Include(Options, coNoVerify);
     { One of Commit All's takes its files alone: a merge begun since
       it was laid out would make it a commit of the whole index. }
-    if FComposing then
+    if Planned then
       Include(Options, coNoOperation);
+    FCommitWhole := FRepo.Operation <> '';
     FCommitJob := TGittanCommitJob.Create(FRepo.Root, WithCoAuthors(FCommitMemo.Text,
       FCoAuthors), Paths, FCommitAmend.Checked, Parts, Options);
     FCommitJob.Draft := FCommitMemo.Text;
+    { And on the branch the plan was agreed to for, which the job asks
+      about itself as it starts. }
+    if Planned then
+      FCommitJob.OnBranch := FComposeBranch;
   finally
     Paths.Free;
   end;
@@ -1366,8 +1387,11 @@ begin
     files. }
   Moved := Job.Branch <> '';
   Amended := FCommitAmend.Checked and not Moved;
-  if Job.Ok and not Moved and not Amended then
+  { Not after a merge's commit, which wrote every file of the index:
+    one not chosen may be another in the new HEAD. }
+  if Job.Ok and not Moved and not Amended and not FCommitWhole then
     CarryComposeMemos(Job.Id, Job.Paths);
+  FNoticePlanned := coNoOperation in Job.Options;
   if Job.Ok then
   begin
     { The job's: the field may have been changed since. }

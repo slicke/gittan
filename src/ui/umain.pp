@@ -407,8 +407,9 @@ type
       its commit being started was laid out from (ComposeAsSeen). }
     FComposeBranch: string;
     FComposeSeen: TGittanChanges;
-    { For each of FComposeSeen that is a file whole, the file's size and
-      time then (ComposeStamp): such a change has no lines to tell an
+    { For each of FComposeSeen that is a file whole in the commit being
+      started, what the file held and its mode then (ComposeStamp,
+      FileFingerprint): such a change has no lines to tell an
       edit by. }
     FComposeStamps: array of string;
     { A file the plan has in blocks whose diff ComposeChanges could not
@@ -1128,6 +1129,13 @@ type
     { The notice tells of a failed commit: its first button commits
       again. }
     FNoticeCommit: boolean;
+    { That commit was one of Commit All's: made again from the notice it
+      is still held to its plan (FRetryPlanned, for the StartCommit the
+      notice calls). }
+    FNoticePlanned, FRetryPlanned: boolean;
+    { The commit under way is of the whole index (a merge's): it wrote
+      more files than those chosen. }
+    FCommitWhole: boolean;
     { The banner over the file header and the summary: what failed, until
       it is closed (BannerError). }
     FBanner: TGittanBanner;
@@ -3250,6 +3258,10 @@ resourcestring
   rsPlanUnread = 'The changes of %s could not be read, so the plan was left as it is';
   rsComposeUnread = 'Commit All stopped after %d of the plan''s commits, since the ' +
     'changes of a file in the plan could not be read';
+  rsRetryStale = 'Not committed: the changes, the branch or what the repository is in the ' +
+    'middle of are not as the plan had them. Look at Commit > Compose Commits again';
+  rsSearchUnsaved = 'The file has changes that are not saved: the hit is where the saved ' +
+    'file has it';
   rsPlanStale = 'The changes are not as the plan had them, so nothing was included: ' +
     'look at Commit > Compose Commits again';
   rsPlanOne = '%s sees the changes as one commit';
