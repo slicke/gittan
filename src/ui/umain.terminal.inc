@@ -330,6 +330,10 @@ begin
     FileTree.Selected := nil;
     OpenFile(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath));
   end;
+  { The search read the file as it is saved: with changes in the editor
+    that are not, the row may be another by now, which is said. }
+  if (FEditPath <> '') and Edit.Modified and (ShownRelPath = APath) then
+    StatusNote(rsSearchUnsaved, True);
   ShowFileLine(APath, ARow);
   { The caret at the match: git counts bytes, the editor UTF-16 units. }
   if (ACol > 1) and Edit.Visible and (ShownRelPath = APath) and (Edit.Carets.Count > 0) then
@@ -406,6 +410,10 @@ const
 var
   i, At: integer;
 begin
+  { None without a repository: what was kept is of the one closed for
+    another that then did not open. }
+  if FRepo.Root = '' then
+    Exit('');
   At := -1;
   for i := 0 to High(FTermLinks) do
     if FTermLinks[i].Id = AId then

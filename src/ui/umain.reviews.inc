@@ -166,7 +166,13 @@ begin
     those, as a click on it among the files would (which asks about
     choices not saved). }
   if (ALine > 0) and (FView = gvMerge) and (ShownRelPath = APath) then
+  begin
+    { Asked before the file is read: a save of the choices writes it,
+      and the text shown would be the one from before. }
+    if not FlushMerge then
+      Exit;
     OpenFile(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath));
+  end;
   if (ALine <= 0) or not Edit.Visible or (ShownRelPath <> APath) then
     Exit;
   Row := RowOf(ALine);
