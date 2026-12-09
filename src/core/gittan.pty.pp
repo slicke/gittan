@@ -79,7 +79,10 @@ type
     function Start(const AProgram: string; const AArgs: array of string;
       const ADir: string; AEnv: TStrings; ACols, ARows: integer): boolean;
     {** Waits for what the program writes and puts up to ACount bytes of
-      it in ABuffer; 0 once the terminal is closed on its side. }
+      it in ABuffer; 0 once the terminal is closed on its side. On
+      Windows only WaitReadable sees that the program ended and closes
+      its console, which is what ends the output: call it before each
+      Read, as the reader does, or the Read after the last byte waits. }
     function Read(var ABuffer; ACount: integer): integer;
     {** True when Read has something to return (bytes or the end) within
       AMs milliseconds. }
@@ -864,6 +867,12 @@ begin
   begin
     FError := 'CreatePseudoConsole: ' + SysErrorMessage(R);
     FConsole := nil;
+    { The pipes' own ends go too: the view keeps a pty that did not
+      start until the next one. }
+    CloseHandle(FInput);
+    CloseHandle(FOutput);
+    FInput := 0;
+    FOutput := 0;
     Exit;
   end;
   Line := UTF8Decode(QuoteArg(AProgram));
