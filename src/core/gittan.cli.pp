@@ -132,15 +132,17 @@ begin
     'start "" ' + Exe + ' %*'#13#10;
 end;
 
-function SameDir(const A, B: string; AIgnoreCase: boolean): boolean;
+function SameDir(const A, B: string; ASep: char; AIgnoreCase: boolean): boolean;
 
-  { Without the separator a PATH's folder may end with, either one:
-    what this platform takes for a separator does not say what the
-    value's are. }
+  { Without the separator a PATH's folder may end with. Which those
+    are the value says, not the platform this runs on: in one parted
+    by ";" (Windows) either slash, in any other "/" alone, where a
+    backslash is part of a name. }
   function Bare(const ADir: string): string;
   begin
     Result := ADir;
-    if (Result <> '') and (Result[Length(Result)] in ['/', '\']) then
+    if (Result <> '') and ((Result[Length(Result)] = '/') or
+      ((ASep = ';') and (Result[Length(Result)] = '\'))) then
       SetLength(Result, Length(Result) - 1);
   end;
 
@@ -157,7 +159,7 @@ var
   S: string;
 begin
   for S in APath.Split([ASep]) do
-    if SameDir(S, ADir, AIgnoreCase) then
+    if SameDir(S, ADir, ASep, AIgnoreCase) then
       Exit(True);
   Result := False;
 end;
@@ -169,7 +171,7 @@ var
 begin
   Result := '';
   for S in APath.Split([ASep]) do
-    if not SameDir(S, ADir, AIgnoreCase) then
+    if not SameDir(S, ADir, ASep, AIgnoreCase) then
     begin
       if Result <> '' then
         Result := Result + ASep;
