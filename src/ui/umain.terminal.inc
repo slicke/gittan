@@ -307,6 +307,9 @@ begin
   FSearchJob.Stop(False);
   FBlameZombies.Add(FSearchJob);
   FSearchJob := nil;
+  { Every change of the text gives one up: those that have ended since
+    go now, so that typing leaves no more than the last behind. }
+  FBlameZombies.FreeFinished(False);
 end;
 
 { A hit picked: its file at its row. A click keeps the focus in the
