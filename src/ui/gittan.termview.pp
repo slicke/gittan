@@ -85,7 +85,7 @@ type
     FPaintA, FPaintB: TSelPoint;
     { The screen a selection was made on: one from the other screen is
       dropped when they switch. }
-    FWasAlt: boolean;
+    FAltSwitches: integer;
     FSelWords, FSelLines: boolean;
     FMouseButton: integer;
     { The cell the program last heard the mouse at, so a move inside a
@@ -274,7 +274,7 @@ begin
   if FPty <> nil then
   begin
     FScreen.Reset;
-    FWasAlt := False;
+    FAltSwitches := FScreen.AltSwitches;
     FScreen.ClearHistory;
     FScroll := 0;
     FHasSel := False;
@@ -347,14 +347,14 @@ begin
       FPty.Write(R);
     { A selection does not carry over to the other screen: its lines
       would name other text there. }
-    if FScreen.AltScreen <> FWasAlt then
+    if FScreen.AltSwitches <> FAltSwitches then
     begin
-      FWasAlt := FScreen.AltScreen;
+      FAltSwitches := FScreen.AltSwitches;
       FHasSel := False;
       FSelecting := False;
       { The alternate screen has no history: scrolled back, the view
         would show the main screen's over it until a key came. }
-      if FWasAlt then
+      if FScreen.AltScreen then
         FScroll := 0;
     end;
     { A region that ends over the last row scrolled: the rows under it

@@ -223,6 +223,7 @@ begin
   AssertEquals('the alternate screen has no history', 0, FScreen.HistoryCount);
   FScreen.Write(Esc + '[?1049l');
   AssertFalse(FScreen.AltScreen);
+  AssertEquals(2, FScreen.AltSwitches);
   CheckRows(['shell$ vim', '', '', '']);
   { The wrap still due after the tenth character comes back too. }
   CheckCursor(9, 0);
@@ -253,6 +254,9 @@ begin
   FScreen.Write(Esc + '[4;1H👩‍💻.');
   AssertEquals('👩‍💻.', FScreen.RowText(3));
   CheckCursor(3, 3);
+  { A joiner does not wait past a move of the cursor. }
+  FScreen.Write(Esc + '[2J' + Esc + '[H' + 'A' + #$E2#$80#$8D + #13#10'B');
+  AssertEquals('B', FScreen.RowText(1));
 end;
 
 procedure TTermScreenTest.TestStyles;
@@ -510,6 +514,10 @@ begin
   AssertEquals('http://x/a;b', FScreen.LinkText(R^.Cells[2].Link));
   AssertEquals('http://x/a;b', FScreen.LinkText(R^.Cells[3].Link));
   AssertEquals('', FScreen.LinkText(R^.Cells[4].Link));
+  { An address too long to keep is no link, not a link to its start. }
+  FScreen.Write(Esc + ']8;;http://x/' + StringOfChar('p', 5000) + #7 + 'e' + Esc + ']8;;' + #7);
+  AssertTrue(FScreen[0]^.Cells[5].Link = 0);
+  FScreen.Write(#8' '#8);
   { The same address again is the same link, and erasing takes it
     away. }
   FScreen.Write(Esc + ']8;;http://x/a;b' + #7 + 'd' + Esc + ']8;;' + #7);

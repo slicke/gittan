@@ -85,6 +85,7 @@ type
     FCols, FRows: integer;
     FLines, FOther: TRows;
     FAlt: boolean;
+    FAltSwitches: integer;
     FHistory: array of TGittanTermRow;
     FHistStart, FHistCount, FScrollback: integer;
     FPushed: int64;
@@ -120,6 +121,8 @@ type
     FParams, FInter: string;
     FPrivate: char;
     FString: string;
+    { The string was longer than MaxString: FString is its start only. }
+    FStringCut: boolean;
     FUtf8Code: cardinal;
     FUtf8Need: integer;
     FResponse: string;
@@ -209,6 +212,9 @@ type
       underline, 5 and 6 a bar. }
     property CursorShape: integer read FCursorShape;
     property AltScreen: boolean read FAlt;
+    {** How many times the screen went to or from the alternate one:
+      two in one write leave AltScreen as it was. }
+    property AltSwitches: integer read FAltSwitches;
     property AppCursorKeys: boolean read FAppCursor;
     property AppKeypad: boolean read FAppKeypad;
     property BracketedPaste: boolean read FBracketedPaste;
@@ -584,6 +590,9 @@ procedure TGittanTermScreen.LeaveLast;
 begin
   FWrapNext := False;
   FOnLast := False;
+  { A joiner waits for the character after it, not for one written
+    elsewhere. }
+  FJoinNext := False;
 end;
 
 procedure TGittanTermScreen.CarriageReturn;
@@ -956,6 +965,7 @@ begin
   FLines := FOther;
   FOther := T;
   FAlt := AOn;
+  Inc(FAltSwitches);
   if AOn and AClear then
     for i := 0 to FRows - 1 do
       FLines[i] := NewRow(FCols);
@@ -1259,14 +1269,18 @@ begin
     7:
       begin
         Text := DecodeFileUrl(Text);
-        if Text <> '' then
+        { The start of a longer path is another folder. }
+        if (Text <> '') and not FStringCut then
           FWorkDir := Text;
       end;
     8:
       begin
-        { `8;params;address`: an empty address ends the link. }
+        { `8;params;address`: an empty address ends the link. The
+          start of a longer address is another page: no link then. }
         Semi := Pos(';', Text);
-        if Semi > 0 then
+        if FStringCut then
+          FLink := 0
+        else if Semi > 0 then
           FLink := LinkIndex(Copy(Text, Semi + 1, MaxInt));
       end;
   end;
@@ -1378,7 +1392,9 @@ begin
           begin
             U := TermUtf8(FUtf8Code);
             if Length(FString) + Length(U) <= MaxString then
-              FString := FString + U;
+              FString := FString + U
+            else
+              FStringCut := True;
           end
           else if FState = psGround then
             Print(FUtf8Code);
@@ -1428,11 +1444,13 @@ begin
               begin
                 FState := psOsc;
                 FString := '';
+                FStringCut := False;
               end;
             'P', 'X', '^', '_':
               begin
                 FState := psDcs;
                 FString := '';
+                FStringCut := False;
               end;
             ' '..'/':
               begin
@@ -1506,7 +1524,9 @@ begin
             end;
           else
             if Length(FString) < MaxString then
-              FString := FString + C;
+              FString := FString + C
+            else
+              FStringCut := True;
         end;
       psOscEsc:
         begin
