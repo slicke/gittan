@@ -3257,6 +3257,9 @@ resourcestring
     'branch is checked out now: Commit > Compose Commits has the rest';
   rsComposeChanged = 'Commit All stopped after %d of the plan''s commits, since the ' +
     'changes left have no message: Commit > Compose Commits has them';
+  rsComposeMerged = 'Commit All stopped after %d of the plan''s commits, since git now ' +
+    'shows blocks of %s as one: Commit > Compose Commits has it in the first commit it ' +
+    'was in, with the messages';
   rsPlanUnread = 'The changes of %s could not be read, so the plan was left as it is';
   rsComposeUnread = 'Commit All stopped after %d of the plan''s commits, since the ' +
     'changes of a file in the plan could not be read';

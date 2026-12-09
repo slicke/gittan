@@ -31,6 +31,7 @@ type
     procedure TestSync;
     procedure TestSyncTwins;
     procedure TestSyncWholeToBlocks;
+    procedure TestSyncRedrawn;
     procedure TestSyncMany;
     procedure TestSyncManyFirstGone;
     procedure TestSyncManyMoved;
@@ -233,6 +234,48 @@ begin
   AssertEquals(2, Length(Plan[1].Changes));
   AssertEquals(1, Plan[1].Changes[0].Block);
   AssertEquals(2, Plan[1].Changes[1].Block);
+end;
+
+{ HEAD a a a a b, the work tree b a b b a: git's three blocks, and once
+  the last is committed, the two left as one. That one goes into the
+  first commit that had a part of it, with both messages; an edit made
+  meanwhile, with a line of its own, is no such block. }
+procedure TComposeTest.TestSyncRedrawn;
+var
+  Before: TGittanChanges;
+  Plan, Kept: TGittanComposePlan;
+  Merged: TStringArray;
+  Follow: integer;
+begin
+  Lines(['+b', ' a', '-a', '-a', '-a', ' b', '+b', '+a']);
+  Before := FileChangesOf('f', FLines, True, 3, 3);
+  AssertEquals(3, Length(Before));
+  Plan := nil;
+  SetLength(Plan, 3);
+  Plan[0].Message := 'Append';
+  Insert(Before[2], Plan[0].Changes, 0);
+  Plan[1].Message := 'Insert';
+  Insert(Before[0], Plan[1].Changes, 0);
+  Plan[2].Message := 'Remove';
+  Insert(Before[1], Plan[2].Changes, 0);
+  Kept := Copy(Plan);
+
+  Lines(['-a', '-a', '-a', '+b', ' a', ' b', ' b', ' a']);
+  Follow := -1;
+  SyncPlan(Plan, FileChangesOf('f', FLines, True, 1, 3), Follow, Merged);
+  AssertEquals(1, Length(Merged));
+  AssertEquals('f', Merged[0]);
+  AssertEquals('the commit made gone, the two as one', 1, Length(Plan));
+  AssertEquals(1, Length(Plan[0].Changes));
+  AssertEquals('Insert'#10#10'Remove', Plan[0].Message);
+
+  { The block has a line none of them had: an edit, as before. }
+  Plan := Kept;
+  Lines(['-a', '-a', '-a', '+c', ' a', ' b', ' b', ' a']);
+  SyncPlan(Plan, FileChangesOf('f', FLines, True, 1, 3), Follow, Merged);
+  AssertEquals(0, Length(Merged));
+  AssertEquals('only the commit without a message', 1, Length(Plan));
+  AssertEquals('', Plan[0].Message);
 end;
 
 { Thousands of one edit in a file: paired without a table of them

@@ -1140,8 +1140,9 @@ end;
   commits as the plan had, should one leave its changes behind. }
 procedure TRepoFrame.ComposeNext;
 var
-  i, At: integer;
+  i, At, Follow: integer;
   Next: TStringList;
+  Merged: TStringArray;
 begin
   if not FComposing then
     Exit;
@@ -1161,7 +1162,16 @@ begin
     ComposeEnd(rsComposeUnread);
     Exit;
   end;
-  SyncPlan(FCommitPlan, FComposeSeen);
+  Follow := -1;
+  SyncPlan(FCommitPlan, FComposeSeen, Follow, Merged);
+  { Blocks git drew anew went into one commit: what that one takes is
+    not what the user agreed to, so they look at it first. }
+  if Merged <> nil then
+  begin
+    ComposeEnd(Format(rsComposeMerged, ['%d', StringReplace(Merged[0], '%', '%%',
+      [rfReplaceAll])]));
+    Exit;
+  end;
   { The files of the commit to make, as they are now, at the first
     change of each: each is read for it, so not those of the commits
     after. }

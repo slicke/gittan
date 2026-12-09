@@ -96,10 +96,20 @@ function OnePerFilePlan(const AChanges: TGittanChanges): TGittanComposePlan;
   content (the same edit twice in a file) keep their order by line, so
   each stays in its commit when lines come in above them. AFollow, the
   index of a commit, is where that commit is afterwards, -1 when it was
-  dropped. }
+  dropped.
+
+  Git may draw a file's blocks anew once some of them are committed
+  (lines alike near each other: two blocks become one). Blocks of ANow
+  that no planned change is, whose lines are those of planned blocks
+  gone (the commit just made is not in the diff any more), go into the
+  first commit that had one of those, and a commit they leave empty
+  gives it its message, which follows the one there; AMerged has their
+  files, each once, for the user to look at before a commit goes on. }
 procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges);
 procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges;
   var AFollow: integer);
+procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges;
+  var AFollow: integer; out AMerged: TStringArray);
 
 {** The files the commit AIndex takes, each once, in the plan's order. }
 function PlanPaths(const APlan: TGittanComposePlan; AIndex: integer): TStringArray;
@@ -557,6 +567,28 @@ end;
 
 procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges;
   var AFollow: integer);
+var
+  Merged: TStringArray;
+begin
+  SyncPlan(APlan, ANow, AFollow, Merged);
+end;
+
+{ The lines of AChange's pairs, each its side's letter and text. }
+procedure AddPairLines(const AChange: TGittanChange; ALines: TStrings);
+var
+  k: integer;
+begin
+  for k := 0 to High(AChange.Pairs) do
+  begin
+    if AChange.Pairs[k].HasOld then
+      ALines.Add('-' + AChange.Pairs[k].Old);
+    if AChange.Pairs[k].HasNew then
+      ALines.Add('+' + AChange.Pairs[k].New);
+  end;
+end;
+
+procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges;
+  var AFollow: integer; out AMerged: TStringArray);
 type
   TPlace = record
     Commit, Change: integer;
@@ -568,12 +600,17 @@ var
   Place: TPlace;
   Rest: TGittanChanges;
   Blocks: array of TGittanChanges;
-  Planned, Lines, Fresh, Pairs: TIntegerDynArray;
+  Planned, Lines, Fresh, Pairs, Donor, Gave: TIntegerDynArray;
   Flat: array of TPlace;
+  NowPaths, Left, Own: TStringList;
+  NowOf, GoneOf: array of TIntegerDynArray;
+  t, Target: integer;
+  Fits: boolean;
   FlatKey, NowKey: array of cardinal;
   FlatHead, FlatNext, NowHead, NowNext: TIntegerDynArray;
   i, j, k, p, q, f, g, Total, Size: integer;
 begin
+  AMerged := nil;
   Taken := nil;
   SetLength(Taken, Length(ANow));
   Done := nil;
@@ -711,6 +748,103 @@ begin
             Taken[k] := True;
             Insert(ANow[k], Blocks[i], Length(Blocks[i]));
           end;
+  { Blocks git drew anew: per file, the lines of its blocks no change
+    took are matched against those of its planned blocks gone, from the
+    last commit back (the commit just made is the first, and its lines
+    are in no block now). Only when every line is one of theirs are the
+    blocks theirs; an edit made meanwhile has lines of its own. }
+  Donor := nil;
+  SetLength(Donor, Length(APlan));
+  for i := 0 to High(Donor) do
+    Donor[i] := -1;
+  NowPaths := TStringList.Create;
+  Left := TStringList.Create;
+  Own := TStringList.Create;
+  try
+    { Each file with blocks no change took, and per file those blocks
+      and its planned blocks gone, from the last commit back: one look
+      per change, not one per file at every change. }
+    NowPaths.UseLocale := False;
+    NowPaths.CaseSensitive := True;
+    NowPaths.Sorted := True;
+    NowPaths.Duplicates := dupIgnore;
+    for k := 0 to High(ANow) do
+      if not Taken[k] and (ANow[k].Block <> 0) then
+        NowPaths.Add(ANow[k].Path);
+    NowOf := nil;
+    SetLength(NowOf, NowPaths.Count);
+    GoneOf := nil;
+    SetLength(GoneOf, NowPaths.Count);
+    if NowPaths.Count > 0 then
+    begin
+      for k := 0 to High(ANow) do
+        if not Taken[k] and NowPaths.Find(ANow[k].Path, t) then
+          Insert(k, NowOf[t], Length(NowOf[t]));
+      for f := Total - 1 downto 0 do
+      begin
+        i := Flat[f].Commit;
+        j := Flat[f].Change;
+        if Gone[i][j] and (APlan[i].Changes[j].Block <> 0) and
+          NowPaths.Find(APlan[i].Changes[j].Path, t) then
+          Insert(f, GoneOf[t], Length(GoneOf[t]));
+      end;
+    end;
+    Left.UseLocale := False;
+    Left.CaseSensitive := True;
+    Left.Sorted := True;
+    Left.Duplicates := dupAccept;
+    Own.UseLocale := False;
+    Own.CaseSensitive := True;
+    for t := 0 to NowPaths.Count - 1 do
+    begin
+      Left.Clear;
+      for k := 0 to High(NowOf[t]) do
+        AddPairLines(ANow[NowOf[t][k]], Left);
+      Target := -1;
+      Gave := nil;
+      for g := 0 to High(GoneOf[t]) do
+      begin
+        if Left.Count = 0 then
+          Break;
+        i := Flat[GoneOf[t][g]].Commit;
+        j := Flat[GoneOf[t][g]].Change;
+        { Taken out of what is left when all its lines are there. }
+        Own.Clear;
+        AddPairLines(APlan[i].Changes[j], Own);
+        Fits := Own.Count > 0;
+        for k := 0 to Own.Count - 1 do
+          if Left.Find(Own[k], p) then
+            Left.Delete(p)
+          else
+          begin
+            Fits := False;
+            for q := 0 to k - 1 do
+              Left.Add(Own[q]);
+            Break;
+          end;
+        if Fits then
+        begin
+          Insert(i, Gave, Length(Gave));
+          Target := i;
+        end;
+      end;
+      if (Target < 0) or (Left.Count > 0) then
+        Continue;
+      for k := 0 to High(Gave) do
+        if (Gave[k] <> Target) and ((Donor[Gave[k]] < 0) or (Target < Donor[Gave[k]])) then
+          Donor[Gave[k]] := Target;
+      for k := 0 to High(NowOf[t]) do
+      begin
+        Taken[NowOf[t][k]] := True;
+        Insert(ANow[NowOf[t][k]], Blocks[Target], Length(Blocks[Target]));
+      end;
+      Insert(NowPaths[t], AMerged, Length(AMerged));
+    end;
+  finally
+    Own.Free;
+    Left.Free;
+    NowPaths.Free;
+  end;
   for i := High(APlan) downto 0 do
   begin
     for j := High(APlan[i].Changes) downto 0 do
@@ -718,6 +852,13 @@ begin
         Delete(APlan[i].Changes, j, 1);
     for k := 0 to High(Blocks[i]) do
       PlaceChange(APlan[i].Changes, Blocks[i][k]);
+    { Its blocks went to an earlier commit: its message goes with them. }
+    if (APlan[i].Changes = nil) and (Donor[i] >= 0) and (Trim(APlan[i].Message) <> '') then
+      if Trim(APlan[Donor[i]].Message) = '' then
+        APlan[Donor[i]].Message := APlan[i].Message
+      else
+        APlan[Donor[i]].Message := TrimRight(APlan[Donor[i]].Message) + #10#10 +
+          APlan[i].Message;
     if APlan[i].Changes = nil then
     begin
       Delete(APlan, i, 1);
