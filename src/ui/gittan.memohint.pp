@@ -196,11 +196,21 @@ begin
     ABlue / 255, 1);
 end;
 
+var
+  { The memo's own color as it was last read off a first character
+    that was not colored here, and the name of the attribute that marks
+    what was. }
+  PlainInk: NSColor = nil;
+  OverMark: NSString = nil;
+
 { The attributes go into the text storage, since a temporary attribute
   of the layout manager takes no font. A plain text view gives the font
   and color of its first character as its own, so the font is read with
-  the bold taken off again, and the color before anything is colored
-  (the first character is past the limit only with a limit of 0). }
+  the bold taken off again. The color is read only off a first
+  character this did not color: what is past the limit is marked
+  (OverMark), and once the characters before it are deleted the first
+  one left has the warning color, which would be taken for the memo's
+  and put on the whole message. The color read last is used then. }
 procedure StyleMemoSubject(AScrollView: PtrUInt; AHard: integer;
   AOverRed, AOverGreen, AOverBlue: byte);
 var
@@ -227,7 +237,21 @@ begin
   Base := NSFontManager.sharedFontManager.convertFont_toNotHaveTrait(View.font,
     NSBoldFontMask);
   Bold := NSFontManager.sharedFontManager.convertFont_toHaveTrait(Base, NSBoldFontMask);
-  Ink := View.textColor;
+  if OverMark = nil then
+    OverMark := NSString.alloc.initWithUTF8String('GittanOverLimit');
+  if Store.attribute_atIndex_effectiveRange(OverMark, 0, nil) = nil then
+  begin
+    Ink := View.textColor;
+    if Ink <> nil then
+    begin
+      Ink.retain;
+      if PlainInk <> nil then
+        PlainInk.release;
+      PlainInk := Ink;
+    end;
+  end
+  else
+    Ink := PlainInk;
   if Ink = nil then
     Ink := NSColor.textColor;
   LineStart := 0;
@@ -240,6 +264,7 @@ begin
   Store.addAttribute_value_range(NSForegroundColorAttributeName, Ink,
     NSMakeRange(0, Len));
   Store.removeAttribute_range(NSParagraphStyleAttributeName, NSMakeRange(0, Len));
+  Store.removeAttribute_range(OverMark, NSMakeRange(0, Len));
   if TextEnd > 0 then
     Store.addAttribute_value_range(NSFontAttributeName, Bold, NSMakeRange(0, TextEnd));
   { AHard counts characters as the counter does, the range UTF-16
@@ -256,9 +281,12 @@ begin
     Dec(Left);
   end;
   if (AHard >= 0) and (Left <= 0) and (TextEnd > HardAt) then
+  begin
     Store.addAttribute_value_range(NSForegroundColorAttributeName,
       ColorOf(AOverRed, AOverGreen, AOverBlue),
       NSMakeRange(HardAt, TextEnd - HardAt));
+    Store.addAttribute_value_range(OverMark, OverMark, NSMakeRange(HardAt, TextEnd - HardAt));
+  end;
   { The gap only under a subject with something after it, so a message
     of one line is no taller than it was. }
   if LineEnd < Len then
