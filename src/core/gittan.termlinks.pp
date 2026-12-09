@@ -119,12 +119,25 @@ var
   { The address that starts at APos; the position after it. }
   function Url(APos: integer): integer;
   var
-    Stop, i, Open: integer;
-    Opens, Closes: char;
+    Stop, Parens, Squares: integer;
   begin
+    { How many more of each bracket the address opens than it closes,
+      counted once: counted again for every bracket taken off its end,
+      a row of thousands of them was millions of bytes read as the
+      mouse moved. }
     Stop := APos;
+    Parens := 0;
+    Squares := 0;
     while (Stop <= Length(AText)) and not (AText[Stop] in UrlEnds) do
+    begin
+      case AText[Stop] of
+        '(': Inc(Parens);
+        ')': Dec(Parens);
+        '[': Inc(Squares);
+        ']': Dec(Squares);
+      end;
       Inc(Stop);
+    end;
     { The sentence's own punctuation after it, and a bracket that
       closes one opened before the address: one of its own kind, so the
       "]" of "[https://host/a(b]" is not taken for the "(" 's. }
@@ -132,21 +145,18 @@ var
       case AText[Stop - 1] of
         '.', ',', ';', ':', '!', '?':
           Dec(Stop);
-        ')', ']':
+        ')':
           begin
-            Closes := AText[Stop - 1];
-            if Closes = ')' then
-              Opens := '('
-            else
-              Opens := '[';
-            Open := 0;
-            for i := APos to Stop - 1 do
-              if AText[i] = Opens then
-                Inc(Open)
-              else if AText[i] = Closes then
-                Dec(Open);
-            if Open >= 0 then
+            if Parens >= 0 then
               Break;
+            Inc(Parens);
+            Dec(Stop);
+          end;
+        ']':
+          begin
+            if Squares >= 0 then
+              Break;
+            Inc(Squares);
             Dec(Stop);
           end;
         else
