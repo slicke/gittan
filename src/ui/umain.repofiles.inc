@@ -258,7 +258,7 @@ end;
 
 procedure TRepoFrame.LayoutRepoFiles;
 var
-  Limit, Room, Open, TreeKeep, TreeRows: integer;
+  Limit, Room, Open, TreeKeep, TreeFloor, TreeRows: integer;
   Node: TTreeNode;
 
   { A panel at the bottom grows or shrinks at its top edge: alBottom
@@ -318,9 +318,12 @@ begin
   if (FSubPanel <> nil) and FSubPanel.Visible then
     Dec(Room, FSubHeader.Height);
   Open := Ord(Opened(FRepoPanel, FRepoHeader)) + Ord(Opened(FSubPanel, FSubHeader));
-  { What the tree of changed files keeps: its rows (the changes' header
-    row and the placeholder fit in MinFileTree), less what the open
-    sections need to keep their least. }
+  { What the tree of changed files keeps: its rows, less what the open
+    sections need to keep their least, but never less than its floor.
+    The floor is MinFileTree while it has no rows, which the placeholder
+    fits in, and the height of its rows when they take less: a floor
+    above them left the space under two changed files empty while an
+    open section in a low window got no row and hid its list. }
   TreeRows := 0;
   Node := FileTree.Items.GetFirstVisibleNode;
   while Node <> nil do
@@ -328,8 +331,11 @@ begin
     Inc(TreeRows);
     Node := Node.GetNextVisible;
   end;
-  TreeKeep := Max(Px(MinFileTree), TreeRows * Max(FileTree.DefaultItemHeight, 8) + 4);
-  TreeKeep := Max(Px(MinFileTree), Min(TreeKeep,
+  TreeKeep := TreeRows * Max(FileTree.DefaultItemHeight, 8) + 4;
+  TreeFloor := Px(MinFileTree);
+  if TreeRows > 0 then
+    TreeFloor := Min(TreeFloor, TreeKeep);
+  TreeKeep := Max(TreeFloor, Min(Max(TreeFloor, TreeKeep),
     Room - Open * (MinSectionRows * Max(FRepoTree.DefaultItemHeight, 8) + 4)));
   Dec(Room, TreeKeep);
   if Open > 0 then
