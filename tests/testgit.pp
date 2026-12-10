@@ -5043,6 +5043,10 @@ begin
   AssertEquals('mine'#10, string(Bytes));
   AssertFalse('no file', ReadOwnBytes(Root + 'none.txt', Bytes));
   {$ifdef unix}
+  { A FIFO is no file to read: refused, without waiting for a writer. }
+  AssertEquals(0, FpMkFifo(Root + 'fifo.txt', &600));
+  AssertFalse('a FIFO', ReadOwnBytes(Root + 'fifo.txt', Bytes));
+  AssertEquals(0, FpUnlink(Root + 'fifo.txt'));
   AssertEquals(0, fpSymlink('own.txt', PChar(Root + 'link.txt')));
   {$else}
   {$ifdef windows}

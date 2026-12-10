@@ -9,10 +9,11 @@ unit gittan.cmdlogview;
 
   A click picks a row, and the picked row shows under it where the
   command ran, how it ended and the start of what it wrote. Copy copies
-  the picked command with every argument Gittan gave it; the menu also
-  copies what it wrote and empties the list. With Root set, only the
-  commands run in that folder or under it are listed, so a tab shows
-  its own repository's.
+  the picked command as the log recorded it, every argument Gittan gave
+  it with its secrets starred: to see what ran, not to run it again;
+  the menu also copies what it wrote and empties the list. With Root
+  set, only the commands run in that folder or under it are listed, so
+  a tab shows its own repository's.
 
   A timer asks the log for what came since the last row twice a second
   while the control shows; the commands themselves end on any thread. }

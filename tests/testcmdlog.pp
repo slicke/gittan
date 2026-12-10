@@ -8,7 +8,7 @@ unit testcmdlog;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, gittan.cmdlog, gittan.git;
+  Classes, SysUtils, fpcunit, testregistry, gittan.cmdlog, gittan.git, testhelpers;
 
 type
   TCmdLogTest = class(TTestCase)
@@ -21,6 +21,7 @@ type
     procedure TestSecret;
     procedure TestCleared;
     procedure TestSecretCommand;
+    procedure TestGitByAnotherName;
     procedure TestSecretArgs;
     procedure TestRunToolLogs;
   end;
@@ -244,6 +245,44 @@ begin
   end;
 end;
 
+{ A git whose file has another name is git when it is the one Gittan
+  runs (SetCmdLogGitExes, which SetGitExe calls): its credential command
+  keeps no output and its line drops the every-call settings. }
+procedure TCmdLogTest.TestGitByAnotherName;
+var
+  Log: TGittanCmdLog;
+  E: TGittanCmdEntries;
+begin
+  AssertFalse('not known yet', IsSecretCommand('/opt/x/mygit',
+    ['-c', 'a=b', 'credential', 'fill']));
+  SetCmdLogGitExes('/opt/x/mygit', '/opt/x/mygit-run');
+  try
+    AssertTrue(IsSecretCommand('/opt/x/mygit', ['-c', 'a=b', 'credential', 'fill']));
+    AssertTrue('the one started', IsSecretCommand('/opt/x/mygit-run', ['credential', 'fill']));
+    AssertFalse(IsSecretCommand('/opt/x/mygit', ['status']));
+    AssertFalse('another program', IsSecretCommand('/opt/y/mygit', ['credential', 'fill']));
+  finally
+    { As SetGitExe left it. }
+    SetCmdLogGitExes(GitExe, GitRunExe);
+  end;
+  AssertFalse('forgotten', IsSecretCommand('/opt/x/mygit', ['credential', 'fill']));
+  AssertTrue('the real git still is', IsSecretCommand(GitRunExe, ['credential', 'fill']));
+  Log := TGittanCmdLog.Create(2);
+  try
+    Log.SetGitExes('/opt/x/mygit', '');
+    Log.Add('/opt/x/mygit', '', ['-c', 'core.quotepath=false', 'credential', 'fill'], 0,
+      True, 0, 'password=hunter2', '');
+    E := Log.Since(0);
+    AssertEquals('git', E[0].Tool);
+    AssertEquals('', E[0].Output);
+    AssertEquals('git credential fill', CmdLogLine(E[0]));
+    AssertEquals('/opt/x/mygit -c core.quotepath=false credential fill',
+      CmdLogLine(E[0], True));
+  finally
+    Log.Free;
+  end;
+end;
+
 { Where the log was emptied comes with what is new. }
 { A secret given as an argument (an extension's exec of security
   add-generic-password -w) is starred in the entry, which Copy Command
@@ -313,7 +352,7 @@ end;
 
 procedure TCmdLogTest.TestRunToolLogs;
 var
-  Output, Error: string;
+  Output, Error, Dir: string;
   Before: QWord;
   E: TGittanCmdEntries;
   i: integer;
@@ -329,16 +368,30 @@ begin
       (Pos('git version', E[i].Output) = 1) then
       Found := True;
   AssertTrue('git version is in the log', Found);
-  { The exit code, not Unix's wait status (256 for 1). }
-  Before := CmdLog.Last;
-  RunGitIn(GetTempDir, ['rev-parse', '--verify', '--quiet', 'no-such-ref'], Output, Error);
-  E := CmdLog.Since(Before);
-  Found := False;
-  for i := 0 to High(E) do
-    if (Pos('no-such-ref', CmdLogLine(E[i])) > 0) and E[i].Started and
-      (E[i].Status > 0) and (E[i].Status < 256) then
-      Found := True;
-  AssertTrue('the exit code is decoded', Found);
+  { The exit code, not Unix's wait status (256 for 1): in a repository
+  of its own, where rev-parse --verify --quiet ends with 1 for a ref
+  there is not (outside one it would end with 128). }
+  Dir := IncludeTrailingPathDelimiter(GetTempDir) + 'gittan-cmdlog-' +
+    IntToStr(GetProcessID) + PathDelim;
+  RemoveTree(Dir);
+  ForceDirectories(Dir);
+  try
+    AssertTrue(RunGitIn(Dir, ['init', '-q'], Output, Error));
+    Before := CmdLog.Last;
+    RunGitIn(Dir, ['rev-parse', '--verify', '--quiet', 'no-such-ref'], Output, Error);
+    E := CmdLog.Since(Before);
+    Found := False;
+    for i := 0 to High(E) do
+      if (Pos('no-such-ref', CmdLogLine(E[i])) > 0) and E[i].Started and
+        (ExcludeTrailingPathDelimiter(E[i].Dir) = ExcludeTrailingPathDelimiter(Dir)) then
+      begin
+        AssertEquals('the exit code is decoded', 1, E[i].Status);
+        Found := True;
+      end;
+    AssertTrue('the command is in the log', Found);
+  finally
+    RemoveTree(Dir);
+  end;
 end;
 
 initialization

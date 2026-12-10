@@ -1694,7 +1694,8 @@ function RemoteUrlsHold(const AUrls, ARepoPath: string): boolean;
 {** The bytes of the file at AFull itself, never those of a file it is
   a link to: False for a symbolic link (on Windows a junction too),
   also one put in the file's place between a look at it and this read,
-  and for a file that cannot be read. }
+  for what is not a plain file (a FIFO, a device; on Unix) and for a
+  file that cannot be read. }
 function ReadOwnBytes(const AFull: string; out ABytes: RawByteString): boolean;
 
 {** What tells whether the file at AFull is still what it was, for a
@@ -2088,6 +2089,8 @@ begin
     Run := MakeGitRun(Exe);
   GGitRuns.Add(Run);
   GGitRun := Run;
+  { So the Git Log knows this git for one whatever its file is called. }
+  SetCmdLogGitExes(GGitExe, Run.Exe);
 end;
 
 function GitExe: string;
@@ -4516,13 +4519,16 @@ var
 begin
   ABytes := '';
   Result := False;
+  { Without waiting: a FIFO put there would block the open until a
+    writer came, and is refused below with what is not a plain file. }
   repeat
-    Fd := FpOpen(AFull, O_RDONLY);
+    Fd := FpOpen(AFull, O_RDONLY or O_NONBLOCK);
   until (Fd >= 0) or (fpgeterrno <> ESysEINTR);
   if Fd < 0 then
     Exit;
   try
-    if (FpFStat(Fd, Opened) <> 0) or (FpLStat(AFull, Named) <> 0) or
+    if (FpFStat(Fd, Opened) <> 0) or not FpS_ISREG(Opened.st_mode) or
+      (FpLStat(AFull, Named) <> 0) or
       FpS_ISLNK(Named.st_mode) or (Named.st_ino <> Opened.st_ino) or
       (Named.st_dev <> Opened.st_dev) then
       Exit;

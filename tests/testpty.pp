@@ -212,6 +212,25 @@ begin
 end;
 
 procedure TPtyTest.TestResize;
+{$ifdef windows}
+var
+  R, C: integer;
+
+  { Where ' '+S stands last on its line in the output, ended either way;
+    0 when nowhere. }
+  function At(const S: string): integer;
+  var
+    Crlf, Erase: integer;
+  begin
+    Crlf := Pos(' ' + S + #13#10, FOutput);
+    Erase := Pos(' ' + S + #27'[K', FOutput);
+    if (Crlf = 0) or ((Erase > 0) and (Erase < Crlf)) then
+      Result := Erase
+    else
+      Result := Crlf;
+  end;
+{$endif}
+
 begin
   {$ifdef windows}
   { cmd has no signal to wait for: it asks once the line it waits for
@@ -229,8 +248,10 @@ begin
     the line's end first. Rows and Cols above are only what was asked
     for; this is what the console became. }
   AssertTrue('read to end', ReadToEnd(10000));
-  AssertTrue(FOutput, (Pos(' 10'#13#10, FOutput) > 0) or (Pos(' 10'#27'[K', FOutput) > 0));
-  AssertTrue(FOutput, (Pos(' 50'#13#10, FOutput) > 0) or (Pos(' 50'#27'[K', FOutput) > 0));
+  { The height (Lines) comes before the width (Columns). }
+  R := At('10');
+  C := At('50');
+  AssertTrue(FOutput, (R > 0) and (C > R));
   {$else}
   StartSh('trap "stty size; exit 0" WINCH; echo ready; ' +
     'while :; do sleep 0.1; done');

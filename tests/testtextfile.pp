@@ -15,6 +15,7 @@ type
   TTextFileTest = class(TTestCase)
   published
     procedure TestReadFileBytes;
+    procedure TestIsRegularFile;
     procedure TestSplitLf;
     procedure TestBareLine;
     procedure TestNextLine;
@@ -51,6 +52,33 @@ begin
     AssertEquals('', ReadFileBytes(Path));
   finally
     DeleteFile(Path);
+  end;
+end;
+
+{ A plain file, through a link too; no folder, nothing missing, and on
+  Unix no FIFO. }
+procedure TTextFileTest.TestIsRegularFile;
+var
+  Path: string;
+begin
+  Path := GetTempFileName;
+  AssertFalse('missing', IsRegularFile(Path));
+  AssertFalse('a folder', IsRegularFile(GetTempDir));
+  WriteFileReplacing(Path, 'x');
+  try
+    AssertTrue(IsRegularFile(Path));
+    {$IFDEF UNIX}
+    AssertEquals(0, fpSymlink(PChar(Path), PChar(Path + '.link')));
+    AssertTrue('through a link', IsRegularFile(Path + '.link'));
+    AssertEquals(0, FpMkFifo(Path + '.fifo', &600));
+    AssertFalse('a FIFO', IsRegularFile(Path + '.fifo'));
+    {$ENDIF}
+  finally
+    DeleteFile(Path);
+    {$IFDEF UNIX}
+    DeleteFile(Path + '.link');
+    DeleteFile(Path + '.fifo');
+    {$ENDIF}
   end;
 end;
 

@@ -59,6 +59,7 @@ type
     FItems: array of TGittanCmdEntry;
     FStart, FCount: integer;
     FSeq, FCleared: QWord;
+    FGitExe, FGitRunExe: string;
   public
     constructor Create(AMaxEntries: integer = 1000);
     destructor Destroy; override;
@@ -78,10 +79,22 @@ type
     function Last: QWord;
     {** The number of the oldest command kept, Last + 1 when empty. }
     function First: QWord;
+    {** Tells the log the paths git runs by (SetCmdLogGitExes). }
+    procedure SetGitExes(const AExe, ARunExe: string);
+    {** Whether AExe is one of the paths git runs by, whatever its file
+      is called. }
+    function IsGitExe(const AExe: string): boolean;
   end;
 
 {** The log of this program. }
 function CmdLog: TGittanCmdLog;
+
+{** Tells the log the path git runs by (GitExe in gittan.git) and the
+  one it is started by (GitRunExe), so that a git whose file has another
+  name (/opt/x/mygit) counts as git: its secret commands keep no output
+  and its line drops the settings every call has. gittan.git calls it
+  whenever the path is set. }
+procedure SetCmdLogGitExes(const AExe, ARunExe: string);
 
 {** The command as a line for a POSIX shell: the tool and its arguments,
   quoted where a shell would read them otherwise. For git, without the
@@ -116,7 +129,7 @@ procedure CmdLogSecret(AHold: boolean);
   token, glab auth token, auth status --show-token, gcloud auth
   print-access-token), git credential and a credential helper, the
   macOS keychain's password (security ... -w) and the environment (env,
-  printenv). }
+  printenv). git is a file named git or a path SetCmdLogGitExes gave. }
 function IsSecretCommand(const AExe: string; const AArgs: array of string): boolean;
 
 {** "12 ms", "1.4 s", "2 min 5 s". }
@@ -297,13 +310,22 @@ begin
   end;
 end;
 
+procedure SetCmdLogGitExes(const AExe, ARunExe: string);
+begin
+  if GLog <> nil then
+    GLog.SetGitExes(AExe, ARunExe);
+end;
+
 function IsSecretCommand(const AExe: string; const AArgs: array of string): boolean;
 var
   Tool, Arg: string;
   i: integer;
   Auth: boolean;
 begin
-  Tool := LowerCase(ChangeFileExt(ExtractFileName(AExe), ''));
+  if (GLog <> nil) and GLog.IsGitExe(AExe) then
+    Tool := 'git'
+  else
+    Tool := LowerCase(ChangeFileExt(ExtractFileName(AExe), ''));
   if (Tool = 'env') or (Tool = 'printenv') or (Copy(Tool, 1, 15) = 'git-credential-') then
     Exit(True);
   if Tool = 'git' then
@@ -417,11 +439,16 @@ procedure TGittanCmdLog.Add(const AExe, ADir: string; const AArgs: array of stri
 var
   E: TGittanCmdEntry;
   i: integer;
+  IsGit, Secret: boolean;
 begin
   E := Default(TGittanCmdEntry);
   E.Time := Now;
   E.Exe := AExe;
-  E.Tool := ChangeFileExt(ExtractFileName(AExe), '');
+  IsGit := IsGitExe(AExe);
+  if IsGit then
+    E.Tool := 'git'
+  else
+    E.Tool := ChangeFileExt(ExtractFileName(AExe), '');
   if E.Tool = '' then
     E.Tool := AExe;
   E.Dir := ADir;
@@ -432,7 +459,13 @@ begin
   E.Ms := AMs;
   E.Started := AStarted;
   E.Status := AStatus;
-  if (GSecret = 0) and not IsSecretCommand(AExe, AArgs) then
+  { The git this log was told of by its name, whatever its file is
+    called. }
+  if IsGit then
+    Secret := IsSecretCommand('git', AArgs)
+  else
+    Secret := IsSecretCommand(AExe, AArgs);
+  if (GSecret = 0) and not Secret then
   begin
     E.Output := KeptOutput(AOutput);
     E.Error := KeptOutput(AError);
@@ -517,6 +550,35 @@ begin
   EnterCriticalSection(FLock);
   Result := FSeq - QWord(FCount) + 1;
   LeaveCriticalSection(FLock);
+end;
+
+procedure TGittanCmdLog.SetGitExes(const AExe, ARunExe: string);
+begin
+  EnterCriticalSection(FLock);
+  try
+    FGitExe := AExe;
+    FGitRunExe := ARunExe;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+function TGittanCmdLog.IsGitExe(const AExe: string): boolean;
+var
+  Exe, RunExe: string;
+begin
+  if AExe = '' then
+    Exit(False);
+  EnterCriticalSection(FLock);
+  try
+    { Read under the lock: another thread may set new paths. }
+    Exe := FGitExe;
+    RunExe := FGitRunExe;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+  Result := ((Exe <> '') and SameFileName(AExe, Exe)) or
+    ((RunExe <> '') and SameFileName(AExe, RunExe));
 end;
 
 initialization

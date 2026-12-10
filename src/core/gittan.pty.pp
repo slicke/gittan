@@ -848,7 +848,7 @@ var
   Env: TStringList;
   S: string;
   R: HRESULT;
-  Ok: boolean;
+  Ok, Inited: boolean;
 begin
   Result := False;
   FError := '';
@@ -908,6 +908,7 @@ begin
   AttrSize := 0;
   InitializeProcThreadAttributeList(nil, 1, 0, AttrSize);
   Attrs := GetMem(AttrSize);
+  Inited := False;
   try
     FillChar(Info, SizeOf(Info), 0);
     Info.StartupInfo.cb := SizeOf(Info);
@@ -919,8 +920,10 @@ begin
     Info.StartupInfo.hStdOutput := INVALID_HANDLE_VALUE;
     Info.StartupInfo.hStdError := INVALID_HANDLE_VALUE;
     Info.AttributeList := Attrs;
-    Ok := InitializeProcThreadAttributeList(Attrs, 1, 0, AttrSize) and
-      UpdateProcThreadAttribute(Attrs, 0, ProcThreadAttributePseudoConsole,
+    { A list made is deleted again, also when the console could not be
+      put in it. }
+    Inited := InitializeProcThreadAttributeList(Attrs, 1, 0, AttrSize);
+    Ok := Inited and UpdateProcThreadAttribute(Attrs, 0, ProcThreadAttributePseudoConsole,
       FConsole, SizeOf(FConsole), nil, nil);
     if Ok then
     begin
@@ -931,11 +934,14 @@ begin
         PWideChar(EnvBlock), PWideChar(Pointer(Dir)), Info.StartupInfo, Proc);
       if not Ok then
         FError := AProgram + ': ' + SysErrorMessage(GetLastError);
-      DeleteProcThreadAttributeList(Attrs);
     end
+    else if Inited then
+      FError := 'UpdateProcThreadAttribute: ' + SysErrorMessage(GetLastError)
     else
-      FError := 'UpdateProcThreadAttribute: ' + SysErrorMessage(GetLastError);
+      FError := 'InitializeProcThreadAttributeList: ' + SysErrorMessage(GetLastError);
   finally
+    if Inited then
+      DeleteProcThreadAttributeList(Attrs);
     FreeMem(Attrs);
   end;
   if not Ok then

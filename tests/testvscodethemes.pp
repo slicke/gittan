@@ -38,11 +38,13 @@ type
     procedure TestNoRulesNoTheme;
     procedure TestAddSkipsTakenNames;
     procedure TestOtherSideTakesDefault;
+    procedure TestFifoNotRead;
   end;
 
 implementation
 
 uses
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}BaseUnix,{$ENDIF}
   StrUtils, testhelpers;
 
 const
@@ -391,6 +393,34 @@ begin
   AssertTrue('Gittan''s own fit both', SyntaxThemeFits(DefaultSyntaxTheme, False));
   AssertTrue(SyntaxThemeFits(DefaultSyntaxTheme, True));
   AssertFalse(SyntaxThemeFits(-1, True));
+end;
+
+{ A FIFO where a file is read (.obsolete, a package.json, a
+  package.nls.json, a theme file) is passed over: opened, it would hold
+  the scan until something wrote to it. }
+procedure TVSCodeThemesTest.TestFifoNotRead;
+var
+  Refs: TVSCodeThemeRefs;
+begin
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  MakeExtension('a.plain-1.0.0', 'Plain Dark', 'vs-dark', DarkTheme);
+  AssertEquals(0, FpMkFifo(ExtDir + '.obsolete', &600));
+  ForceDirectories(ExtDir + 'b.fifo-1.0.0');
+  AssertEquals(0, FpMkFifo(ExtDir + 'b.fifo-1.0.0' + PathDelim + 'package.json', &600));
+  WriteText(ExtDir + 'c.nls-1.0.0' + PathDelim + 'package.json',
+    '{"contributes":{"themes":[{"label":"%x%","id":"Nls Fallback","path":"./t.json"}]}}');
+  WriteText(ExtDir + 'c.nls-1.0.0' + PathDelim + 't.json', DarkTheme);
+  AssertEquals(0, FpMkFifo(ExtDir + 'c.nls-1.0.0' + PathDelim + 'package.nls.json', &600));
+  WriteText(ExtDir + 'd.theme-1.0.0' + PathDelim + 'package.json',
+    '{"contributes":{"themes":[{"label":"Fifo","path":"./t.json"}]}}');
+  AssertEquals(0, FpMkFifo(ExtDir + 'd.theme-1.0.0' + PathDelim + 't.json', &600));
+  Refs := FindVSCodeThemes([ExtDir]);
+  AssertEquals(2, Length(Refs));
+  AssertEquals('Nls Fallback', Refs[0].Name);
+  AssertEquals('Plain Dark', Refs[1].Name);
+  {$ELSE}
+  Ignore('no FIFOs here');
+  {$ENDIF}
 end;
 
 initialization

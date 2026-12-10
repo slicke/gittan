@@ -18,6 +18,11 @@ uses
   be read. }
 function ReadFileBytes(const AFileName: string): RawByteString;
 
+{** Whether AName is a plain file, following a symbolic link: not a
+  FIFO, socket or device, whose open or read would wait, nor a folder.
+  On Windows, where there are none of those to meet, FileExists. }
+function IsRegularFile(const AName: string): boolean;
+
 {** AText's lines into ALines (cleared first), split at LF only, so each
   keeps the CR a CRLF file ends it with. A final LF starts no line. }
 procedure SplitLf(const AText: RawByteString; ALines: TStrings);
@@ -126,17 +131,41 @@ uses
 function ReadFileBytes(const AFileName: string): RawByteString;
 var
   F: TFileStream;
+  Size, Got, n: Int64;
 begin
   Result := '';
   F := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyNone);
   try
-    SetLength(Result, F.Size);
-    if F.Size > 0 then
-      F.ReadBuffer(Result[1], F.Size);
+    { The size asked once: a file that is written meanwhile gives what
+      was read of it, not bytes it never had. }
+    Size := F.Size;
+    SetLength(Result, Size);
+    Got := 0;
+    while Got < Size do
+    begin
+      n := F.Read(Result[Got + 1], Size - Got);
+      if n <= 0 then
+        Break;
+      Inc(Got, n);
+    end;
+    SetLength(Result, Got);
   finally
     F.Free;
   end;
 end;
+
+function IsRegularFile(const AName: string): boolean;
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+var
+  Info: Stat;
+begin
+  Result := (FpStat(AName, Info) = 0) and FpS_ISREG(Info.st_mode);
+end;
+{$ELSE}
+begin
+  Result := FileExists(AName);
+end;
+{$ENDIF}
 
 procedure SplitLf(const AText: RawByteString; ALines: TStrings);
 var

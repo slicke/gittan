@@ -124,7 +124,9 @@ end;
 { ---- reading ---- }
 
 { The JSON (comments and trailing commas allowed) of AFileName, or nil
-  when it cannot be read, is too large or too deep, or is no object. }
+  when it cannot be read, is no plain file (a FIFO there would hold the
+  read until something wrote to it), is too large or too deep, or is no
+  object. }
 function ReadJsonFile(const AFileName: string): TJSONObject;
 var
   S: RawByteString;
@@ -134,6 +136,8 @@ var
   Size: int64;
 begin
   Result := nil;
+  if not IsRegularFile(AFileName) then
+    Exit;
   if FindFirst(AFileName, faAnyFile, SR) <> 0 then
     Exit;
   Size := SR.Size;
@@ -375,6 +379,8 @@ var
   Size: int64;
   Bytes: RawByteString;
 begin
+  if not IsRegularFile(AFileName) then
+    Exit;
   if FindFirst(AFileName, faAnyFile, SR) <> 0 then
     Exit;
   Size := SR.Size;
@@ -716,7 +722,8 @@ var
 begin
   Nls := nil;
   NlsRead := False;
-  if not FileExists(AExtDir + 'package.json') then
+  { A plain file only: a FIFO in its place would hold the read. }
+  if not IsRegularFile(AExtDir + 'package.json') then
     Exit;
   { Most extensions bring no theme; their package.json is not parsed,
     and one past what ReadJsonFile takes is not read at all. }
@@ -750,7 +757,7 @@ begin
       if Path = '' then
         Continue;
       Ref.FileName := ExpandFileName(AExtDir + SetDirSeparators(Path));
-      if not FileExists(Ref.FileName) then
+      if not IsRegularFile(Ref.FileName) then
         Continue;
       Fallback := T.Get('id', ChangeFileExt(ExtractFileName(Path), ''));
       Ref.Name := ThemeLabel(AExtDir, T.Get('label', ''), Fallback, Nls, NlsRead);
