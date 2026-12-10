@@ -495,6 +495,14 @@ begin
   if FScroll > 0 then
     FScroll := Max(0, FScroll + integer(FScreen.LinesPushed - Before));
   FScroll := Min(FScroll, FScreen.HistoryCount);
+  { The alternate screen's rows stay where they are while the hidden
+    main one's go to the history or come back: a selection on them
+    keeps its rows. }
+  if FHasSel and FScreen.AltScreen then
+  begin
+    Inc(FSelA.Line, FScreen.LinesPushed - Before);
+    Inc(FSelB.Line, FScreen.LinesPushed - Before);
+  end;
   { A selection that reaches rows the screen no longer has would name
     what is written there once it grows again. Rows that went into the
     history are still theirs. }

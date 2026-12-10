@@ -356,6 +356,11 @@ begin
     if Edit.Strings.IsIndexValid(Y) and (FileLineOfRow(Y) = ARow) then
     begin
       Row := UTF8Encode(Edit.Strings.Lines[Y]);
+      { A match at the line's end ($) is past its CR for git, which the
+        editor keeps out of the line. }
+      if (ACol = Length(Row) + 2) and
+        (Edit.Strings.LinesEnds[Y] = TATLineEnds.Windows) then
+        ACol := Length(Row) + 1;
       if ACol <= Length(Row) + 1 then
       begin
         Edit.DoCaretSingle(Length(UTF8Decode(Copy(Row, 1, ACol - 1))), Y);
