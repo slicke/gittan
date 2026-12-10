@@ -76,6 +76,7 @@ Details of each area live in `spec/`. Read the file that matches what you are ab
 - [spec/file-actions.md](spec/file-actions.md): Discard, leave out, keep, revert, rename, remove, clean and context menus. Read when touching `gittan.discard`, `gittan.keep`, `gittan.leaveout`, `umain.discard.inc`, `umain.leaveout.inc`, `umain.revert.inc`, `umain.movefiles.inc`, `umain.clean.inc`, the file and editor popup menus.
 - [spec/absorb.md](spec/absorb.md): Putting changes into the commits they belong to (what git absorb does). Read when touching `gittan.absorb`, `gittan.absorbdlg`, `umain.absorb.inc`, the pill Put into Its Commit, Changes > Put Change into Its Commit... or Commit > Put Changes into Their Commits....
 - [spec/compose.md](spec/compose.md): Composing commits: the plan of commits with a file's blocks in different ones, the Compose Commits dialog, Commit All and the agent's split. Read when touching `gittan.compose`, `gittan.composedlg`, `FCommitPlan`, `ShowPlan`, `ApplyPlannedCommit`, `ComposeNext`, Commit > Compose Commits... or AI > Split into Commits....
+- [spec/accessibility.md](spec/accessibility.md): What a screen reader is told about the controls Gittan draws. Read when touching `gittan.access`, `IGittanAccessible`, or a control that paints itself and takes a click.
 
 ## Editing Guidance
 - Keep changes focused and minimal. Avoid unrelated refactors or formatting-only edits.
@@ -83,6 +84,7 @@ Details of each area live in `spec/`. Read the file that matches what you are ab
 - When a unit grows large (like a main form), break code out into `.inc` include files.
 - PasDoc `{** ... }` comments on public APIs in interfaces; banner-style comments in implementations.
 - A control that paints itself takes its lengths (row heights, margins, icon sizes, radii) through `Px` in `gittan.theme`, which scales a 96-DPI value to the screen's: its text comes in the scaled font (`Scaled` is on), so unscaled rows clip it on Windows and GTK above 100 %. Cocoa reports 96, so `Px` changes nothing on macOS. The form scales every control created in FormCreate once more after it (`TCustomForm.AfterConstruction` runs `AutoAdjustLayout` after `DoCreate`), heights and border spacing included, so a control that sets its own height or its children's from `Px` sets them again in a `DoAutoAdjustLayout` override for `lapAutoAdjustForDPI`.
+- A control that paints itself and takes a click implements `IGittanAccessible` and calls `AccessAttach` in `CreateWnd` (`gittan.access`, spec/accessibility.md), or VoiceOver sees a blank view.
 - Cross-platform gotcha: FPC defines `UNIX` for Haiku too (`i_haiku.pas`: `BEOS;UNIX;HASUNIX`), so `{$IFDEF UNIX}` covers it; where Haiku differs, test `HAIKU` first.
 - Do not edit `backup/` directories, `link*.res`, or other generated artifacts.
 - Update documentation when behavior or workflow changes: the matching `spec/` file for an area, AGENTS.md for the rules that apply everywhere. A new area gets a spec file and a line in the Specs list.

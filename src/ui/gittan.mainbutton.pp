@@ -15,20 +15,25 @@ unit gittan.mainbutton;
   A Quiet one stands beside the main button for the section's second
   action (Compose beside Commit): the same pill in a tint of the accent
   with its caption in the accent, so the two are told apart by color
-  and only one of them calls. }
+  and only one of them calls.
+
+  A screen reader is told it is a button, with the caption as its name
+  (the whole caption, never ShortCaption) and the hint as its help, and
+  a press clicks it (gittan.access). One not Ready is not told as
+  dimmed, as a click still leads somewhere. }
 
 {$mode objfpc}{$H+}
 
 interface
 
 uses
-  Classes, SysUtils, Types, Controls, Graphics, LCLType, LCLIntf;
+  Classes, SysUtils, Types, Controls, Graphics, LCLType, LCLIntf, gittan.access;
 
 type
 
   { TGittanMainButton }
 
-  TGittanMainButton = class(TCustomControl)
+  TGittanMainButton = class(TCustomControl, IGittanAccessible)
   private
     FCaption, FShortCaption: string;
     FReady, FHot, FDown, FQuiet: boolean;
@@ -38,7 +43,11 @@ type
     procedure SetReady(AValue: boolean);
     procedure SetQuiet(AValue: boolean);
     procedure SetHot(AValue: boolean);
+    function AccessCount: integer;
+    function AccessItem(AIndex: integer): TGittanAccessItem;
+    function AccessPress(AIndex: integer): boolean;
   protected
+    procedure CreateWnd; override;
     procedure CalculatePreferredSize(var PreferredWidth, PreferredHeight: integer;
       WithThemeSpace: boolean); override;
     procedure Paint; override;
@@ -118,6 +127,34 @@ begin
   FCaption := AValue;
   InvalidatePreferredSize;
   Invalidate;
+  AccessChanged(Self);
+end;
+
+procedure TGittanMainButton.CreateWnd;
+begin
+  inherited CreateWnd;
+  AccessAttach(Self);
+end;
+
+function TGittanMainButton.AccessCount: integer;
+begin
+  Result := 1;
+end;
+
+function TGittanMainButton.AccessItem(AIndex: integer): TGittanAccessItem;
+begin
+  Result := Default(TGittanAccessItem);
+  Result.Role := garButton;
+  Result.Name := FCaption;
+  Result.Help := Hint;
+  Result.Enabled := Enabled;
+end;
+
+function TGittanMainButton.AccessPress(AIndex: integer): boolean;
+begin
+  Result := Enabled and Visible;
+  if Result then
+    Click;
 end;
 
 procedure TGittanMainButton.SetShortCaption(const AValue: string);
