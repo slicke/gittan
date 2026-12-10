@@ -378,10 +378,6 @@ begin
   AEd.OptWrapMode := TATEditorWrapMode.ModeOff;
   AEd.OptNumbersStyle := TATEditorNumbersStyle.All;
   AEd.OptGutterShowFoldAlways := False;
-  {$IFDEF LCLGtk3}
-  AEd.DoubleBuffered := True;
-  AEd.OptCaretBlinkEnabled := False;
-  {$ENDIF}
   Band := AEd.Gutter.FindIndexByTag(ATEditorOptions.GutterTagFolding);
   if Band >= 0 then
     AEd.Gutter[Band].Visible := False;
