@@ -158,7 +158,7 @@ resourcestring
 implementation
 
 uses
-  Math, Clipbrd, gittan.theme;
+  Math, Clipbrd, LazUTF8, gittan.theme;
 
 const
   Pad = 8;
@@ -284,7 +284,7 @@ begin
     FOnEdited(Self);
   if FBox.Edit.Text = '' then
     Ask
-  else if Length(FBox.Edit.Text) >= MinTyped then
+  else if UTF8Length(FBox.Edit.Text) >= MinTyped then
     FTimer.Enabled := True
   else
     { Waiting for Return: the hits listed are another text's, and a

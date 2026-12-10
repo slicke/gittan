@@ -67,6 +67,7 @@ type
     FMore, FTooMuch: boolean;
     FBytes: SizeInt;
     function Cancelled: boolean;
+    function Stopped: boolean;
     procedure Wrote(const AText: string);
   protected
     procedure Execute; override;
@@ -89,21 +90,23 @@ function SearchArgs(const AOptions: TGittanSearchOptions): TStringArray;
   one row per line; for a regular expression with the matches between
   a color's escape sequence and the reset), at most AMax of them; AMore
   when there were more. A last row that was cut off (git ended while
-  writing) is left out. }
+  writing) is left out. ACancel, when given, is asked once a row and
+  ends the reading when it says yes (the hits so far kept). }
 function ParseSearch(const AOutput: string; const AOptions: TGittanSearchOptions;
-  AMax: integer; out AMore: boolean): TGittanSearchHits;
+  AMax: integer; out AMore: boolean; ACancel: TGittanCancelEvent = nil): TGittanSearchHits;
 
 {** How many files AHits are in (the hits of a file come together). }
 function SearchFileCount(const AHits: TGittanSearchHits): integer;
 
-{** "No results", "1 result in 1 file", "42 results in 7 files", with
-  "More than" before it when AMore. }
+{** "No results", "1 result in 1 file", "42 results in 7 files"; when
+  AMore "More than 500 results; those shown are in 7 files", since the
+  files of the hits left out are not known. }
 function SearchSummary(AHits, AFiles: integer; AMore: boolean): string;
 
 implementation
 
 uses
-  StrUtils;
+  Math, StrUtils;
 
 resourcestring
   rsSearchNone = 'No results';
@@ -111,8 +114,8 @@ resourcestring
   rsSearchOne = '1 result in 1 file';
   rsSearchOneFile = '%d results in 1 file';
   rsSearchMany = '%d results in %d files';
-  rsSearchMoreOneFile = 'More than %d results in 1 file';
-  rsSearchMoreMany = 'More than %d results in %d files';
+  rsSearchMoreOneFile = 'More than %d results; those shown are in 1 file';
+  rsSearchMoreMany = 'More than %d results; those shown are in %d files';
 
 const
   { What git colors a regular expression's matches with, and the slots
@@ -202,12 +205,25 @@ end;
   what it is there is what is taken out further on, each with the
   reset after it. A row with that very sequence in it loses it from
   the list's text; the file is opened by its row and column all the
-  same. }
+  same. FitLine keeps no more than MaxSearchLine bytes from ACol on and
+  ends them where a character starts, so once such a byte is there past
+  those the rest is left as it came: it only has to be there, for the
+  dots. }
 function UnmarkLine(var ALine: string; ACol: integer): integer;
 var
   Mark, Plain: string;
-  P, E: integer;
+  P, E, n, Limit, Scan: integer;
   First: boolean;
+
+  { Appends ALine's bytes from AFrom on, ACount of them. }
+  procedure Put(AFrom, ACount: integer);
+  begin
+    if ACount <= 0 then
+      Exit;
+    Move(ALine[AFrom], Plain[n + 1], ACount);
+    Inc(n, ACount);
+  end;
+
 begin
   Result := 0;
   if (ACol < 1) or (ACol + 2 > Length(ALine)) or (ALine[ACol] <> #27) or
@@ -221,29 +237,45 @@ begin
   Mark := Copy(ALine, ACol, E - ACol + 1);
   if Mark = ColorReset then
     Exit;
-  Plain := Copy(ALine, 1, ACol - 1);
+  { The marks only take bytes away. }
+  SetLength(Plain, Length(ALine));
+  n := 0;
+  Limit := ACol + MaxSearchLine;
+  Scan := Limit;
+  Put(1, ACol - 1);
   P := ACol;
   First := True;
   while P > 0 do
   begin
     Inc(P, Length(Mark));
+    if n >= Limit then
+    begin
+      while (Scan <= n) and (Ord(Plain[Scan]) and $C0 = $80) do
+        Inc(Scan);
+      if Scan <= n then
+      begin
+        Put(P, Length(ALine) - P + 1);
+        Break;
+      end;
+    end;
     E := PosEx(ColorReset, ALine, P);
     if E = 0 then
     begin
-      Plain := Plain + Copy(ALine, P, MaxInt);
+      Put(P, Length(ALine) - P + 1);
       Break;
     end;
     if First then
       Result := E - P;
     First := False;
-    Plain := Plain + Copy(ALine, P, E - P);
+    Put(P, E - P);
     E := E + Length(ColorReset);
     P := PosEx(Mark, ALine, E);
     if P = 0 then
-      Plain := Plain + Copy(ALine, E, MaxInt)
+      Put(E, Length(ALine) - E + 1)
     else
-      Plain := Plain + Copy(ALine, E, P - E);
+      Put(E, P - E);
   end;
+  SetLength(Plain, n);
   ALine := Plain;
 end;
 
@@ -271,9 +303,10 @@ begin
   end;
   if (Start > 0) and (Start < First) then
     First := Start;
-  { A long row starts a little before its match. }
+  { A long row starts a little before its match, and never after it
+    (a run of bytes that do not start a character). }
   if (Start > 0) and (Start - First > MaxSearchLine div 2) then
-    First := CharStart(S, Start - LeadBytes);
+    First := Min(CharStart(S, Start - LeadBytes), Start);
   Stop := Length(S) + 1;
   if Stop - First > MaxSearchLine then
     Stop := CharStart(S, First + MaxSearchLine);
@@ -306,7 +339,7 @@ begin
 end;
 
 function ParseSearch(const AOutput: string; const AOptions: TGittanSearchOptions;
-  AMax: integer; out AMore: boolean): TGittanSearchHits;
+  AMax: integer; out AMore: boolean; ACancel: TGittanCancelEvent): TGittanSearchHits;
 var
   P, Z1, Z2, Z3, Stop, n, Row, Col, Len: integer;
   Line: string;
@@ -317,6 +350,8 @@ begin
   P := 1;
   while P <= Length(AOutput) do
   begin
+    if Assigned(ACancel) and ACancel() then
+      Break;
     Z1 := Pos(#0, AOutput, P);
     if Z1 = 0 then
       Break;
@@ -428,6 +463,13 @@ begin
   Result := Terminated or FTooMuch;
 end;
 
+{ The job was given up: what git wrote is read no further. Past
+  MaxSearchBytes it still is (Cancelled). }
+function TGittanSearchJob.Stopped: boolean;
+begin
+  Result := Terminated;
+end;
+
 { Both streams come here; the error's few bytes count too. }
 procedure TGittanSearchJob.Wrote(const AText: string);
 begin
@@ -445,7 +487,7 @@ begin
   if RunGitEnv(FRoot, SearchArgs(FOptions), [], Output, Err, '', @Wrote, @Cancelled) or
     FTooMuch then
   begin
-    FHits := ParseSearch(Output, FOptions, FMax, Cut);
+    FHits := ParseSearch(Output, FOptions, FMax, Cut, @Stopped);
     FMore := Cut or FTooMuch;
   end
   else if not Terminated then

@@ -8818,7 +8818,7 @@ begin
         else
         begin
           KeepFolds;
-          OpenFile(FEditPath);
+          OpenFile(FEditPath, True);
           RestoreScroll;
         end;
     gvChanges, gvImage, gvTranslation, gvBinary, gvMerge:

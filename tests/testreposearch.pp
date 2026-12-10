@@ -12,7 +12,7 @@ unit testreposearch;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, gittan.git, gittan.reposearch, testhelpers;
+  Classes, SysUtils, StrUtils, fpcunit, testregistry, gittan.git, gittan.reposearch, testhelpers;
 
 type
   TRepoSearchTest = class(TTestCase)
@@ -21,6 +21,7 @@ type
     FDone: boolean;
     procedure JobDone(Sender: TObject);
     procedure Save(const AName, AText: string);
+    function Yes: boolean;
     function Search(const AText: string; AMatchCase, AWholeWord, ARegex: boolean;
       out AError: string; AMax: integer = 100): TGittanSearchHits;
   protected
@@ -31,6 +32,7 @@ type
     procedure TestParse;
     procedure TestLongLine;
     procedure TestRegexLength;
+    procedure TestRegexLongRow;
     procedure TestSummary;
     procedure TestJob;
   end;
@@ -253,6 +255,42 @@ begin
   AssertEquals(0, H[0].Len);
 end;
 
+function TRepoSearchTest.Yes: boolean;
+begin
+  Result := True;
+end;
+
+procedure TRepoSearchTest.TestRegexLongRow;
+const
+  On = #27'[1;31m';
+  Off = #27'[m';
+var
+  H: TGittanSearchHits;
+  More: boolean;
+  Tick: QWord;
+begin
+  { A row with a match all along it is read once: past what the hit
+    keeps the colors stay, only the dots tell of it. }
+  Tick := GetTickCount64;
+  H := ParseSearch(Rec('a', 1, 5, 'x = ' + DupeString(On + 'ab' + Off, 20000)),
+    Opt('ab', False, False, True), 10, More);
+  AssertTrue(GetTickCount64 - Tick < 2000);
+  AssertEquals(1, Length(H));
+  AssertEquals(5, H[0].Col);
+  AssertEquals(5, H[0].Start);
+  AssertEquals(2, H[0].Len);
+  AssertEquals(Copy('x = ' + DupeString('ab', 200), 1, MaxSearchLine) + '...', H[0].Line);
+  { A match that starts inside a run of bytes no character starts with
+    is still on the row shown, after the dots. }
+  H := ParseSearch(Rec('a', 1, 401, StringOfChar(#$A9, 400) + On + #$A9'x' + Off),
+    Opt('.x', False, False, True), 10, More);
+  AssertEquals(4, H[0].Start);
+  AssertEquals(#$A9'x', Copy(H[0].Line, H[0].Start, 2));
+  { Given up: no row is read. }
+  H := ParseSearch(Rec('a', 1, 1, 'ab') + Rec('b', 1, 1, 'ab'), Opt('ab'), 10, More, @Yes);
+  AssertEquals(0, Length(H));
+end;
+
 procedure TRepoSearchTest.TestSummary;
 begin
   AssertEquals('No results', SearchSummary(0, 0, False));
@@ -261,8 +299,8 @@ begin
   AssertEquals('1 result in 1 file', SearchSummary(1, 1, False));
   AssertEquals('3 results in 1 file', SearchSummary(3, 1, False));
   AssertEquals('42 results in 7 files', SearchSummary(42, 7, False));
-  AssertEquals('More than 500 results in 7 files', SearchSummary(500, 7, True));
-  AssertEquals('More than 500 results in 1 file', SearchSummary(500, 1, True));
+  AssertEquals('More than 500 results; those shown are in 7 files', SearchSummary(500, 7, True));
+  AssertEquals('More than 500 results; those shown are in 1 file', SearchSummary(500, 1, True));
 end;
 
 procedure TRepoSearchTest.TestJob;

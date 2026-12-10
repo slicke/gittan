@@ -176,6 +176,8 @@ begin
       FMergeAsked := False;
       Exit;
     end;
+    { A file picked in the tree later must fire the selection event. }
+    FileTree.Selected := nil;
     OpenFile(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath));
   end;
   { The translation view shows a .po file's entries, not its lines: the

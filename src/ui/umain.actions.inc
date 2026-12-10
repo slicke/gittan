@@ -1169,7 +1169,7 @@ end;
   complete the next file is shown from its top, or the previous one from
   its bottom. The gesture's momentum runs on after the jump, so the pull
   is disarmed until the wheel has paused, and meanwhile the handler takes
-  every wheel step (Handled), so the editor does not scroll the file just
+  every plain wheel step (Handled), so the editor does not scroll the file just
   pulled in away from its edge; so does the step that completes a pull. }
 procedure TRepoFrame.EditMouseWheel(Sender: TObject; Shift: TShiftState;
   WheelDelta: integer; MousePos: TPoint; var Handled: boolean);
@@ -1183,7 +1183,10 @@ begin
   FOverscrollTick := Now;
   if not FOverscrollArmed then
   begin
-    Handled := True;
+    { Only a plain step: Cmd (Ctrl) with the wheel zooms and Shift
+      scrolls sideways. }
+    if Shift - [ssLeft] = [] then
+      Handled := True;
     Exit;
   end;
   if (FView <> gvChanges) or

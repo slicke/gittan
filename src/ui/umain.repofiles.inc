@@ -742,7 +742,8 @@ begin
     Exit;
   TopLine := Edit.LineTop;
   Edit.Modified := False;
-  OpenFile(FEditPath);
+  { The file view is the file's text: a .po file stays raw. }
+  OpenFile(FEditPath, True);
   Edit.LineTop := Min(TopLine, Max(Edit.Strings.Count - 1, 0));
 end;
 
