@@ -254,6 +254,21 @@ begin
     '"http://www.apple.com/DTDs/PropertyList-1.0.dtd" [<!ENTITY k "keyword">]>', []),
     '<string>keyword, storage</string>', '<string>&k;</string>', []));
   AssertFalse(LoadVSCodeTheme(Ref, T));
+  { An external DTD on disk is never read: its entity is unknown, so no
+    theme, and a DTD that is no DTD at all spoils nothing. }
+  WriteText(ExtDir + 'ents.dtd', '<!ENTITY k "keyword">');
+  WriteText(ExtDir + 'a.t-1.0.0' + PathDelim + 'themes' + PathDelim + 'old.tmTheme',
+    StringReplace(StringReplace(Plist, 'PUBLIC "-//Apple//DTD PLIST 1.0//EN" ' +
+    '"http://www.apple.com/DTDs/PropertyList-1.0.dtd"', 'SYSTEM "file://' +
+    ExtDir + 'ents.dtd"', []), '<string>keyword, storage</string>',
+    '<string>&k;</string>', []));
+  AssertFalse(LoadVSCodeTheme(Ref, T));
+  WriteText(ExtDir + 'ents.dtd', '<!garbage');
+  WriteText(ExtDir + 'a.t-1.0.0' + PathDelim + 'themes' + PathDelim + 'old.tmTheme',
+    StringReplace(Plist, 'PUBLIC "-//Apple//DTD PLIST 1.0//EN" ' +
+    '"http://www.apple.com/DTDs/PropertyList-1.0.dtd"', 'SYSTEM "file://' +
+    ExtDir + 'ents.dtd"', []));
+  AssertTrue(LoadVSCodeTheme(Ref, T));
   { A [ in the DOCTYPE's quoted name is no internal subset. }
   WriteText(ExtDir + 'a.t-1.0.0' + PathDelim + 'themes' + PathDelim + 'old.tmTheme',
     StringReplace(Plist, 'PropertyList-1.0.dtd', 'PropertyList[1].dtd', []));

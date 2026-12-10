@@ -327,6 +327,39 @@ begin
   Result := False;
 end;
 
+{ Blanks out the DOCTYPE of AXml, which XmlDeclaresEntities let through
+  with no internal subset: FPC's reader loads the external one its
+  SYSTEM id names, a file on disk with entities of its own, and a theme
+  needs none of it (a plist's DTD only names Apple's). Spaces keep the
+  places of what follows. }
+procedure BlankDocType(var AXml: RawByteString);
+const
+  DocType = '<!DOCTYPE';
+var
+  i, Start: SizeInt;
+  Quote: char;
+begin
+  Start := Pos(DocType, AXml);
+  if Start = 0 then
+    Exit;
+  UniqueString(AXml);
+  i := Start + Length(DocType);
+  while (i <= Length(AXml)) and (AXml[i] <> '>') do
+  begin
+    if AXml[i] in ['"', ''''] then
+    begin
+      Quote := AXml[i];
+      Inc(i);
+      while (i <= Length(AXml)) and (AXml[i] <> Quote) do
+        Inc(i);
+    end;
+    Inc(i);
+  end;
+  if i > Length(AXml) then
+    i := Length(AXml);
+  FillChar(AXml[Start], i - Start + 1, ' ');
+end;
+
 { Appends the rules of a TextMate theme file (a property list in XML,
   .tmTheme), which a theme's tokenColors may name in place of holding
   the rules: under settings a list of entries, each with a scope and
@@ -357,6 +390,7 @@ begin
         parser and again when the document is freed. }
       if XmlTooDeep(Bytes) or XmlDeclaresEntities(Bytes) then
         Exit;
+      BlankDocType(Bytes);
       Source := TStringStream.Create(Bytes);
       ReadXMLFile(Doc, Source);
       if (Doc = nil) or (Doc.DocumentElement = nil) then
