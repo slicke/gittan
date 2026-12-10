@@ -146,9 +146,14 @@ end;
   height of its text
   (CommitMemoWanted), so a message of many lines is read without
   scrolling while there is room. }
+const
+  { The rows an open section keeps before the tree of changed files
+    gives up any of its own (LayoutRepoFiles, FitCommitPanel). }
+  MinSectionRows = 2;
+
 procedure TRepoFrame.FitCommitPanel;
 var
-  Avail, Full, Over, MemoFull, MemoLeast, TreeRows: integer;
+  Avail, Full, Over, MemoFull, MemoLeast, TreeRows, Open: integer;
   TipWanted, TipShown, NoRoom: boolean;
   Node: TTreeNode;
 begin
@@ -192,8 +197,14 @@ begin
       Inc(TreeRows);
       Node := Node.GetNextVisible;
     end;
-    NoRoom := Over + TreeRows * Max(FileTree.DefaultItemHeight, 8) + 4 -
-      Px(MinFileTree) > 0;
+    { And what the open sections keep below it (LayoutRepoFiles). }
+    Open := 0;
+    if FRepoPanel.Visible and FRepoHeader.Expanded then
+      Inc(Open);
+    if (FSubPanel <> nil) and FSubPanel.Visible and FSubHeader.Expanded then
+      Inc(Open);
+    NoRoom := Over + TreeRows * Max(FileTree.DefaultItemHeight, 8) + 4 - Px(MinFileTree) +
+      Open * (MinSectionRows * Max(FRepoTree.DefaultItemHeight, 8) + 4) > 0;
   end;
   if NoRoom then
     Dec(Over, FTipHeight);
@@ -246,10 +257,6 @@ begin
 end;
 
 procedure TRepoFrame.LayoutRepoFiles;
-const
-  { The rows an open section keeps before the tree of changed files
-    gives up any of its own. }
-  MinSectionRows = 2;
 var
   Limit, Room, Open, TreeKeep, TreeRows: integer;
   Node: TTreeNode;

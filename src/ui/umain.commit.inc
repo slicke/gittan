@@ -260,7 +260,7 @@ begin
     Blue(Over));
   if Shown then
     SetMemoCorner(FCommitMemo.Handle, Format(rsSubjectCount, [Len,
-      FRepoConfig.SubjectHard]), Red(Ink), Green(Ink), Blue(Ink))
+      FRepoConfig.SubjectHard]), Red(Ink), Green(Ink), Blue(Ink), FSubjectCount.Hint)
   else
     SetMemoCorner(FCommitMemo.Handle, '', 0, 0, 0);
   {$ELSE}

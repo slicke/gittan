@@ -39,10 +39,10 @@ function MemoFullHeight(AScrollView: PtrUInt): integer;
 procedure StyleMemoSubject(AScrollView: PtrUInt; AHard: integer;
   AOverRed, AOverGreen, AOverBlue: byte);
 {** Shows AText small in the lower right corner of the memo, in the
-  color given, on a strip the text keeps clear of; empty takes both
-  away. }
+  color given, on a strip the text keeps clear of, with AHint as its
+  tooltip; empty takes both away. }
 procedure SetMemoCorner(AScrollView: PtrUInt; const AText: string;
-  ARed, AGreen, ABlue: byte);
+  ARed, AGreen, ABlue: byte; const AHint: string = '');
 {** Puts SetMemoCorner's label back in the corner after the memo was
   sized. }
 procedure PlaceMemoCorner(AScrollView: PtrUInt);
@@ -113,9 +113,14 @@ type
     function tag: NSInteger; override;
   end;
 
+{ Clicks go through to the text, but for one on a label with a tooltip,
+  which AppKit shows only over the view it hits. }
 function TGittanCornerLabel.hitTest(aPoint: NSPoint): NSView;
 begin
-  Result := nil;
+  if toolTip <> nil then
+    Result := inherited hitTest(aPoint)
+  else
+    Result := nil;
 end;
 
 function TGittanCornerLabel.tag: NSInteger;
@@ -304,7 +309,7 @@ end;
   corner as the text scrolls; the scroll view's bottom inset keeps the
   last line over it. }
 procedure SetMemoCorner(AScrollView: PtrUInt; const AText: string;
-  ARed, AGreen, ABlue: byte);
+  ARed, AGreen, ABlue: byte; const AHint: string);
 var
   View: NSTextView;
   Scroll: NSScrollView;
@@ -349,6 +354,14 @@ begin
   S := NSString.alloc.initWithUTF8String(PAnsiChar(AText));
   Lbl.setStringValue(S);
   S.release;
+  if AHint = '' then
+    Lbl.setToolTip(nil)
+  else
+  begin
+    S := NSString.alloc.initWithUTF8String(PAnsiChar(AHint));
+    Lbl.setToolTip(S);
+    S.release;
+  end;
   Lbl.setTextColor(ColorOf(ARed, AGreen, ABlue));
   Lbl.sizeToFit;
   Size := Lbl.frame.size;
