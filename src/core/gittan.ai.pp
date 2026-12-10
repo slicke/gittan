@@ -1614,24 +1614,16 @@ var
   Data: TJSONData;
   Item: TJSONObject;
   Thread: TGittanReviewThread;
-  First, Last, i, n: integer;
+  i, n: integer;
   Body: string;
 begin
   AThreads := nil;
-  { The array from its first bracket to its last, whatever is around it. }
-  First := Pos('[', AText);
-  Last := LastDelimiter(']', AText);
-  if (First = 0) or (Last < First) then
+  { The array, whatever is around it. }
+  Data := FindJSONArray(AText);
+  if Data = nil then
     Exit(False);
   try
-    Data := GetJSON(Copy(AText, First, Last - First + 1));
-  except
-    Exit(False);
-  end;
-  try
-    Result := Data is TJSONArray;
-    if not Result then
-      Exit;
+    Result := True;
     n := 0;
     SetLength(AThreads, Min(Data.Count, ReviewMaxFindings));
     for i := 0 to Data.Count - 1 do
@@ -1675,23 +1667,15 @@ var
   Data: TJSONData;
   Item: TJSONObject;
   Found: TGittanFoundFile;
-  First, Last, i, n: integer;
+  i, n: integer;
 begin
   AFiles := nil;
-  { The array from its first bracket to its last, whatever is around it. }
-  First := Pos('[', AText);
-  Last := LastDelimiter(']', AText);
-  if (First = 0) or (Last < First) then
+  { The array, whatever is around it. }
+  Data := FindJSONArray(AText);
+  if Data = nil then
     Exit(False);
   try
-    Data := GetJSON(Copy(AText, First, Last - First + 1));
-  except
-    Exit(False);
-  end;
-  try
-    Result := Data is TJSONArray;
-    if not Result then
-      Exit;
+    Result := True;
     n := 0;
     SetLength(AFiles, Min(Data.Count, FindMaxFiles));
     for i := 0 to Data.Count - 1 do

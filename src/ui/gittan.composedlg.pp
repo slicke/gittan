@@ -65,8 +65,9 @@ type
     and with neither the agent was stopped. }
   TGittanComposePlanned = procedure(const APlan: TGittanComposePlan;
     const AError: string) of object;
-  {** Asks the agent for a plan, which ADone is called with; False
-    when it could not be asked. }
+  {** Asks the agent for a plan, which ADone is called with, at once
+    with why when it cannot be asked for a reason to show; False when
+    it could not be asked. }
   TGittanComposeAsk = function(ADone: TGittanComposePlanned): boolean of object;
   TGittanComposeStop = procedure of object;
 
@@ -1168,12 +1169,20 @@ begin
   if FPlanning or not Assigned(FSetup.OnPlan) then
     Exit;
   FBusyFromStart := FStart.Visible;
-  if not FSetup.OnPlan(@Planned) then
-    Exit;
   FPlanning := True;
-  FBusyText.Caption := Format(rsComposePlanning, [FSetup.Agent]);
-  FBusyBar.Visible := True;
-  FBusyStop.Caption := rsComposeStop;
+  if not FSetup.OnPlan(@Planned) then
+  begin
+    FPlanning := False;
+    Exit;
+  end;
+  { Answered at once with why it cannot be asked (Planned), which the
+    page shows with Back. }
+  if FPlanning then
+  begin
+    FBusyText.Caption := Format(rsComposePlanning, [FSetup.Agent]);
+    FBusyBar.Visible := True;
+    FBusyStop.Caption := rsComposeStop;
+  end;
   ShowBusy(True);
 end;
 

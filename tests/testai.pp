@@ -376,6 +376,9 @@ begin
     '```json'#10'[{"path":"a","line":1,"body":"x [y]"}]'#10'```', 'GitHub Copilot', T));
   AssertEquals(1, Length(T));
   AssertEquals('x [y]', T[0].Comments[0].Body);
+  AssertTrue('brackets in the prose around it', ParseReviewFindings('See [1].'#10 +
+    '[{"path":"a","line":1,"body":"x"}]'#10'[2] too.', 'Claude Code', T));
+  AssertEquals(1, Length(T));
   AssertFalse('no array', ParseReviewFindings('Nothing to point out.', 'Claude Code', T));
   AssertFalse('not JSON', ParseReviewFindings('[oops', 'Claude Code', T));
   Many := '[';

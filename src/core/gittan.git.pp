@@ -1702,9 +1702,15 @@ function ReadOwnBytes(const AFull: string; out ABytes: RawByteString): boolean;
   it, not a secret one; past FingerprintMax, 1 GB, its size, its
   modification and change times to the nanosecond and its inode), a
   symbolic link's target, "d" and the commit checked out for a
-  submodule's folder, "-" for no file. Two edits within a second that
+  submodule's folder, "s" and the mode for a FIFO, socket or device,
+  never opened, "-" for no file. Two edits within a second that
   keep the size differ by it, and so does a change of the mode alone. }
 function FileFingerprint(const AFull: string): string;
+
+{** A symbolic link's target as Windows keeps it in the link's reparse
+  data, with git's slashes: "\??\C:\x" is "C:/x" and "\??\UNC\srv\sh"
+  the share "//srv/sh"; a relative one stays relative. }
+function KernelLinkTarget(const AName: string): string;
 
 {** S quoted as the C runtime of Windows splits a command line: in double
   quotes, with a quote inside escaped and the backslashes before it or
@@ -4421,6 +4427,19 @@ begin
   Result := ReadLinkAt(AFull, Target);
 end;
 
+function KernelLinkTarget(const AName: string): string;
+begin
+  { A whole path is kept as the kernel's: \??\C:\there, and a share's
+    as \??\UNC\server\share. }
+  if Copy(AName, 1, 8) = '\??\UNC\' then
+    Result := '\\' + Copy(AName, 9, MaxInt)
+  else if Copy(AName, 1, 4) = '\??\' then
+    Result := Copy(AName, 5, MaxInt)
+  else
+    Result := AName;
+  Result := StringReplace(Result, '\', '/', [rfReplaceAll]);
+end;
+
 { ReadLinkAt for what reads a file's text to show it: on Windows too,
   where a symbolic link made in the work tree would be read as the
   file it leads to, with the slashes git keeps a target with. The
@@ -4470,10 +4489,7 @@ begin
       Exit;
     SetString(Name, PWideChar(@Data.Names[Data.SubstituteOffset div 2]),
       Data.SubstituteLength div 2);
-    { A whole path is kept as the kernel's: \??\C:\there. }
-    if Copy(Name, 1, 4) = '\??\' then
-      Delete(Name, 1, 4);
-    ATarget := StringReplace(UTF8Encode(Name), '\', '/', [rfReplaceAll]);
+    ATarget := KernelLinkTarget(UTF8Encode(Name));
     Result := ATarget <> '';
   finally
     CloseHandle(Handle);
@@ -4625,11 +4641,15 @@ const
   P2 = QWord($C2B2AE3D27D4EB4F);
   BufSize = 1 shl 20;
 var
-  Stream: TFileStream;
+  Stream: THandleStream;
   Buf: array of QWord;
   L: array[0..3] of QWord;
   Got, Part, Words, i: SizeInt;
   H: QWord;
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  Fd: cint;
+  St: Stat;
+  {$ENDIF}
 begin
   L[0] := QWord($60EA27EEADC0B5D6); // P1 + P2
   L[1] := P2;
@@ -4637,7 +4657,23 @@ begin
   L[3] := QWord($61C8864E7A143579); // -P1
   Buf := nil;
   SetLength(Buf, BufSize div 8);
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  { Opened without waiting and read only when a regular file: a FIFO
+    put in the file's place would hold the window up for a writer. }
+  repeat
+    Fd := FpOpen(AFull, O_RDONLY or O_NONBLOCK);
+  until (Fd >= 0) or (fpgeterrno <> ESysEINTR);
+  if Fd < 0 then
+    raise EFOpenError.CreateFmt('Cannot open %s', [AFull]);
+  if (FpFStat(Fd, St) <> 0) or not FpS_ISREG(St.st_mode) then
+  begin
+    FpClose(Fd);
+    raise EFOpenError.CreateFmt('Not a regular file: %s', [AFull]);
+  end;
+  Stream := THandleStream.Create(Fd);
+  {$ELSE}
   Stream := TFileStream.Create(AFull, fmOpenRead or fmShareDenyNone);
+  {$ENDIF}
   try
     repeat
       { The buffer filled whole but at the end, so the words fall the
@@ -4664,6 +4700,9 @@ begin
     until Got < BufSize;
   finally
     Stream.Free;
+    {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+    FpClose(Fd);
+    {$ENDIF}
   end;
   H := RolQWord(L[0], 1) + RolQWord(L[1], 7) + RolQWord(L[2], 12) + RolQWord(L[3], 18);
   H := (H xor (H shr 33)) * P2;
@@ -4706,6 +4745,15 @@ begin
       Exit('d' + Trim(Output));
     Exit('d?');
   end;
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  { A FIFO, socket or device is told by its mode alone, never opened:
+    a FIFO would wait for a writer. }
+  if (FpLStat(AFull, St) = 0) and not FpS_ISREG(St.st_mode) then
+  begin
+    FindClose(Info);
+    Exit('s' + OctStr(St.st_mode, 6));
+  end;
+  {$ENDIF}
   Result := IntToStr(Info.Size);
   try
     if Info.Size <= FingerprintMax then

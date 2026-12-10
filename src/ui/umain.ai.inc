@@ -932,6 +932,13 @@ begin
   Changes := ComposeChanges;
   if Changes = nil then
     Exit;
+  { Without the diff of a file the plan has in blocks, the agent would
+    see it whole and plan it so. }
+  if FComposeUnread <> '' then
+  begin
+    StatusNote(Format(rsPlanUnread, [FComposeUnread]), True);
+    Exit;
+  end;
   { The plan held, one the user made by hand too, stays until the agent
     has given another (SplitJobDone): a failed or stopped job loses
     nothing. }
@@ -987,10 +994,17 @@ end;
 { The Compose dialog asks the agent and stays open for the answer. }
 function TRepoFrame.ComposePlan(ADone: TGittanComposePlanned): boolean;
 begin
+  FComposeUnread := '';
   StartSplitJob;
   Result := FSplitJob <> nil;
   if Result then
-    FPlanDone := ADone;
+    FPlanDone := ADone
+  { The dialog shows why, as an answer that failed. }
+  else if FComposeUnread <> '' then
+  begin
+    ADone(nil, Format(rsPlanUnread, [FComposeUnread]));
+    Result := True;
+  end;
 end;
 
 procedure TRepoFrame.ComposeStopPlan;
@@ -1095,6 +1109,7 @@ begin
   case Answer of
     cdCommitAll:
     begin
+      KeepComposeShown;
       FComposing := True;
       FComposeLeft := Length(FCommitPlan);
       FComposeMade := 0;
@@ -1109,22 +1124,29 @@ begin
           other commit's and left out of this one; a commit that lost a
           change or got one is looked at again before it is included. }
         Had := Length(FCommitPlan[Index].Changes);
-        Changes := ComposeChanges;
-        if FComposeUnread <> '' then
-          StatusNote(Format(rsPlanUnread, [FComposeUnread]), True)
+        { Not read against another branch's changes, which would empty
+          the plan, as Commit All does not (ComposeNext). }
+        if ComposeBranch <> FComposeBranch then
+          StatusNote(rsPlanBranch, True)
         else
         begin
-          SyncPlan(FCommitPlan, Changes, Index, Merged);
-          { A file whose blocks are one whole change now went to one
-            commit with the count unchanged: looked at again too. }
-          if (Index < 0) or (Length(FCommitPlan[Index].Changes) <> Had) or
-            (Merged <> nil) then
-            StatusNote(rsPlanStale, True)
+          Changes := ComposeChanges;
+          if FComposeUnread <> '' then
+            StatusNote(Format(rsPlanUnread, [FComposeUnread]), True)
           else
           begin
-            ApplyPlannedCommit(Index);
-            if Length(FCommitPlan) > 1 then
-              StatusNote(Format(rsPlanTicked, [Index + 1, Length(FCommitPlan)]));
+            SyncPlan(FCommitPlan, Changes, Index, Merged);
+            { A file whose blocks are one whole change now went to one
+              commit with the count unchanged: looked at again too. }
+            if (Index < 0) or (Length(FCommitPlan[Index].Changes) <> Had) or
+              (Merged <> nil) then
+              StatusNote(rsPlanStale, True)
+            else
+            begin
+              ApplyPlannedCommit(Index);
+              if Length(FCommitPlan) > 1 then
+                StatusNote(Format(rsPlanTicked, [Index + 1, Length(FCommitPlan)]));
+            end;
           end;
         end;
       end;
@@ -1205,6 +1227,7 @@ var
   i, At, Follow: integer;
   Next: TStringList;
   Merged: TStringArray;
+  Edited: string;
 begin
   if not FComposing then
     Exit;
@@ -1235,6 +1258,19 @@ begin
     ComposeEnd(StringReplace(Format(rsComposeMerged, [FComposeMade, Merged[0]]),
       '%', '%%', [rfReplaceAll]));
     Exit;
+  end;
+  { A file taken whole is the same change however it was edited
+    (SameChange): one that is not what the user reviewed is not
+    committed under the message written for it. }
+  if FCommitPlan <> nil then
+  begin
+    Edited := WholeChangedSinceShown;
+    if Edited <> '' then
+    begin
+      ComposeEnd(StringReplace(Format(rsComposeWholeChanged, [FComposeMade, Edited]),
+        '%', '%%', [rfReplaceAll]));
+      Exit;
+    end;
   end;
   { The files of the commit to make, as they are now, at the first
     change of each: each is read for it, so not those of the commits
@@ -1286,6 +1322,46 @@ begin
   end;
 end;
 
+{ The plan's files taken whole as the dialog showed them, which Commit
+  All was agreed to with (WholeChangedSinceShown). }
+procedure TRepoFrame.KeepComposeShown;
+var
+  i, j: integer;
+begin
+  FComposeShown := nil;
+  for i := 0 to High(FCommitPlan) do
+    for j := 0 to High(FCommitPlan[i].Changes) do
+      if FCommitPlan[i].Changes[j].Block = 0 then
+        Insert(FCommitPlan[i].Changes[j], FComposeShown, Length(FComposeShown));
+end;
+
+{ The path of a file the plan's first commit takes whole that is not as
+  it was shown (SameShown), or one shown in blocks or not at all; ''
+  when each is as shown. }
+function TRepoFrame.WholeChangedSinceShown: string;
+var
+  Shown: TStringList;
+  i, At: integer;
+begin
+  Result := '';
+  Shown := TStringList.Create;
+  try
+    Shown.UseLocale := False;
+    Shown.CaseSensitive := True;
+    Shown.Sorted := True;
+    Shown.Duplicates := dupIgnore;
+    for i := 0 to High(FComposeShown) do
+      Shown.AddObject(FComposeShown[i].Path, TObject(PtrInt(i)));
+    for i := 0 to High(FCommitPlan[0].Changes) do
+      if (FCommitPlan[0].Changes[i].Block = 0) and
+        (not Shown.Find(FCommitPlan[0].Changes[i].Path, At) or
+        not SameShown(FComposeShown[PtrInt(Shown.Objects[At])], FCommitPlan[0].Changes[i])) then
+        Exit(FCommitPlan[0].Changes[i].Path);
+  finally
+    Shown.Free;
+  end;
+end;
+
 procedure TRepoFrame.ComposeNextAsync(Data: PtrInt);
 begin
   ComposeNext;
@@ -1296,6 +1372,7 @@ end;
 procedure TRepoFrame.ComposeEnd(const ANote: string);
 begin
   FComposing := False;
+  FComposeShown := nil;
   { Skip Hooks and the co-authors were kept for the plan's next commit,
     which is not made: they are not the next commit by hand's. }
   if FComposeMade > 0 then

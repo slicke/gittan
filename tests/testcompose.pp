@@ -31,6 +31,7 @@ type
     procedure TestSync;
     procedure TestSyncTwins;
     procedure TestSyncWholeToBlocks;
+    procedure TestSyncWholeEdited;
     procedure TestSyncRedrawn;
     procedure TestSyncBlocksToWhole;
     procedure TestSyncWholeToTwo;
@@ -238,6 +239,37 @@ begin
   AssertEquals(2, Length(Plan[1].Changes));
   AssertEquals(1, Plan[1].Changes[0].Block);
   AssertEquals(2, Plan[1].Changes[1].Block);
+end;
+
+{ A file taken whole is the same change after an edit (SameChange), and
+  SyncPlan keeps it; SameShown tells Commit All it is not what was
+  reviewed. }
+procedure TComposeTest.TestSyncWholeEdited;
+var
+  Shown, Now: TGittanChanges;
+  Plan: TGittanComposePlan;
+begin
+  Lines([' one', '-two', '+TWO']);
+  Shown := FileChangesOf('a.txt', FLines, False, 1, 1);
+  Plan := OneCommitPlan(Shown, 'Shout');
+  SyncPlan(Plan, Shown);
+  AssertTrue('as shown', SameShown(Shown[0], Plan[0].Changes[0]));
+  Lines([' one', '-two', '+TWO', '+secret']);
+  Now := FileChangesOf('a.txt', FLines, False, 2, 1);
+  SyncPlan(Plan, Now);
+  AssertEquals('kept', 1, Length(Plan));
+  AssertEquals(1, Length(Plan[0].Changes));
+  AssertTrue(SameChange(Shown[0], Plan[0].Changes[0]));
+  AssertFalse('edited', SameShown(Shown[0], Plan[0].Changes[0]));
+  { The same counts, another text. }
+  Lines([' one', '-two', '+Two']);
+  Now := FileChangesOf('a.txt', FLines, False, 1, 1);
+  AssertFalse(SameShown(Shown[0], Now[0]));
+  { A text not read, past the files diffed, is told by the counts. }
+  Now := FileChangesOf('a.txt', nil, False, 1, 1);
+  AssertTrue(SameShown(Now[0], Shown[0]));
+  Now := FileChangesOf('a.txt', nil, False, 2, 1);
+  AssertFalse(SameShown(Now[0], Shown[0]));
 end;
 
 { HEAD a a a a b, the work tree b a b b a: git's three blocks, and once
@@ -753,6 +785,15 @@ begin
     '[{"changes": ["gone.pas"], "message": "x"}]', C, 10, Plan));
   AssertEquals(0, Length(Plan));
   AssertFalse(ParseComposePlan('[not json]', C, 10, Plan));
+  { Brackets in the prose around the array. }
+  AssertTrue('a bracket before', ParseComposePlan('See [1] below.'#10 +
+    '[{"changes":["src/b.pas"],"message":"B"}]', C, 10, Plan));
+  AssertEquals('B', Plan[0].Message);
+  AssertEquals('src/b.pas', Plan[0].Changes[0].Path);
+  AssertTrue('a bracket after', ParseComposePlan(
+    '[{"changes":["src/b.pas"],"message":"B"}]'#10'[note]', C, 10, Plan));
+  AssertEquals('B', Plan[0].Message);
+  AssertEquals('src/b.pas', Plan[0].Changes[0].Path);
 end;
 
 procedure TComposeTest.TestParseCase;

@@ -18,7 +18,7 @@ unit gittan.compose;
 interface
 
 uses
-  Classes, SysUtils, gittan.keep;
+  Classes, SysUtils, fpjson, gittan.keep;
 
 const
   {** The line after one that ends its side of a diff without a newline,
@@ -67,6 +67,12 @@ function FileChangesOf(const APath: string; ALines: TStrings; ASplit: boolean;
 {** Whether A and B are the same change: the same file whole, or blocks
   of it with the same pairs (where they are aside). }
 function SameChange(const A, B: TGittanChange): boolean;
+
+{** Whether A and B show the same: the same line counts and text, which
+  tells an edit of a file taken whole that SameChange does not. A text
+  not read on one side (empty: a binary, a file past the diffs read)
+  is not compared, the counts alone. }
+function SameShown(const A, B: TGittanChange): boolean;
 
 {** How a change is named: its path, with "#" and the block's number
   when it is a block and AChanges holds another change of the file. No
@@ -130,6 +136,13 @@ function MoveChange(var APlan: TGittanComposePlan; AFrom, AChange, ATo: integer)
   where it is afterwards. }
 function MoveCommit(var APlan: TGittanComposePlan; AIndex, ADelta: integer): integer;
 
+{** The JSON array in AText, an agent's answer, whatever is around it
+  (a "[1]" in a sentence before or after): from the last ']' and then
+  each one before it, to each '[' in turn, the first that parses as an
+  array of objects or an empty one; nil when none does. The caller
+  frees it. }
+function FindJSONArray(const AText: string): TJSONArray;
+
 {** The first line of a message. }
 function MessageSubject(const AMessage: string): string;
 
@@ -164,7 +177,7 @@ function ParseComposePlan(const AText: string; const AChanges: TGittanChanges;
 implementation
 
 uses
-  Math, Types, fpjson, jsonparser, gittan.textfile;
+  Math, Types, jsonparser, gittan.textfile;
 
 resourcestring
   rsComposeCut = '(the rest of the file''s changes are not shown)';
@@ -197,11 +210,20 @@ end;
 
 function JoinLines(AText: TStrings): string;
 var
+  Builder: TStringBuilder;
   i: integer;
 begin
-  Result := '';
-  for i := 0 to AText.Count - 1 do
-    Result := Result + AText[i] + #10;
+  Builder := TStringBuilder.Create;
+  try
+    for i := 0 to AText.Count - 1 do
+    begin
+      Builder.Append(AText[i]);
+      Builder.Append(#10);
+    end;
+    Result := Builder.ToString;
+  finally
+    Builder.Free;
+  end;
 end;
 
 function FileChangesOf(const APath: string; ALines: TStrings; ASplit: boolean;
@@ -287,6 +309,12 @@ begin
     for i := 0 to High(A.Pairs) do
       if not SameKeep(A.Pairs[i], B.Pairs[i]) then
         Exit(False);
+end;
+
+function SameShown(const A, B: TGittanChange): boolean;
+begin
+  Result := (A.Added = B.Added) and (A.Deleted = B.Deleted) and
+    ((A.Text = B.Text) or (A.Text = '') or (B.Text = ''));
 end;
 
 function ChangeName(const AChanges: TGittanChanges; AIndex: integer): string;
@@ -1088,6 +1116,41 @@ begin
   Result := AIndex + ADelta;
 end;
 
+function FindJSONArray(const AText: string): TJSONArray;
+const
+  { Brackets tried each way, so prose full of them costs little. }
+  MaxTries = 20;
+var
+  Opens, Closes: array of integer;
+  Data: TJSONData;
+  i, o, c: integer;
+begin
+  Result := nil;
+  Opens := nil;
+  Closes := nil;
+  for i := 1 to Length(AText) do
+    if (AText[i] = '[') and (Length(Opens) < MaxTries) then
+      Insert(i, Opens, Length(Opens));
+  for i := Length(AText) downto 1 do
+    if (AText[i] = ']') and (Length(Closes) < MaxTries) then
+      Insert(i, Closes, Length(Closes));
+  for c := 0 to High(Closes) do
+    for o := 0 to High(Opens) do
+    begin
+      if Opens[o] > Closes[c] then
+        Break;
+      try
+        Data := GetJSON(Copy(AText, Opens[o], Closes[c] - Opens[o] + 1));
+      except
+        Continue;
+      end;
+      if (Data is TJSONArray) and ((Data.Count = 0) or
+        (Data.Items[0] is TJSONObject)) then
+        Exit(TJSONArray(Data));
+      Data.Free;
+    end;
+end;
+
 function MessageSubject(const AMessage: string): string;
 var
   i: integer;
@@ -1228,25 +1291,17 @@ var
   Commit: TGittanComposedCommit;
   Given: TStringArray;
   Index: TStringList;
-  First, Last, i, j, k, t, Block, Named: integer;
+  i, j, k, t, Block, Named: integer;
   Path, Name: string;
   Found: boolean;
 begin
   APlan := nil;
-  First := Pos('[', AText);
-  Last := LastDelimiter(']', AText);
-  if (First = 0) or (Last < First) then
+  Data := FindJSONArray(AText);
+  if Data = nil then
     Exit(False);
-  try
-    Data := GetJSON(Copy(AText, First, Last - First + 1));
-  except
-    Exit(False);
-  end;
   Index := TStringList.Create;
   try
-    Result := Data is TJSONArray;
-    if not Result then
-      Exit;
+    Result := True;
     Taken := nil;
     SetLength(Taken, Length(AChanges));
     { The names the agent was given, each of one change, and where each

@@ -421,6 +421,10 @@ type
     { A file the plan has in blocks whose diff ComposeChanges could not
       read the last time, '' for none: the plan is left as it is then. }
     FComposeUnread: string;
+    { The plan's files taken whole as the dialog showed them when Commit
+      All was answered: an edit since is no other change (SameChange),
+      and is not committed under the message written for it. }
+    FComposeShown: TGittanChanges;
     { Commit > Put Changes into Their Commits... (umain.absorb.inc). }
     FAbsorbItem: TMenuItem;
     FSplitJob: TGittanSplitJob;
@@ -2032,6 +2036,8 @@ type
     {** Commit All: commits the plan's first commit; CommitJobDone asks
       for the next. }
     procedure ComposeNext;
+    procedure KeepComposeShown;
+    function WholeChangedSinceShown: string;
     procedure ComposeNextAsync(Data: PtrInt);
     procedure ComposeEnd(const ANote: string);
     {** A click on a finding's Fix (FShown[AThread]): has the agent fix
@@ -3268,6 +3274,10 @@ resourcestring
   rsComposeUnread = 'Commit All stopped after %d of the plan''s commits, since the ' +
     'changes of a file in the plan could not be read';
   rsRetryStale = 'Not committed: the changes, the branch or what the repository is in the ' +
+  rsComposeWholeChanged = 'Commit All stopped after %d of the plan''s commits, since %s ' +
+    'changed after it was reviewed: look at it in Commit > Compose Commits';
+  rsPlanBranch = 'Another branch is checked out now, so nothing was included and the plan ' +
+    'was left as it is';
     'middle of are not as the plan had them. Look at Commit > Compose Commits again';
   rsSearchUnsaved = 'The file has changes that are not saved: the hit is where the saved ' +
     'file has it';

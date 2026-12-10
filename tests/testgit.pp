@@ -130,6 +130,7 @@ type
     procedure TestRevertLinks;
     procedure TestFileChangesLoneCR;
     procedure TestFileFingerprint;
+    procedure TestKernelLinkTarget;
     procedure TestReadOwnBytes;
     procedure TestFileChangesLiteral;
     procedure TestBranchBesideTag;
@@ -4985,6 +4986,12 @@ begin
   DeleteFile(Name);
   AssertEquals(0, fpSymlink('abd', PChar(Name)));
   AssertEquals('labd', FileFingerprint(Name));
+  { A FIFO is told by its mode, never opened: opening it to hash it
+    waited for a writer, and this test hung. }
+  Name := IncludeTrailingPathDelimiter(FDir) + 'pipe';
+  AssertEquals(0, FpMkFifo(Name, &644));
+  Was := FileFingerprint(Name);
+  AssertEquals(Was, 's', Copy(Was, 1, 1));
   {$endif}
   { A submodule's folder: the commit checked out in it, which a checkout
     there moves while the folder stays as it was; one with no .git of
@@ -5004,6 +5011,15 @@ begin
   AssertTrue(Length(Was) > 30);
   AssertTrue(RunGitIn(Name, ['checkout', '-q', 'HEAD^'], Out1, Out2));
   AssertTrue('another commit checked out', Was <> FileFingerprint(Name));
+end;
+
+{ A link's target as Windows keeps it, with git's slashes. }
+procedure TGitRepoTest.TestKernelLinkTarget;
+begin
+  AssertEquals('//srv/sh/f.txt', KernelLinkTarget('\??\UNC\srv\sh\f.txt'));
+  AssertEquals('C:/x/y', KernelLinkTarget('\??\C:\x\y'));
+  AssertEquals('../a.txt', KernelLinkTarget('..\a.txt'));
+  AssertEquals('a.txt', KernelLinkTarget('a.txt'));
 end;
 
 {$ifdef windows}
