@@ -90,6 +90,9 @@ type
     FHistStart, FHistCount, FScrollback: integer;
     FPushed: int64;
     FUnmoved: int64;
+    { The lines whose text moved to other rows under the same numbers
+      since TakeMoved, FMovedFirst over FMovedLast when none did. }
+    FMovedFirst, FMovedLast: int64;
     FClusters: TStringList;
     FClusterText: array of string;
     { The addresses of the hyperlinks, a cell's Link less one, and the
@@ -138,6 +141,8 @@ type
     function NewRow(ACols: integer): TGittanTermRow;
     procedure ClearRow(var ARow: TGittanTermRow; AFrom, ATo: integer);
     procedure PushHistory(const ARow: TGittanTermRow);
+    { Rows ATop to ABottom hold other text under the same numbers. }
+    procedure Moved(ATop, ABottom: integer);
     procedure ScrollUp(ATop, ABottom, ACount: integer);
     procedure ScrollDown(ATop, ABottom, ACount: integer);
     procedure LineFeed;
@@ -210,6 +215,14 @@ type
       scrolled, which pushes lines up while the rows under it stay. What
       holds on to a line from this one on (a selection) lets go. }
     function TakeUnmoved: int64;
+    {** The lines, AFirst to ALast, whose text moved since the last call
+      while their numbers stayed: a region that scrolled inside the
+      screen (or any scroll of the alternate screen) and lines inserted
+      or deleted move text between rows, and a line's number is its
+      row's. False when none did. What holds on to such a line (a
+      selection) lets go; lines that went up into the history whole
+      keep their numbers and are not among them. }
+    function TakeMoved(out AFirst, ALast: int64): boolean;
     property CursorX: integer read FX;
     property CursorY: integer read FY;
     property CursorVisible: boolean read FCursorVisible;
@@ -364,6 +377,8 @@ begin
   FScrollback := Max(0, AScrollback);
   SetLength(FHistory, FScrollback);
   FUnmoved := High(int64);
+  FMovedFirst := High(int64);
+  FMovedLast := Low(int64);
   FCols := EnsureRange(ACols, 2, MaxCols);
   FRows := EnsureRange(ARows, 1, MaxRows);
   Reset;
@@ -504,6 +519,21 @@ begin
   FUnmoved := High(int64);
 end;
 
+function TGittanTermScreen.TakeMoved(out AFirst, ALast: int64): boolean;
+begin
+  AFirst := FMovedFirst;
+  ALast := FMovedLast;
+  Result := FMovedFirst <= FMovedLast;
+  FMovedFirst := High(int64);
+  FMovedLast := Low(int64);
+end;
+
+procedure TGittanTermScreen.Moved(ATop, ABottom: integer);
+begin
+  FMovedFirst := Min(FMovedFirst, FPushed + ATop);
+  FMovedLast := Max(FMovedLast, FPushed + ABottom);
+end;
+
 function TGittanTermScreen.TakeResponse: string;
 begin
   Result := FResponse;
@@ -552,6 +582,10 @@ begin
     lines pushed goes up: they are other lines from now on. }
   if (ATop = 0) and not FAlt and (ABottom < FRows - 1) then
     FUnmoved := Min(FUnmoved, FPushed - ACount + ABottom + 1);
+  { Elsewhere nothing went to the history and the numbers stayed: the
+    region's rows hold other text. }
+  if (ATop > 0) or FAlt then
+    Moved(ATop, ABottom);
   for i := ATop to ABottom - ACount do
     FLines[i] := FLines[i + ACount];
   { Fresh rows: the ones moved up still hold the old references. }
@@ -567,6 +601,7 @@ begin
   ACount := Min(ACount, ABottom - ATop + 1);
   if ACount <= 0 then
     Exit;
+  Moved(ATop, ABottom);
   for i := ABottom downto ATop + ACount do
     FLines[i] := FLines[i - ACount];
   for i := ATop to ATop + ACount - 1 do
@@ -918,6 +953,8 @@ begin
     Exit;
   { Not ScrollUp: deleted lines never go to the history. }
   ACount := Min(ACount, FBottom - FY + 1);
+  if ACount > 0 then
+    Moved(FY, FBottom);
   for i := FY to FBottom - ACount do
     FLines[i] := FLines[i + ACount];
   for i := FBottom - ACount + 1 to FBottom do
@@ -958,6 +995,9 @@ begin
       moved away from the column. }
     FWrapNext := WrapNext and (FX = FCols - 1);
     FOnLast := False;
+    { A joiner waits for the character after it where it was written,
+      not for one written at the restored place. }
+    FJoinNext := False;
     FCharsets[0] := Charsets[0];
     FCharsets[1] := Charsets[1];
     FShift := Shift;

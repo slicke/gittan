@@ -175,6 +175,8 @@ begin
 end;
 
 procedure TTermScreenTest.TestScrollRegion;
+var
+  First, Last: int64;
 begin
   FScreen.Write('a'#13#10'b'#13#10'c'#13#10'd');
   { Rows 2 and 3 scroll; a line leaving the region is not history. }
@@ -211,6 +213,36 @@ begin
   AssertEquals(3, FScreen.LinesPushed);
   AssertTrue(FScreen.TakeUnmoved = 5);
   AssertTrue('asked once', FScreen.TakeUnmoved = High(int64));
+  FScreen.TakeMoved(First, Last);
+  { A region inside the screen moves text between rows whose numbers
+    stay: rows 2 and 3, lines 3 + 1 and 3 + 2. }
+  FScreen.Write(Esc + '[r' + Esc + '[2;3r' + Esc + '[3;1H'#10);
+  AssertEquals(3, FScreen.LinesPushed);
+  AssertTrue(FScreen.TakeMoved(First, Last));
+  AssertEquals(4, First);
+  AssertEquals(5, Last);
+  AssertFalse('asked once', FScreen.TakeMoved(First, Last));
+  { Lines inserted move the rows from the cursor to the region's end,
+    deleted ones too. }
+  FScreen.Write(Esc + '[r' + Esc + '[2;1H' + Esc + '[L');
+  AssertTrue(FScreen.TakeMoved(First, Last));
+  AssertEquals(4, First);
+  AssertEquals(6, Last);
+  FScreen.Write(Esc + '[3;1H' + Esc + '[2M');
+  AssertTrue(FScreen.TakeMoved(First, Last));
+  AssertEquals(5, First);
+  AssertEquals(6, Last);
+  { The whole main screen scrolls into the history: the lines keep
+    their numbers. }
+  FScreen.Write(Esc + '[4;1H'#10);
+  AssertEquals(4, FScreen.LinesPushed);
+  AssertFalse(FScreen.TakeMoved(First, Last));
+  { The alternate screen keeps no history: its scroll moves them all. }
+  FScreen.Write(Esc + '[?1049h' + Esc + '[4;1H'#10);
+  AssertTrue(FScreen.TakeMoved(First, Last));
+  AssertEquals(4, First);
+  AssertEquals(7, Last);
+  FScreen.Write(Esc + '[?1049l');
 end;
 
 procedure TTermScreenTest.TestAltScreen;
@@ -420,6 +452,15 @@ begin
   CheckCursor(0, 1);
   FScreen.Write(Esc + '[6n');
   AssertEquals(Esc + '[1;1R', FScreen.TakeResponse);
+  { A joiner written before a restore does not glue the next character
+    onto the cell before the restored place. }
+  FScreen.Write(Esc + '[?6l' + Esc + '[r' + Esc + '[2J' + Esc + '[3;3H' + Esc + '7' +
+    Esc + '[H' + 'A' + #$E2#$80#$8D + Esc + '8' + 'B');
+  AssertEquals('  B', FScreen.RowText(2));
+  CheckCursor(3, 2);
+  { The wrap saved at the right edge still comes back. }
+  FScreen.Write(Esc + '[2J' + Esc + '[H' + '0123456789' + Esc + '7' + Esc + '[H' + Esc + '8' + 'x');
+  AssertEquals('x', FScreen.RowText(1));
 end;
 
 procedure TTermScreenTest.TestLimits;

@@ -356,7 +356,7 @@ begin
     if Edit.Strings.IsIndexValid(Y) and (FileLineOfRow(Y) = ARow) then
     begin
       Row := UTF8Encode(Edit.Strings.Lines[Y]);
-      if ACol <= Length(Row) then
+      if ACol <= Length(Row) + 1 then
       begin
         Edit.DoCaretSingle(Length(UTF8Decode(Copy(Row, 1, ACol - 1))), Y);
         Edit.Update;

@@ -204,6 +204,10 @@ const
   { The most input the program may leave unread while the screen's own
     answers are still added to it. }
   MaxUnreadReplies = 65536;
+  { The most it may leave unread while it reads some of it, past which
+    the answers are dropped all the same: one that reads a byte a tick
+    and asks for more answers than that would grow the queue still. }
+  MaxReadingReplies = 16 * MaxUnreadReplies;
   WheelLines = 3;
   { The rows of one wrapped line read on either side of the mouse's
     row for a link. }
@@ -325,7 +329,7 @@ end;
 procedure TGittanTermView.Tick(Sender: TObject);
 var
   S, R: string;
-  Before, Unmoved: int64;
+  Before, Unmoved, MovedFirst, MovedLast: int64;
   Began: QWord;
   Took, WasEnded, Reads: boolean;
   Unread: integer;
@@ -360,9 +364,12 @@ begin
       without taking the answers would have them kept without end.
       Past the limit they still go to one that took some of what waits
       since the last tick (a long paste it works through), which may
-      wait for the answer. What the user typed is kept all the same. }
+      wait for the answer, up to a higher limit, as one that reads a
+      little and asks a lot would grow the queue as well. What the user
+      typed is kept all the same. }
     R := FScreen.TakeResponse;
-    if (R <> '') and ((FPty.PendingSize < MaxUnreadReplies) or Reads) then
+    if (R <> '') and ((FPty.PendingSize < MaxUnreadReplies) or
+      (Reads and (FPty.PendingSize < MaxReadingReplies))) then
     begin
       FPty.Write(R);
       FUnreadWas := FPty.PendingSize;
@@ -384,6 +391,15 @@ begin
       reaches them would name other text. }
     Unmoved := FScreen.TakeUnmoved;
     if FHasSel and (Max(FSelA.Line, FSelB.Line) >= Unmoved) then
+    begin
+      FHasSel := False;
+      FSelecting := False;
+    end;
+    { A region that scrolled inside the screen, or lines inserted or
+      deleted, put other text under the numbers of the rows they moved. }
+    if FScreen.TakeMoved(MovedFirst, MovedLast) and FHasSel and
+      (Max(FSelA.Line, FSelB.Line) >= MovedFirst) and
+      (Min(FSelA.Line, FSelB.Line) <= MovedLast) then
     begin
       FHasSel := False;
       FSelecting := False;
@@ -1330,6 +1346,17 @@ end;
 
 { ---- links ---- }
 
+{ Whether the text has a space or a tab. }
+function HasBlank(const AText: string): boolean;
+var
+  i: integer;
+begin
+  for i := 1 to Length(AText) do
+    if AText[i] in [' ', #9] then
+      Exit(True);
+  Result := False;
+end;
+
 { The link at view row ARow, column ACol, and the cells it reaches
   over: the program's own hyperlink, else what gittan.termlinks finds in
   the line, the rows it wrapped over joined. }
@@ -1409,6 +1436,15 @@ begin
       end;
     end;
     if (At < 1) or not TermLinkAt(Line, At, ALink) then
+      Exit;
+    { The line goes on past the rows read: a link with no blank between
+      it and such an edge may be the end or the start of a longer one,
+      another file or address than the text shows. }
+    if (First > -FScreen.HistoryCount) and FScreen[First - 1]^.Wrapped and
+      not HasBlank(Copy(Line, 1, ALink.Start - 1)) then
+      Exit;
+    if (Last < FScreen.Rows - 1) and FScreen[Last]^.Wrapped and
+      not HasBlank(Copy(Line, ALink.Start + ALink.Len, MaxInt)) then
       Exit;
     A := Map[ALink.Start - 1];
     B := Map[ALink.Start + ALink.Len - 2];
