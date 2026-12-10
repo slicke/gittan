@@ -379,6 +379,10 @@ begin
   AssertTrue('brackets in the prose around it', ParseReviewFindings('See [1].'#10 +
     '[{"path":"a","line":1,"body":"x"}]'#10'[2] too.', 'Claude Code', T));
   AssertEquals(1, Length(T));
+  AssertTrue('a stray item before the finding', ParseReviewFindings(
+    '[null,{"path":"a","line":3,"body":"x"}]', 'Claude Code', T));
+  AssertEquals(1, Length(T));
+  AssertEquals(3, T[0].Line);
   AssertFalse('no array', ParseReviewFindings('Nothing to point out.', 'Claude Code', T));
   AssertFalse('not JSON', ParseReviewFindings('[oops', 'Claude Code', T));
   Many := '[';
@@ -524,6 +528,10 @@ begin
   AssertEquals('a negative line is the file', 0, F[2].Line);
   AssertTrue('none', ParseFoundFiles('[]', F));
   AssertEquals(0, Length(F));
+  AssertTrue('a stray item before the file', ParseFoundFiles(
+    '[null,{"path":"src/a.pp","line":5}]', F));
+  AssertEquals(1, Length(F));
+  AssertEquals('src/a.pp', F[0].Path);
   AssertFalse('no array', ParseFoundFiles('It is in the parser.', F));
   Many := '[';
   for i := 1 to 15 do

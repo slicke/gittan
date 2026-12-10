@@ -673,6 +673,14 @@ begin
         if FNoticeCommit then
         begin
           FRetryPlanned := FNoticePlanned;
+          { A commit of Commit All's is made again with the options it
+            was made with, which the end of Commit All put back. }
+          if FNoticePlanned then
+          begin
+            FSkipHooks := FRetrySkipHooks;
+            FCoAuthors := Copy(FRetryCoAuthors);
+            UpdateCommitOptions;
+          end;
           StartCommit;
           Exit;
         end;

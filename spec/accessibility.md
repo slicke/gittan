@@ -43,6 +43,9 @@ What a screen reader (VoiceOver on macOS) is told about the controls Gittan draw
   - Its help is its hint, which says what is missing while it is not `Ready`.
   - A press clicks it.
   - A button that is not `Ready` is not told as dimmed, since a click still leads somewhere.
+- `TComposeWho` (the Compose dialog's author line, which opens the identity editor):
+  - It is told as a button named by its caption, with its hint as help.
+  - It takes Tab focus, and Space, Return or a press clicks it.
 
 ## Testing
 

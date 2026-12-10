@@ -32,6 +32,9 @@ type
     procedure TestSyncTwins;
     procedure TestSyncWholeToBlocks;
     procedure TestSyncWholeEdited;
+    procedure TestPlanPaths;
+    procedure TestWholeNotShown;
+    procedure TestChangeLost;
     procedure TestSyncRedrawn;
     procedure TestSyncBlocksToWhole;
     procedure TestSyncWholeToTwo;
@@ -270,6 +273,71 @@ begin
   AssertTrue(SameShown(Now[0], Shown[0]));
   Now := FileChangesOf('a.txt', nil, False, 2, 1);
   AssertFalse(SameShown(Now[0], Shown[0]));
+end;
+
+procedure TComposeTest.TestPlanPaths;
+var
+  C: TGittanChanges;
+  Plan: TGittanComposePlan;
+  Paths: TStringArray;
+begin
+  C := Sample;
+  { src/a.pas in two blocks, then src/b.pas. }
+  Plan := OneCommitPlan(Copy(C, 0, 3), 'Two files');
+  Paths := PlanPaths(Plan, 0);
+  AssertEquals('a file once', 2, Length(Paths));
+  AssertEquals('src/a.pas', Paths[0]);
+  AssertEquals('src/b.pas', Paths[1]);
+  AssertEquals('no such commit', 0, Length(PlanPaths(Plan, 1)));
+end;
+
+procedure TComposeTest.TestWholeNotShown;
+var
+  Shown, Now: TGittanChanges;
+begin
+  Lines([' one', '-two', '+TWO']);
+  Shown := FileChangesOf('a.txt', FLines, False, 1, 1);
+  Insert(Sample[0], Shown, Length(Shown));
+  Now := Copy(Shown);
+  AssertEquals('as shown', '', WholeNotShown(Shown, Now));
+  Lines([' one', '-two', '+TWO', '+secret']);
+  Now[0] := FileChangesOf('a.txt', FLines, False, 2, 1)[0];
+  AssertEquals('edited', 'a.txt', WholeNotShown(Shown, Now));
+  { src/a.pas was shown in blocks: whole now, it was not shown so. }
+  Now := FileChangesOf('src/a.pas', nil, False, 2, 1);
+  AssertEquals('shown in blocks', 'src/a.pas', WholeNotShown(Shown, Now));
+  AssertEquals('blocks are passed over', '', WholeNotShown(Shown, Copy(Sample, 0, 2)));
+  AssertEquals('not shown', 'new.txt',
+    WholeNotShown(Shown, FileChangesOf('new.txt', nil, False, 1, 0)));
+end;
+
+procedure TComposeTest.TestChangeLost;
+var
+  C, Now: TGittanChanges;
+begin
+  C := Sample;
+  AssertEquals('each there', '', ChangeLost(C, C));
+  { The second block of src/a.pas edited: its pairs are others. }
+  Now := Copy(C);
+  Lines([' one', '-two', '+TWO', ' three', ' four', ' five', ' six', ' seven', ' eight',
+    ' nine', '+TEN']);
+  Now[1] := FileChangesOf('src/a.pas', FLines, True, 2, 1)[1];
+  AssertEquals('a block edited', 'src/a.pas', ChangeLost(C, Now));
+  { Undone. }
+  Now := Copy(C);
+  Delete(Now, 3, 1);
+  AssertEquals('a block undone', 'README.md', ChangeLost(C, Now));
+  { Where the block is does not matter. }
+  Now := Copy(C);
+  Now[0].Line := 40;
+  AssertEquals('moved', '', ChangeLost(C, Now));
+  { A file agreed to whole that is in blocks now. }
+  Now := Copy(C);
+  Now[2] := C[0];
+  Now[2].Path := 'src/b.pas';
+  AssertEquals('whole, in blocks now', '', ChangeLost(Copy(C, 2, 1), Now));
+  AssertEquals('whole, gone', 'src/b.pas', ChangeLost(Copy(C, 2, 1), Copy(C, 0, 2)));
+  AssertEquals('more there is fine', '', ChangeLost(Copy(C, 0, 1), C));
 end;
 
 { HEAD a a a a b, the work tree b a b b a: git's three blocks, and once

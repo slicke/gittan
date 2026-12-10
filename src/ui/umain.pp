@@ -425,6 +425,10 @@ type
       All was answered: an edit since is no other change (SameChange),
       and is not committed under the message written for it. }
     FComposeShown: TGittanChanges;
+    { The plan as Commit All was answered with, each commit's changes a
+      copy: a block edited or undone since is dropped from FCommitPlan
+      by SyncPlan, and its commit is not made without it (ChangeLost). }
+    FComposeAgreed: TGittanComposePlan;
     { Commit > Put Changes into Their Commits... (umain.absorb.inc). }
     FAbsorbItem: TMenuItem;
     FSplitJob: TGittanSplitJob;
@@ -1143,6 +1147,10 @@ type
       is still held to its plan (FRetryPlanned, for the StartCommit the
       notice calls). }
     FNoticePlanned, FRetryPlanned: boolean;
+    { Skip Hooks and the co-authors the failed planned commit was made
+      with, which ComposeEnd put back: Commit Again uses them again. }
+    FRetrySkipHooks: boolean;
+    FRetryCoAuthors: TStringArray;
     { The commit under way is of the whole index (a merge's): it wrote
       more files than those chosen. }
     FCommitWhole: boolean;
@@ -2037,7 +2045,6 @@ type
       for the next. }
     procedure ComposeNext;
     procedure KeepComposeShown;
-    function WholeChangedSinceShown: string;
     procedure ComposeNextAsync(Data: PtrInt);
     procedure ComposeEnd(const ANote: string);
     {** A click on a finding's Fix (FShown[AThread]): has the agent fix
@@ -3276,6 +3283,9 @@ resourcestring
     'changes of a file in the plan could not be read';
   rsComposeWholeChanged = 'Commit All stopped after %d of the plan''s commits, since %s ' +
     'changed after it was reviewed: look at it in Commit > Compose Commits';
+  rsComposeLost = 'Commit All stopped after %d of the plan''s commits, since a change ' +
+    'of %s was edited or undone after it was reviewed: look at it in Commit > Compose ' +
+    'Commits';
   rsPlanBranch = 'Another branch is checked out now, so nothing was included and the plan ' +
     'was left as it is';
   rsRetryStale = 'Not committed: the changes, the branch or what the repository is in the ' +

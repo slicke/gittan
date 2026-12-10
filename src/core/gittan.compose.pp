@@ -74,6 +74,18 @@ function SameChange(const A, B: TGittanChange): boolean;
   is not compared, the counts alone. }
 function SameShown(const A, B: TGittanChange): boolean;
 
+{** The path of a file ANow takes whole that is not as AShown has it
+  (SameShown), or that AShown has in blocks or not at all; '' when each
+  is as shown. AShown's blocks are passed over. }
+function WholeNotShown(const AShown, ANow: TGittanChanges): string;
+
+{** The path of a change of AAgreed that ANow does not have (SameChange,
+  where they are aside), '' when ANow has each: a block edited or undone
+  since it was agreed to is gone from the plan once it is synced. A file
+  agreed to whole may be in blocks now, as SyncPlan puts them in its
+  place (WholeNotShown looks at it while it is whole). }
+function ChangeLost(const AAgreed, ANow: TGittanChanges): string;
+
 {** How a change is named: its path, with "#" and the block's number
   when it is a block and AChanges holds another change of the file. No
   two changes have one name: a block whose name is also a file's path
@@ -139,9 +151,11 @@ function MoveCommit(var APlan: TGittanComposePlan; AIndex, ADelta: integer): int
 {** The JSON array in AText, an agent's answer, whatever is around it
   (a "[1]" in a sentence before or after): from the last ']' and then
   each one before it, to each '[' in turn, the first that parses as an
-  array of objects or an empty one; nil when none does. The caller
+  array of objects or an empty one; nil when none does. With AAnyObject
+  an array with an object anywhere in it does too, for the answers whose
+  items are read one by one and a stray one is passed over. The caller
   frees it. }
-function FindJSONArray(const AText: string): TJSONArray;
+function FindJSONArray(const AText: string; AAnyObject: boolean = False): TJSONArray;
 
 {** The first line of a message. }
 function MessageSubject(const AMessage: string): string;
@@ -317,6 +331,30 @@ begin
     ((A.Text = B.Text) or (A.Text = '') or (B.Text = ''));
 end;
 
+function WholeNotShown(const AShown, ANow: TGittanChanges): string;
+var
+  Shown: TStringList;
+  i, At: integer;
+begin
+  Result := '';
+  Shown := TStringList.Create;
+  try
+    Shown.UseLocale := False;
+    Shown.CaseSensitive := True;
+    Shown.Sorted := True;
+    Shown.Duplicates := dupIgnore;
+    for i := 0 to High(AShown) do
+      if AShown[i].Block = 0 then
+        Shown.AddObject(AShown[i].Path, TObject(PtrInt(i)));
+    for i := 0 to High(ANow) do
+      if (ANow[i].Block = 0) and (not Shown.Find(ANow[i].Path, At) or
+        not SameShown(AShown[PtrInt(Shown.Objects[At])], ANow[i])) then
+        Exit(ANow[i].Path);
+  finally
+    Shown.Free;
+  end;
+end;
+
 function ChangeName(const AChanges: TGittanChanges; AIndex: integer): string;
 var
   i: integer;
@@ -436,11 +474,11 @@ end;
   in rising order. }
 function PairInOrder(const APlanned, ANow: array of integer): TIntegerDynArray;
 const
-  Far = High(integer) div 2;
-  { The most cells of the table: 16 MB of them. }
-  MaxCells = 4 * 1024 * 1024;
+  Far = High(int64) div 2;
+  { The most cells of the table, 8 bytes each: 16 MB of them. }
+  MaxCells = 2 * 1024 * 1024;
 var
-  Cost: array of array of integer;
+  Cost: array of array of int64;
   Swap: boolean;
   m, n, a, b, p, q, k: integer;
 
@@ -541,7 +579,7 @@ begin
         Cost[a, b] := Far
       else
         Cost[a, b] := Min(Cost[a, b - 1],
-          Min(Far, Cost[a - 1, b - 1] + Abs(Short(a - 1) - Long(b - 1))));
+          Min(Far, Cost[a - 1, b - 1] + Abs(int64(Short(a - 1)) - Long(b - 1))));
   a := m;
   b := n;
   while a > 0 do
@@ -590,6 +628,55 @@ begin
   end;
 end;
 {$POP}
+
+function ChangeLost(const AAgreed, ANow: TGittanChanges): string;
+var
+  Have: TStringList;
+  i, At: integer;
+  Key: string;
+  Kept: boolean;
+begin
+  Result := '';
+  { Each change of ANow under its hash and each file under its path, so
+    a commit of thousands of blocks is not held against itself. }
+  Have := TStringList.Create;
+  try
+    Have.UseLocale := False;
+    Have.CaseSensitive := True;
+    Have.Sorted := True;
+    Have.Duplicates := dupAccept;
+    for i := 0 to High(ANow) do
+    begin
+      Have.AddObject('#' + IntToHex(ChangeHash(ANow[i]), 8), TObject(PtrInt(i)));
+      Have.AddObject('/' + ANow[i].Path, TObject(PtrInt(i)));
+    end;
+    for i := 0 to High(AAgreed) do
+    begin
+      if AAgreed[i].Block = 0 then
+        Kept := Have.Find('/' + AAgreed[i].Path, At)
+      else
+      begin
+        Kept := False;
+        Key := '#' + IntToHex(ChangeHash(AAgreed[i]), 8);
+        if Have.Find(Key, At) then
+        begin
+          { From the first of those alike. }
+          while (At > 0) and (Have[At - 1] = Key) do
+            Dec(At);
+          while not Kept and (At < Have.Count) and (Have[At] = Key) do
+          begin
+            Kept := SameChange(AAgreed[i], ANow[PtrInt(Have.Objects[At])]);
+            Inc(At);
+          end;
+        end;
+      end;
+      if not Kept then
+        Exit(AAgreed[i].Path);
+    end;
+  finally
+    Have.Free;
+  end;
+end;
 
 procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges);
 var
@@ -1045,21 +1132,16 @@ end;
 
 function PlanPaths(const APlan: TGittanComposePlan; AIndex: integer): TStringArray;
 var
-  i, j: integer;
-  Has: boolean;
+  i: integer;
 begin
   Result := nil;
   if (AIndex < 0) or (AIndex > High(APlan)) then
     Exit;
+  { A commit's changes go by path (PlaceChange), so a file's lie
+    together. }
   for i := 0 to High(APlan[AIndex].Changes) do
-  begin
-    Has := False;
-    for j := 0 to High(Result) do
-      if Result[j] = APlan[AIndex].Changes[i].Path then
-        Has := True;
-    if not Has then
+    if (Result = nil) or (Result[High(Result)] <> APlan[AIndex].Changes[i].Path) then
       Insert(APlan[AIndex].Changes[i].Path, Result, Length(Result));
-  end;
 end;
 
 function PlanLeftOut(const APlan: TGittanComposePlan; AIndex: integer;
@@ -1116,7 +1198,19 @@ begin
   Result := AIndex + ADelta;
 end;
 
-function FindJSONArray(const AText: string): TJSONArray;
+function FindJSONArray(const AText: string; AAnyObject: boolean): TJSONArray;
+
+  function HasObject(AData: TJSONData): boolean;
+  var
+    k: integer;
+  begin
+    Result := (AData.Count = 0) or (AData.Items[0] is TJSONObject);
+    if AAnyObject then
+      for k := 1 to AData.Count - 1 do
+        if AData.Items[k] is TJSONObject then
+          Exit(True);
+  end;
+
 const
   { Brackets tried each way, so prose full of them costs little. }
   MaxTries = 20;
@@ -1144,8 +1238,7 @@ begin
       except
         Continue;
       end;
-      if (Data is TJSONArray) and ((Data.Count = 0) or
-        (Data.Items[0] is TJSONObject)) then
+      if (Data is TJSONArray) and HasObject(Data) then
         Exit(TJSONArray(Data));
       Data.Free;
     end;

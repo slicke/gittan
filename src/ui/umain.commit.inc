@@ -1533,8 +1533,12 @@ begin
     else
     begin
       { A commit that failed ends Commit All, with the options that were
-        kept for the commits after it. }
+        kept for the commits after it. Commit Again makes it with those
+        it was made with (FRetrySkipHooks, FRetryCoAuthors). }
       FComposing := False;
+      FComposeAgreed := nil;
+      FRetrySkipHooks := coNoVerify in Job.Options;
+      FRetryCoAuthors := Copy(FCoAuthors);
       if FComposeMade > 0 then
       begin
         FSkipHooks := False;

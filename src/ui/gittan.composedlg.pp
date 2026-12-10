@@ -21,7 +21,8 @@ unit gittan.composedlg;
   Above the buttons a note says what Commit All will do or which
   commit lacks a message, and at its right who the commits are made
   as, name, e-mail and signing, as the Commit section's person says
-  it; a click on it opens the identity dialog (through the frame,
+  it; a click on it, or Space or Return once Tab has brought the focus
+  to it (TComposeWho), opens the identity dialog (through the frame,
   AOnWho). The dialog only changes the plan: Commit All, Show in
   Commit Section and the agent's Plan are what it answers with, done
   by the frame. }
@@ -32,7 +33,7 @@ interface
 
 uses
   Classes, SysUtils, Types, Forms, Controls, Graphics, StdCtrls, ExtCtrls, ComCtrls, Menus, ATSynEdit,
-  gittan.lexers, gittan.compose;
+  gittan.lexers, gittan.compose, gittan.access;
 
 type
   {** What the dialog was closed with: nothing more to do, every commit
@@ -220,6 +221,35 @@ type
     property OnSelect: TNotifyEvent read FOnSelect write FOnSelect;
   end;
 
+  {** Who the commits are made as, in the dim text of a note, as a link:
+    underlined under the mouse and while it has the focus, which it
+    takes from Tab with a ring around it, and Space or Return clicks
+    it as a click does. A screen reader is told it is a button named
+    by its caption (gittan.access). }
+  TComposeWho = class(TCustomControl, IGittanAccessible)
+  private
+    FCaption: string;
+    FHot: boolean;
+    procedure SetCaption(const AValue: string);
+    function AccessCount: integer;
+    function AccessItem(AIndex: integer): TGittanAccessItem;
+    function AccessPress(AIndex: integer): boolean;
+  protected
+    procedure CreateWnd; override;
+    procedure CalculatePreferredSize(var PreferredWidth, PreferredHeight: integer;
+      WithThemeSpace: boolean); override;
+    procedure Paint; override;
+    procedure MouseEnter; override;
+    procedure MouseLeave; override;
+    procedure KeyDown(var Key: word; Shift: TShiftState); override;
+    procedure DoEnter; override;
+    procedure DoExit; override;
+  public
+    constructor Create(AOwner: TComponent); override;
+    property Caption: string read FCaption write SetCaption;
+    property OnClick;
+  end;
+
   { TComposeForm }
 
   TComposeForm = class(TForm)
@@ -237,7 +267,8 @@ type
     FRowNumbers: array of string;
     FRowKinds: array of integer;
     FUp, FDown, FNew, FMove, FAll, FShow, FPlanButton, FReset: TButton;
-    FNote, FChangesLabel, FWho, FPreviewTitle: TLabel;
+    FNote, FChangesLabel, FPreviewTitle: TLabel;
+    FWho: TComposeWho;
     FOnWho: TGittanComposeWho;
     FMoveMenu: TPopupMenu;
     FSide, FMiddle, FBody, FDetail, FSummary, FStart, FBottom: TPanel;
@@ -292,8 +323,6 @@ type
     procedure ResetClick(Sender: TObject);
     procedure ActionClick(Sender: TObject);
     procedure WhoClick(Sender: TObject);
-    procedure WhoEnter(Sender: TObject);
-    procedure WhoLeave(Sender: TObject);
     procedure CommitsDragOver(Sender, Source: TObject; X, Y: integer; State: TDragState;
       var Accept: boolean);
     procedure CommitsDragDrop(Sender, Source: TObject; X, Y: integer);
@@ -305,6 +334,123 @@ type
   public
     constructor Create(AOwner: TComponent); override;
   end;
+
+{ TComposeWho }
+
+constructor TComposeWho.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  ControlStyle := ControlStyle - [csSetCaption];
+  ParentColor := True;
+  TabStop := True;
+  Cursor := crHandPoint;
+  AutoSize := True;
+end;
+
+procedure TComposeWho.SetCaption(const AValue: string);
+begin
+  if FCaption = AValue then
+    Exit;
+  FCaption := AValue;
+  InvalidatePreferredSize;
+  AdjustSize;
+  Invalidate;
+  AccessChanged(Self);
+end;
+
+procedure TComposeWho.CreateWnd;
+begin
+  inherited CreateWnd;
+  AccessAttach(Self);
+end;
+
+function TComposeWho.AccessCount: integer;
+begin
+  Result := 1;
+end;
+
+function TComposeWho.AccessItem(AIndex: integer): TGittanAccessItem;
+begin
+  Result := Default(TGittanAccessItem);
+  Result.Role := garButton;
+  Result.Name := FCaption;
+  Result.Help := Hint;
+  Result.Enabled := Enabled;
+end;
+
+function TComposeWho.AccessPress(AIndex: integer): boolean;
+begin
+  Result := Enabled and Visible;
+  if Result then
+    Click;
+end;
+
+{ The caption with room for the ring around it. }
+procedure TComposeWho.CalculatePreferredSize(var PreferredWidth,
+  PreferredHeight: integer; WithThemeSpace: boolean);
+var
+  C: TCanvas;
+begin
+  C := MeasureCanvas(Font);
+  PreferredWidth := C.TextWidth(FCaption) + 2 * Px(4);
+  PreferredHeight := C.TextHeight('Ag') + 2 * Px(2);
+end;
+
+{ No background of its own: the row's shows through, as a label's. }
+procedure TComposeWho.Paint;
+begin
+  Canvas.Font.Assign(Font);
+  Canvas.Font.Color := clGrayText;
+  if FHot or Focused then
+    Canvas.Font.Style := [fsUnderline];
+  Canvas.Brush.Style := bsClear;
+  Canvas.TextOut(Px(4), (ClientHeight - Canvas.TextHeight('Ag')) div 2,
+    FitTextRight(Canvas, FCaption, ClientWidth - 2 * Px(4)));
+  if Focused then
+  begin
+    Canvas.Pen.Color := clHighlight;
+    Canvas.Pen.Width := Px(2);
+    Canvas.RoundRect(1, 1, ClientWidth - 1, ClientHeight - 1, Px(6), Px(6));
+    Canvas.Pen.Width := 1;
+  end;
+  Canvas.Brush.Style := bsSolid;
+end;
+
+procedure TComposeWho.MouseEnter;
+begin
+  inherited MouseEnter;
+  FHot := True;
+  Invalidate;
+end;
+
+procedure TComposeWho.MouseLeave;
+begin
+  inherited MouseLeave;
+  FHot := False;
+  Invalidate;
+end;
+
+procedure TComposeWho.KeyDown(var Key: word; Shift: TShiftState);
+begin
+  inherited KeyDown(Key, Shift);
+  if ((Key = VK_SPACE) or (Key = VK_RETURN)) and (Shift = []) then
+  begin
+    Key := 0;
+    Click;
+  end;
+end;
+
+procedure TComposeWho.DoEnter;
+begin
+  inherited DoEnter;
+  Invalidate;
+end;
+
+procedure TComposeWho.DoExit;
+begin
+  inherited DoExit;
+  Invalidate;
+end;
 
 { TComposeRail }
 
@@ -686,16 +832,12 @@ begin
   Row := NewPanel(FBottom, alTop);
   Row.AutoSize := True;
   Row.Top := 0;
-  FWho := TLabel.Create(Self);
+  FWho := TComposeWho.Create(Self);
   FWho.Align := alRight;
-  FWho.Font.Color := clGrayText;
-  FWho.Cursor := crHandPoint;
   FWho.Hint := rsComposeWhoHint;
   FWho.ShowHint := True;
   FWho.BorderSpacing.Left := Scale96ToForm(Margin);
   FWho.OnClick := @WhoClick;
-  FWho.OnMouseEnter := @WhoEnter;
-  FWho.OnMouseLeave := @WhoLeave;
   FWho.Parent := Row;
   FNote := TLabel.Create(Self);
   FNote.Align := alClient;
@@ -1574,16 +1716,6 @@ begin
   { The summary names who commits. }
   if FSummary.Visible then
     ShowSummary(True);
-end;
-
-procedure TComposeForm.WhoEnter(Sender: TObject);
-begin
-  FWho.Font.Style := [fsUnderline];
-end;
-
-procedure TComposeForm.WhoLeave(Sender: TObject);
-begin
-  FWho.Font.Style := [];
 end;
 
 procedure TComposeForm.CommitsDragOver(Sender, Source: TObject; X, Y: integer;

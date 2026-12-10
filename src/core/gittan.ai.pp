@@ -1618,8 +1618,8 @@ var
   Body: string;
 begin
   AThreads := nil;
-  { The array, whatever is around it. }
-  Data := FindJSONArray(AText);
+  { The array, whatever is around it, a stray item in it passed over. }
+  Data := FindJSONArray(AText, True);
   if Data = nil then
     Exit(False);
   try
@@ -1670,8 +1670,8 @@ var
   i, n: integer;
 begin
   AFiles := nil;
-  { The array, whatever is around it. }
-  Data := FindJSONArray(AText);
+  { The array, whatever is around it, a stray item in it passed over. }
+  Data := FindJSONArray(AText, True);
   if Data = nil then
     Exit(False);
   try

@@ -1033,6 +1033,7 @@ var
   Look: TGittanComposeLook;
   Answer: TGittanComposeAction;
   Merged: TStringArray;
+  Shown: TGittanChanges;
   Index, Had, i: integer;
 begin
   { One dialog at a time, and none while the agent plans for the menu:
@@ -1073,8 +1074,12 @@ begin
   Setup.OnPlan := @ComposePlan;
   Setup.OnStopPlan := @ComposeStopPlan;
   { The options of the Commit section's More menu, which every commit
-    of Commit All is made with. }
-  if FRepo.SignOff(FRepoConfig.SignOff) then
+    of Commit All is made with. Sign Off is read again, as git config
+    may have changed it from outside, so the commits are made as the
+    dialog says. }
+  FSignOff := FRepo.SignOff(FRepoConfig.SignOff);
+  UpdateCommitOptions;
+  if FSignOff then
     Setup.Options := rsSignOffItem;
   if FSkipHooks then
     Setup.Options := Setup.Options + ', ' + rsSkipHooksItem;
@@ -1124,6 +1129,10 @@ begin
           other commit's and left out of this one; a commit that lost a
           change or got one is looked at again before it is included. }
         Had := Length(FCommitPlan[Index].Changes);
+        { A file taken whole is the same change however it is edited
+          (SameChange): held against how it was shown, as Commit All
+          does. A copy, since SyncPlan writes into the plan. }
+        Shown := Copy(FCommitPlan[Index].Changes);
         { Not read against another branch's changes, which would empty
           the plan, as Commit All does not (ComposeNext). }
         if ComposeBranch <> FComposeBranch then
@@ -1139,7 +1148,7 @@ begin
             { A file whose blocks are one whole change now went to one
               commit with the count unchanged: looked at again too. }
             if (Index < 0) or (Length(FCommitPlan[Index].Changes) <> Had) or
-              (Merged <> nil) then
+              (Merged <> nil) or (WholeNotShown(Shown, FCommitPlan[Index].Changes) <> '') then
               StatusNote(rsPlanStale, True)
             else
             begin
@@ -1259,12 +1268,26 @@ begin
       '%', '%%', [rfReplaceAll]));
     Exit;
   end;
+  { A block edited or undone since the plan was agreed to is gone from
+    its commit, which is not made without it under the message written
+    for it. The commits made are gone from the plan, so the first left
+    is the agreed one FComposeMade on. }
+  if (FCommitPlan <> nil) and (FComposeMade <= High(FComposeAgreed)) then
+  begin
+    Edited := ChangeLost(FComposeAgreed[FComposeMade].Changes, FCommitPlan[0].Changes);
+    if Edited <> '' then
+    begin
+      ComposeEnd(StringReplace(Format(rsComposeLost, [FComposeMade, Edited]),
+        '%', '%%', [rfReplaceAll]));
+      Exit;
+    end;
+  end;
   { A file taken whole is the same change however it was edited
     (SameChange): one that is not what the user reviewed is not
     committed under the message written for it. }
   if FCommitPlan <> nil then
   begin
-    Edited := WholeChangedSinceShown;
+    Edited := WholeNotShown(FComposeShown, FCommitPlan[0].Changes);
     if Edited <> '' then
     begin
       ComposeEnd(StringReplace(Format(rsComposeWholeChanged, [FComposeMade, Edited]),
@@ -1323,7 +1346,8 @@ begin
 end;
 
 { The plan's files taken whole as the dialog showed them, which Commit
-  All was agreed to with (WholeChangedSinceShown). }
+  All was agreed to with (WholeNotShown), and the plan itself, each
+  commit's changes a copy, since SyncPlan writes into them (ChangeLost). }
 procedure TRepoFrame.KeepComposeShown;
 var
   i, j: integer;
@@ -1333,33 +1357,9 @@ begin
     for j := 0 to High(FCommitPlan[i].Changes) do
       if FCommitPlan[i].Changes[j].Block = 0 then
         Insert(FCommitPlan[i].Changes[j], FComposeShown, Length(FComposeShown));
-end;
-
-{ The path of a file the plan's first commit takes whole that is not as
-  it was shown (SameShown), or one shown in blocks or not at all; ''
-  when each is as shown. }
-function TRepoFrame.WholeChangedSinceShown: string;
-var
-  Shown: TStringList;
-  i, At: integer;
-begin
-  Result := '';
-  Shown := TStringList.Create;
-  try
-    Shown.UseLocale := False;
-    Shown.CaseSensitive := True;
-    Shown.Sorted := True;
-    Shown.Duplicates := dupIgnore;
-    for i := 0 to High(FComposeShown) do
-      Shown.AddObject(FComposeShown[i].Path, TObject(PtrInt(i)));
-    for i := 0 to High(FCommitPlan[0].Changes) do
-      if (FCommitPlan[0].Changes[i].Block = 0) and
-        (not Shown.Find(FCommitPlan[0].Changes[i].Path, At) or
-        not SameShown(FComposeShown[PtrInt(Shown.Objects[At])], FCommitPlan[0].Changes[i])) then
-        Exit(FCommitPlan[0].Changes[i].Path);
-  finally
-    Shown.Free;
-  end;
+  FComposeAgreed := Copy(FCommitPlan);
+  for i := 0 to High(FComposeAgreed) do
+    FComposeAgreed[i].Changes := Copy(FCommitPlan[i].Changes);
 end;
 
 procedure TRepoFrame.ComposeNextAsync(Data: PtrInt);
@@ -1373,6 +1373,7 @@ procedure TRepoFrame.ComposeEnd(const ANote: string);
 begin
   FComposing := False;
   FComposeShown := nil;
+  FComposeAgreed := nil;
   { Skip Hooks and the co-authors were kept for the plan's next commit,
     which is not made: they are not the next commit by hand's. }
   if FComposeMade > 0 then
