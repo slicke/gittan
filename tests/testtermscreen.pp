@@ -267,6 +267,16 @@ begin
   CheckCursor(9, 0);
   FScreen.Write('x');
   CheckRows(['shell$ vim', 'x']);
+  { 1049 again while there clears the alternate screen and keeps the
+    main one's cursor, as xterm. }
+  FScreen.Reset;
+  FScreen.Write('main' + Esc + '[?1049h' + 'x' + Esc + '[?1049h');
+  AssertTrue(FScreen.AltScreen);
+  CheckRows(['', '', '', '']);
+  FScreen.Write(Esc + '[?1049l');
+  AssertFalse(FScreen.AltScreen);
+  CheckRows(['main', '', '', '']);
+  CheckCursor(4, 0);
 end;
 
 procedure TTermScreenTest.TestWideAndCombining;
@@ -479,6 +489,7 @@ procedure TTermScreenTest.TestLimits;
 var
   S: string;
   i: integer;
+  Pushed: int64;
 begin
   { Thousands of accents on one character: a few kept, quickly. }
   S := 'a';
@@ -518,6 +529,23 @@ begin
   CheckCursor(9, 3);
   FScreen.Write(Esc + '[2;3r' + Esc + '[?6h' + Esc + '[2147483647;1H');
   CheckCursor(0, 2);
+  { Many REPs in one write end soon and fill the screen; without
+    autowrap one row's worth is all they write. }
+  FScreen.Reset;
+  FScreen.Write('a' + Esc + '[65535b' + Esc + '[65535b');
+  CheckRows(['aaaaaaaaaa', 'aaaaaaaaaa', 'aaaaaaaaaa', 'a']);
+  { Four screens in all for one write: 161 characters, 13 lines up. }
+  FScreen.Reset;
+  Pushed := FScreen.LinesPushed;
+  S := 'a';
+  for i := 1 to 100 do
+    S := S + Esc + '[65535b';
+  FScreen.Write(S);
+  AssertEquals(13, FScreen.LinesPushed - Pushed);
+  FScreen.Reset;
+  FScreen.Write(Esc + '[?7la' + Esc + '[50b');
+  CheckRows(['aaaaaaaaaa', '', '', '']);
+  CheckCursor(9, 0);
 end;
 
 procedure TTermScreenTest.TestVersion;
@@ -575,8 +603,17 @@ begin
   try
     FScreen.Write(Esc + ']7;file://host/Users/me/my%20repo' + Esc + '\');
     AssertEquals('/Users/me/my repo', FScreen.WorkDir);
+    AssertFalse(FScreen.WorkRemote);
+    { A shell over ssh says it is on another host: no folder here. }
     FScreen.Write(Esc + ']7;file://other/tmp' + Esc + '\');
-    AssertEquals('/Users/me/my repo', FScreen.WorkDir);
+    AssertEquals('', FScreen.WorkDir);
+    AssertTrue(FScreen.WorkRemote);
+    FScreen.Write(Esc + ']7;file://host/tmp' + Esc + '\');
+    AssertEquals('/tmp', FScreen.WorkDir);
+    AssertFalse(FScreen.WorkRemote);
+    FScreen.Write(Esc + ']7;file://other/tmp' + Esc + '\');
+    FScreen.Reset;
+    AssertFalse(FScreen.WorkRemote);
   finally
     TermLocalHost := Host;
   end;
@@ -589,6 +626,17 @@ begin
   FScreen.Write(Esc + ']8;;http://x' + Esc + '\c' + Esc + ']8;;' + Esc + '\');
   FScreen.Write(Esc + 'P1$r0m' + Esc + '\d');
   AssertEquals('abcd', FScreen.RowText(0));
+  { CAN and SUB end a string unread: the text after it shows, and an
+    OSC cut off so does nothing. }
+  FScreen.Write(Esc + ']0;before' + #7);
+  FScreen.Write(#13 + Esc + '[2K' + Esc + 'Pq'#24'x');
+  AssertEquals('x', FScreen.RowText(0));
+  FScreen.Write(Esc + ']0;t'#24'y');
+  AssertEquals('xy', FScreen.RowText(0));
+  AssertEquals('before', FScreen.Title);
+  FScreen.Write(Esc + ']0;t'#26'z' + Esc + 'Pq'#26'w');
+  AssertEquals('xyzw', FScreen.RowText(0));
+  AssertEquals('before', FScreen.Title);
 end;
 
 procedure TTermScreenTest.TestHyperlinks;
@@ -646,6 +694,17 @@ begin
     AssertEquals('/tmp/x', DecodeFileUrl('file://MAC/tmp/x'));
     AssertEquals('/tmp/x', DecodeFileUrl('file://mac.local/tmp/x'));
     AssertEquals('', DecodeFileUrl('file://other/tmp/x'));
+    { Two names with a domain are compared whole, else by the first
+      part; .local is no domain. }
+    TermLocalHost := 'host.b.com';
+    AssertEquals('', DecodeFileUrl('file://host.a.com/x'));
+    AssertEquals('/x', DecodeFileUrl('file://host/x'));
+    AssertEquals('/x', DecodeFileUrl('file://HOST.b.com/x'));
+    AssertEquals('/x', DecodeFileUrl('file://host.local/x'));
+    TermLocalHost := 'mac.lan';
+    AssertEquals('/x', DecodeFileUrl('file://mac.local/x'));
+    AssertEquals('/x', DecodeFileUrl('file://mac/x'));
+    AssertEquals('', DecodeFileUrl('file://mac.other.lan/x'));
   finally
     TermLocalHost := Host;
   end;
@@ -697,6 +756,17 @@ begin
   AssertTrue(FScreen.CursorVisible);
   AssertFalse(FScreen.AppCursorKeys);
   AssertTrue(FScreen.Mouse = tmNone);
+  { Mode 9 asks for the presses alone. }
+  FScreen.Write(Esc + '[?9h');
+  AssertTrue(FScreen.Mouse = tmX10);
+  FScreen.Write(Esc + '[?9l');
+  AssertTrue(FScreen.Mouse = tmNone);
+  { A wrap due when autowrap is turned off does not come: the next
+    character goes over the last column. }
+  FScreen.Write(StringOfChar('a', 10) + Esc + '[?7l' + 'b');
+  CheckRows(['aaaaaaaaab', '', '', '']);
+  CheckCursor(9, 0);
+  FScreen.Write(Esc + '[?7h' + Esc + '[H' + Esc + '[2K');
   { Without autowrap the last column is written over. }
   FScreen.Write(Esc + '[?7l0123456789ab');
   AssertEquals('012345678b', FScreen.RowText(0));

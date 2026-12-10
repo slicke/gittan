@@ -97,6 +97,12 @@ begin
   AssertEquals('file main [main]', Links('main()', True));
   AssertEquals('file a.pp [a.pp]|file x [x]', Links('a.pp(x)', True));
   AssertEquals('file C:\a\b.pp 4 0 [C:\a\b.pp:4]', Links('C:\a\b.pp:4'));
+  { A number of more than 9 digits is no line, nor its start one. }
+  AssertEquals('file x.pas [x.pas]|commit 12345678901 [12345678901]',
+    Links('x.pas:12345678901'));
+  AssertEquals('file x.pas 12 0 [x.pas:12]|commit 12345678901 [12345678901]',
+    Links('x.pas:12:12345678901'));
+  AssertEquals('file x.pas 123456789 0 [x.pas:123456789]', Links('x.pas:123456789'));
 end;
 
 procedure TTermLinksTest.TestCommits;

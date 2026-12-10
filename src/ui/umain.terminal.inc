@@ -395,7 +395,7 @@ end;
   under the home folder (~/), or one in the folder the shell is in (what
   it last said with OSC 7, else where it was started), then in the
   repository's root, there also without the a/ or b/ a diff writes
-  before it. }
+  before it. None while the shell is on another host (WorkRemote). }
 function TRepoFrame.TermLinkFile(const AName: string; out AFull: string): boolean;
 
   function IsFile(const APath: string): boolean;
@@ -412,6 +412,11 @@ begin
   AFull := '';
   Path := SetDirSeparators(AName);
   if (Path = '') or (FTermView = nil) then
+    Exit;
+  { The shell is on another host (OSC 7 named one, ssh): the names it
+    prints are that machine's, absolute ones and ~/ too, so none is
+    looked for here, where one of the same name would be another file. }
+  if FTermView.Screen.WorkRemote then
     Exit;
   if Copy(Path, 1, 2) = '~' + PathDelim then
     Exit(IsFile(IncludeTrailingPathDelimiter(GetUserDir) + Copy(Path, 3, MaxInt)));

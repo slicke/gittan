@@ -277,39 +277,42 @@ var
   end;
 
   { 38 and 48 with ";" between the numbers: 5;n or 2;r;g;b after them,
-    which i is moved past; TermDefault when they are not there. }
-  function Extended: longint;
+    which i is moved past. Without them (cut short, or another kind) the
+    color stays and the rest of the parameters are passed over, as in
+    xterm, rather than read as codes of their own. }
+  procedure Extended(var AColor: longint);
   begin
-    Result := TermDefault;
-    if i + 1 > High(Parts) then
-      Exit;
-    case Num(Parts[i + 1]) of
-      5:
-        if i + 2 <= High(Parts) then
-        begin
-          Result := Channel(Parts[i + 2]);
-          Inc(i, 2);
-        end;
-      2:
-        if i + 4 <= High(Parts) then
-        begin
-          Result := TermRGB or (Channel(Parts[i + 2]) shl 16) or
-            (Channel(Parts[i + 3]) shl 8) or Channel(Parts[i + 4]);
-          Inc(i, 4);
-        end;
-    end;
+    if i + 1 <= High(Parts) then
+      case Num(Parts[i + 1]) of
+        5:
+          if i + 2 <= High(Parts) then
+          begin
+            AColor := Channel(Parts[i + 2]);
+            Inc(i, 2);
+            Exit;
+          end;
+        2:
+          if i + 4 <= High(Parts) then
+          begin
+            AColor := TermRGB or (Channel(Parts[i + 2]) shl 16) or
+              (Channel(Parts[i + 3]) shl 8) or Channel(Parts[i + 4]);
+            Inc(i, 4);
+            Exit;
+          end;
+      end;
+    i := High(Parts);
   end;
 
-  { The same with ":": 38:5:n, 38:2:r:g:b or 38:2:<color space>:r:g:b. }
-  function ExtendedSubs: longint;
+  { The same with ":": 38:5:n, 38:2:r:g:b or 38:2:<color space>:r:g:b;
+    the color stays without them. }
+  procedure ExtendedSubs(var AColor: longint);
   var
     First: integer;
   begin
-    Result := TermDefault;
     if Length(Subs) < 3 then
       Exit;
     case Num(Subs[1]) of
-      5: Result := Channel(Subs[2]);
+      5: AColor := Channel(Subs[2]);
       2:
         begin
           if Length(Subs) >= 6 then
@@ -317,7 +320,7 @@ var
           else
             First := 2;
           if First + 2 <= High(Subs) then
-            Result := TermRGB or (Channel(Subs[First]) shl 16) or
+            AColor := TermRGB or (Channel(Subs[First]) shl 16) or
               (Channel(Subs[First + 1]) shl 8) or Channel(Subs[First + 2]);
         end;
     end;
@@ -325,6 +328,7 @@ var
 
 var
   Code: integer;
+  Underline: longint;
 begin
   Parts := AParams.Split([';']);
   if Length(Parts) = 0 then
@@ -332,6 +336,8 @@ begin
     AStyle := DefaultTermStyle;
     Exit;
   end;
+  { The underline's color is read past, not kept. }
+  Underline := TermDefault;
   i := 0;
   while i <= High(Parts) do
   begin
@@ -339,8 +345,8 @@ begin
     begin
       Subs := Parts[i].Split([':']);
       case Num(Subs[0]) of
-        38: AStyle.Fore := ExtendedSubs;
-        48: AStyle.Back := ExtendedSubs;
+        38: ExtendedSubs(AStyle.Fore);
+        48: ExtendedSubs(AStyle.Back);
         4: if (Length(Subs) > 1) and (Num(Subs[1]) = 0) then
             Exclude(AStyle.Attrs, taUnderline)
           else
@@ -367,15 +373,15 @@ begin
       28: Exclude(AStyle.Attrs, taHidden);
       29: Exclude(AStyle.Attrs, taStrike);
       30..37: AStyle.Fore := Code - 30;
-      38: AStyle.Fore := Extended;
+      38: Extended(AStyle.Fore);
       39: AStyle.Fore := TermDefault;
       40..47: AStyle.Back := Code - 40;
-      48: AStyle.Back := Extended;
+      48: Extended(AStyle.Back);
       49: AStyle.Back := TermDefault;
       53: Include(AStyle.Attrs, taOverline);
       55: Exclude(AStyle.Attrs, taOverline);
       { The underline's color: its numbers must not be read as codes. }
-      58: Extended;
+      58: Extended(Underline);
       90..97: AStyle.Fore := Code - 90 + 8;
       100..107: AStyle.Back := Code - 100 + 8;
     end;

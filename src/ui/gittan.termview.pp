@@ -1095,7 +1095,10 @@ begin
     while (A.Col > 0) and not IsBreak(CharAt(A.Line, A.Col - 1)) do
       Dec(A.Col);
   if not IsBreak(CharAt(B.Line, B.Col)) then
-    while (B.Col < FScreen.Cols - 1) and not IsBreak(CharAt(B.Line, B.Col + 1)) do
+    { To the row's last cell, as a line's: one of the history may be
+      wider than the screen. }
+    while (B.Col < Max(FScreen.Cols, RowCells(B.Line)) - 1) and
+      not IsBreak(CharAt(B.Line, B.Col + 1)) do
       Inc(B.Col);
 end;
 
@@ -1196,6 +1199,14 @@ var
   B: integer;
 begin
   B := AButton;
+  { X10's reports (mode 9) are presses alone, with no modifiers and no
+    moves. }
+  if FScreen.Mouse = tmX10 then
+  begin
+    if not APress or (B and 32 <> 0) then
+      Exit;
+    AShift := [];
+  end;
   if ssShift in AShift then
     Inc(B, 4);
   if ssAlt in AShift then

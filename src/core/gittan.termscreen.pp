@@ -64,7 +64,10 @@ type
   end;
   PGittanTermRow = ^TGittanTermRow;
 
-  TGittanTermMouse = (tmNone, tmClick, tmDrag, tmMotion);
+  {** The mouse a program asked for: tmX10 the presses alone (mode 9),
+    tmClick presses and releases (1000), tmDrag with moves while a button
+    is held (1002), tmMotion with every move (1003). }
+  TGittanTermMouse = (tmNone, tmX10, tmClick, tmDrag, tmMotion);
 
   { TGittanTermScreen }
 
@@ -135,6 +138,9 @@ type
     FUtf8Min: cardinal;
     FResponse: string;
     FTitle, FWorkDir: string;
+    FWorkRemote: boolean;
+    { The characters REP may still write in this Write. }
+    FRepLeft: integer;
     FBells: integer;
     FVersion: QWord;
     function BlankCell: TGittanTermCell; inline;
@@ -244,6 +250,9 @@ type
     property Title: string read FTitle;
     {** The folder OSC 7 last named, a path. }
     property WorkDir: string read FWorkDir;
+    {** OSC 7 last named a folder on another host: WorkDir is empty and
+      the shell's folder is none of this machine's. }
+    property WorkRemote: boolean read FWorkRemote;
     {** How many times the program rang the bell. }
     property Bells: integer read FBells;
     {** Goes up with every change of what the screen shows. }
@@ -474,6 +483,7 @@ begin
   FTitle := '';
   { The folder the shell before reported (OSC 7) is not the next one's. }
   FWorkDir := '';
+  FWorkRemote := False;
   ResetTabs;
   SaveCursor;
   FSaved[True] := FSaved[False];
@@ -802,11 +812,16 @@ begin
     Exit;
   end;
   if FWrapNext then
-  begin
-    FLines[FY].Wrapped := True;
-    CarriageReturn;
-    LineFeed;
-  end;
+    if FAutoWrap then
+    begin
+      FLines[FY].Wrapped := True;
+      CarriageReturn;
+      LineFeed;
+    end
+    else
+      { Autowrap turned off since: the character goes over the last
+        column, as in xterm. }
+      FWrapNext := False;
   if (W = 2) and (FX = FCols - 1) then
   begin
     if not FAutoWrap then
@@ -1055,7 +1070,7 @@ begin
             MoveTo(0, IfThen(AOn, FTop, 0));
           end;
         7: FAutoWrap := AOn;
-        9: if AOn then FMouse := tmClick else FMouse := tmNone;
+        9: if AOn then FMouse := tmX10 else FMouse := tmNone;
         25: FCursorVisible := AOn;
         47: SetAlt(AOn, False);
         66: FAppKeypad := AOn;
@@ -1073,7 +1088,11 @@ begin
           end;
         1048: if AOn then SaveCursor else RestoreCursor;
         1049:
-          if AOn then
+          if AOn and FAlt then
+            { Already there: xterm clears the alternate screen and keeps
+              the main one's saved cursor. }
+            EraseDisplay(2)
+          else if AOn then
           begin
             SaveCursor;
             SetAlt(True, True);
@@ -1228,8 +1247,17 @@ begin
       end;
     'b':
       if FLastChar <> 0 then
-        for i := 1 to Min(N, FCols * FRows) do
+      begin
+        { A screen's worth at most, and FRepLeft for all of one Write,
+          so many REPs in a row cannot hold up the window; with autowrap
+          off the rest of the row is all that changes. }
+        N := Min(N, Min(FCols * FRows, FRepLeft));
+        if not FAutoWrap then
+          N := Min(N, FCols - FX);
+        Dec(FRepLeft, N);
+        for i := 1 to N do
           Print(FLastChar);
+      end;
     'c':
       if Param(0, 0) = 0 then
         FResponse := FResponse + #27'[?62;22c';
@@ -1282,8 +1310,18 @@ end;
 
 { The host of a file:// address is this machine: none, localhost, or
   its name, in any case and with or without a domain (macOS's zsh sends
-  the name, now and then with .local). }
+  the name, now and then with .local). With .local taken off, two names
+  that both have a domain are compared whole, so host.a.com is not
+  host.b.com; else by the part before the first dot. }
 function IsLocalHost(const AHost: string): boolean;
+
+  function NoLocal(const S: string): string;
+  begin
+    Result := S;
+    if (Length(Result) > 6) and
+      SameText(Copy(Result, Length(Result) - 5, 6), '.local') then
+      SetLength(Result, Length(Result) - 6);
+  end;
 
   function Short(const S: string): string;
   var
@@ -1296,10 +1334,18 @@ function IsLocalHost(const AHost: string): boolean;
       Result := S;
   end;
 
+var
+  Host, Local: string;
 begin
-  Result := (AHost = '') or SameText(AHost, 'localhost') or
-    ((TermLocalHost <> '') and (SameText(AHost, TermLocalHost) or
-    ((Short(AHost) <> '') and SameText(Short(AHost), Short(TermLocalHost)))));
+  Result := (AHost = '') or SameText(AHost, 'localhost');
+  if Result or (TermLocalHost = '') then
+    Exit;
+  Host := NoLocal(AHost);
+  Local := NoLocal(TermLocalHost);
+  if (Pos('.', Host) > 0) and (Pos('.', Local) > 0) then
+    Result := SameText(Host, Local)
+  else
+    Result := (Short(Host) <> '') and SameText(Short(Host), Short(Local));
 end;
 
 function DecodeFileUrl(const AUrl: string): string;
@@ -1351,10 +1397,25 @@ begin
     0, 2: FTitle := Text;
     7:
       begin
-        Text := DecodeFileUrl(Text);
-        { The start of a longer path is another folder. }
-        if (Text <> '') and not FStringCut then
-          FWorkDir := Text;
+        { A folder on another host (ssh): the shell is in none of this
+          machine's. }
+        Semi := Pos('/', Copy(Text, 8, MaxInt));
+        if (Copy(Text, 1, 7) = 'file://') and (Semi > 0) and
+          not IsLocalHost(Copy(Text, 8, Semi - 1)) then
+        begin
+          FWorkDir := '';
+          FWorkRemote := True;
+        end
+        else
+        begin
+          Text := DecodeFileUrl(Text);
+          { The start of a longer path is another folder. }
+          if (Text <> '') and not FStringCut then
+          begin
+            FWorkDir := Text;
+            FWorkRemote := False;
+          end;
+        end;
       end;
     8:
       begin
@@ -1458,6 +1519,7 @@ var
   C: char;
   U: string;
 begin
+  FRepLeft := 4 * FCols * FRows;
   for i := 1 to Length(AData) do
   begin
     C := AData[i];
@@ -1598,6 +1660,8 @@ begin
               Osc;
             end;
           $1B: FState := psOscEsc;
+          { CAN and SUB end the string unread, as in xterm. }
+          $18, $1A: FState := psGround;
           $C2..$DF:
             begin
               FUtf8Code := B and $1F;
@@ -1637,11 +1701,11 @@ begin
         end;
       psDcs:
         case B of
-          7: FState := psGround;
+          7, $18, $1A: FState := psGround;
           $1B: FState := psDcsEsc;
         end;
       psDcsEsc:
-        if C = '\' then
+        if C in ['\', #24, #26] then
           FState := psGround
         else
           FState := psDcs;

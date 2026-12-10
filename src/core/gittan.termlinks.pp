@@ -78,19 +78,24 @@ begin
   Result := HasDigit;
 end;
 
-{ Reads a number at APos and moves past it. }
+{ Reads a number at APos and moves past it. A run of more than 9
+  digits is no line or column (its start would be another number): false,
+  APos left where it was. }
 function ReadNumber(const AText: string; var APos: integer; out ANumber: integer): boolean;
 var
   Start: integer;
 begin
   Start := APos;
-  while (APos <= Length(AText)) and (AText[APos] in Digits) and (APos - Start < 9) do
+  while (APos <= Length(AText)) and (AText[APos] in Digits) do
     Inc(APos);
-  Result := APos > Start;
+  Result := (APos > Start) and (APos - Start <= 9);
   if Result then
     ANumber := StrToIntDef(Copy(AText, Start, APos - Start), 0)
   else
+  begin
+    APos := Start;
     ANumber := 0;
+  end;
 end;
 
 function StartsAt(const AText, AWhat: string; APos: integer): boolean;
@@ -212,7 +217,9 @@ var
         if (P < Length(AText)) and (AText[P] = ':') and (AText[P + 1] in Digits) then
         begin
           Inc(P);
-          ReadNumber(AText, P, Col);
+          { The colon is not the link's without a column. }
+          if not ReadNumber(AText, P, Col) then
+            Dec(P);
         end;
       end
       else

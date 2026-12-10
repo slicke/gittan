@@ -23,6 +23,7 @@ type
     procedure TestPlain;
     procedure TestColors;
     procedure TestExtendedColors;
+    procedure TestIncompleteColors;
     procedure TestAttributes;
     procedure TestSplitSequence;
     procedure TestOtherSequences;
@@ -95,6 +96,42 @@ begin
   CheckSpan(0, 3, 'd', 42);
   CheckSpan(0, 4, 'e', 42, [taBold]);
   AssertEquals(TermRGB or $FF0000, FTerminal[0].Spans[4].Style.Back);
+end;
+
+procedure TTerminalTest.TestIncompleteColors;
+var
+  Style: TGittanTermStyle;
+
+  function From31(const AParams: string): TGittanTermStyle;
+  begin
+    Result := DefaultTermStyle;
+    ApplyTermSgr(Result, '31');
+    ApplyTermSgr(Result, AParams);
+  end;
+
+begin
+  { A color cut short keeps the one before, and its numbers are not read
+    as codes (2 would be dim). }
+  Style := From31('38;2;10;20');
+  AssertEquals(1, Style.Fore);
+  AssertTrue(Style.Attrs = []);
+  AssertEquals(1, From31('38;5').Fore);
+  AssertEquals(1, From31('38').Fore);
+  AssertEquals(1, From31('38:5').Fore);
+  AssertEquals(1, From31('38:2:10:20').Fore);
+  Style := From31('48;2;1');
+  AssertEquals(1, Style.Fore);
+  AssertEquals(TermDefault, Style.Back);
+  AssertTrue(Style.Attrs = []);
+  { Whole ones still count, and what follows them too. }
+  Style := From31('38;5;208;1');
+  AssertEquals(208, Style.Fore);
+  AssertTrue(Style.Attrs = [taBold]);
+  AssertEquals(TermRGB or $0A141E, From31('38;2;10;20;30').Fore);
+  AssertEquals(42, From31('38:5:42').Fore);
+  Style := From31('58;2;1;2;3;1');
+  AssertEquals(1, Style.Fore);
+  AssertTrue(Style.Attrs = [taBold]);
 end;
 
 procedure TTerminalTest.TestAttributes;
