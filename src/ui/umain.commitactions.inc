@@ -307,18 +307,21 @@ begin
   { The branches on the commit, to leave out of the graph or show alone:
     a local branch with the remote ones of its name, as its chip shows
     them. The branch HEAD is on stays (GraphCommits), so it has Show
-    Only alone. }
+    Only alone; its label is grHead (git's "HEAD -> main"), and a
+    detached HEAD's, named HEAD, is no branch. }
   Labels := GroupGraphRefs(ACommit.Refs, FGraph.RemoteNames);
   Sub := nil;
   for i := 0 to High(Labels) do
-    if (Labels[i].Kind in [grBranch, grRemote]) and not AnsiEndsStr('/HEAD', Labels[i].Name) then
+    if ((Labels[i].Kind in [grBranch, grRemote]) or
+      ((Labels[i].Kind = grHead) and (Labels[i].Name <> 'HEAD'))) and
+      not AnsiEndsStr('/HEAD', Labels[i].Name) then
     begin
       if Sub = nil then
       begin
         Sub := Add(nil, rsCaGraphBranches, 0);
         Sub.OnClick := nil;
       end;
-      if Labels[i].Kind = grBranch then
+      if Labels[i].Kind in [grHead, grBranch] then
       begin
         Refs := 'refs/heads/' + Labels[i].Name;
         for k := 0 to High(ACommit.Refs) do
@@ -328,7 +331,7 @@ begin
       end
       else
         Refs := 'refs/remotes/' + Labels[i].Name;
-      if not ((Labels[i].Kind = grBranch) and (Labels[i].Name = FBranch)) then
+      if Labels[i].Kind <> grHead then
       begin
         Item := Add(Sub, Format(rsCaGraphHide, [Amp(Labels[i].Name)]), caGraphHide);
         Item.Hint := Refs;
