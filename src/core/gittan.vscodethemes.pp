@@ -286,6 +286,47 @@ begin
   end;
 end;
 
+{ Whether the XML has a DOCTYPE with declarations of its own (an
+  internal subset, in brackets) or declares an entity: fcl-xml expands
+  entities as it reads, and a few that each name the one before ten
+  times (700 bytes) make gigabytes. A property list's DOCTYPE names
+  Apple's DTD alone. A NUL means UTF-16, where the bytes would not show
+  the declarations: no property list is written so. }
+function XmlDeclaresEntities(const AXml: RawByteString): boolean;
+const
+  DocType = '<!DOCTYPE';
+var
+  i: SizeInt;
+  Quote: char;
+begin
+  if (Pos(#0, AXml) > 0) or (Pos('<!ENTITY', AXml) > 0) then
+    Exit(True);
+  i := Pos(DocType, AXml);
+  if i = 0 then
+    Exit(False);
+  Inc(i, Length(DocType));
+  { To the DOCTYPE's >, past the quoted names in it; a [ before is the
+    start of the internal subset. }
+  while i <= Length(AXml) do
+  begin
+    case AXml[i] of
+      '>':
+        Exit(False);
+      '[':
+        Exit(True);
+      '"', '''':
+        begin
+          Quote := AXml[i];
+          Inc(i);
+          while (i <= Length(AXml)) and (AXml[i] <> Quote) do
+            Inc(i);
+        end;
+    end;
+    Inc(i);
+  end;
+  Result := False;
+end;
+
 { Appends the rules of a TextMate theme file (a property list in XML,
   .tmTheme), which a theme's tokenColors may name in place of holding
   the rules: under settings a list of entries, each with a scope and
@@ -314,7 +355,7 @@ begin
       Bytes := ReadFileBytes(AFileName);
       { Elements nested without end would use up the stack, in the
         parser and again when the document is freed. }
-      if XmlTooDeep(Bytes) then
+      if XmlTooDeep(Bytes) or XmlDeclaresEntities(Bytes) then
         Exit;
       Source := TStringStream.Create(Bytes);
       ReadXMLFile(Doc, Source);

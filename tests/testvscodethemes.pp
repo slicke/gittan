@@ -246,6 +246,18 @@ begin
   WriteText(ExtDir + 'a.t-1.0.0' + PathDelim + 'themes' + PathDelim + 'old.tmTheme',
     '<plist>' + DupeString('<dict>', 300000) + DupeString('</dict>', 300000) + '</plist>');
   AssertFalse(LoadVSCodeTheme(Ref, T));
+  { Entities declared in the file, which the parser would expand (ten
+    that each name the one before ten times make gigabytes): no theme,
+    though this one would make a good one. }
+  WriteText(ExtDir + 'a.t-1.0.0' + PathDelim + 'themes' + PathDelim + 'old.tmTheme',
+    StringReplace(StringReplace(Plist, '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '"http://www.apple.com/DTDs/PropertyList-1.0.dtd" [<!ENTITY k "keyword">]>', []),
+    '<string>keyword, storage</string>', '<string>&k;</string>', []));
+  AssertFalse(LoadVSCodeTheme(Ref, T));
+  { A [ in the DOCTYPE's quoted name is no internal subset. }
+  WriteText(ExtDir + 'a.t-1.0.0' + PathDelim + 'themes' + PathDelim + 'old.tmTheme',
+    StringReplace(Plist, 'PropertyList-1.0.dtd', 'PropertyList[1].dtd', []));
+  AssertTrue(LoadVSCodeTheme(Ref, T));
   { The same in JSON, each level behind a comment that closes one for
     a reader that takes comments for text. }
   MakeExtension('a.t-1.0.0', 'T', 'vs-dark',
