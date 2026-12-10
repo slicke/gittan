@@ -259,13 +259,15 @@ begin
 end;
 
 { What a keep is matched by: its sides, each only when it has it, as
-  SameKeep compares them. }
+  SameKeep compares them. The old side goes with its length: a line may
+  hold a #0 (text past git's look for binary), and no line may end one
+  side and start the other. }
 function KeepKey(const AKeep: TGittanKeep): string;
 begin
   if AKeep.HasOld then
-    Result := 'o' + AKeep.Old + #0
+    Result := 'o' + IntToStr(Length(AKeep.Old)) + ':' + AKeep.Old
   else
-    Result := '-'#0;
+    Result := '-';
   if AKeep.HasNew then
     Result := Result + 'n' + AKeep.New
   else

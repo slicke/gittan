@@ -367,6 +367,16 @@ begin
       AssertEquals('round ' + IntToStr(Round) + ', line ' + IntToStr(i), Want[i], M[i]);
   end;
 
+  { Lines with a #0 in them, which SameKeep tells apart: so does the
+    key. }
+  FLines.Clear;
+  FLines.Add(' c');
+  FLines.Add('-a'#0'nb');
+  FLines.Add('+c');
+  M := MatchKeeps(FLines, [Keep('a', 'b'#0'nc', 2)]);
+  for i := 0 to FLines.Count - 1 do
+    AssertEquals('#0, line ' + IntToStr(i), -1, M[i]);
+
   FLines.Clear;
   for b := 0 to 15999 do
   begin
