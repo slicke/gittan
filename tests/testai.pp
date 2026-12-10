@@ -1035,7 +1035,8 @@ begin
     AssertEquals(1, FDone);
     AssertTrue(Job.Error, Job.Ok);
     AssertTrue(TFakeAI.Tasks[0] = atSplit);
-    AssertTrue('the summary', Pos('git diff --stat', TFakeAI.Inputs[0]) > 0);
+    AssertTrue('the summary, from the changes', Pos(' a.txt | +2 -2' + LineEnding +
+      ' b.txt | +1 -0' + LineEnding, TFakeAI.Inputs[0]) > 0);
     AssertTrue('a block under its name', Pos('=== a.txt#1' + LineEnding + '@@ line 1 @@'#10 +
       '-one'#10'+one changed', TFakeAI.Inputs[0]) > 0);
     AssertTrue('the untracked file', Pos('+new', TFakeAI.Inputs[0]) > 0);

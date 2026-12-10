@@ -1390,7 +1390,7 @@ begin
   { Not after a merge's commit, which wrote every file of the index:
     one not chosen may be another in the new HEAD. }
   if Job.Ok and not Moved and not Amended and not FCommitWhole then
-    CarryComposeMemos(Job.Id, Job.Paths);
+    CarryComposeMemos(Job.Id, Job.Parent, Job.Paths);
   FNoticePlanned := coNoOperation in Job.Options;
   if Job.Ok then
   begin
@@ -1456,6 +1456,10 @@ begin
   { Commit Again in the notice would commit here, not move. }
   if not Job.Ok and Moved then
     BannerError(rsToBranchMoveFailed, Job.Error)
+  { A commit made but not as asked (a merge begun meanwhile went into
+    it): nothing to commit again. }
+  else if not Job.Ok and (Job.Id <> '') then
+    BannerError(rsCommitFailed, Job.Error)
   else if not Job.Ok then
     ShowCommitFailure(Job.Error)
   else if Moved then

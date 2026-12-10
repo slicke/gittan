@@ -413,6 +413,11 @@ type
       by, and a block's pairs tell neither a mode nor the newline at the
       file's end. }
     FComposeStamps: array of string;
+    { The files the commit being started takes, in order, and of each
+      what it leaves out, as the plan laid them out (SaveComposeChoice):
+      Commit Again of it takes those or nothing. }
+    FComposePaths: TStringArray;
+    FComposeKept: array of TGittanKeepArray;
     { A file the plan has in blocks whose diff ComposeChanges could not
       read the last time, '' for none: the plan is left as it is then. }
     FComposeUnread: string;
@@ -2010,9 +2015,10 @@ type
     {** The changes a plan is made of: every changed file but the
       conflicts, a modified text file as its blocks. }
     function ComposeKey(const AStat: TGittanFileStat; ADiff: boolean): string;
-    procedure CarryComposeMemos(const AId: string; APaths: TStrings);
+    procedure CarryComposeMemos(const AId, AParent: string; APaths: TStrings);
     function ComposeBranch: string;
     function ComposeAsSeen(APaths: TStrings): boolean;
+    procedure SaveComposeChoice;
     function ComposeChanges(AFresh: TStrings = nil): TGittanChanges;
     function ComposeStamp(const APath: string): string;
     procedure MenuComposeClick(Sender: TObject);

@@ -29,7 +29,7 @@ type
     FBranch, FOnBranch: string;
     FRest: TGittanCommitParts;
     FOk, FBack: boolean;
-    FId, FNote: string;
+    FId, FNote, FParent: string;
   protected
     procedure Execute; override;
   public
@@ -64,6 +64,9 @@ type
     property Back: boolean read FBack;
     {** The new commit, when Ok. }
     property Id: string read FId;
+    { The commit the one made follows ('' for none, or after a move to
+      another branch). }
+    property Parent: string read FParent;
     {** When Ok, what the user is to know of the index after the commit
       (TGittanRepo.CommitNote); '' for nothing. }
     property Note: string read FNote;
@@ -128,7 +131,11 @@ begin
       else
         FOk := Repo.Commit(FMessage, FPaths, FAmend, FId, FParts, FOptions);
       if FOk then
+      begin
         FNote := Repo.CommitNote;
+        if (FBranch = '') and (FId <> '') then
+          FParent := Repo.CommitId(FId + '^');
+      end;
       { A move that is back may still have a file it could not write. }
       if not FOk or (FBranch <> '') then
         FError := Repo.Error;

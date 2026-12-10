@@ -587,6 +587,50 @@ begin
   end;
 end;
 
+{ The order of AKeys' indexes by key, those of one key in the order
+  they are in (a merge sort: thousands of one edit in a generated file
+  were millions of steps as an insertion sort). }
+function StableOrder(const AKeys: TIntegerDynArray): TIntegerDynArray;
+var
+  Other, Swap: TIntegerDynArray;
+  Width, Lo, Mid, Hi, a, b, k: integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(AKeys));
+  for k := 0 to High(Result) do
+    Result[k] := k;
+  Other := nil;
+  SetLength(Other, Length(AKeys));
+  Width := 1;
+  while Width < Length(AKeys) do
+  begin
+    Lo := 0;
+    while Lo < Length(AKeys) do
+    begin
+      Mid := Min(Lo + Width, Length(AKeys));
+      Hi := Min(Lo + 2 * Width, Length(AKeys));
+      a := Lo;
+      b := Mid;
+      for k := Lo to Hi - 1 do
+        if (a < Mid) and ((b >= Hi) or (AKeys[Result[a]] <= AKeys[Result[b]])) then
+        begin
+          Other[k] := Result[a];
+          Inc(a);
+        end
+        else
+        begin
+          Other[k] := Result[b];
+          Inc(b);
+        end;
+      Lo := Hi;
+    end;
+    Swap := Result;
+    Result := Other;
+    Other := Swap;
+    Width := Width * 2;
+  end;
+end;
+
 procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges;
   var AFollow: integer; out AMerged: TStringArray);
 type
@@ -597,18 +641,18 @@ var
   Taken: array of boolean;
   Done, Gone: array of array of boolean;
   Same: array of TPlace;
-  Place: TPlace;
   Rest: TGittanChanges;
   Blocks: array of TGittanChanges;
-  Planned, Lines, Fresh, Pairs, Donor, Gave: TIntegerDynArray;
+  Planned, Lines, Fresh, Pairs, Donor, Gave, Found, Order: TIntegerDynArray;
   Flat: array of TPlace;
-  NowPaths, Left, Own: TStringList;
+  NowPaths, Left, Own, WholePaths: TStringList;
   NowOf, GoneOf: array of TIntegerDynArray;
+  Whole: TIntegerDynArray;
   t, Target: integer;
   Fits: boolean;
   FlatKey, NowKey: array of cardinal;
   FlatHead, FlatNext, NowHead, NowNext: TIntegerDynArray;
-  i, j, k, p, q, f, g, Total, Size: integer;
+  i, j, k, p, q, f, g, n, Total, Size: integer;
 begin
   AMerged := nil;
   Taken := nil;
@@ -685,8 +729,9 @@ begin
       by line, go together in that order. The nearest alone would
       swap two of them once lines came in over both (10 and 20, now
       110 and 120: the second is nearer 110). }
-    Same := nil;
-    Planned := nil;
+    Found := nil;
+    Lines := nil;
+    n := 0;
     g := FlatHead[FlatKey[f] and cardinal(Size - 1)];
     while g >= 0 do
     begin
@@ -696,33 +741,60 @@ begin
         SameChange(APlan[i].Changes[j], APlan[p].Changes[q]) then
       begin
         Done[p][q] := True;
-        Place.Commit := p;
-        Place.Change := q;
-        k := Length(Same);
-        while (k > 0) and (APlan[p].Changes[q].Line <
-          APlan[Same[k - 1].Commit].Changes[Same[k - 1].Change].Line) do
-          Dec(k);
-        Insert(Place, Same, k);
-        Insert(APlan[p].Changes[q].Line, Planned, k);
+        if n = Length(Found) then
+        begin
+          SetLength(Found, 2 * n + 4);
+          SetLength(Lines, 2 * n + 4);
+        end;
+        Found[n] := g;
+        Lines[n] := APlan[p].Changes[q].Line;
+        Inc(n);
       end;
       g := FlatNext[g];
     end;
-    Fresh := nil;
+    SetLength(Found, n);
+    SetLength(Lines, n);
+    Order := StableOrder(Lines);
+    Same := nil;
+    SetLength(Same, n);
+    Planned := nil;
+    SetLength(Planned, n);
+    for k := 0 to n - 1 do
+    begin
+      Same[k] := Flat[Found[Order[k]]];
+      Planned[k] := Lines[Order[k]];
+    end;
+    Found := nil;
     Lines := nil;
+    n := 0;
     g := NowHead[FlatKey[f] and cardinal(Size - 1)];
     while g >= 0 do
     begin
       if (NowKey[g] = FlatKey[f]) and not Taken[g] and
         SameChange(APlan[i].Changes[j], ANow[g]) then
       begin
-        p := Length(Fresh);
-        while (p > 0) and (ANow[g].Line < Lines[p - 1]) do
-          Dec(p);
-        Insert(g, Fresh, p);
-        Insert(ANow[g].Line, Lines, p);
+        if n = Length(Found) then
+        begin
+          SetLength(Found, 2 * n + 4);
+          SetLength(Lines, 2 * n + 4);
+        end;
+        Found[n] := g;
+        Lines[n] := ANow[g].Line;
+        Inc(n);
       end;
       g := NowNext[g];
     end;
+    SetLength(Found, n);
+    SetLength(Lines, n);
+    Order := StableOrder(Lines);
+    Fresh := nil;
+    SetLength(Fresh, n);
+    for k := 0 to n - 1 do
+    begin
+      Fresh[k] := Found[Order[k]];
+      Order[k] := Lines[Order[k]];
+    end;
+    Lines := Order;
     Pairs := PairInOrder(Planned, Lines);
     for k := 0 to High(Same) do
       if Pairs[k] < 0 then
@@ -757,6 +829,47 @@ begin
   SetLength(Donor, Length(APlan));
   for i := 0 to High(Donor) do
     Donor[i] := -1;
+  { A file planned in blocks that is one whole change now (binary now,
+    deleted, or taken out of the index): it goes to the first commit
+    that had a block of it, the commits it empties give that one their
+    messages, and the user looks at it before it is committed. }
+  WholePaths := TStringList.Create;
+  try
+    WholePaths.UseLocale := False;
+    WholePaths.CaseSensitive := True;
+    WholePaths.Sorted := True;
+    WholePaths.Duplicates := dupIgnore;
+    for k := 0 to High(ANow) do
+      if not Taken[k] and (ANow[k].Block = 0) then
+        WholePaths.AddObject(ANow[k].Path, TObject(PtrInt(k)));
+    if WholePaths.Count > 0 then
+    begin
+      Whole := nil;
+      SetLength(Whole, WholePaths.Count);
+      for t := 0 to High(Whole) do
+        Whole[t] := -1;
+      for f := 0 to Total - 1 do
+      begin
+        i := Flat[f].Commit;
+        j := Flat[f].Change;
+        if not Gone[i][j] or (APlan[i].Changes[j].Block = 0) or
+          not WholePaths.Find(APlan[i].Changes[j].Path, t) then
+          Continue;
+        if Whole[t] < 0 then
+        begin
+          Whole[t] := i;
+          k := PtrInt(WholePaths.Objects[t]);
+          Taken[k] := True;
+          Insert(ANow[k], Blocks[i], Length(Blocks[i]));
+          Insert(ANow[k].Path, AMerged, Length(AMerged));
+        end
+        else if (i <> Whole[t]) and ((Donor[i] < 0) or (Whole[t] < Donor[i])) then
+          Donor[i] := Whole[t];
+      end;
+    end;
+  finally
+    WholePaths.Free;
+  end;
   NowPaths := TStringList.Create;
   Left := TStringList.Create;
   Own := TStringList.Create;
@@ -971,6 +1084,19 @@ begin
   Result := ComposeInput(AChanges, Names) + Names;
 end;
 
+{ A name as the agent is shown it: one with a line break or another
+  control character in it is put as a JSON string, so that it stays on
+  its line and the agent can give it back as it is. }
+function ShownName(const AName: string): string;
+var
+  i: integer;
+begin
+  for i := 1 to Length(AName) do
+    if AName[i] < ' ' then
+      Exit('"' + StringToJSONString(AName) + '"');
+  Result := AName;
+end;
+
 function ComposeInput(const AChanges: TGittanChanges; out ANames: string): string;
 var
   Text: TStringBuilder;
@@ -978,6 +1104,8 @@ var
   i: integer;
 begin
   Names := ChangeNames(AChanges);
+  for i := 0 to High(Names) do
+    Names[i] := ShownName(Names[i]);
   Text := TStringBuilder.Create;
   try
     Text.Append('The changes, each under the name to give it:').Append(LineEnding);
@@ -1127,6 +1255,11 @@ begin
         if not (Names.Items[j] is TJSONString) then
           Continue;
         Name := Names.Items[j].AsString;
+        { A name shown as a JSON string (ShownName) and given back with
+          its quotes. }
+        if (Length(Name) >= 2) and (Name[1] = '"') and (Name[Length(Name)] = '"') and
+          Index.Find(JSONStringToString(Copy(Name, 2, Length(Name) - 2)), t) then
+          Name := Index[t];
         { A name as it was given is that change and no other, whatever
           else it could be read as (a block notes#1 beside a file of
           that name). It is tried as it was given before it is tidied:
@@ -1178,6 +1311,11 @@ begin
       Commit.Message := Trim(Item.Get('message', ''));
       Insert(Commit, APlan, Length(APlan));
     end;
+    { An empty list is an answer, of no commits; a list where not one
+      commit names a change given is not (["cannot split"], or a number
+      in prose), and is not read as one commit of everything. }
+    if (Data.Count > 0) and (APlan = nil) then
+      Exit(False);
     { What the agent left out, or what came after the most it may plan,
       is one more commit for the user to describe. }
     Commit := Default(TGittanComposedCommit);

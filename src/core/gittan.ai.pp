@@ -1745,29 +1745,17 @@ function SplitInput(const ARoot: string; const AChanges: TGittanChanges;
   out AText, AError: string): boolean;
 var
   Paths: TStringList;
-  Base, Stat, Diff, Names, Subjects, Output: string;
-  HasHead, HasParent: boolean;
-  i: integer;
+  Stat: TStringBuilder;
+  Diff, Names, Subjects, Output: string;
+  HasHead, HasParent, HasText: boolean;
+  i, j, Added, Deleted: integer;
 begin
   AText := '';
-  HeadState(ARoot, HasHead, HasParent);
-  if HasHead then
-    Base := 'HEAD'
-  else
-    Base := EmptyTreeId;
-  Paths := TStringList.Create;
-  try
-    { A.pas and a.pas are two files where the case counts. }
-    Paths.CaseSensitive := True;
-    for i := 0 to High(AChanges) do
-      if Paths.IndexOf(AChanges[i].Path) < 0 then
-        Paths.Add(AChanges[i].Path);
-    Result := IndexDiff(ARoot, Base, HasHead, Paths, Stat, Diff, AError);
-  finally
-    Paths.Free;
-  end;
-  if not Result or (Trim(Diff) = '') then
+  AError := '';
+  Result := True;
+  if AChanges = nil then
     Exit;
+  HeadState(ARoot, HasHead, HasParent);
   Subjects := '';
   if HasHead then
     RunGitIn(ARoot, ['log', '-n', IntToStr(MessageSubjects), '--format=%s', 'HEAD'],
@@ -1775,10 +1763,44 @@ begin
   if Trim(Subjects) <> '' then
     AText := 'Recent commit subjects of the repository, newest first:' + LineEnding +
       Subjects + LineEnding;
-  { The names last and whole, whatever of the changes' text is cut. }
-  Diff := ComposeInput(AChanges, Names);
-  AText := AText + 'The changes (git diff --stat):' + LineEnding + Stat + LineEnding +
-    KeepDiff(Diff + LineEnding) + Names;
+  { The summary from the changes themselves, not from a diff read again:
+    a file written in between would have the summary of one version and
+    the blocks of another. }
+  Paths := TStringList.Create;
+  Stat := TStringBuilder.Create;
+  try
+    { A.pas and a.pas are two files where the case counts. }
+    Paths.CaseSensitive := True;
+    for i := 0 to High(AChanges) do
+    begin
+      if Paths.IndexOf(AChanges[i].Path) >= 0 then
+        Continue;
+      Paths.Add(AChanges[i].Path);
+      Added := 0;
+      Deleted := 0;
+      HasText := False;
+      for j := i to High(AChanges) do
+        if AChanges[j].Path = AChanges[i].Path then
+        begin
+          Inc(Added, AChanges[j].Added);
+          Inc(Deleted, AChanges[j].Deleted);
+          HasText := HasText or (AChanges[j].Text <> '');
+        end;
+      Stat.Append(' ').Append(AChanges[i].Path).Append(' | ');
+      if not HasText and (Added = 0) and (Deleted = 0) then
+        Stat.Append('Bin')
+      else
+        Stat.Append('+').Append(Added).Append(' -').Append(Deleted);
+      Stat.Append(LineEnding);
+    end;
+    { The names last and whole, whatever of the changes' text is cut. }
+    Diff := ComposeInput(AChanges, Names);
+    AText := AText + 'The changes (lines added and deleted per file):' + LineEnding +
+      Stat.ToString + LineEnding + KeepDiff(Diff + LineEnding) + Names;
+  finally
+    Stat.Free;
+    Paths.Free;
+  end;
 end;
 
 function WhyInput(const ARoot, APath, ARef: string; AFrom, ATo: integer;

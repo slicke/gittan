@@ -32,16 +32,19 @@ type
     procedure TestSyncTwins;
     procedure TestSyncWholeToBlocks;
     procedure TestSyncRedrawn;
+    procedure TestSyncBlocksToWhole;
     procedure TestSyncMany;
     procedure TestSyncManyFirstGone;
     procedure TestSyncManyMoved;
     procedure TestSyncManyDistinct;
+    procedure TestSyncManyAlike;
     procedure TestWholeCut;
     procedure TestNoNewline;
     procedure TestInput;
     procedure TestParse;
     procedure TestParseCase;
     procedure TestParseNames;
+    procedure TestLineBreakName;
   end;
 
 implementation
@@ -276,6 +279,36 @@ begin
   AssertEquals(0, Length(Merged));
   AssertEquals('only the commit without a message', 1, Length(Plan));
   AssertEquals('', Plan[0].Message);
+end;
+
+{ A file planned in blocks over two commits that is one whole change
+  now (binary now): it goes to the first, which takes the second's
+  message, and is told of. }
+procedure TComposeTest.TestSyncBlocksToWhole;
+var
+  Before: TGittanChanges;
+  Plan: TGittanComposePlan;
+  Merged: TStringArray;
+  Follow: integer;
+begin
+  Lines(['+one', ' two', ' three', ' four', ' five', ' six', ' seven', ' eight', '+nine']);
+  Before := FileChangesOf('f', FLines, True, 2, 0);
+  AssertEquals(2, Length(Before));
+  Plan := nil;
+  SetLength(Plan, 2);
+  Plan[0].Message := 'Top';
+  Insert(Before[0], Plan[0].Changes, 0);
+  Plan[1].Message := 'Bottom';
+  Insert(Before[1], Plan[1].Changes, 0);
+  Follow := 1;
+  SyncPlan(Plan, FileChangesOf('f', nil, True, 0, 0), Follow, Merged);
+  AssertEquals(1, Length(Merged));
+  AssertEquals('f', Merged[0]);
+  AssertEquals(1, Length(Plan));
+  AssertEquals(1, Length(Plan[0].Changes));
+  AssertEquals(0, Plan[0].Changes[0].Block);
+  AssertEquals('Top'#10#10'Bottom', Plan[0].Message);
+  AssertEquals(-1, Follow);
 end;
 
 { Thousands of one edit in a file: paired without a table of them
@@ -565,6 +598,70 @@ begin
   AssertEquals('Lower', Plan[i].Message);
 end;
 
+{ Thousands of one edit in two commits, the later lines in the first:
+  sorted by line at once, not each put in its place in turn (billions
+  of steps at 100,000). }
+procedure TComposeTest.TestSyncManyAlike;
+const
+  Count = 40000;
+var
+  Now: TGittanChanges;
+  Plan: TGittanComposePlan;
+  Start: QWord;
+  i: integer;
+begin
+  FLines.Clear;
+  for i := 1 to Count do
+  begin
+    FLines.Add('-old');
+    FLines.Add('+new');
+    FLines.Add(' same');
+  end;
+  Now := FileChangesOf('big.sql', FLines, True, Count, Count);
+  AssertEquals(Count, Length(Now));
+  Plan := nil;
+  SetLength(Plan, 2);
+  Plan[0].Message := 'Upper';
+  Plan[1].Message := 'Lower';
+  SetLength(Plan[0].Changes, Count div 2);
+  SetLength(Plan[1].Changes, Count div 2);
+  for i := 0 to Count div 2 - 1 do
+  begin
+    Plan[1].Changes[i] := Now[i];
+    Plan[0].Changes[i] := Now[Count div 2 + i];
+  end;
+  Start := GetTickCount64;
+  SyncPlan(Plan, Now);
+  AssertTrue('fast', GetTickCount64 - Start < 1000);
+  AssertEquals(2, Length(Plan));
+  AssertEquals(Count div 2, Length(Plan[0].Changes));
+  AssertEquals(Now[Count div 2].Line, Plan[0].Changes[0].Line);
+  AssertEquals(Now[0].Line, Plan[1].Changes[0].Line);
+end;
+
+{ A name with a line break: shown as a JSON string, on its line, and
+  read back from the agent decoded or as shown. }
+procedure TComposeTest.TestLineBreakName;
+var
+  C: TGittanChanges;
+  Plan: TGittanComposePlan;
+  Text: string;
+begin
+  C := FileChangesOf('draft'#10'notes.txt', nil, False, 1, 0);
+  Insert(FileChangesOf('plain.txt', nil, False, 1, 0)[0], C, 1);
+  Text := ComposeInput(C);
+  AssertTrue(Pos('=== "draft\nnotes.txt"' + LineEnding, Text) > 0);
+  AssertTrue(Pos(LineEnding + '"draft\nnotes.txt"' + LineEnding + 'plain.txt', Text) > 0);
+  AssertTrue(ParseComposePlan('[{"changes": ["draft\nnotes.txt"], "message": "D"}]', C, 10,
+    Plan));
+  AssertEquals(2, Length(Plan));
+  AssertEquals('draft'#10'notes.txt', Plan[0].Changes[0].Path);
+  AssertTrue(ParseComposePlan('[{"changes": ["\"draft\\nnotes.txt\""], "message": "D"}]',
+    C, 10, Plan));
+  AssertEquals(2, Length(Plan));
+  AssertEquals('draft'#10'notes.txt', Plan[0].Changes[0].Path);
+end;
+
 procedure TComposeTest.TestInput;
 var
   Text: string;
@@ -609,6 +706,10 @@ begin
   AssertEquals('', Plan[2].Message);
   AssertEquals(2, Length(Plan[2].Changes));
   AssertFalse(ParseComposePlan('Commit it all at once.', C, 10, Plan));
+  AssertFalse('a list of no commit', ParseComposePlan('["cannot split"]', C, 10, Plan));
+  AssertFalse('commits of no change given', ParseComposePlan(
+    '[{"changes": ["gone.pas"], "message": "x"}]', C, 10, Plan));
+  AssertEquals(0, Length(Plan));
   AssertFalse(ParseComposePlan('[not json]', C, 10, Plan));
 end;
 

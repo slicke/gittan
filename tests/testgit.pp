@@ -488,6 +488,11 @@ begin
     AssertEquals(' one|-two|+zwei| three|', Joined(Lines));
     AssertTrue(FRepo.FileChanges('new.txt', Lines));
     AssertEquals('an untracked file is all new', '+n1|+n2|', Joined(Lines));
+    AssertTrue('its last line has no line end', Lines.Objects[1] = NoNewlineMark);
+    AssertTrue(Lines.Objects[0] = nil);
+    WriteFile('new.txt', 'n1'#10'n2'#10);
+    AssertTrue(FRepo.FileChanges('new.txt', Lines));
+    AssertTrue('nor when it has', Lines.Objects[1] = nil);
     AssertTrue(FRepo.FileChanges('del.txt', Lines));
     AssertEquals('a deleted file is all gone', '-gone|', Joined(Lines));
     AssertTrue(FRepo.FileChanges('staged.txt', Lines));

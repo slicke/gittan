@@ -609,12 +609,14 @@ end;
   in HEAD as they were, so what was read of them holds against the new
   one. Without this every commit of Commit All had the files left
   diffed again, a hundred files five thousand times. Another move of
-  HEAD (a checkout, a pull) carries nothing over. }
-procedure TRepoFrame.CarryComposeMemos(const AId: string; APaths: TStrings);
+  HEAD (a checkout, a pull) carries nothing over, nor does a commit that
+  does not follow the HEAD the memos were read against (AParent): one
+  made from outside came between. }
+procedure TRepoFrame.CarryComposeMemos(const AId, AParent: string; APaths: TStrings);
 var
   i: integer;
 begin
-  if (AId = '') or (FSnapHead = '') then
+  if (AId = '') or (FSnapHead = '') or (AParent <> FSnapHead) then
     Exit;
   for i := 0 to High(FComposeMemos) do
     if (FComposeMemos[i].Head = FSnapHead) and
@@ -654,13 +656,53 @@ end;
   and its mode too (FComposeStamps): a file taken whole has no lines to
   compare, and the pairs of a block tell neither its mode nor the
   newline at its end. }
+{ The files the plan's commit takes and what it leaves out of them, as
+  ApplyPlannedCommit chose them, for ComposeAsSeen. }
+procedure TRepoFrame.SaveComposeChoice;
+var
+  Paths: TStringList;
+  i: integer;
+begin
+  Paths := TStringList.Create;
+  try
+    Paths.UseLocale := False;
+    Paths.CaseSensitive := True;
+    ChosenCommitPaths(Paths);
+    FComposePaths := Paths.ToStringArray;
+    FComposeKept := nil;
+    SetLength(FComposeKept, Length(FComposePaths));
+    for i := 0 to High(FComposePaths) do
+      FComposeKept[i] := FLeftOut.Items(FComposePaths[i]);
+  finally
+    Paths.Free;
+  end;
+end;
+
 function TRepoFrame.ComposeAsSeen(APaths: TStrings): boolean;
 var
   Now: TGittanChanges;
+  Kept: TGittanKeepArray;
   i, j: integer;
 begin
   if (ComposeBranch <> FComposeBranch) or (FRepo.Operation <> '') then
     Exit(False);
+  { The files and the changes left out the plan's commit was laid out
+    with: a retry after a tick taken off, or a block put back in through
+    the change view, would commit something else under its message. }
+  if APaths.Count <> Length(FComposePaths) then
+    Exit(False);
+  for i := 0 to High(FComposePaths) do
+  begin
+    if APaths[i] <> FComposePaths[i] then
+      Exit(False);
+    Kept := FLeftOut.Items(FComposePaths[i]);
+    if Length(Kept) <> Length(FComposeKept[i]) then
+      Exit(False);
+    for j := 0 to High(Kept) do
+      if not SameKeep(Kept[j], FComposeKept[i][j]) or
+        (Kept[j].Line <> FComposeKept[i][j].Line) then
+        Exit(False);
+  end;
   Now := ComposeChanges(APaths);
   if FComposeUnread <> '' then
     Exit(False);
@@ -1168,8 +1210,10 @@ begin
     not what the user agreed to, so they look at it first. }
   if Merged <> nil then
   begin
-    ComposeEnd(Format(rsComposeMerged, ['%d', StringReplace(Merged[0], '%', '%%',
-      [rfReplaceAll])]));
+    { ComposeEnd formats its note once more, so any % the path put in
+      is doubled. }
+    ComposeEnd(StringReplace(Format(rsComposeMerged, [FComposeMade, Merged[0]]),
+      '%', '%%', [rfReplaceAll]));
     Exit;
   end;
   { The files of the commit to make, as they are now, at the first
@@ -1208,6 +1252,7 @@ begin
   begin
     Dec(FComposeLeft);
     ApplyPlannedCommit(0, False);
+    SaveComposeChoice;
     StartCommit;
     if FCommitJob = nil then
     begin

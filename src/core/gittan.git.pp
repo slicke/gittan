@@ -5312,17 +5312,13 @@ var
 
   { Whether a commit that is not to be made during a merge or the like
     (coNoOperation) finds one in progress now; FError says so then. }
-  function StoppedByOperation: boolean;
-  var
-    Now: string;
+  { Whether AOp, what the repository is in the middle of as last asked,
+    stops a commit that is to take its files alone. }
+  function StoppedByOperation(const AOp: string): boolean;
   begin
-    Result := False;
-    if not (coNoOperation in AOptions) then
-      Exit;
-    Now := Operation;
-    Result := Now <> '';
+    Result := (coNoOperation in AOptions) and (AOp <> '');
     if Result then
-      FError := 'Not committed: the repository is ' + Now + ' now.';
+      FError := 'Not committed: the repository is ' + AOp + ' now.';
   end;
 
   { Writes AParts over their paths in the index AIndex ('' for the
@@ -5395,16 +5391,19 @@ var
       given as the merge's own while one is in progress, and has no
       word to say no with. What is left for a merge to begin in is the
       time git takes to start. }
-    if StoppedByOperation then
+    if StoppedByOperation(Operation) then
       Exit(False);
     Result := RunGit(FRoot, Args, Output, Index);
     if not Result then
       Exit;
     { And should one have begun in just that time, the commit is its
-      merge commit: said, so that nothing goes on from it. }
+      merge commit: said, so that nothing goes on from it, with its id,
+      which tells a commit made from one that was refused. The index is
+      the merge's to finish now, and left alone. }
     if (coNoOperation in AOptions) and RunGit(FRoot, ['rev-list', '--parents', '-n', '1',
       'HEAD'], Output) and (Length(Trim(Output).Split([' '])) > 2) then
     begin
+      AId := Trim(Output).Split([' '])[0];
       FError := 'A merge begun while the commit was made went into it: the last commit ' +
         'is that merge''s, with these files alone.';
       Exit(False);
@@ -5423,10 +5422,13 @@ begin
   FCommitNote := '';
   if FRoot = '' then
     Exit(False);
+  { Asked once for both: a merge quit between two looks would let the
+    commit through and still take the whole index. }
   Op := Operation;
-  if StoppedByOperation then
+  if StoppedByOperation(Op) then
     Exit(False);
-  Whole := (Op = 'merging') or (Op = 'cherry-picking') or (Op = 'reverting');
+  Whole := not (coNoOperation in AOptions) and
+    ((Op = 'merging') or (Op = 'cherry-picking') or (Op = 'reverting'));
   if (APaths.Count = 0) and not AAmend and not Whole then
   begin
     FError := 'No files chosen to commit.';
@@ -9976,8 +9978,10 @@ begin
           it and diffs, never the text of the file there: that file may
           lie outside the repository, and these lines are shown, and
           sent to an agent that plans commits. }
+        { A link's line has no line end, as git shows it; nor has a
+          file's last when its bytes end without one. }
         if IsLink then
-          ALines.Add(Marker + Target)
+          ALines.AddObject(Marker + Target, NoNewlineMark)
         else
         begin
           { Not through a link put in the file's place since it was
@@ -9988,9 +9992,11 @@ begin
             SplitLf(Bytes, Raw);
             for Line in Raw do
               ALines.Add(Marker + BareLine(Line));
+            if (ALines.Count > 0) and (Bytes <> '') and (Bytes[Length(Bytes)] <> #10) then
+              ALines.Objects[ALines.Count - 1] := NoNewlineMark;
           end
           else if LinkTargetAt(FileName, Target) then
-            ALines.Add(Marker + Target)
+            ALines.AddObject(Marker + Target, NoNewlineMark)
           else
           begin
             FError := 'Cannot read ' + APath + '.';
