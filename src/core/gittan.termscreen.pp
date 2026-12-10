@@ -257,13 +257,19 @@ function TermCharWidth(ACode: cardinal): integer;
 {** ACode in UTF-8. }
 function TermUtf8(ACode: cardinal): string;
 
-{** The path of a file:// address, its %XX decoded; '' for any other. }
+{** The path of a file:// address, its %XX decoded; '' for any other,
+  and for one on another host than this machine (TermLocalHost). }
 function DecodeFileUrl(const AUrl: string): string;
+
+var
+  {** This machine's host name, which a file:// address may name (as a
+    shell's OSC 7 does); set when the unit starts. }
+  TermLocalHost: string;
 
 implementation
 
 uses
-  Math;
+  Math{$IFDEF UNIX}, BaseUnix{$ENDIF};
 
 const
   MaxCols = 2000;
@@ -1274,6 +1280,28 @@ begin
   Inc(FVersion);
 end;
 
+{ The host of a file:// address is this machine: none, localhost, or
+  its name, in any case and with or without a domain (macOS's zsh sends
+  the name, now and then with .local). }
+function IsLocalHost(const AHost: string): boolean;
+
+  function Short(const S: string): string;
+  var
+    Dot: integer;
+  begin
+    Dot := Pos('.', S);
+    if Dot > 0 then
+      Result := Copy(S, 1, Dot - 1)
+    else
+      Result := S;
+  end;
+
+begin
+  Result := (AHost = '') or SameText(AHost, 'localhost') or
+    ((TermLocalHost <> '') and (SameText(AHost, TermLocalHost) or
+    ((Short(AHost) <> '') and SameText(Short(AHost), Short(TermLocalHost)))));
+end;
+
 function DecodeFileUrl(const AUrl: string): string;
 var
   i, Slash: integer;
@@ -1281,9 +1309,11 @@ begin
   Result := '';
   if Copy(AUrl, 1, 7) <> 'file://' then
     Exit;
-  { file://host/path: the host is left out. }
+  { file://host/path: a path on another host is none here. }
   Slash := Pos('/', Copy(AUrl, 8, MaxInt));
   if Slash = 0 then
+    Exit;
+  if not IsLocalHost(Copy(AUrl, 8, Slash - 1)) then
     Exit;
   i := 7 + Slash;
   while i <= Length(AUrl) do
@@ -1730,6 +1760,9 @@ begin
     end;
   FitScreen(FLines);
   FitScreen(FOther);
+  { A wrap waiting at the right edge goes on in the first new column. }
+  if FWrapNext and (ACols > FCols) then
+    Inc(FX);
   FCols := ACols;
   FRows := ARows;
   FTop := 0;
@@ -1789,4 +1822,22 @@ begin
   end;
 end;
 
+function FindLocalHost: string;
+{$IFDEF UNIX}
+var
+  U: UtsName;
+{$ENDIF}
+begin
+  Result := '';
+  {$IFDEF UNIX}
+  if fpUname(U) = 0 then
+    Result := StrPas(PChar(@U.Nodename[0]));
+  {$ENDIF}
+  {$IFDEF WINDOWS}
+  Result := GetEnvironmentVariable('COMPUTERNAME');
+  {$ENDIF}
+end;
+
+initialization
+  TermLocalHost := FindLocalHost;
 end.

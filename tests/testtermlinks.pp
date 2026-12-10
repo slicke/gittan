@@ -64,6 +64,10 @@ begin
   { A bracket closes one of its own kind only. }
   AssertEquals('url https://x.org/a(b [https://x.org/a(b]', Links('[https://x.org/a(b]'));
   AssertEquals('url http://[::1]:8080/a [http://[::1]:8080/a]', Links('(http://[::1]:8080/a)'));
+  { Only the closing brackets at the end that close none opened in the
+    address are left out, also with one in the middle that closes none. }
+  AssertEquals('url https://x/a)b(c) [https://x/a)b(c)]', Links('see https://x/a)b(c) now'));
+  AssertEquals('url https://x/(a) [https://x/(a)]', Links('(https://x/(a)).'));
   AssertEquals('url file:///tmp/a%20b [file:///tmp/a%20b]', Links('"file:///tmp/a%20b"'));
   AssertEquals('url http://a.se [http://a.se]|url http://b.se [http://b.se]',
     Links('http://a.se http://b.se'));

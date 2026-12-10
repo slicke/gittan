@@ -120,22 +120,42 @@ var
   { The address that starts at APos; the position after it. }
   function Url(APos: integer): integer;
   var
-    Stop, Parens, Squares: integer;
+    Stop, Parens, Squares, TailParens, TailSquares: integer;
   begin
-    { How many more of each bracket the address opens than it closes,
-      counted once: counted again for every bracket taken off its end,
-      a row of thousands of them was millions of bytes read as the
-      mouse moved. }
+    { In one pass, counted once: counted again for every bracket taken
+      off its end, a row of thousands of them was millions of bytes read
+      as the mouse moved. Per kind of bracket how many are open, and how
+      many of the closing ones at the end (with the punctuation among
+      them) close none opened in the address; any other character starts
+      that end anew, so the ")" of "a)b(c)" closes the "(" after it. }
     Stop := APos;
     Parens := 0;
     Squares := 0;
+    TailParens := 0;
+    TailSquares := 0;
     while (Stop <= Length(AText)) and not (AText[Stop] in UrlEnds) do
     begin
       case AText[Stop] of
-        '(': Inc(Parens);
-        ')': Dec(Parens);
-        '[': Inc(Squares);
-        ']': Dec(Squares);
+        ')':
+          if Parens > 0 then
+            Dec(Parens)
+          else
+            Inc(TailParens);
+        ']':
+          if Squares > 0 then
+            Dec(Squares)
+          else
+            Inc(TailSquares);
+        '.', ',', ';', ':', '!', '?': ;
+        else
+        begin
+          case AText[Stop] of
+            '(': Inc(Parens);
+            '[': Inc(Squares);
+          end;
+          TailParens := 0;
+          TailSquares := 0;
+        end;
       end;
       Inc(Stop);
     end;
@@ -148,16 +168,16 @@ var
           Dec(Stop);
         ')':
           begin
-            if Parens >= 0 then
+            if TailParens <= 0 then
               Break;
-            Inc(Parens);
+            Dec(TailParens);
             Dec(Stop);
           end;
         ']':
           begin
-            if Squares >= 0 then
+            if TailSquares <= 0 then
               Break;
-            Inc(Squares);
+            Dec(TailSquares);
             Dec(Stop);
           end;
         else

@@ -445,6 +445,8 @@ begin
 end;
 
 procedure TRepoFrame.ApplyEditorFont(AFont: TFont);
+var
+  Zoomed: TFont;
 begin
   Edit.Font.Assign(AFont);
   FEditOld.Font.Assign(AFont);
@@ -452,9 +454,19 @@ begin
     FCommandPage.Console.Font.Assign(AFont);
   if FTermView <> nil then
   begin
-    FTermView.Font.Assign(AFont);
-    FCmdLogView.Font.Assign(AFont);
-    FSearchView.Font.Assign(AFont);
+    { At the editor's zoom at once, so EditorMetricsChanged changes
+      nothing: the font at 100% first would fit the terminal to it, and
+      a zoom under 100% would lose the rows that do not fit. }
+    Zoomed := TFont.Create;
+    try
+      Zoomed.Assign(AFont);
+      Zoomed.Size := EditorFontSize(Edit);
+      FTermView.Font.Assign(Zoomed);
+      FCmdLogView.Font.Assign(Zoomed);
+      FSearchView.Font.Assign(Zoomed);
+    finally
+      Zoomed.Free;
+    end;
   end;
   Edit.Update(True);
   FEditOld.Update(True);

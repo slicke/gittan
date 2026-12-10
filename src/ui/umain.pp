@@ -1604,7 +1604,7 @@ type
     procedure AbandonSearchJob;
     procedure SearchOpen(Sender: TObject; const APath: string; ARow, ACol: integer;
       AFocus: boolean);
-    procedure ShowWorkFile(const APath: string);
+    function ShowWorkFile(const APath: string): boolean;
     procedure SearchLeave(Sender: TObject);
     procedure ShowBottom(AShow: boolean; ATab: integer = -1);
     procedure BottomFollowRepo;
@@ -2856,8 +2856,9 @@ type
       path (the gittan command, the Dock icon). }
     procedure FormDropFiles(Sender: TObject; const FileNames: array of string);
     {** Loads a file into the editor and picks its lexer from the file
-      name. }
-    procedure OpenFile(AFileName: string);
+      name. With ARaw a .po file is shown as text even with View >
+      Translations on. }
+    procedure OpenFile(AFileName: string; ARaw: boolean = False);
     {** Opens the git repository containing ADir, lists its changed files in
       the tree and shows the uncommitted changes as a diff in the editor.
       The git work runs in a thread (TGittanOpenJob), so the repository
@@ -3273,11 +3274,11 @@ resourcestring
   rsPlanUnread = 'The changes of %s could not be read, so the plan was left as it is';
   rsComposeUnread = 'Commit All stopped after %d of the plan''s commits, since the ' +
     'changes of a file in the plan could not be read';
-  rsRetryStale = 'Not committed: the changes, the branch or what the repository is in the ' +
   rsComposeWholeChanged = 'Commit All stopped after %d of the plan''s commits, since %s ' +
     'changed after it was reviewed: look at it in Commit > Compose Commits';
   rsPlanBranch = 'Another branch is checked out now, so nothing was included and the plan ' +
     'was left as it is';
+  rsRetryStale = 'Not committed: the changes, the branch or what the repository is in the ' +
     'middle of are not as the plan had them. Look at Commit > Compose Commits again';
   rsSearchUnsaved = 'The file has changes that are not saved: the hit is where the saved ' +
     'file has it';
@@ -5224,9 +5225,11 @@ end;
 function TRepoFrame.IsBlank: boolean;
 begin
   { A clone runs with no repository open yet: the frame is taken, or
-    opening another one in it would stop the clone's job unseen. }
+    opening another one in it would stop the clone's job unseen. A
+    running terminal is taken too: the repository opened in its tab
+    would leave the shell in another folder. }
   Result := (FRepo.Root = '') and (FOpenJob = nil) and (FRemoteJob = nil) and
-    (FView = gvSummary);
+    (FView = gvSummary) and not ((FTermView <> nil) and FTermView.Running);
 end;
 
 procedure TRepoFrame.ClearOpenError;
@@ -7133,7 +7136,7 @@ end;
 
 { AFileName is not a const: callers pass FEditPath, which LeaveEdit
   clears, and a const would then name freed memory. }
-procedure TRepoFrame.OpenFile(AFileName: string);
+procedure TRepoFrame.OpenFile(AFileName: string; ARaw: boolean);
 var
   Failure: string;
 begin
@@ -7151,7 +7154,7 @@ begin
     BannerError(Format(rsOpenFileFailed, [ExtractFileName(AFileName)]), rsOpenFileGone);
     Exit;
   end;
-  if FTranslations and IsPoPath(AFileName) then
+  if FTranslations and not ARaw and IsPoPath(AFileName) then
   begin
     ShowTranslationFile(AFileName);
     UpdateChangeNav;

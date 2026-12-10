@@ -170,8 +170,22 @@ begin
     { Asked before the file is read: a save of the choices writes it,
       and the text shown would be the one from before. }
     if not FlushMerge then
+    begin
+      { A save that failed keeps the editor open, and the next leave
+        asks again (CloseMergeEditor). }
+      FMergeAsked := False;
       Exit;
+    end;
     OpenFile(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath));
+  end;
+  { The translation view shows a .po file's entries, not its lines: the
+    file is opened as text for one of those, View > Translations left
+    on. }
+  if (ALine > 0) and (FView = gvTranslation) and (ShownRelPath = APath) then
+  begin
+    { A file picked in the tree later must fire the selection event. }
+    FileTree.Selected := nil;
+    OpenFile(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath), True);
   end;
   if (ALine <= 0) or not Edit.Visible or (ShownRelPath <> APath) then
     Exit;

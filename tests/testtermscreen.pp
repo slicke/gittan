@@ -31,6 +31,7 @@ type
     procedure TestStyles;
     procedure TestResponses;
     procedure TestResize;
+    procedure TestResizeWrapPending;
     procedure TestResizeAltScreen;
     procedure TestEraseWide;
     procedure TestWideEdits;
@@ -356,6 +357,17 @@ begin
   AssertEquals('abcd   z', FScreen.RowText(0));
 end;
 
+procedure TTermScreenTest.TestResizeWrapPending;
+begin
+  { A wrap waiting at the right edge of a screen made wider: the next
+    character goes in the first new column. }
+  FScreen.Write('0123456789');
+  FScreen.Resize(12, 4);
+  FScreen.Write('X');
+  AssertEquals('0123456789X', FScreen.RowText(0));
+  CheckCursor(11, 0);
+end;
+
 procedure TTermScreenTest.TestResizeAltScreen;
 var
   Mode: string;
@@ -550,13 +562,24 @@ begin
 end;
 
 procedure TTermScreenTest.TestOsc;
+var
+  Host: string;
 begin
   FScreen.Write(Esc + ']0;my title'#7'a');
   AssertEquals('my title', FScreen.Title);
   FScreen.Write(Esc + ']2;åäö' + Esc + '\b');
   AssertEquals('åäö', FScreen.Title);
-  FScreen.Write(Esc + ']7;file://host/Users/me/my%20repo' + Esc + '\');
-  AssertEquals('/Users/me/my repo', FScreen.WorkDir);
+  { The shell names this machine; a folder on another is none here. }
+  Host := TermLocalHost;
+  TermLocalHost := 'host';
+  try
+    FScreen.Write(Esc + ']7;file://host/Users/me/my%20repo' + Esc + '\');
+    AssertEquals('/Users/me/my repo', FScreen.WorkDir);
+    FScreen.Write(Esc + ']7;file://other/tmp' + Esc + '\');
+    AssertEquals('/Users/me/my repo', FScreen.WorkDir);
+  finally
+    TermLocalHost := Host;
+  end;
   { Another shell on the same screen has not said where it is. }
   FScreen.Reset;
   AssertEquals('', FScreen.WorkDir);
@@ -571,6 +594,7 @@ end;
 procedure TTermScreenTest.TestHyperlinks;
 var
   R: PGittanTermRow;
+  Host: string;
 begin
   { The cells written between OSC 8 with an address and one without
     are the link's, a wide character's tail too. }
@@ -612,6 +636,19 @@ begin
   AssertEquals('', FScreen.LinkText(99));
   AssertEquals('/tmp/a b', DecodeFileUrl('file:///tmp/a%20b'));
   AssertEquals('', DecodeFileUrl('http://x'));
+  { Only this machine's paths: no host, localhost or its name, in any
+    case and with or without a domain. }
+  Host := TermLocalHost;
+  TermLocalHost := 'mac';
+  try
+    AssertEquals('/tmp/x', DecodeFileUrl('file:///tmp/x'));
+    AssertEquals('/tmp/x', DecodeFileUrl('file://localhost/tmp/x'));
+    AssertEquals('/tmp/x', DecodeFileUrl('file://MAC/tmp/x'));
+    AssertEquals('/tmp/x', DecodeFileUrl('file://mac.local/tmp/x'));
+    AssertEquals('', DecodeFileUrl('file://other/tmp/x'));
+  finally
+    TermLocalHost := Host;
+  end;
 end;
 
 procedure TTermScreenTest.TestInsertDelete;

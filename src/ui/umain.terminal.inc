@@ -318,18 +318,23 @@ end;
   Merge Editor, which ShowFileLine sees to). With two commits compared,
   the file the tree shows is the right commit's, where the line may be
   another or not there at all; Code History and a file of a commit show
-  the path with lines of their own. Another path is ShowFileLine's to
-  show. }
-procedure TRepoFrame.ShowWorkFile(const APath: string);
+  the path with lines of their own, and the translation view its
+  entries: the file is opened as text then, even with View >
+  Translations on. Another path is ShowFileLine's to show. False when
+  the file could not be opened (gone, or not readable), and the summary
+  shows instead. }
+function TRepoFrame.ShowWorkFile(const APath: string): boolean;
 var
   Shown: boolean;
 begin
+  Result := True;
   Shown := ShownRelPath = APath;
   if (FRepo.IsRange and not ((FView = gvFile) and Shown)) or
     (Shown and not (FView in [gvFile, gvChanges, gvMerge])) then
   begin
     FileTree.Selected := nil;
-    OpenFile(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath));
+    OpenFile(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath), True);
+    Result := (FView <> gvSummary) and (ShownRelPath = APath);
   end;
 end;
 
@@ -342,35 +347,41 @@ var
   Y: integer;
   Row: string;
 begin
-  { git grep looks in the work tree. }
-  ShowWorkFile(APath);
-  { The search read the file as it is saved: with changes in the editor
-    that are not, the row may be another by now, which is said. }
-  if (FEditPath <> '') and Edit.Modified and (ShownRelPath = APath) then
-    StatusNote(rsSearchUnsaved, True);
-  ShowFileLine(APath, ARow);
-  { The caret at the match: git counts bytes, the editor UTF-16 units. }
-  if (ACol > 1) and Edit.Visible and (ShownRelPath = APath) and (Edit.Carets.Count > 0) then
-  begin
-    Y := Edit.Carets[0].PosY;
-    if Edit.Strings.IsIndexValid(Y) and (FileLineOfRow(Y) = ARow) then
+  { A file that cannot be opened (the summary instead, the banner says
+    why) leaves the focus as a shown one would. }
+  try
+    { git grep looks in the work tree. }
+    if not ShowWorkFile(APath) then
+      Exit;
+    { The search read the file as it is saved: with changes in the editor
+      that are not, the row may be another by now, which is said. }
+    if (FEditPath <> '') and Edit.Modified and (ShownRelPath = APath) then
+      StatusNote(rsSearchUnsaved, True);
+    ShowFileLine(APath, ARow);
+    { The caret at the match: git counts bytes, the editor UTF-16 units. }
+    if (ACol > 1) and Edit.Visible and (ShownRelPath = APath) and (Edit.Carets.Count > 0) then
     begin
-      Row := UTF8Encode(Edit.Strings.Lines[Y]);
-      { A match at the line's end ($) is past its CR for git, which the
-        editor keeps out of the line. }
-      if (ACol = Length(Row) + 2) and
-        (Edit.Strings.LinesEnds[Y] = TATLineEnds.Windows) then
-        ACol := Length(Row) + 1;
-      if ACol <= Length(Row) + 1 then
+      Y := Edit.Carets[0].PosY;
+      if Edit.Strings.IsIndexValid(Y) and (FileLineOfRow(Y) = ARow) then
       begin
-        Edit.DoCaretSingle(Length(UTF8Decode(Copy(Row, 1, ACol - 1))), Y);
-        Edit.Update;
-        EditChangeCaretPos(Edit);
+        Row := UTF8Encode(Edit.Strings.Lines[Y]);
+        { A match at the line's end ($) is past its CR for git, which the
+          editor keeps out of the line. }
+        if (ACol = Length(Row) + 2) and
+          (Edit.Strings.LinesEnds[Y] = TATLineEnds.Windows) then
+          ACol := Length(Row) + 1;
+        if ACol <= Length(Row) + 1 then
+        begin
+          Edit.DoCaretSingle(Length(UTF8Decode(Copy(Row, 1, ACol - 1))), Y);
+          Edit.Update;
+          EditChangeCaretPos(Edit);
+        end;
       end;
     end;
+  finally
+    if not AFocus and BottomShown(BottomSearch) and FSearchView.CanFocus then
+      FSearchView.SetFocus;
   end;
-  if not AFocus and BottomShown(BottomSearch) and FSearchView.CanFocus then
-    FSearchView.SetFocus;
 end;
 
 { Escape in the search's field: back to the editor, the hits left. }
@@ -510,14 +521,19 @@ begin
         Root := '';
         if FRepo.Root <> '' then
           Root := IncludeTrailingPathDelimiter(ExpandFileName(FRepo.Root));
-        if (Root <> '') and (Copy(Full, 1, Length(Root)) = Root) and not DirectoryExists(Full) then
+        { The case of the root's letters may differ where file names
+          ignore it (Windows): the root's own spelling is kept, which
+          ShownRelPath compares with. }
+        if (Root <> '') and SameFileName(Copy(Full, 1, Length(Root)), Root) and
+          not DirectoryExists(Full) then
         begin
+          Full := Root + Copy(Full, Length(Root) + 1, MaxInt);
           Rel := StringReplace(Copy(Full, Length(Root) + 1, MaxInt), PathDelim, '/',
             [rfReplaceAll]);
           { The terminal names the work tree's file, a compiler's line in
             it, as the search does (SearchOpen). }
-          ShowWorkFile(Rel);
-          ShowFileLine(Rel, ALink.Line);
+          if ShowWorkFile(Rel) then
+            ShowFileLine(Rel, ALink.Line);
         end
         else if (Trim(App.Settings.EditorCommand) = '') or DirectoryExists(Full) then
           OpenDocument(Full)

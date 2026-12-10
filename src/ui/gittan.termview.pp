@@ -551,10 +551,12 @@ var
     end;
     if taDim in ACell.Style.Attrs then
       AFore := MixColor(AFore, ABack, 0.5);
-    if taHidden in ACell.Style.Attrs then
-      AFore := ABack;
+    { Hidden after the selection's background, so a hidden cell stays
+      hidden selected too. }
     if ASelected then
       ABack := FSel;
+    if taHidden in ACell.Style.Attrs then
+      AFore := ABack;
     AStyles := [];
     if taBold in ACell.Style.Attrs then
       Include(AStyles, fsBold);
@@ -713,7 +715,8 @@ begin
         begin
           Canvas.FillRect(Rect(X0, Y, X1, Y + FCellH));
           Cell := R^.Cells[C];
-          if (Cell.Ch <> 0) and (Cell.Ch <> TermWideTail) then
+          if (Cell.Ch <> 0) and (Cell.Ch <> TermWideTail) and
+            not (taHidden in Cell.Style.Attrs) then
           begin
             Canvas.Brush.Style := bsClear;
             Canvas.Font.Style := [];
@@ -1141,7 +1144,12 @@ end;
 
 procedure TGittanTermView.SelectAll;
 begin
-  FSelA.Line := FScreen.LinesPushed - FScreen.HistoryCount;
+  { The alternate screen has no history: the main screen's is not what
+    it shows. }
+  if FScreen.AltScreen then
+    FSelA.Line := FScreen.LinesPushed
+  else
+    FSelA.Line := FScreen.LinesPushed - FScreen.HistoryCount;
   FSelA.Col := 0;
   FSelB.Line := FScreen.LinesPushed + FScreen.Rows - 1;
   FSelB.Col := FScreen.Cols - 1;
@@ -1222,6 +1230,10 @@ begin
   { A link first, also from a program that takes the mouse. }
   if (Button = mbLeft) and (LinkModifier in Shift) then
   begin
+    { Asked anew, as what the link names may have come to be since the
+      mouse stopped on it (a file made since); the release keeps the
+      press's answer. }
+    FHoverCol := -1;
     UpdateHover(Col, Row, Shift);
     if FHover then
     begin
