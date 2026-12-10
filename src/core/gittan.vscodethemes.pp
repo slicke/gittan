@@ -604,6 +604,8 @@ begin
           Include(ATheme.Bold, R);
         if tfsItalic in Rules[Rule].Style then
           Include(ATheme.Italic, R);
+        if tfsStrikeOut in Rules[Rule].Style then
+          Include(ATheme.StrikeOut, R);
         Break;
       end;
     end;

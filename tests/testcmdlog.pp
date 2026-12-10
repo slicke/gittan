@@ -21,6 +21,7 @@ type
     procedure TestSecret;
     procedure TestCleared;
     procedure TestSecretCommand;
+    procedure TestSecretArgs;
     procedure TestRunToolLogs;
   end;
 
@@ -244,6 +245,36 @@ begin
 end;
 
 { Where the log was emptied comes with what is new. }
+{ A secret given as an argument (an extension's exec of security
+  add-generic-password -w) is starred in the entry, which Copy Command
+  copies; the caller's own arguments stay as they are. }
+procedure TCmdLogTest.TestSecretArgs;
+var
+  Log: TGittanCmdLog;
+  E: TGittanCmdEntries;
+  Args: TStringArray;
+begin
+  Args := TStringArray.Create('add-generic-password', '-a', 'x', '-s', 'y', '-w', 'SECRET');
+  Log := TGittanCmdLog.Create(8);
+  try
+    Log.Add('/usr/bin/security', '', Args, 0, True, 0, '', '');
+    Log.Add('/usr/bin/security', '', ['find-generic-password', '-s', 'x', '-w'], 0, True, 0, '', '');
+    Log.Add('tool', '', ['--token=abc', '--password', 'pw', '--name', 'n'], 0, True, 0, '', '');
+    Log.Add('tool', '', ['-w', 'kept', '--password=', '--token', '--x'], 0, True, 0, '', '');
+    E := Log.Since(0);
+    AssertEquals('SECRET', Args[6]);
+    AssertEquals('***', E[0].Args[6]);
+    AssertEquals('y', E[0].Args[4]);
+    AssertEquals(0, Pos('SECRET', CmdLogLine(E[0], True)));
+    AssertEquals('find-generic-password -s x -w',
+      string.Join(' ', E[1].Args));
+    AssertEquals('--token=*** --password *** --name n', string.Join(' ', E[2].Args));
+    AssertEquals('-w kept --password=*** --token --x', string.Join(' ', E[3].Args));
+  finally
+    Log.Free;
+  end;
+end;
+
 procedure TCmdLogTest.TestCleared;
 var
   Log: TGittanCmdLog;

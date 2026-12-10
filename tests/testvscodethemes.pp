@@ -302,9 +302,9 @@ var
   T: TSyntaxTheme;
 begin
   MakeExtension('a.t-1.0.0', 'T', 'vs-dark', '{"tokenColors":[' +
-    '{"scope":"keyword","settings":{"foreground":"#000001","fontStyle":"bold italic"}},' +
+    '{"scope":"keyword","settings":{"foreground":"#000001","fontStyle":"bold italic strikethrough"}},' +
     '{"scope":"keyword.control","settings":{"fontStyle":""}},' +
-    '{"scope":"comment","settings":{"fontStyle":"italic"}},' +
+    '{"scope":"comment","settings":{"fontStyle":"italic strikethrough"}},' +
     '{"scope":"string","settings":{"foreground":"#000005"}},' +
     '{"scope":"string.quoted","settings":{"fontStyle":"bold"}},' +
     '{"scope":"entity.name.function","settings":{"foreground":"#000006"}},' +
@@ -313,7 +313,11 @@ begin
   AssertTrue(LoadVSCodeTheme(Ref, T));
   AssertTrue(trKeyword in T.Bold);
   AssertTrue(trKeyword in T.Italic);
+  AssertTrue(trKeyword in T.StrikeOut);
   AssertFalse('an empty fontStyle takes it away', trControl in T.Bold);
+  AssertFalse('strikethrough too', trControl in T.StrikeOut);
+  AssertTrue('strikethrough', trComment in T.StrikeOut);
+  AssertFalse(trString in T.StrikeOut);
   AssertTrue('a style with no color', trComment in T.Italic);
   AssertTrue(T.Dark[trComment] = NoColor);
   AssertTrue('a style of the same scope as the color', trString in T.Bold);

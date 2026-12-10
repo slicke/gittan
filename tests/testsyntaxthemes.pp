@@ -21,6 +21,7 @@ type
     procedure TestTextStylesKeepTheirFontStyle;
     procedure TestUnknownStyle;
     procedure TestBadIndexFallsBackToDefault;
+    procedure TestStrikeOut;
   end;
 
 implementation
@@ -133,6 +134,32 @@ begin
   AssertEquals(Integer($A31515), Integer(C));
   AssertTrue(SyntaxThemeStyle(99, 'String', False, C, S));
   AssertEquals(Integer($A31515), Integer(C));
+end;
+
+{ An added theme's struck-through roles (a VS Code theme's
+  strikethrough) come with the style. }
+procedure TSyntaxThemesTest.TestStrikeOut;
+var
+  T: TSyntaxTheme;
+  N, i: integer;
+  C: cardinal;
+  S: TThemeFontStyles;
+begin
+  T := BuiltinSyntaxThemes[DefaultSyntaxTheme];
+  T.Name := 'Strike Test';
+  T.Italic := [trComment];
+  T.StrikeOut := [trComment];
+  N := Length(SyntaxThemes);
+  try
+    i := AddSyntaxTheme(T);
+    AssertTrue(i >= 0);
+    AssertTrue(SyntaxThemeStyle(i, 'Comment', False, C, S));
+    AssertTrue(S = [tfsItalic, tfsStrikeOut]);
+    AssertTrue(SyntaxThemeStyle(i, 'String', False, C, S));
+    AssertTrue(S = []);
+  finally
+    SetLength(SyntaxThemes, N);
+  end;
 end;
 
 initialization

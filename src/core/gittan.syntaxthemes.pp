@@ -49,6 +49,9 @@ type
       what SyntaxThemeLoader reads them from when the theme is first
       used; '' once read, and for Gittan's own. }
     Source: string;
+    {** The roles struck through (a VS Code theme's strikethrough); last,
+      so the built-in themes, which have none, leave it out. }
+    StrikeOut: TThemeRoles;
   end;
 
   {** Reads the colors of ATheme from its Source, keeping its name and
@@ -255,6 +258,7 @@ begin
     T.Dark := BuiltinSyntaxThemes[DefaultSyntaxTheme].Dark;
     T.Bold := BuiltinSyntaxThemes[DefaultSyntaxTheme].Bold;
     T.Italic := BuiltinSyntaxThemes[DefaultSyntaxTheme].Italic;
+    T.StrikeOut := BuiltinSyntaxThemes[DefaultSyntaxTheme].StrikeOut;
   end;
   T.Name := SyntaxThemes[ATheme].Name;
   T.Side := SyntaxThemes[ATheme].Side;
@@ -291,6 +295,8 @@ begin
           Include(AStyle, tfsBold);
         if R in Italic then
           Include(AStyle, tfsItalic);
+        if R in StrikeOut then
+          Include(AStyle, tfsStrikeOut);
       end;
       Exit(True);
     end;

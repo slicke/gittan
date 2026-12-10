@@ -346,6 +346,32 @@ begin
   Result := False;
 end;
 
+{ The word of AArgs at AIndex as the log keeps it: an address's password
+  and an Authorization header starred, and a secret given as an argument:
+  the value of --password=, --token= and of the word after a lone
+  --password or --token, and for security the word after -w
+  (add-generic-password -w SECRET; a -w with no word after it asks for
+  the password to be printed and stays). }
+function LoggedArg(const ATool: string; const AArgs: array of string;
+  AIndex: integer): string;
+var
+  Prev: string;
+begin
+  Result := AArgs[AIndex];
+  if AIndex > 0 then
+  begin
+    Prev := AArgs[AIndex - 1];
+    if ((Prev = '--password') or (Prev = '--token') or
+      ((ATool = 'security') and (Prev = '-w'))) and (Copy(Result, 1, 1) <> '-') then
+      Exit('***');
+  end;
+  if Copy(Result, 1, 11) = '--password=' then
+    Exit('--password=***');
+  if Copy(Result, 1, 8) = '--token=' then
+    Exit('--token=***');
+  Result := HideAuthHeader(HideUrlPassword(Result));
+end;
+
 function CmdLogDuration(AMs: integer): string;
 begin
   if AMs < 1000 then
@@ -399,9 +425,10 @@ begin
   if E.Tool = '' then
     E.Tool := AExe;
   E.Dir := ADir;
+  { A copy: the caller runs its own AArgs as they are. }
   SetLength(E.Args, Length(AArgs));
   for i := 0 to High(AArgs) do
-    E.Args[i] := HideAuthHeader(HideUrlPassword(AArgs[i]));
+    E.Args[i] := LoggedArg(LowerCase(E.Tool), AArgs, i);
   E.Ms := AMs;
   E.Started := AStarted;
   E.Status := AStatus;

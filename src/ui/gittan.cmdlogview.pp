@@ -57,6 +57,7 @@ type
     function DetailHeight: integer;
     function TotalHeight: integer;
     function MaxTop: integer;
+    procedure Reclamp;
     function RowTop(AIndex: integer): integer;
     function RowAt(Y: integer): integer;
     procedure SetTop(AValue: integer);
@@ -293,10 +294,7 @@ begin
     if not FFollow then
       FTop := Max(0, FTop - Drop * FRowH);
   end;
-  if FFollow then
-    FTop := MaxTop
-  else
-    FTop := EnsureRange(FTop, 0, MaxTop);
+  Reclamp;
   Invalidate;
 end;
 
@@ -358,6 +356,16 @@ begin
   Result := Max(0, TotalHeight - ClientHeight);
 end;
 
+{ FTop for the rows' height as it is now: at the end while following,
+  else kept within the rows. }
+procedure TGittanCmdLogView.Reclamp;
+begin
+  if FFollow then
+    FTop := MaxTop
+  else
+    FTop := EnsureRange(FTop, 0, MaxTop);
+end;
+
 { Where row AIndex starts, before scrolling. }
 function TGittanCmdLogView.RowTop(AIndex: integer): integer;
 begin
@@ -397,10 +405,7 @@ end;
 procedure TGittanCmdLogView.Resize;
 begin
   inherited Resize;
-  if FFollow then
-    FTop := MaxTop
-  else
-    FTop := EnsureRange(FTop, 0, MaxTop);
+  Reclamp;
   Invalidate;
 end;
 
@@ -410,10 +415,7 @@ procedure TGittanCmdLogView.FontChanged(Sender: TObject);
 begin
   inherited FontChanged(Sender);
   Measure;
-  if FFollow then
-    FTop := MaxTop
-  else
-    FTop := EnsureRange(FTop, 0, MaxTop);
+  Reclamp;
   Invalidate;
 end;
 
@@ -562,7 +564,12 @@ var
 begin
   Canvas.Font := Font;
   if FTimeW = 0 then
+  begin
+    { The rows had no height before the handle was there: a FTop set
+      then is set again for the measured rows. }
     Measure;
+    Reclamp;
+  end;
   Canvas.Brush.Style := bsSolid;
   Canvas.Brush.Color := FBack;
   Canvas.FillRect(ClientRect);
