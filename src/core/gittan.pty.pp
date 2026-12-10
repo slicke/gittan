@@ -53,12 +53,13 @@ type
     FInput, FOutput: THandle;
     FLock: TCriticalSection;
     { The thread that writes FPending to the console (TPtyWriter), made
-      by the first Write; FWriting while it holds a piece it took, and
-      FInputGone once a write failed. All three and FPending under
-      FLock. }
+      by the first Write; FWriting while it holds a piece it took,
+      FInFlight the bytes of that piece not written yet, and FInputGone
+      once a write failed. All four and FPending under FLock. }
     FWriter: TThread;
     FWake: PRTLEvent;
     FWriting, FInputGone: boolean;
+    FInFlight: integer;
     { When WaitReadable first saw that the program had ended, 0 before. }
     FExitSeen: QWord;
     procedure StopWriter;
@@ -385,6 +386,7 @@ begin
       S := FPty.FPending;
       FPty.FPending := '';
       FPty.FWriting := S <> '';
+      FPty.FInFlight := Length(S);
     finally
       FPty.FLock.Leave;
     end;
@@ -401,10 +403,18 @@ begin
       Ok := WriteFile(FPty.FInput, S[Done + 1], Min(Piece, Length(S) - Done), N, nil) and
         (N > 0);
       Inc(Done, N);
+      { What PendingSize counts goes down as the program reads it. }
+      FPty.FLock.Enter;
+      try
+        FPty.FInFlight := Length(S) - Done;
+      finally
+        FPty.FLock.Leave;
+      end;
     end;
     FPty.FLock.Enter;
     try
       FPty.FWriting := False;
+      FPty.FInFlight := 0;
       { The console is gone, and what was to be written with it. }
       if not Ok and not Terminated then
       begin
@@ -1072,9 +1082,10 @@ end;
 function TGittanPty.PendingSize: integer;
 begin
   {$ifdef windows}
+  { The piece the writer took counts until it is written. }
   FLock.Enter;
   try
-    Result := Length(FPending);
+    Result := Length(FPending) + FInFlight;
   finally
     FLock.Leave;
   end;
