@@ -189,13 +189,9 @@ begin
           Exit;
         Break;
       end;
-  { As a symbol picked in another file: the wrap info of the text just
-    loaded, and no line top kept from showing it. The editor centers a
-    row only when it is out of sight (an indent of 100 or more, negative
-    to count from the top either way), so the view starts at the top: a
-    row in the first screen stays where it is. }
-  Edit.UpdateWrapInfo(True);
-  Edit.LineTopTodo := 0;
+  { The editor centers a row only when it is out of sight (an indent of
+    100 or more, negative to count from the top either way), so the view
+    starts at the top: a row in the first screen stays where it is. }
   Edit.LineTop := 0;
   Edit.DoGotoPos(Point(0, Row), Point(-1, -1), 10, -100, True, FoldAction);
   { An editor not painted since it was shown (no bottom line yet) only

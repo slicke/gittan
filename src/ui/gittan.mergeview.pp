@@ -626,7 +626,6 @@ var
   i: integer;
 begin
   RO := AEd.ModeReadOnly;
-  AEd.BookmarkDeleteAll_2;
   AEd.ModeReadOnly := False;
   AEd.Text := UTF8Decode(AText);
   AEd.Update(True);

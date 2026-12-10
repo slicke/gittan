@@ -1156,8 +1156,9 @@ end;
   comes in with the pull (see EditDrawEditor), and when the pull is
   complete the next file is shown from its top, or the previous one from
   its bottom. The gesture's momentum runs on after the jump, so the pull
-  is disarmed until the wheel has paused, and the editor's own scrolling
-  is off meanwhile (SetWheelScroll). }
+  is disarmed until the wheel has paused, and meanwhile the handler takes
+  every wheel step (Handled), so the editor does not scroll the file just
+  pulled in away from its edge; so does the step that completes a pull. }
 procedure TRepoFrame.EditMouseWheel(Sender: TObject; Shift: TShiftState;
   WheelDelta: integer; MousePos: TPoint; var Handled: boolean);
 var
@@ -1166,13 +1167,14 @@ var
 begin
   Now := GetTickCount64;
   if not FOverscrollArmed then
-  begin
     FOverscrollArmed := Now - FOverscrollTick >= OverscrollPause;
-    if FOverscrollArmed then
-      SetWheelScroll(True);
-  end;
   FOverscrollTick := Now;
-  if not FOverscrollArmed or (FView <> gvChanges) or
+  if not FOverscrollArmed then
+  begin
+    Handled := True;
+    Exit;
+  end;
+  if (FView <> gvChanges) or
     (Shift - [ssLeft] <> []) then
     Exit;
   Down := WheelDelta < 0;
@@ -1193,21 +1195,10 @@ begin
   if Abs(FOverscroll) < OverscrollNeeded then
     Exit;
   FOverscrollArmed := False;
-  SetWheelScroll(False);
+  Handled := True;
   SetOverscroll(0);
   if StepFile(Down) and not Down then
     ShowFileEnd;
-end;
-
-{ The editor scrolls on every wheel event after this handler, whatever
-  Handled says: the one that completes a pull would scroll the file just
-  pulled in away from its edge, and so would the momentum after it, so
-  the editors' wheel scrolling is off from the jump until the wheel has
-  paused. }
-procedure TRepoFrame.SetWheelScroll(AOn: boolean);
-begin
-  Edit.OptMouseWheelScrollVert := AOn;
-  FEditOld.OptMouseWheelScrollVert := AOn;
 end;
 
 procedure TRepoFrame.SetOverscroll(AValue: integer);
@@ -1224,11 +1215,9 @@ end;
 
 { Shows the end of the file just pulled in: the caret on its last line
   and the last page in view, so scrolling on upwards reads the file
-  backwards and Previous Change finds its last change. The scroll needs
-  the wrap info of the text just loaded, which the first paint would
-  build, and the line top the editor kept from the resize of showing the
-  file would win at that paint. The editor keeps the line top within the
-  last page, so the last line's puts that page in view. }
+  backwards and Previous Change finds its last change. The editor keeps
+  the line top within the last page, so the last line's puts that page
+  in view. }
 procedure TRepoFrame.ShowFileEnd;
 var
   Last: integer;
@@ -1239,8 +1228,6 @@ begin
     Dec(Last);
   if Last < 0 then
     Exit;
-  Edit.UpdateWrapInfo(True);
-  Edit.LineTopTodo := 0;
   Edit.DoCaretSingle(0, Last);
   Edit.LineTop := Last;
   Edit.Update;

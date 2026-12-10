@@ -1374,10 +1374,8 @@ begin
     FPreview.ModeReadOnly := False;
     FPreview.Text := UTF8Decode(Shown.ToString);
     FPreview.ModeReadOnly := True;
-    { The marks are in the second list, which a new text does not
-      empty: a row marked for the block before stayed colored. }
-    FPreview.BookmarkDeleteAll;
-    FPreview.BookmarkDeleteAll_2;
+    { The new text emptied both bookmark lists, so no row stays colored
+      from the block before. }
     for i := 0 to High(FRowKinds) do
       if (FRowKinds[i] <> 0) and (i < FPreview.Strings.Count) then
         FPreview.BookmarkSetForLine_2(i, FRowKinds[i], '', TATBookmarkAutoDelete.DontDelete,

@@ -13,7 +13,7 @@ uses
   ExtCtrls, StdCtrls, LCLType, LazLoggerBase, Math, Types, contnrs, InkDraw,
   ATSynEdit, ATScrollBar, ATSynEdit_Adapter_EControl, ATSynEdit_Bookmarks, ATSynEdit_Commands,
   ATSynEdit_Carets, ATSynEdit_Globals, ATStringProc,
-  ATStringProc_WordJump,
+  ATStringProc_WordJump, ATStringProc_Arrays,
   ATSynEdit_Markers, ATSynEdit_LineParts, ATSynEdit_Ranges, ATSynEdit_WrapInfo,
   ec_SyntAnal,
   gittan.lexers, gittan.git, gittan.conflicts, gittan.icons, gittan.theme, gittan.changenav,
@@ -1778,7 +1778,6 @@ type
     procedure DrawBlame(AEd: TATSynEdit; C: TCanvas);
     procedure EditClickGutter(Sender: TObject; ABand, ALine: integer; var AHandled: boolean);
     procedure ShowBlameCommit(const AHash: string);
-    procedure HandCursorAsync(Data: PtrInt);
     { umain.discard.inc }
     function CanDiscard: boolean;
     function LineAtRow(ARow: integer): integer;
@@ -2149,7 +2148,6 @@ type
       WheelDelta: integer; MousePos: TPoint; var Handled: boolean);
     procedure SetOverscroll(AValue: integer);
     procedure ShowFileEnd;
-    procedure SetWheelScroll(AOn: boolean);
     procedure OverscrollTimerTimer(Sender: TObject);
     procedure EditDrawEditor(Sender: TObject; C: TCanvas; const ARect: TRect);
     procedure BuildPopups;
@@ -7107,8 +7105,8 @@ end;
 
 { Replaces the text with generated content that belongs to no file. A
   read-only ATSynEdit ignores assignments to Text, so read-only mode is
-  lifted while the text is replaced. Loading does not clear the second
-  bookmark list, so the diff colors are dropped here. }
+  lifted while the text is replaced. The load empties both bookmark
+  lists, so the diff colors of the text before go with it. }
 procedure TRepoFrame.ShowText(AEd: TATSynEdit; const AText: string;
   ALexer: TecSyntAnalyzer);
 var
@@ -7120,7 +7118,6 @@ begin
     LeaveEdit;
   end;
   AdapterOf(AEd).Lexer := nil;
-  AEd.BookmarkDeleteAll_2;
   AEd.Gaps.Clear;
   ResetLineNumbers(AEd);
   AEd.ModeReadOnly := False;
@@ -7172,7 +7169,6 @@ begin
     Exit;
   end;
   FAdapter.Lexer := nil;
-  Edit.BookmarkDeleteAll_2;
   ResetLineNumbers(Edit);
   Edit.ModeReadOnly := False;
   { A large file's load pumps messages for its progress, where the tab

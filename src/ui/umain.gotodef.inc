@@ -732,11 +732,6 @@ begin
     Exit;
   if FSymbolPlaces then
   begin
-    { The scroll to the row needs the wrap info of the text just loaded,
-      which the first paint would build, and the line top the editor
-      kept from the resize of showing the file would win at that paint. }
-    Edit.UpdateWrapInfo(True);
-    Edit.LineTopTodo := 0;
     JumpToDefinition(Edit, Point(Symbol.Col, Symbol.Row), Ident);
     Exit;
   end;
@@ -843,7 +838,7 @@ begin
   begin
     ClearHover;
     if GapPart <> gapPartHeading then
-      Application.QueueAsyncCall(@HandCursorAsync, PtrInt(Ed));
+      Ed.Cursor := crHandPoint;
     Exit;
   end;
   if Word <> '' then
@@ -855,10 +850,10 @@ begin
       FHoverBlame := Word;
       FHoverTimer.Enabled := True;
     end;
-    { The editor sets its own cursor after this handler, a plain arrow
-      over a band it does not know; the hand comes after that. }
+    { The editor sets its own cursor before this handler, a plain arrow
+      over a band it does not know; the hand set here stays. }
     if Word <> rsNotCommittedYet then
-      Application.QueueAsyncCall(@HandCursorAsync, PtrInt(Ed));
+      Ed.Cursor := crHandPoint;
     Exit;
   end;
   P := Ed.ClientPosToCaretPos(ATPoint(X, Y), Details);
