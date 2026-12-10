@@ -20,6 +20,7 @@ type
     procedure TestCutPassword;
     procedure TestSecret;
     procedure TestCleared;
+    procedure TestSecretCommand;
     procedure TestRunToolLogs;
   end;
 
@@ -195,6 +196,46 @@ begin
     AssertEquals(9, E[0].OutputSize);
     AssertEquals('token', E[0].Args[1]);
     AssertEquals('list', E[1].Output);
+  finally
+    Log.Free;
+  end;
+end;
+
+{ A command that prints a token is kept without its output whoever ran
+  it, with no CmdLogSecret held (an extension's ExecRun). }
+procedure TCmdLogTest.TestSecretCommand;
+var
+  Log: TGittanCmdLog;
+  E: TGittanCmdEntries;
+begin
+  AssertTrue(IsSecretCommand('/opt/homebrew/bin/gh', ['auth', 'token']));
+  AssertTrue(IsSecretCommand('gh', ['auth', 'token', '--hostname', 'github.com']));
+  AssertTrue(IsSecretCommand('gh', ['auth', 'status', '--show-token']));
+  AssertTrue(IsSecretCommand('C:\Tools\glab.exe', ['auth', 'token']));
+  AssertTrue(IsSecretCommand('gcloud', ['auth', 'print-access-token']));
+  AssertTrue(IsSecretCommand('/usr/bin/git', ['credential', 'fill']));
+  AssertTrue(IsSecretCommand('git', ['-c', 'core.quotepath=false', '-C', '/r', 'credential-osxkeychain', 'get']));
+  AssertTrue(IsSecretCommand('git-credential-manager', ['get']));
+  AssertTrue(IsSecretCommand('/usr/bin/security', ['find-generic-password', '-s', 'x', '-w']));
+  AssertTrue(IsSecretCommand('/usr/bin/env', []));
+  AssertFalse(IsSecretCommand('gh', ['pr', 'list']));
+  AssertFalse(IsSecretCommand('gh', ['auth', 'status']));
+  AssertFalse(IsSecretCommand('git', ['-c', 'credential.helper=x', 'log']));
+  AssertFalse(IsSecretCommand('git', ['log', 'credential']));
+  AssertFalse(IsSecretCommand('/usr/bin/security', ['find-generic-password', '-s', 'x']));
+  Log := TGittanCmdLog.Create(4);
+  try
+    Log.Add('/usr/local/bin/gh', '', ['auth', 'token'], 0, True, 0, 'gho_token', 'warning');
+    Log.Add('git', '', ['credential', 'fill'], 0, True, 0, 'password=hunter2', '');
+    Log.Add('gh', '', ['pr', 'list'], 0, True, 0, 'list', '');
+    E := Log.Since(0);
+    AssertEquals('', E[0].Output);
+    AssertEquals('', E[0].Error);
+    AssertEquals(9, E[0].OutputSize);
+    AssertEquals(7, E[0].ErrorSize);
+    AssertEquals('', E[1].Output);
+    AssertEquals(16, E[1].OutputSize);
+    AssertEquals('list', E[2].Output);
   finally
     Log.Free;
   end;

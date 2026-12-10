@@ -13,7 +13,9 @@ unit gittan.cmdlog;
   is starred before the command is kept, a token that is the name there
   and what follows "Authorization:" as well; the environment and what was
   written to the tool are never kept, and neither is what a tool wrote
-  while its caller holds CmdLogSecret (a token, the environment). }
+  while its caller holds CmdLogSecret (a token, the environment) or of a
+  command that prints a secret (IsSecretCommand), whoever ran it, an
+  extension too. }
 
 {$mode objfpc}{$H+}
 
@@ -108,6 +110,14 @@ function HideAuthHeader(const AText: string): string;
   sizes only: for a tool whose output is a secret, such as gh auth token
   or env. }
 procedure CmdLogSecret(AHold: boolean);
+
+{** Whether the command prints a secret, so the log keeps only the sizes
+  of what it wrote, as under CmdLogSecret: a forge tool's token (gh auth
+  token, glab auth token, auth status --show-token, gcloud auth
+  print-access-token), git credential and a credential helper, the
+  macOS keychain's password (security ... -w) and the environment (env,
+  printenv). }
+function IsSecretCommand(const AExe: string; const AArgs: array of string): boolean;
 
 {** "12 ms", "1.4 s", "2 min 5 s". }
 function CmdLogDuration(AMs: integer): string;
@@ -287,6 +297,55 @@ begin
   end;
 end;
 
+function IsSecretCommand(const AExe: string; const AArgs: array of string): boolean;
+var
+  Tool, Arg: string;
+  i: integer;
+  Auth: boolean;
+begin
+  Tool := LowerCase(ChangeFileExt(ExtractFileName(AExe), ''));
+  if (Tool = 'env') or (Tool = 'printenv') or (Copy(Tool, 1, 15) = 'git-credential-') then
+    Exit(True);
+  if Tool = 'git' then
+  begin
+    { The command is the first word that is no option; -c, -C and the
+      like take the word after them. }
+    i := 0;
+    while i <= High(AArgs) do
+    begin
+      Arg := AArgs[i];
+      if (Arg = '-c') or (Arg = '-C') or (Arg = '--git-dir') or (Arg = '--work-tree') or
+        (Arg = '--namespace') then
+        Inc(i, 2)
+      else if Copy(Arg, 1, 1) = '-' then
+        Inc(i)
+      else
+        Exit((Arg = 'credential') or (Copy(Arg, 1, 11) = 'credential-'));
+    end;
+    Exit(False);
+  end;
+  if Tool = 'security' then
+  begin
+    for i := 0 to High(AArgs) do
+      if AArgs[i] = '-w' then
+        Exit(True);
+    Exit(False);
+  end;
+  { gh, glab, gcloud and the like: auth, and after it what prints the
+    token. }
+  Auth := False;
+  for i := 0 to High(AArgs) do
+  begin
+    Arg := AArgs[i];
+    if Arg = 'auth' then
+      Auth := True
+    else if Auth and ((Arg = 'token') or (Arg = '--show-token') or (Arg = '-t') or
+      (Copy(Arg, 1, 6) = 'print-')) then
+      Exit(True);
+  end;
+  Result := False;
+end;
+
 function CmdLogDuration(AMs: integer): string;
 begin
   if AMs < 1000 then
@@ -346,7 +405,7 @@ begin
   E.Ms := AMs;
   E.Started := AStarted;
   E.Status := AStatus;
-  if GSecret = 0 then
+  if (GSecret = 0) and not IsSecretCommand(AExe, AArgs) then
   begin
     E.Output := KeptOutput(AOutput);
     E.Error := KeptOutput(AError);
