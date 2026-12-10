@@ -185,7 +185,9 @@ begin
     try
       CmdLogSecret(True);
       CmdLogSecret(False);
-      Log.Add('gh', '', ['auth', 'token'], 0, True, 0, 'gho_token', 'warning');
+      { A command IsSecretCommand does not know, so CmdLogSecret alone
+        keeps its output out. }
+      Log.Add('xcrun', '', ['env', '-0'], 0, True, 0, 'HOME=/x', 'warning');
     finally
       CmdLogSecret(False);
     end;
@@ -193,8 +195,8 @@ begin
     E := Log.Since(0);
     AssertEquals('', E[0].Output);
     AssertEquals('', E[0].Error);
-    AssertEquals(9, E[0].OutputSize);
-    AssertEquals('token', E[0].Args[1]);
+    AssertEquals(7, E[0].OutputSize);
+    AssertEquals('-0', E[0].Args[1]);
     AssertEquals('list', E[1].Output);
   finally
     Log.Free;

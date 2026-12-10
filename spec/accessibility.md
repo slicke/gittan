@@ -10,7 +10,7 @@ What a screen reader (VoiceOver on macOS) is told about the controls Gittan draw
   - `AccessItem(i)` gives an item as a `TGittanAccessItem`: its role (button, check box, radio button, text), its name, its help, whether it is enabled, and whether it is checked.
   - `AccessPress(i)` does what a click on the item does.
 - The control calls `AccessAttach(Self)` in `CreateWnd`, after `inherited`. It calls `AccessChanged(Self)` when its name changes, and the screen reader then reads it again.
-- For now one item is supported, and that item is the control itself. Several items, each with its own rectangle, are the next step: the status bar's pills, the side navigator's rows, the panel tabs and the section headers. The record and the calls already take an index for that.
+- For now one item is supported, and that item is the control itself. Several items, each with its own rectangle, are the next step: the status bar's pills, the side navigator's rows, the panel tabs and the section headers. The record and the calls already take an index for that. After them come the lists (the file tree, the commit graph) and the text views (the change view, the terminal), which need roles the interface does not have yet.
 - The other widgetsets do nothing with these calls yet.
 
 ## Cocoa
