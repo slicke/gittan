@@ -9,8 +9,8 @@ unit gittan.termlinks;
   in. A file's name is a run of the characters names are made of (no
   spaces: a name with one is not found), followed by its place as
   `name:12`, `name:12:5`, `name(12)`, `name(12,5)` or `name", line 12`.
-  A run of 7 to 40 hex digits is taken for a commit's id, and both ends
-  of `a1b2c3d..e4f5a6b` are. }
+  A run of 7 to 64 hex digits with a digit among them is taken for a
+  commit's id, and both ends of `a1b2c3d..e4f5a6b` are. }
 
 {$mode objfpc}{$H+}
 
