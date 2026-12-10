@@ -503,6 +503,9 @@ type
       keeps in the commit beside those it adds; false before the first
       commit. }
     function HeadPaths(AList: TStrings): boolean;
+    {** The paths that differ between the commits AFrom and ATo, a rename
+      as its two paths, in AList; false when git cannot tell. }
+    function PathsBetween(const AFrom, ATo: string; AList: TStrings): boolean;
     {** Whether ARef names a commit in the repository. }
     function HasCommit(const ARef: string): boolean;
     {** Whether ARef can be compared with: a commit, or a range a..b or
@@ -1698,9 +1701,9 @@ function ReadOwnBytes(const AFull: string; out ABytes: RawByteString): boolean;
   file of a commit to make: its mode and what it holds (a fast hash of
   it, not a secret one; past FingerprintMax, 1 GB, its size, its
   modification and change times to the nanosecond and its inode), a
-  symbolic link's target, "-" for no file. Two edits within a second
-  that keep the size differ by it, and so does a change of the mode
-  alone. }
+  symbolic link's target, "d" and the commit checked out for a
+  submodule's folder, "-" for no file. Two edits within a second that
+  keep the size differ by it, and so does a change of the mode alone. }
 function FileFingerprint(const AFull: string): string;
 
 {** S quoted as the C runtime of Windows splits a command line: in double
@@ -4675,7 +4678,7 @@ const
     its inode: reading it all would hold the window up. }
   FingerprintMax = 1024 * 1024 * 1024;
 var
-  Target: string;
+  Target, Output, Error: string;
   Info: TSearchRec;
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
   St: Stat;
@@ -4689,6 +4692,20 @@ begin
     Exit('l' + Target);
   if not StatExact(AFull, Info) then
     Exit('-');
+  { A submodule: the commit checked out in it, which a checkout there
+    moves while the folder's size and mode stay. }
+  if (Info.Attr and faDirectory) <> 0 then
+  begin
+    FindClose(Info);
+    { One not checked out has no .git of its own, and git would answer
+      with the HEAD of the repository around it. }
+    Target := IncludeTrailingPathDelimiter(AFull) + '.git';
+    if not FileExists(Target) and not DirectoryExists(Target) then
+      Exit('d-');
+    if RunGitIn(AFull, ['rev-parse', '--verify', '--quiet', 'HEAD'], Output, Error) then
+      Exit('d' + Trim(Output));
+    Exit('d?');
+  end;
   Result := IntToStr(Info.Size);
   try
     if Info.Size <= FingerprintMax then
@@ -8268,6 +8285,17 @@ begin
   else
     Result := RunGit(FRoot, ['diff-tree', '-r', '-z', '--name-only', '--no-renames',
       '--no-commit-id', '--root', 'HEAD'], Output);
+  if Result then
+    SplitNul(Output, AList);
+end;
+
+function TGittanRepo.PathsBetween(const AFrom, ATo: string; AList: TStrings): boolean;
+var
+  Output: string;
+begin
+  AList.Clear;
+  Result := (FRoot <> '') and (AFrom <> '') and (ATo <> '') and
+    RunGit(FRoot, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', AFrom, ATo], Output);
   if Result then
     SplitNul(Output, AList);
 end;

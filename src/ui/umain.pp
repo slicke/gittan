@@ -2015,7 +2015,7 @@ type
     {** The changes a plan is made of: every changed file but the
       conflicts, a modified text file as its blocks. }
     function ComposeKey(const AStat: TGittanFileStat; ADiff: boolean): string;
-    procedure CarryComposeMemos(const AId, AParent: string; APaths: TStrings);
+    procedure CarryComposeMemos(const AId, AParent: string);
     function ComposeBranch: string;
     function ComposeAsSeen(APaths: TStrings): boolean;
     procedure SaveComposeChoice;

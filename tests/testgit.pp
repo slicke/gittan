@@ -4956,7 +4956,7 @@ end;
   size and time. }
 procedure TGitRepoTest.TestFileFingerprint;
 var
-  Name, Was: string;
+  Name, Was, Out1, Out2: string;
 begin
   Name := IncludeTrailingPathDelimiter(FDir) + 'whole.bin';
   AssertEquals('-', FileFingerprint(Name));
@@ -4986,6 +4986,24 @@ begin
   AssertEquals(0, fpSymlink('abd', PChar(Name)));
   AssertEquals('labd', FileFingerprint(Name));
   {$endif}
+  { A submodule's folder: the commit checked out in it, which a checkout
+    there moves while the folder stays as it was; one with no .git of
+    its own is not asked, or git would answer for this repository. }
+  Name := IncludeTrailingPathDelimiter(FDir) + 'sub';
+  ForceDirectories(Name);
+  AssertEquals('d-', FileFingerprint(Name));
+  AssertTrue(RunGitIn(Name, ['init', '-q'], Out1, Out2));
+  WriteFile('sub' + PathDelim + 'f', 'one');
+  AssertTrue(RunGitIn(Name, ['add', 'f'], Out1, Out2));
+  AssertTrue(RunGitIn(Name, ['-c', 'user.name=T', '-c', 'user.email=t@x', 'commit', '-q',
+    '-m', 'a'], Out1, Out2));
+  AssertTrue(RunGitIn(Name, ['-c', 'user.name=T', '-c', 'user.email=t@x', 'commit', '-q',
+    '--allow-empty', '-m', 'b'], Out1, Out2));
+  Was := FileFingerprint(Name);
+  AssertEquals('d', Copy(Was, 1, 1));
+  AssertTrue(Length(Was) > 30);
+  AssertTrue(RunGitIn(Name, ['checkout', '-q', 'HEAD^'], Out1, Out2));
+  AssertTrue('another commit checked out', Was <> FileFingerprint(Name));
 end;
 
 {$ifdef windows}

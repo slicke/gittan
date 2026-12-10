@@ -1390,7 +1390,7 @@ begin
   { Not after a merge's commit, which wrote every file of the index:
     one not chosen may be another in the new HEAD. }
   if Job.Ok and not Moved and not Amended and not FCommitWhole then
-    CarryComposeMemos(Job.Id, Job.Parent, Job.Paths);
+    CarryComposeMemos(Job.Id, Job.Parent);
   FNoticePlanned := coNoOperation in Job.Options;
   if Job.Ok then
   begin

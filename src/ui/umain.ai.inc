@@ -605,23 +605,36 @@ begin
     FRepo.Base + #0 + BoolToStr(FRepo.IgnoreWhitespace, '1', '0');
 end;
 
-{ A commit made here moved HEAD to AId: the files it did not take are
+{ A commit made here moved HEAD to AId: the files it did not change are
   in HEAD as they were, so what was read of them holds against the new
   one. Without this every commit of Commit All had the files left
   diffed again, a hundred files five thousand times. Another move of
   HEAD (a checkout, a pull) carries nothing over, nor does a commit that
   does not follow the HEAD the memos were read against (AParent): one
-  made from outside came between. }
-procedure TRepoFrame.CarryComposeMemos(const AId, AParent: string; APaths: TStrings);
+  made from outside came between. What the commit changed is asked of
+  git, not taken from the files it was given: a pre-commit hook may have
+  put another file in. When git cannot tell, nothing is carried. }
+procedure TRepoFrame.CarryComposeMemos(const AId, AParent: string);
 var
+  Moved: TStringList;
   i: integer;
 begin
   if (AId = '') or (FSnapHead = '') or (AParent <> FSnapHead) then
     Exit;
-  for i := 0 to High(FComposeMemos) do
-    if (FComposeMemos[i].Head = FSnapHead) and
-      (APaths.IndexOf(FComposeMemos[i].Path) < 0) then
-      FComposeMemos[i].Head := AId;
+  Moved := TStringList.Create;
+  try
+    Moved.UseLocale := False;
+    Moved.CaseSensitive := True;
+    if not FRepo.PathsBetween(AParent, AId, Moved) then
+      Exit;
+    Moved.Sorted := True;
+    for i := 0 to High(FComposeMemos) do
+      if (FComposeMemos[i].Head = FSnapHead) and
+        (Moved.IndexOf(FComposeMemos[i].Path) < 0) then
+        FComposeMemos[i].Head := AId;
+  finally
+    Moved.Free;
+  end;
 end;
 
 { The branch checked out, asked of git now; one name for every detached
@@ -684,7 +697,10 @@ var
   Kept: TGittanKeepArray;
   i, j: integer;
 begin
-  if (ComposeBranch <> FComposeBranch) or (FRepo.Operation <> '') then
+  { A plan's commit adds one; Amend, ticked meanwhile from the keyboard
+    while a failure's notice stayed, would replace HEAD with it. }
+  if (ComposeBranch <> FComposeBranch) or (FRepo.Operation <> '') or
+    FCommitAmend.Checked then
     Exit(False);
   { The files and the changes left out the plan's commit was laid out
     with: a retry after a tick taken off, or a block put back in through
@@ -1002,6 +1018,7 @@ var
   Setup: TGittanComposeSetup;
   Look: TGittanComposeLook;
   Answer: TGittanComposeAction;
+  Merged: TStringArray;
   Index, Had, i: integer;
 begin
   { One dialog at a time, and none while the agent plans for the menu:
@@ -1097,8 +1114,11 @@ begin
           StatusNote(Format(rsPlanUnread, [FComposeUnread]), True)
         else
         begin
-          SyncPlan(FCommitPlan, Changes, Index);
-          if (Index < 0) or (Length(FCommitPlan[Index].Changes) <> Had) then
+          SyncPlan(FCommitPlan, Changes, Index, Merged);
+          { A file whose blocks are one whole change now went to one
+            commit with the count unchanged: looked at again too. }
+          if (Index < 0) or (Length(FCommitPlan[Index].Changes) <> Had) or
+            (Merged <> nil) then
             StatusNote(rsPlanStale, True)
           else
           begin

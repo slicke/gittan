@@ -33,6 +33,7 @@ type
     procedure TestSyncWholeToBlocks;
     procedure TestSyncRedrawn;
     procedure TestSyncBlocksToWhole;
+    procedure TestSyncWholeToTwo;
     procedure TestSyncMany;
     procedure TestSyncManyFirstGone;
     procedure TestSyncManyMoved;
@@ -309,6 +310,36 @@ begin
   AssertEquals(0, Plan[0].Changes[0].Block);
   AssertEquals('Top'#10#10'Bottom', Plan[0].Message);
   AssertEquals(-1, Follow);
+end;
+
+{ A commit whose blocks of two files went to two others gives its
+  message to both, not to the first alone. }
+procedure TComposeTest.TestSyncWholeToTwo;
+var
+  F, G, Now: TGittanChanges;
+  Plan: TGittanComposePlan;
+  Merged: TStringArray;
+  Follow: integer;
+begin
+  Lines(['+one', ' two', ' three', ' four', ' five', ' six', ' seven', ' eight', '+nine']);
+  F := FileChangesOf('f', FLines, True, 2, 0);
+  G := FileChangesOf('g', FLines, True, 2, 0);
+  Plan := nil;
+  SetLength(Plan, 3);
+  Plan[0].Message := 'F';
+  Insert(F[0], Plan[0].Changes, 0);
+  Plan[1].Message := 'G';
+  Insert(G[0], Plan[1].Changes, 0);
+  Plan[2].Message := 'Both';
+  Insert(F[1], Plan[2].Changes, 0);
+  Insert(G[1], Plan[2].Changes, 1);
+  Now := Concat(FileChangesOf('f', nil, True, 0, 0), FileChangesOf('g', nil, True, 0, 0));
+  Follow := -1;
+  SyncPlan(Plan, Now, Follow, Merged);
+  AssertEquals(2, Length(Merged));
+  AssertEquals(2, Length(Plan));
+  AssertEquals('F'#10#10'Both', Plan[0].Message);
+  AssertEquals('G'#10#10'Both', Plan[1].Message);
 end;
 
 { Thousands of one edit in a file: paired without a table of them
@@ -632,7 +663,9 @@ begin
   end;
   Start := GetTickCount64;
   SyncPlan(Plan, Now);
-  AssertTrue('fast', GetTickCount64 - Start < 1000);
+  { Sorted by insertion it took minutes; this takes milliseconds, so a
+    loose bound tells the one from the other on a busy machine too. }
+  AssertTrue('fast', GetTickCount64 - Start < 10000);
   AssertEquals(2, Length(Plan));
   AssertEquals(Count div 2, Length(Plan[0].Changes));
   AssertEquals(Now[Count div 2].Line, Plan[0].Changes[0].Line);
@@ -660,6 +693,15 @@ begin
     C, 10, Plan));
   AssertEquals(2, Length(Plan));
   AssertEquals('draft'#10'notes.txt', Plan[0].Changes[0].Path);
+  { A file named with the quotes and the backslash themselves is shown
+    quoted too, so the two read apart, and each is given back. }
+  Insert(FileChangesOf('"draft\nnotes.txt"', nil, False, 1, 0)[0], C, 2);
+  Text := ComposeInput(C);
+  AssertTrue(Pos(LineEnding + '"\"draft\\nnotes.txt\""' + LineEnding, Text) > 0);
+  AssertTrue(ParseComposePlan('[{"changes": ["\"\\\"draft\\\\nnotes.txt\\\"\""], ' +
+    '"message": "Q"}, {"changes": ["\"draft\\nnotes.txt\""], "message": "D"}]', C, 10, Plan));
+  AssertEquals('"draft\nnotes.txt"', Plan[0].Changes[0].Path);
+  AssertEquals('draft'#10'notes.txt', Plan[1].Changes[0].Path);
 end;
 
 procedure TComposeTest.TestInput;

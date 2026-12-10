@@ -622,7 +622,7 @@ resourcestring
 implementation
 
 uses
-  Math, fpjson, jsonparser, DateUtils, gittan.textfile;
+  Types, Math, fpjson, jsonparser, DateUtils, gittan.textfile;
 
 const
   { Short, whatever the repository's own messages are like: a model told
@@ -1743,12 +1743,19 @@ end;
 
 function SplitInput(const ARoot: string; const AChanges: TGittanChanges;
   out AText, AError: string): boolean;
+type
+  TPathSum = record
+    Added, Deleted: integer;
+    HasText: boolean;
+  end;
 var
   Paths: TStringList;
   Stat: TStringBuilder;
   Diff, Names, Subjects, Output: string;
-  HasHead, HasParent, HasText: boolean;
-  i, j, Added, Deleted: integer;
+  HasHead, HasParent: boolean;
+  Order: TIntegerDynArray;
+  Sums: array of TPathSum;
+  i, j, n: integer;
 begin
   AText := '';
   AError := '';
@@ -1769,28 +1776,44 @@ begin
   Paths := TStringList.Create;
   Stat := TStringBuilder.Create;
   try
-    { A.pas and a.pas are two files where the case counts. }
+    { A.pas and a.pas are two files where the case counts. Each file's
+      counts are added up in one pass, by its place in Order, the
+      files in the order they first come. }
+    Paths.UseLocale := False;
     Paths.CaseSensitive := True;
+    Paths.Sorted := True;
+    Order := nil;
+    SetLength(Order, Length(AChanges));
+    Sums := nil;
+    SetLength(Sums, Length(AChanges));
+    n := 0;
     for i := 0 to High(AChanges) do
     begin
-      if Paths.IndexOf(AChanges[i].Path) >= 0 then
-        Continue;
-      Paths.Add(AChanges[i].Path);
-      Added := 0;
-      Deleted := 0;
-      HasText := False;
-      for j := i to High(AChanges) do
-        if AChanges[j].Path = AChanges[i].Path then
-        begin
-          Inc(Added, AChanges[j].Added);
-          Inc(Deleted, AChanges[j].Deleted);
-          HasText := HasText or (AChanges[j].Text <> '');
-        end;
-      Stat.Append(' ').Append(AChanges[i].Path).Append(' | ');
-      if not HasText and (Added = 0) and (Deleted = 0) then
-        Stat.Append('Bin')
+      if Paths.Find(AChanges[i].Path, j) then
+        j := PtrInt(Paths.Objects[j])
       else
-        Stat.Append('+').Append(Added).Append(' -').Append(Deleted);
+      begin
+        j := n;
+        Paths.AddObject(AChanges[i].Path, TObject(PtrInt(j)));
+        Order[j] := i;
+        Sums[j] := Default(TPathSum);
+        Inc(n);
+      end;
+      Inc(Sums[j].Added, AChanges[i].Added);
+      Inc(Sums[j].Deleted, AChanges[i].Deleted);
+      Sums[j].HasText := Sums[j].HasText or (AChanges[i].Text <> '');
+    end;
+    for j := 0 to n - 1 do
+    begin
+      { The name as the list of names has it (ShownName): a line break
+        in it would start a row of its own. }
+      Stat.Append(' ').Append(ShownName(AChanges[Order[j]].Path)).Append(' | ');
+      { No lines and nothing to show: a binary, or a change of the mode
+        alone, which this cannot tell apart. }
+      if not Sums[j].HasText and (Sums[j].Added = 0) and (Sums[j].Deleted = 0) then
+        Stat.Append('no lines')
+      else
+        Stat.Append('+').Append(Sums[j].Added).Append(' -').Append(Sums[j].Deleted);
       Stat.Append(LineEnding);
     end;
     { The names last and whole, whatever of the changes' text is cut. }

@@ -78,6 +78,7 @@ type
     procedure TestConflictInput;
     procedure TestConflictJob;
     procedure TestSplitJob;
+    procedure TestSplitSummary;
     procedure TestParseFixEdits;
     procedure TestApplyFixEdits;
     procedure TestFixBlock;
@@ -956,6 +957,23 @@ begin
   finally
     Job.Free;
   end;
+end;
+
+{ The summary adds a file's blocks up wherever they stand, names a file
+  as the list of names does, and calls a file with no lines none. }
+procedure TAiTest.TestSplitSummary;
+var
+  C: TGittanChanges;
+  Text, Error: string;
+begin
+  C := nil;
+  Insert(FileChangesOf('a.txt', nil, False, 2, 1)[0], C, 0);
+  Insert(FileChangesOf('two'#10'lines.txt', nil, False, 1, 0)[0], C, 1);
+  Insert(FileChangesOf('a.txt', nil, False, 3, 0)[0], C, 2);
+  Insert(FileChangesOf('run.sh', nil, False, 0, 0)[0], C, 3);
+  AssertTrue(SplitInput(FDir, C, Text, Error));
+  AssertTrue(Text, Pos(' a.txt | +5 -1' + LineEnding + ' "two\nlines.txt" | +1 -0' +
+    LineEnding + ' run.sh | no lines' + LineEnding, Text) > 0);
 end;
 
 procedure TAiTest.TestSplitJob;

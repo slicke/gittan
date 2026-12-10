@@ -133,6 +133,12 @@ function MoveCommit(var APlan: TGittanComposePlan; AIndex, ADelta: integer): int
 {** The first line of a message. }
 function MessageSubject(const AMessage: string): string;
 
+{** A name as the agent is shown it: one with a line break or another
+  control character in it, or that begins with a double quote, as a JSON
+  string, so that it stays on its line, cannot be taken for another and
+  can be given back as it is. }
+function ShownName(const AName: string): string;
+
 {** What the agent is shown of AChanges: each under a "=== name" line
   (ChangeName) with its text, then the names alone, a line each. }
 function ComposeInput(const AChanges: TGittanChanges): string;
@@ -643,7 +649,9 @@ var
   Same: array of TPlace;
   Rest: TGittanChanges;
   Blocks: array of TGittanChanges;
-  Planned, Lines, Fresh, Pairs, Donor, Gave, Found, Order: TIntegerDynArray;
+  Planned, Lines, Fresh, Pairs, Gave, Found, Order: TIntegerDynArray;
+  { The commits that took a commit's blocks, each once, lowest first. }
+  Donor: array of TIntegerDynArray;
   Flat: array of TPlace;
   NowPaths, Left, Own, WholePaths: TStringList;
   NowOf, GoneOf: array of TIntegerDynArray;
@@ -653,6 +661,20 @@ var
   FlatKey, NowKey: array of cardinal;
   FlatHead, FlatNext, NowHead, NowNext: TIntegerDynArray;
   i, j, k, p, q, f, g, n, Total, Size: integer;
+
+  procedure GaveTo(AFrom, ATo: integer);
+  var
+    k: integer;
+  begin
+    if AFrom = ATo then
+      Exit;
+    k := 0;
+    while (k <= High(Donor[AFrom])) and (Donor[AFrom][k] < ATo) do
+      Inc(k);
+    if (k > High(Donor[AFrom])) or (Donor[AFrom][k] <> ATo) then
+      Insert(ATo, Donor[AFrom], k);
+  end;
+
 begin
   AMerged := nil;
   Taken := nil;
@@ -827,8 +849,6 @@ begin
     blocks theirs; an edit made meanwhile has lines of its own. }
   Donor := nil;
   SetLength(Donor, Length(APlan));
-  for i := 0 to High(Donor) do
-    Donor[i] := -1;
   { A file planned in blocks that is one whole change now (binary now,
     deleted, or taken out of the index): it goes to the first commit
     that had a block of it, the commits it empties give that one their
@@ -863,8 +883,8 @@ begin
           Insert(ANow[k], Blocks[i], Length(Blocks[i]));
           Insert(ANow[k].Path, AMerged, Length(AMerged));
         end
-        else if (i <> Whole[t]) and ((Donor[i] < 0) or (Whole[t] < Donor[i])) then
-          Donor[i] := Whole[t];
+        else
+          GaveTo(i, Whole[t]);
       end;
     end;
   finally
@@ -944,8 +964,7 @@ begin
       if (Target < 0) or (Left.Count > 0) then
         Continue;
       for k := 0 to High(Gave) do
-        if (Gave[k] <> Target) and ((Donor[Gave[k]] < 0) or (Target < Donor[Gave[k]])) then
-          Donor[Gave[k]] := Target;
+        GaveTo(Gave[k], Target);
       for k := 0 to High(NowOf[t]) do
       begin
         Taken[NowOf[t][k]] := True;
@@ -965,13 +984,16 @@ begin
         Delete(APlan[i].Changes, j, 1);
     for k := 0 to High(Blocks[i]) do
       PlaceChange(APlan[i].Changes, Blocks[i][k]);
-    { Its blocks went to an earlier commit: its message goes with them. }
-    if (APlan[i].Changes = nil) and (Donor[i] >= 0) and (Trim(APlan[i].Message) <> '') then
-      if Trim(APlan[Donor[i]].Message) = '' then
-        APlan[Donor[i]].Message := APlan[i].Message
-      else
-        APlan[Donor[i]].Message := TrimRight(APlan[Donor[i]].Message) + #10#10 +
-          APlan[i].Message;
+    { Its blocks went to earlier commits: its message goes with them, to
+      each that took some, since it may tell of what any of them has;
+      the plan stops for the user to look at it (AMerged). }
+    if (APlan[i].Changes = nil) and (Trim(APlan[i].Message) <> '') then
+      for k := 0 to High(Donor[i]) do
+        if Trim(APlan[Donor[i][k]].Message) = '' then
+          APlan[Donor[i][k]].Message := APlan[i].Message
+        else
+          APlan[Donor[i][k]].Message := TrimRight(APlan[Donor[i][k]].Message) + #10#10 +
+            APlan[i].Message;
     if APlan[i].Changes = nil then
     begin
       Delete(APlan, i, 1);
@@ -1084,13 +1106,14 @@ begin
   Result := ComposeInput(AChanges, Names) + Names;
 end;
 
-{ A name as the agent is shown it: one with a line break or another
-  control character in it is put as a JSON string, so that it stays on
-  its line and the agent can give it back as it is. }
 function ShownName(const AName: string): string;
 var
   i: integer;
 begin
+  { A name that begins with a quote is quoted too, or "a\nb" as named
+    would read as a, a line break and b. }
+  if (AName <> '') and (AName[1] = '"') then
+    Exit('"' + StringToJSONString(AName) + '"');
   for i := 1 to Length(AName) do
     if AName[i] < ' ' then
       Exit('"' + StringToJSONString(AName) + '"');
