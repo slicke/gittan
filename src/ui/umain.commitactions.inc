@@ -306,12 +306,12 @@ begin
   Add(nil, rsCaTag, caTag);
   { The branches on the commit, to leave out of the graph or show alone:
     a local branch with the remote ones of its name, as its chip shows
-    them. The branch HEAD is on stays (GraphCommits), so it has none. }
+    them. The branch HEAD is on stays (GraphCommits), so it has Show
+    Only alone. }
   Labels := GroupGraphRefs(ACommit.Refs, FGraph.RemoteNames);
   Sub := nil;
   for i := 0 to High(Labels) do
-    if (Labels[i].Kind in [grBranch, grRemote]) and not AnsiEndsStr('/HEAD', Labels[i].Name) and
-      not ((Labels[i].Kind = grBranch) and (Labels[i].Name = FBranch)) then
+    if (Labels[i].Kind in [grBranch, grRemote]) and not AnsiEndsStr('/HEAD', Labels[i].Name) then
     begin
       if Sub = nil then
       begin
@@ -328,8 +328,11 @@ begin
       end
       else
         Refs := 'refs/remotes/' + Labels[i].Name;
-      Item := Add(Sub, Format(rsCaGraphHide, [Amp(Labels[i].Name)]), caGraphHide);
-      Item.Hint := Refs;
+      if not ((Labels[i].Kind = grBranch) and (Labels[i].Name = FBranch)) then
+      begin
+        Item := Add(Sub, Format(rsCaGraphHide, [Amp(Labels[i].Name)]), caGraphHide);
+        Item.Hint := Refs;
+      end;
       Item := Add(Sub, Format(rsCaGraphOnly, [Amp(Labels[i].Name)]), caGraphOnly);
       Item.Hint := Copy(Refs + #10, 1, Pos(#10, Refs + #10) - 1);
     end;
