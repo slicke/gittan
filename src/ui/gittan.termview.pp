@@ -35,7 +35,7 @@ unit gittan.termview;
 
   An address, a file's name (with its line, as a compiler writes it) or
   a commit's id under the mouse is underlined when OnLinkCheck says it
-  is one, and a click with Cmd (Ctrl elsewhere) hands it to OnLink; so
+  is one (an id it turns down is asked again as a file's name), and a click with Cmd (Ctrl elsewhere) hands it to OnLink; so
   is a hyperlink the program made (OSC 8). gittan.termlinks finds them
   in the line's text, the rows it wrapped over joined. }
 
@@ -90,7 +90,9 @@ type
       reads it, however slowly, from one that reads none. }
     FUnreadWas: integer;
     FSelWords, FSelLines: boolean;
-    FMouseButton: integer;
+    { The buttons a program that takes the mouse heard go down and not
+      up yet (0 left, 1 middle, 2 right). }
+    FMouseHeld: set of 0..2;
     { The cell the program last heard the mouse at, so a move inside a
       cell sends nothing. }
     FMouseCol, FMouseRow: integer;
@@ -99,8 +101,9 @@ type
     FHover, FLinkDown: boolean;
     FHoverLink: TGittanTermLink;
     FHoverA, FHoverB: TSelPoint;
-    { The link the button went down on and where it is. }
-    FDownTarget: string;
+    { The link the button went down on, as it was read then, and where
+      it is. }
+    FDownLink: TGittanTermLink;
     FDownA, FDownB: TSelPoint;
     FHoverCol, FHoverRow: integer;
     FHoverVersion: QWord;
@@ -132,7 +135,7 @@ type
     function LinkAt(ACol, ARow: integer; out ALink: TGittanTermLink;
       out A, B: TSelPoint): boolean;
     procedure UpdateHover(ACol, ARow: integer; AShift: TShiftState);
-    procedure ClearHover;
+    procedure ClearHover(AInvalidate: boolean = True);
     procedure WMGetDlgCode(var Message: TLMNoParams); message LM_GETDLGCODE;
     procedure CMWantSpecialKey(var Message: TLMessage); message CM_WANTSPECIALKEY;
   protected
@@ -228,7 +231,7 @@ begin
   FTimer.OnTimer := @Tick;
   FCellW := 8;
   FCellH := 16;
-  FMouseButton := -1;
+  FMouseHeld := [];
   FMouseCol := -1;
   FMouseRow := -1;
   FHoverCol := -1;
@@ -287,6 +290,7 @@ begin
   if FPty <> nil then
   begin
     FScreen.Reset;
+    FScreen.ForgetWorkDir;
     FAltSwitches := FScreen.AltSwitches;
     FScreen.ClearHistory;
     FScroll := 0;
@@ -357,8 +361,10 @@ begin
   until GetTickCount64 - Began >= ReadMs;
   if Took then
   begin
-    { The link under the mouse may be other text now. }
-    ClearHover;
+    { The link under the mouse may be other text now. Not painted while
+      the program holds the screen for a synchronized update: the paint
+      that ends it leaves the underline out. }
+    ClearHover(not FScreen.SyncUpdate);
     { The screen's answers to what the program asked, unless it reads
       nothing: one that asks for the cursor's place over and over
       without taking the answers would have them kept without end.
@@ -1027,6 +1033,22 @@ begin
 end;
 
 function TGittanTermView.SelOrdered(out A, B: TSelPoint): boolean;
+
+  { The code point of the cell at line ALine, column ACol; 0 for none. }
+  function CellCh(ALine: int64; ACol: integer): cardinal;
+  var
+    Index: integer;
+    R: PGittanTermRow;
+  begin
+    Result := 0;
+    Index := integer(ALine - FScreen.LinesPushed);
+    if (Index < -FScreen.HistoryCount) or (Index >= FScreen.Rows) or (ACol < 0) then
+      Exit;
+    R := FScreen[Index];
+    if ACol < Length(R^.Cells) then
+      Result := R^.Cells[ACol].Ch;
+  end;
+
 begin
   Result := FHasSel;
   if (FSelA.Line < FSelB.Line) or ((FSelA.Line = FSelB.Line) and (FSelA.Col <= FSelB.Col)) then
@@ -1041,6 +1063,12 @@ begin
   end;
   if FSelWords or FSelLines then
     ExtendSel(A, B);
+  { A wide character is selected whole: an end on its tail takes its
+    head, an end on its head its tail. }
+  if CellCh(A.Line, A.Col) = TermWideTail then
+    Dec(A.Col);
+  if CellCh(B.Line, B.Col + 1) = TermWideTail then
+    Inc(B.Col);
 end;
 
 { A word's or a line's selection reaches to the ends of the words or
@@ -1242,14 +1270,15 @@ begin
   if (Button = mbLeft) and (LinkModifier in Shift) then
   begin
     { Asked anew, as what the link names may have come to be since the
-      mouse stopped on it (a file made since); the release keeps the
-      press's answer. }
+      mouse stopped on it (a file made since); the link read here is
+      kept, and the release opens it only when the same link, as
+      read then, is still there. }
     FHoverCol := -1;
     UpdateHover(Col, Row, Shift);
     if FHover then
     begin
       FLinkDown := True;
-      FDownTarget := FHoverLink.Target;
+      FDownLink := FHoverLink;
       FDownA := FHoverA;
       FDownB := FHoverB;
       Exit;
@@ -1264,7 +1293,7 @@ begin
       else
         Exit;
     end;
-    FMouseButton := B;
+    Include(FMouseHeld, B);
     FMouseCol := Col;
     FMouseRow := Row;
     SendMouse(B, Col, Row, True, Shift);
@@ -1283,12 +1312,12 @@ end;
 
 procedure TGittanTermView.MouseMove(Shift: TShiftState; X, Y: integer);
 var
-  Col, Row: integer;
+  Col, Row, B: integer;
   P: TSelPoint;
 begin
   inherited MouseMove(Shift, X, Y);
   CellAt(X, Y, Col, Row);
-  if FSelecting or (FMouseButton >= 0) then
+  if FSelecting or (FMouseHeld <> []) then
     ClearHover
   else
     UpdateHover(Col, Row, Shift);
@@ -1298,9 +1327,15 @@ begin
       Exit;
     FMouseCol := Col;
     FMouseRow := Row;
-    if (FMouseButton >= 0) and (FScreen.Mouse in [tmDrag, tmMotion]) then
-      SendMouse(FMouseButton + 32, Col, Row, True, Shift)
-    else if (FMouseButton < 0) and (FScreen.Mouse = tmMotion) then
+    if (FMouseHeld <> []) and (FScreen.Mouse in [tmDrag, tmMotion]) then
+    begin
+      { A drag reports one button: the lowest held, as xterm. }
+      B := 0;
+      while not (B in FMouseHeld) do
+        Inc(B);
+      SendMouse(B + 32, Col, Row, True, Shift);
+    end
+    else if (FMouseHeld = []) and (FScreen.Mouse = tmMotion) then
       SendMouse(35, Col, Row, True, Shift);
     Exit;
   end;
@@ -1322,7 +1357,7 @@ end;
 
 procedure TGittanTermView.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: integer);
 var
-  Col, Row: integer;
+  Col, Row, B: integer;
 begin
   inherited MouseUp(Button, Shift, X, Y);
   if FLinkDown then
@@ -1339,18 +1374,35 @@ begin
       Exit;
     end;
     UpdateHover(Col, Row, Shift);
-    if FHover and (FHoverLink.Target = FDownTarget) and
+    { The same link as at the press: a line rewritten in place (a
+      compiler's diagnostic) may have another kind or place at the same
+      cells and target. }
+    if FHover and (FHoverLink.Target = FDownLink.Target) and
+      (FHoverLink.Kind = FDownLink.Kind) and (FHoverLink.Line = FDownLink.Line) and
+      (FHoverLink.Col = FDownLink.Col) and
       (FHoverA.Line = FDownA.Line) and (FHoverA.Col = FDownA.Col) and
       (FHoverB.Line = FDownB.Line) and (FHoverB.Col = FDownB.Col) and Assigned(FOnLink) then
-      FOnLink(Self, FHoverLink);
+      FOnLink(Self, FDownLink);
     Exit;
   end;
-  if FMouseButton >= 0 then
+  if FMouseHeld <> [] then
   begin
-    CellAt(X, Y, Col, Row);
-    if FRunning and (FScreen.Mouse <> tmNone) then
-      SendMouse(FMouseButton, Col, Row, False, Shift);
-    FMouseButton := -1;
+    { The release of the button that went up, while others may stay
+      held. }
+    case Button of
+      mbLeft: B := 0;
+      mbMiddle: B := 1;
+      mbRight: B := 2;
+      else
+        B := -1;
+    end;
+    if (B >= 0) and (B in FMouseHeld) then
+    begin
+      CellAt(X, Y, Col, Row);
+      if FRunning and (FScreen.Mouse <> tmNone) then
+        SendMouse(B, Col, Row, False, Shift);
+      Exclude(FMouseHeld, B);
+    end;
     Exit;
   end;
   FSelecting := False;
@@ -1480,7 +1532,17 @@ begin
     A := Map[ALink.Start - 1];
     B := Map[ALink.Start + ALink.Len - 2];
   end;
-  Result := (ALink.Target <> '') and (not Assigned(FOnLinkCheck) or FOnLinkCheck(Self, ALink));
+  if ALink.Target = '' then
+    Exit;
+  Result := not Assigned(FOnLinkCheck) or FOnLinkCheck(Self, ALink);
+  { An id that names no commit may be a file's name (a build's output
+    named by a hash). }
+  if not Result and (ALink.Fallback = tlFile) then
+  begin
+    ALink.Kind := tlFile;
+    ALink.Fallback := tlNone;
+    Result := FOnLinkCheck(Self, ALink);
+  end;
 end;
 
 { Underlines the link at the cell, found anew only for another cell or
@@ -1516,7 +1578,9 @@ begin
     Cursor := crDefault;
 end;
 
-procedure TGittanTermView.ClearHover;
+{ AInvalidate false leaves the paint to come to take the underline
+  away. }
+procedure TGittanTermView.ClearHover(AInvalidate: boolean);
 begin
   FHoverCol := -1;
   FHoverRow := -1;
@@ -1524,7 +1588,8 @@ begin
   if FHover then
   begin
     FHover := False;
-    Invalidate;
+    if AInvalidate then
+      Invalidate;
   end;
 end;
 

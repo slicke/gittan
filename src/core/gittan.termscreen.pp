@@ -186,8 +186,12 @@ type
     procedure Write(const AData: string);
     {** Makes the screen ACols by ARows (at least 2 by 1). }
     procedure Resize(ACols, ARows: integer);
-    {** Back to the state a new screen has, the history kept (RIS). }
+    {** Back to the state a new screen has, the history kept (RIS).
+      The folder OSC 7 named stays: the shell is still in it. }
     procedure Reset;
+    {** Forgets the folder OSC 7 named (WorkDir, WorkRemote), for the
+      next shell, which has not said where it is yet. }
+    procedure ForgetWorkDir;
     {** Forgets the history. }
     procedure ClearHistory;
     {** What the terminal answers the program (to write to the pty)
@@ -481,12 +485,16 @@ begin
   FState := psGround;
   FUtf8Need := 0;
   FTitle := '';
-  { The folder the shell before reported (OSC 7) is not the next one's. }
-  FWorkDir := '';
-  FWorkRemote := False;
   ResetTabs;
   SaveCursor;
   FSaved[True] := FSaved[False];
+  Inc(FVersion);
+end;
+
+procedure TGittanTermScreen.ForgetWorkDir;
+begin
+  FWorkDir := '';
+  FWorkRemote := False;
   Inc(FVersion);
 end;
 
@@ -1160,13 +1168,19 @@ begin
   if FInter = ' ' then
   begin
     if AFinal = 'q' then
+    begin
       FCursorShape := Param(0, 0);
+      Inc(FVersion);
+    end;
     Exit;
   end;
   if FInter = '!' then
   begin
     if AFinal = 'p' then
+    begin
       SoftReset;
+      Inc(FVersion);
+    end;
     Exit;
   end;
   if FInter <> '' then
@@ -1217,6 +1231,9 @@ begin
         FX := Min(FX, FCols - 1);
         if FX = Was then
           Break;
+        { A joiner waits for a character written where it was, not
+          for one at the tab stop. }
+        FJoinNext := False;
       end;
     'J': EraseDisplay(Param(0, 0));
     'K': EraseLine(Param(0, 0));
@@ -1498,6 +1515,9 @@ begin
           Inc(FX);
         until (FX >= FCols - 1) or FTabs[FX];
         FX := Min(FX, FCols - 1);
+        { A joiner waits for a character written where it was, not
+          for one at the tab stop. }
+        FJoinNext := False;
       end;
     #10, #11, #12:
       begin
@@ -1716,6 +1736,7 @@ end;
 procedure TGittanTermScreen.Resize(ACols, ARows: integer);
 var
   i, j, D: integer;
+  SameWidth: boolean;
 
   procedure FitRow(var ARow: TGittanTermRow);
   var
@@ -1827,13 +1848,17 @@ begin
   { A wrap waiting at the right edge goes on in the first new column. }
   if FWrapNext and (ACols > FCols) then
     Inc(FX);
+  { Only the rows changed: the cursor stays on its cell, and a wrap
+    waiting there still waits. }
+  SameWidth := ACols = FCols;
   FCols := ACols;
   FRows := ARows;
   FTop := 0;
   FBottom := FRows - 1;
   FX := Min(FX, FCols - 1);
   FY := EnsureRange(FY, 0, FRows - 1);
-  LeaveLast;
+  if not SameWidth then
+    LeaveLast;
   for i := 0 to 1 do
   begin
     FSaved[i = 1].X := Min(FSaved[i = 1].X, FCols - 1);

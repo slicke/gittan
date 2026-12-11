@@ -9,10 +9,12 @@ unit gittan.reposearch;
   an extended regular expression, the case ignored unless asked for,
   whole words only when asked), ParseSearch reads what git printed into
   hits (the file, the row, the row's text cut to fit a list and where on
-  it the match is: for a regular expression git colors its matches, and
-  the colors say how long the first is, so no second reader of the
-  expression has to agree with git's or be kept from running on and
-  on), and TGittanSearchJob does both on a thread. A text
+  it the match is: for a regular expression, and for a text whose case
+  is ignored, git colors its matches, and the colors say how long the
+  first is, so no second reader of the expression has to agree with
+  git's or be kept from running on and on, nor the length of the text
+  be taken for its match's when folding the case changes it, `straße`
+  found as `STRAẞE`), and TGittanSearchJob does both on a thread. A text
   that is on most rows would print the whole repository: the job ends
   git once it has written MaxSearchBytes and says there was more (More),
   as it does when there are more hits than asked for. }
@@ -81,14 +83,16 @@ type
   end;
 
 {** The arguments of the `git grep` that searches for AOptions, run in
-  the root. For a regular expression the matches are colored and
-  nothing else is, whatever the user's color.grep says. }
+  the root. For a regular expression, and for a text whose case is
+  ignored, the matches are colored and nothing else is, whatever the
+  user's color.grep says. }
 function SearchArgs(const AOptions: TGittanSearchOptions): TStringArray;
 
 {** The hits in AOutput, what the git of SearchArgs printed (`-z -n
   --column`: the path, the row, the column and the text, NUL separated,
-  one row per line; for a regular expression with the matches between
-  a color's escape sequence and the reset), at most AMax of them; AMore
+  one row per line; for a regular expression or a text whose case is
+  ignored with the matches between a color's escape sequence and the
+  reset), at most AMax of them; AMore
   when there were more. A last row that was cut off (git ended while
   writing) is left out. ACancel, when given, is asked once a row and
   ends the reading when it says yes (the hits so far kept). }
@@ -107,6 +111,15 @@ implementation
 
 uses
   Math, StrUtils;
+
+{ Whether git colors the matches for AOptions, to be measured
+  (UnmarkLine): a regular expression's, and a text's whose case is
+  ignored, as its match may have other bytes than it has (`ß` and
+  `ẞ`). }
+function Colored(const AOptions: TGittanSearchOptions): boolean;
+begin
+  Result := AOptions.Regex or not AOptions.MatchCase;
+end;
 
 resourcestring
   rsSearchNone = 'No results';
@@ -144,7 +157,7 @@ begin
   Result := nil;
   SetLength(Result, 15 + 2 * (Length(PlainSlots) + Length(MatchSlots)));
   n := 0;
-  if AOptions.Regex then
+  if Colored(AOptions) then
   begin
     for i := 0 to High(PlainSlots) do
     begin
@@ -166,18 +179,16 @@ begin
   { With submodule.recurse set git refuses --untracked. }
   Add('--no-recurse-submodules');
   { color.ui or color.grep set to always would color the matches of a
-    text; a regular expression's are colored to be measured
-    (UnmarkLine). }
-  if AOptions.Regex then
-  begin
-    Add('--color=always');
-    Add('-E');
-  end
+    text whose case is to match; a regular expression's, and a text's
+    whose case is ignored, are colored to be measured (UnmarkLine). }
+  if Colored(AOptions) then
+    Add('--color=always')
   else
-  begin
     Add('--no-color');
+  if AOptions.Regex then
+    Add('-E')
+  else
     Add('-F');
-  end;
   if not AOptions.MatchCase then
     Add('-i');
   if AOptions.WholeWord then
@@ -377,9 +388,13 @@ begin
       if n = Length(Result) then
         SetLength(Result, n * 2 + 64);
       Line := Copy(AOutput, Z3 + 1, Stop - Z3 - 1);
-      if AOptions.Regex then
-        Len := UnmarkLine(Line, Col)
-      else
+      Len := 0;
+      if Colored(AOptions) then
+        Len := UnmarkLine(Line, Col);
+      { A text matches with its own bytes when its case is to match;
+        with nothing colored at its column (none to read) it is the
+        best guess there is. }
+      if (Len = 0) and not AOptions.Regex then
         Len := Length(AOptions.Text);
       Result[n].Path := Copy(AOutput, P, Z1 - P);
       Result[n].Row := Row;

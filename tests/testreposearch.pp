@@ -33,6 +33,7 @@ type
     procedure TestLongLine;
     procedure TestRegexLength;
     procedure TestRegexLongRow;
+    procedure TestLiteralCaseLength;
     procedure TestSummary;
     procedure TestJob;
   end;
@@ -118,13 +119,23 @@ procedure TRepoSearchTest.TestArgs;
 var
   A: TStringArray;
 begin
-  A := SearchArgs(Opt('a b'));
+  A := SearchArgs(Opt('a b', True));
   { A text with a blank is one argument, after -e and before the --. }
-  AssertEquals(14, Length(A));
-  AssertEquals('-e', A[10]);
-  AssertEquals('a b', A[11]);
-  AssertEquals('--', A[12]);
-  AssertEquals('grep -z -n --column -I --untracked --no-recurse-submodules --no-color -F -i -e a b -- .',
+  AssertEquals(13, Length(A));
+  AssertEquals('-e', A[9]);
+  AssertEquals('a b', A[10]);
+  AssertEquals('--', A[11]);
+  AssertEquals('grep -z -n --column -I --untracked --no-recurse-submodules --no-color -F -e a b -- .',
+    string.Join(' ', A));
+  { A text whose case is ignored is colored too, to be measured: its
+    match may have other bytes. }
+  A := SearchArgs(Opt('a b'));
+  AssertEquals('-c color.grep.filename=normal -c color.grep.linenumber=normal ' +
+    '-c color.grep.column=normal -c color.grep.separator=normal ' +
+    '-c color.grep.selected=normal -c color.grep.context=normal ' +
+    '-c color.grep.function=normal -c color.grep.match=bold red ' +
+    '-c color.grep.matchSelected=bold red -c color.grep.matchContext=bold red ' +
+    'grep -z -n --column -I --untracked --no-recurse-submodules --color=always -F -i -e a b -- .',
     string.Join(' ', A));
   A := SearchArgs(Opt('-x', True, True, True));
   { A regular expression's matches are colored, and nothing else. }
@@ -253,6 +264,23 @@ begin
   H := ParseSearch(Rec('a', 1, 1, On + 'abc'), Opt('abc', False, False, True), 10, More);
   AssertEquals('abc', H[0].Line);
   AssertEquals(0, H[0].Len);
+end;
+
+procedure TRepoSearchTest.TestLiteralCaseLength;
+const
+  On = #27'[1;31m';
+  Off = #27'[m';
+var
+  H: TGittanSearchHits;
+  More: boolean;
+begin
+  { Folding the case changed the length: "straße" (7 bytes) found as
+    "STRAẞE" (8), which git colored. }
+  H := ParseSearch(Rec('a', 1, 3, 'x ' + On + 'STRAẞE' + Off + ' y'), Opt('straße'), 10, More);
+  AssertEquals('x STRAẞE y', H[0].Line);
+  AssertEquals(3, H[0].Start);
+  AssertEquals(8, H[0].Len);
+  AssertEquals('STRAẞE', Copy(H[0].Line, H[0].Start, H[0].Len));
 end;
 
 function TRepoSearchTest.Yes: boolean;

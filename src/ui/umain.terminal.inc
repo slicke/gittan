@@ -58,12 +58,19 @@ end;
 
 { Edit > Find in Repository: the panel with the Search view and the
   focus in its field, whatever had it; a word or a piece of a row
-  selected in the editor is searched for at once. }
+  selected in the editor is searched for at once. With the focus in the
+  Search view already it hides the panel, as the tab's close button
+  does, as View > Terminal and View > Git Log hide theirs. }
 procedure TRepoFrame.MenuSearchClick(Sender: TObject);
 var
   Sel: string;
   From: TATSynEdit;
 begin
+  if BottomShown(BottomSearch) and FSearchView.HasFocus then
+  begin
+    BottomTabClose(FBottomTabs);
+    Exit;
+  end;
   Sel := '';
   { The old side of Side by Side has a selection of its own. }
   From := nil;
@@ -391,6 +398,22 @@ begin
     Edit.SetFocus;
 end;
 
+{ APath as the file system finds it, '' when a folder on the way is
+  missing: on Unix the links resolved before a '..' is taken away, so
+  link/../a.pp is the a.pp beside the link's target, the file the
+  shell opens, not the one beside the link; Windows takes '..' away by
+  the letters too. }
+function TermPhysicalPath(const APath: string): string;
+begin
+  {$IFDEF WINDOWS}
+  Result := ExpandFileName(APath);
+  {$ELSE}
+  Result := GetPhysicalFilename(APath, pfeEmpty);
+  if Result <> '' then
+    Result := ExpandFileName(Result);
+  {$ENDIF}
+end;
+
 { The file a name in the terminal stands for: an absolute path, one
   under the home folder (~/), or one in the folder the shell is in (what
   it last said with OSC 7, else where it was started), then in the
@@ -399,10 +422,13 @@ end;
 function TRepoFrame.TermLinkFile(const AName: string; out AFull: string): boolean;
 
   function IsFile(const APath: string): boolean;
+  var
+    Physical: string;
   begin
-    Result := FileExists(APath) and not DirectoryExists(APath);
+    Physical := TermPhysicalPath(APath);
+    Result := (Physical <> '') and FileExists(Physical) and not DirectoryExists(Physical);
     if Result then
-      AFull := ExpandFileName(APath);
+      AFull := Physical;
   end;
 
 var
@@ -519,13 +545,19 @@ begin
             OpenCommentLink(ALink.Target);
             Exit;
           end;
-          if not FileExists(Full) and not DirectoryExists(Full) then
+          { Looked for and opened as the same file: the one the links
+            on the way lead to. }
+          Full := TermPhysicalPath(Full);
+          if (Full = '') or (not FileExists(Full) and not DirectoryExists(Full)) then
             Exit;
-          Full := ExpandFileName(Full);
         end;
+        { Resolved as the file was, so a root reached through a link
+          still starts it. }
         Root := '';
         if FRepo.Root <> '' then
-          Root := IncludeTrailingPathDelimiter(ExpandFileName(FRepo.Root));
+          Root := TermPhysicalPath(FRepo.Root);
+        if Root <> '' then
+          Root := IncludeTrailingPathDelimiter(Root);
         { The case of the root's letters may differ where file names
           ignore it (Windows): the root's own spelling is kept, which
           ShownRelPath compares with. }

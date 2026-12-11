@@ -24,13 +24,14 @@ type
     procedure TestPlaces;
     procedure TestCommits;
     procedure TestLinkAt;
+    procedure TestCommitFallback;
   end;
 
 implementation
 
 function TTermLinksTest.Links(const AText: string; AWords: boolean): string;
 const
-  Kinds: array[TGittanTermLinkKind] of string = ('url', 'file', 'commit');
+  Kinds: array[TGittanTermLinkKind] of string = ('none', 'url', 'file', 'commit');
 var
   Found: TGittanTermLinks;
   i: integer;
@@ -135,6 +136,33 @@ begin
   AssertFalse(TermLinkAt('x src/a.pp:12 y', 2, Link));
   AssertFalse(TermLinkAt('x src/a.pp:12 y', 14, Link));
   AssertFalse(TermLinkAt('', 1, Link));
+end;
+
+{ An id standing alone may be a file's name when it names no commit;
+  the halves of a range are commits only, and a name with a line is a
+  file. }
+procedure TTermLinksTest.TestCommitFallback;
+var
+  Found: TGittanTermLinks;
+  Link: TGittanTermLink;
+begin
+  AssertTrue(TermLinkAt('deadbee1', 1, Link));
+  AssertTrue(Link.Kind = tlCommit);
+  AssertTrue(Link.Fallback = tlFile);
+  AssertEquals('deadbee1', Link.Target);
+  Found := FindTermLinks('a197f86..62a8e2d');
+  AssertEquals(2, Length(Found));
+  AssertTrue(Found[0].Kind = tlCommit);
+  AssertTrue(Found[0].Fallback = tlNone);
+  AssertTrue(Found[1].Kind = tlCommit);
+  AssertTrue(Found[1].Fallback = tlNone);
+  AssertTrue(TermLinkAt('deadbee1:3', 1, Link));
+  AssertTrue(Link.Kind = tlFile);
+  AssertTrue(Link.Fallback = tlNone);
+  AssertEquals('deadbee1', Link.Target);
+  AssertEquals(3, Link.Line);
+  AssertTrue(TermLinkAt('see https://x.org', 6, Link));
+  AssertTrue(Link.Fallback = tlNone);
 end;
 
 initialization

@@ -10,7 +10,9 @@ unit gittan.termlinks;
   spaces: a name with one is not found), followed by its place as
   `name:12`, `name:12:5`, `name(12)`, `name(12,5)` or `name", line 12`.
   A run of 7 to 64 hex digits with a digit among them is taken for a
-  commit's id, and both ends of `a1b2c3d..e4f5a6b` are. }
+  commit's id, and both ends of `a1b2c3d..e4f5a6b` are; a lone one may
+  be a file's name too (Fallback), which the caller asks when it names
+  no commit. }
 
 {$mode objfpc}{$H+}
 
@@ -20,12 +22,17 @@ uses
   Classes, SysUtils;
 
 type
-  TGittanTermLinkKind = (tlUrl, tlFile, tlCommit);
+  {** tlNone is no link: the Fallback of a link that has none. }
+  TGittanTermLinkKind = (tlNone, tlUrl, tlFile, tlCommit);
 
   TGittanTermLink = record
     {** The first byte of the link in the text, from 1, and its bytes. }
     Start, Len: integer;
     Kind: TGittanTermLinkKind;
+    {** What the text is taken for when it is not a Kind: tlFile for a
+      commit's id standing alone (a name of hex digits), tlNone
+      otherwise. }
+    Fallback: TGittanTermLinkKind;
     {** The address, the file's name as written, or the id. }
     Target: string;
     {** The line and the column after a file's name, 0 for none. }
@@ -109,7 +116,7 @@ var
   Count: integer;
 
   procedure Add(AStart, ALen: integer; AKind: TGittanTermLinkKind; const ATarget: string;
-    ALine, ACol: integer);
+    ALine, ACol: integer; AFallback: TGittanTermLinkKind = tlNone);
   begin
     if Count = Length(Result) then
       SetLength(Result, Count * 2 + 4);
@@ -119,6 +126,7 @@ var
     Result[Count].Target := ATarget;
     Result[Count].Line := ALine;
     Result[Count].Col := ACol;
+    Result[Count].Fallback := AFallback;
     Inc(Count);
   end;
 
@@ -258,7 +266,8 @@ var
     begin
       if IsCommitId(S) then
       begin
-        Add(AStart, Length(S), tlCommit, S, 0, 0);
+        { The whole name: it may be a file's that names no commit. }
+        Add(AStart, Length(S), tlCommit, S, 0, 0, tlFile);
         Exit;
       end;
       { A range, a1b2c3d..e4f5a6b or with three dots. }

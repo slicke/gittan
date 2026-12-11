@@ -645,7 +645,9 @@ procedure TGittanSearchView.CopySelection;
 var
   H: TGittanSearchHit;
 begin
-  if (FSel < 0) or (FSel > High(FRows)) then
+  { As Open: the rows are of another text than the one waiting or
+    being looked for. }
+  if (FSel < 0) or (FSel > High(FRows)) or FTimer.Enabled or FBusy then
     Exit;
   if FRows[FSel].Hit < 0 then
     Clipboard.AsText := FFiles[FRows[FSel].FileIndex].Path
@@ -657,9 +659,13 @@ begin
 end;
 
 procedure TGittanSearchView.MenuPopup(Sender: TObject);
+var
+  Can: boolean;
 begin
-  FMenu.Items[0].Enabled := FSel >= 0;
-  FMenu.Items[1].Enabled := FSel >= 0;
+  { Nothing to copy while a search waits or runs, as for Open. }
+  Can := (FSel >= 0) and not FTimer.Enabled and not FBusy;
+  FMenu.Items[0].Enabled := Can;
+  FMenu.Items[1].Enabled := Can;
 end;
 
 procedure TGittanSearchView.MenuCopyClick(Sender: TObject);
@@ -669,7 +675,7 @@ end;
 
 procedure TGittanSearchView.MenuCopyPathClick(Sender: TObject);
 begin
-  if (FSel >= 0) and (FSel <= High(FRows)) then
+  if (FSel >= 0) and (FSel <= High(FRows)) and not FTimer.Enabled and not FBusy then
     Clipboard.AsText := FFiles[FRows[FSel].FileIndex].Path;
 end;
 

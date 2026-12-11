@@ -32,6 +32,7 @@ type
     procedure TestResponses;
     procedure TestResize;
     procedure TestResizeWrapPending;
+    procedure TestResizeHeightWrapPending;
     procedure TestResizeAltScreen;
     procedure TestEraseWide;
     procedure TestWideEdits;
@@ -45,6 +46,7 @@ type
     procedure TestHyperlinks;
     procedure TestInsertDelete;
     procedure TestTabs;
+    procedure TestJoinerThenTab;
     procedure TestModes;
     procedure TestCharWidth;
   end;
@@ -378,6 +380,24 @@ begin
   CheckCursor(11, 0);
 end;
 
+procedure TTermScreenTest.TestResizeHeightWrapPending;
+begin
+  { Only the height changed: the wrap waiting at the right edge still
+    waits, and the next character starts the next row. }
+  FScreen.Write('0123456789');
+  FScreen.Resize(10, 6);
+  FScreen.Write('X');
+  AssertEquals('0123456789', FScreen.RowText(0));
+  AssertEquals('X', FScreen.RowText(1));
+  CheckCursor(1, 1);
+  FScreen.Write(Esc + '[2J' + Esc + '[H0123456789');
+  FScreen.Resize(10, 2);
+  FScreen.Write('X');
+  AssertEquals('0123456789', FScreen.RowText(0));
+  AssertEquals('X', FScreen.RowText(1));
+  CheckCursor(1, 1);
+end;
+
 procedure TTermScreenTest.TestResizeAltScreen;
 var
   Mode: string;
@@ -559,6 +579,14 @@ begin
   V := FScreen.Version;
   FScreen.Write(Esc + 'M');
   AssertTrue('ESC', FScreen.Version <> V);
+  { So are the cursor's shape (DECSCUSR) and a soft reset (DECSTR),
+    which may show the cursor again. }
+  V := FScreen.Version;
+  FScreen.Write(Esc + '[5 q');
+  AssertTrue('DECSCUSR', FScreen.Version <> V);
+  V := FScreen.Version;
+  FScreen.Write(Esc + '[!p');
+  AssertTrue('DECSTR', FScreen.Version <> V);
 end;
 
 procedure TTermScreenTest.TestLineDrawing;
@@ -611,15 +639,25 @@ begin
     FScreen.Write(Esc + ']7;file://host/tmp' + Esc + '\');
     AssertEquals('/tmp', FScreen.WorkDir);
     AssertFalse(FScreen.WorkRemote);
+    { RIS (ESC c, what reset and tput reset send) leaves the shell
+      where it was. }
     FScreen.Write(Esc + ']7;file://other/tmp' + Esc + '\');
+    FScreen.Write(Esc + 'c');
+    AssertTrue(FScreen.WorkRemote);
+    FScreen.Write(Esc + ']7;file://host/tmp' + Esc + '\');
     FScreen.Reset;
+    AssertEquals('/tmp', FScreen.WorkDir);
+    { Another shell on the same screen has not said where it is. }
+    FScreen.Write(Esc + ']7;file://other/tmp' + Esc + '\');
+    FScreen.ForgetWorkDir;
     AssertFalse(FScreen.WorkRemote);
+    FScreen.Write(Esc + ']7;file://host/tmp' + Esc + '\');
+    FScreen.ForgetWorkDir;
+    AssertEquals('', FScreen.WorkDir);
   finally
     TermLocalHost := Host;
   end;
-  { Another shell on the same screen has not said where it is. }
   FScreen.Reset;
-  AssertEquals('', FScreen.WorkDir);
   AssertEquals('', FScreen.Title);
   FScreen.Write('ab');
   { Hyperlinks and DCS strings show nothing. }
@@ -738,6 +776,23 @@ begin
   AssertEquals('   x', FScreen.RowText(1));
   FScreen.Write(Esc + '[Z');
   CheckCursor(3, 1);
+end;
+
+procedure TTermScreenTest.TestJoinerThenTab;
+begin
+  { A tab that moves the cursor ends what a joiner waited for: the
+    next character goes at the tab stop. }
+  FScreen.Write('a'#$E2#$80#$8D#9'b');
+  AssertEquals('b', FScreen.CellText(FScreen[0]^.Cells[8]));
+  CheckCursor(9, 0);
+  FScreen.Write(Esc + '[2;1Ha'#$E2#$80#$8D + Esc + '[Ib');
+  AssertEquals('b', FScreen.CellText(FScreen[1]^.Cells[8]));
+  CheckCursor(9, 1);
+  { At the last column the tab does not move it: the next character
+    still joins. }
+  FScreen.Write(Esc + '[3;1H0123456789'#$E2#$80#$8D#9'b');
+  AssertEquals('9'#$E2#$80#$8D'b', FScreen.CellText(FScreen[2]^.Cells[9]));
+  AssertEquals('', FScreen.RowText(3));
 end;
 
 procedure TTermScreenTest.TestModes;
