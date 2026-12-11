@@ -1493,6 +1493,8 @@ begin
               FLines[i].Cells[j].Style := DefaultTermStyle;
               FLines[i].Cells[j].Link := 0;
             end;
+          { Every row holds other text under its number now. }
+          Moved(0, FRows - 1);
           FTop := 0;
           FBottom := FRows - 1;
           MoveTo(0, 0);

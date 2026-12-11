@@ -984,6 +984,11 @@ begin
   AssertEquals(FScreen.LinesPushed, First);
   AssertEquals(FScreen.LinesPushed + FScreen.Rows - 1, Last);
   AssertFalse('asked once', FScreen.TakeMoved(First, Last));
+  { DECALN fills every row with E's. }
+  FScreen.Write(Esc + '#8');
+  AssertTrue('decaln', FScreen.TakeMoved(First, Last));
+  AssertEquals(FScreen.LinesPushed, First);
+  AssertEquals(FScreen.LinesPushed + FScreen.Rows - 1, Last);
 end;
 
 initialization

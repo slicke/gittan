@@ -71,6 +71,8 @@ type
     FState: TState;
     FParams: string;
     FIntermediate, FReturn: boolean;
+    { The string read (tsString) is an OSC, which BEL ends too. }
+    FOsc: boolean;
     { The characters (not bytes) in the last line, for tabs. }
     FColumn: integer;
     function GetLine(AIndex: integer): TGittanTermLine;
@@ -461,7 +463,11 @@ begin
               FParams := '';
               FIntermediate := False;
             end;
-          ']', 'P', 'X', '^', '_': FState := tsString;
+          ']', 'P', 'X', '^', '_':
+            begin
+              FState := tsString;
+              FOsc := C = ']';
+            end;
           '(', ')', '*', '+', '-', '.', '/', '#', '%': FState := tsCharset;
           else
             FState := tsText;
@@ -481,10 +487,14 @@ begin
           else
             FState := tsText;
         end;
-      { An OSC, DCS and the like end at BEL or ESC \. }
+      { An OSC, DCS and the like end at ESC \, an OSC also at BEL (a DCS,
+        SOS, PM or APC runs on past it, as in xterm), and any of them at
+        CAN or SUB. }
       tsString:
         case C of
-          #7: FState := tsText;
+          #7: if FOsc then
+              FState := tsText;
+          #24, #26: FState := tsText;
           #27: FState := tsStringEsc;
         end;
       tsStringEsc:

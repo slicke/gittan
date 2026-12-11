@@ -101,6 +101,7 @@ end;
 procedure TTerminalTest.TestIncompleteColors;
 var
   Style: TGittanTermStyle;
+  Group: string;
 
   function From31(const AParams: string): TGittanTermStyle;
   begin
@@ -119,10 +120,15 @@ begin
   AssertEquals(1, From31('38').Fore);
   AssertEquals(1, From31('38:5').Fore);
   AssertEquals(1, From31('38:2:10:20').Fore);
-  Style := From31('48;2;1');
-  AssertEquals(1, Style.Fore);
-  AssertEquals(TermDefault, Style.Back);
-  AssertTrue(Style.Attrs = []);
+  { A background cut short keeps the one set before it. }
+  for Group in TStringArray.Create('48;2;1', '48;5', '48:2:10:20') do
+  begin
+    Style := From31('44');
+    ApplyTermSgr(Style, Group);
+    AssertEquals(Group, 1, Style.Fore);
+    AssertEquals(Group, 4, Style.Back);
+    AssertTrue(Group, Style.Attrs = []);
+  end;
   { Whole ones still count, and what follows them too. }
   Style := From31('38;5;208;1');
   AssertEquals(208, Style.Fore);
@@ -184,6 +190,17 @@ begin
   FTerminal.Append(#27'[2K'#27'[1G'#27'[?25lok'#27'[?25h'#27'[>4;2m'#27'(B!'#7);
   AssertEquals('ok!', FTerminal.PlainText);
   CheckSpan(0, 0, 'ok!', TermDefault);
+  { BEL ends an OSC only; a DCS runs on to ST, and CAN or SUB end any
+    string. }
+  AssertEquals('ab', TerminalPlainText('a'#27'Pq'#7'x'#27'\b'));
+  AssertEquals('ok', TerminalPlainText(#27']0;t'#7'ok'));
+  AssertEquals('ab', TerminalPlainText('a'#27'Px'#24'b'));
+  AssertEquals('ab', TerminalPlainText('a'#27'_x'#26'b'));
+  { ST split over two chunks. }
+  FTerminal.Clear;
+  FTerminal.Append('a'#27'Pq'#7'x'#27);
+  FTerminal.Append('\b');
+  AssertEquals('ab', FTerminal.PlainText);
 end;
 
 procedure TTerminalTest.TestReturnTabBackspace;

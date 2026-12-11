@@ -71,6 +71,10 @@ type
     FRunning: boolean;
     FExitCode: integer;
     FCellW: double;
+    { The font gives every ASCII letter one width, so a run of them drawn
+      at once ends on the grid; a proportional one is drawn a cell at a
+      time. }
+    FFixed: boolean;
     FCellH, FAscent: integer;
     FBack, FFore, FBar, FSel: TColor;
     FPalette: array[0..15] of TColor;
@@ -90,10 +94,14 @@ type
       reads it, however slowly, from one that reads none. }
     FUnreadWas: integer;
     FSelWords, FSelLines: boolean;
-    { When a tick first saw the shell gone (0 while it runs): a child
+    { Whether a tick saw the shell gone, and when it first did: a child
       left in the background that holds the terminal keeps the reader
       from its end, and the view finishes a moment after all the same. }
+    FGone: boolean;
     FGoneAt: QWord;
+    { A shell was started here before, so the next starts on a clean
+      screen. }
+    FUsed: boolean;
     { The buttons a program that takes the mouse heard go down and not
       up yet (0 left, 1 middle, 2 right). }
     FMouseHeld: set of 0..2;
@@ -238,6 +246,7 @@ begin
   FMouseHeld := [];
   FMouseCol := -1;
   FMouseRow := -1;
+  FFixed := True;
   FHoverCol := -1;
   FHoverRow := -1;
   SetColors(clWindow, clWindowText, clBtnShadow, clHighlight);
@@ -291,7 +300,7 @@ var
 begin
   Stop;
   { A shell started again starts on a clean screen. }
-  if FPty <> nil then
+  if FUsed then
   begin
     FScreen.Reset;
     FScreen.ForgetWorkDir;
@@ -308,6 +317,7 @@ begin
   FreeAndNil(FPty);
   FDir := ADir;
   FitScreen;
+  FUsed := True;
   FPty := TGittanPty.Create;
   Env := TStringList.Create;
   try
@@ -324,6 +334,7 @@ begin
     Exit;
   end;
   FRunning := True;
+  FGone := False;
   FGoneAt := 0;
   FReader := TGittanPtyReader.Create(FPty);
   FTimer.Enabled := True;
@@ -343,7 +354,9 @@ var
   Took, WasEnded, Reads: boolean;
   Unread: integer;
 begin
-  if FReader = nil then
+  { Both go together (Finish, Start); a start that failed has a pty but
+    no reader. }
+  if (FReader = nil) or (FPty = nil) then
     Exit;
   { What the shell could not take yet of a paste or the keys. }
   if FPty.HasPending then
@@ -439,12 +452,16 @@ begin
     since it went (a child it left in the background may hold the
     terminal open); a shell that only closed its terminal still runs. }
   if FPty.Running then
-    FGoneAt := 0
+    FGone := False
   else
   begin
-    if FGoneAt = 0 then
-      FGoneAt := GetTickCount64 or 1;
-    if not Took and (WasEnded or (GetTickCount64 - FGoneAt >= 300)) then
+    if not FGone then
+    begin
+      FGone := True;
+      FGoneAt := GetTickCount64;
+    end;
+    { Finish frees the reader and the pty: nothing may follow it here. }
+    if not Took and (WasEnded or (GetTickCount64 >= FGoneAt + 300)) then
       Finish;
   end;
 end;
@@ -464,6 +481,11 @@ begin
     Sleep(2);
   end;
   FExitCode := FPty.ExitCode;
+  { The shell is reaped; the reader stops within 100 ms, the pty after
+    it, as in Destroy. A tick (none comes, the timer is off) and every
+    other use look for them first. }
+  FreeAndNil(FReader);
+  FreeAndNil(FPty);
   Invalidate;
   if Assigned(FOnExit) then
     FOnExit(Self);
@@ -479,6 +501,8 @@ begin
   Canvas.Font.Style := [];
   M := StringOfChar('M', 100);
   FCellW := Max(1.0, Canvas.TextWidth(M) / 100);
+  FFixed := (Canvas.TextWidth('i') = Canvas.TextWidth('M')) and
+    (Canvas.TextWidth('W') = Canvas.TextWidth('M'));
   FAscent := 0;
   FCellH := Max(1, Canvas.TextHeight('Xg|'));
 end;
@@ -501,11 +525,13 @@ end;
 procedure TGittanTermView.FitScreen;
 var
   Before: int64;
+  OldCols: integer;
 begin
   Measure;
   if (ClientWidth <= 0) or (ClientHeight <= 0) then
     Exit;
   Before := FScreen.LinesPushed;
+  OldCols := FScreen.Cols;
   FScreen.Resize(GridCols, GridRows);
   if FPty <> nil then
     FPty.Resize(FScreen.Cols, FScreen.Rows);
@@ -526,6 +552,16 @@ begin
     what is written there once it grows again. Rows that went into the
     history are still theirs. }
   if FHasSel and (Max(FSelA.Line, FSelB.Line) >= FScreen.LinesPushed + FScreen.Rows) then
+  begin
+    FHasSel := False;
+    FSelecting := False;
+  end;
+  { Narrower, the rows on the screen lost the cells past the new edge
+    (a program redraws them for the new width), so a selection that
+    reaches them would name other text; one wholly in the history keeps
+    the cells it had. }
+  if FHasSel and (FScreen.Cols < OldCols) and
+    (Max(FSelA.Line, FSelB.Line) >= FScreen.LinesPushed) then
   begin
     FHasSel := False;
     FSelecting := False;
@@ -636,7 +672,7 @@ begin
       Inc(C);
     end;
     { Then the text: runs of plain ASCII in one style at once, any other
-      character alone at its cell. }
+      character alone at its cell, every one with a proportional font. }
     Canvas.Brush.Style := bsClear;
     Run := '';
     RunStart := 0;
@@ -649,7 +685,7 @@ begin
         Continue;
       CellColors(Cell, InSel(Index, C), Fore, Back, Styles);
       Simple := (Cell.Ch < $7F);
-      if Simple and (Run <> '') and (Fore = RunFore) and (Styles = RunStyles) and
+      if Simple and FFixed and (Run <> '') and (Fore = RunFore) and (Styles = RunStyles) and
         (RunStart + Length(Run) = C) then
       begin
         if Cell.Ch = 0 then
@@ -695,9 +731,10 @@ begin
       Canvas.FillRect(Rect(ColX(X0), Y + FCellH - Max(1, Px(1)) - 1, ColX(X1 + 1),
         Y + FCellH - 1));
     end;
-    { Overlines, which the font has no style for. }
+    { Overlines, which the font has no style for; none on hidden text. }
     for C := 0 to Last do
-      if taOverline in R^.Cells[C].Style.Attrs then
+      if (taOverline in R^.Cells[C].Style.Attrs) and
+        not (taHidden in R^.Cells[C].Style.Attrs) then
       begin
         CellColors(R^.Cells[C], False, Fore, Back, Styles);
         Canvas.Brush.Style := bsSolid;
