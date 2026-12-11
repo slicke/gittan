@@ -1421,7 +1421,14 @@ begin
     one not chosen may be another in the new HEAD. }
   if Job.Ok and not Moved and not Amended and not FCommitWhole then
     CarryComposeMemos(Job.Id, Job.Parent);
-  FNoticePlanned := coNoOperation in Job.Options;
+  { A failure's notice still open tells of a commit before this one:
+    its Commit Again would be made as that one was, planned or not. }
+  if Job.Ok and FNoticeCommit then
+  begin
+    if FNotice.Visible and not FNotice.Busy then
+      FNotice.Close;
+    FNoticeCommit := False;
+  end;
   if Job.Ok then
   begin
     { The job's: the field may have been changed since. }
@@ -1493,7 +1500,7 @@ begin
   else if not Job.Ok and (Job.Id <> '') then
     BannerError(rsCommitFailed, Job.Error)
   else if not Job.Ok then
-    ShowCommitFailure(Job.Error)
+    ShowCommitFailure(Job.Error, coNoOperation in Job.Options)
   else if Moved then
     MoveToBranchDone(Job)
   else if Fixup then
@@ -1546,16 +1553,16 @@ begin
     for this commit; last, so its busy note is not written over. One
     that waits goes with a commit that failed, also when the background
     fetch still runs: a push would go without the commit, and its end
-    close the notice that says why. One of Commit All's with more to
-    come leaves it waiting for the rest: ComposeEnd runs it once the
-    plan is made, or drops it when the plan stops short. }
+    close the notice that says why. One of Commit All's, the last one
+    too, leaves it waiting for ComposeEnd: that runs it once the plan is
+    made, or drops it when the plan stops short, which it may still do
+    after its last commit (a status not read). }
   if FPendingRemote and not Job.Ok then
   begin
     FPendingRemote := False;
     StatusNote(rsWaitingDropped, True);
   end
-  else if FPendingRemote and (FAutoFetchJob = nil) and
-    not (FComposing and (FComposeLeft > 0)) then
+  else if FPendingRemote and (FAutoFetchJob = nil) and not FComposing then
     RunPendingRemote;
   { Commit All goes on with the plan's next commit, once this one's
     events are done with. }
@@ -1574,6 +1581,12 @@ begin
         while it runs. }
       FComposing := False;
       FComposeAgreed := nil;
+      { No ComposeEnd follows to run it: the plan stopped short. }
+      if FPendingRemote then
+      begin
+        FPendingRemote := False;
+        StatusNote(rsComposeWaitingDropped, True);
+      end;
       FRetrySkipHooks := coNoVerify in Job.Options;
       FRetryCoAuthors := Copy(FPlannedCoAuthors);
       if FComposeMade > 0 then
@@ -1588,9 +1601,10 @@ begin
     end;
 end;
 
-procedure TRepoFrame.ShowCommitFailure(const AError: string);
+procedure TRepoFrame.ShowCommitFailure(const AError: string; APlanned: boolean);
 begin
   FNoticeCommit := True;
+  FNoticePlanned := APlanned;
   FStatus.ShowMessage(rsCommitFailed, stBad, StatusErrorSeconds);
   FNotice.DetailFont.Assign(Edit.Font);
   FNotice.Popup(rsCommitFailed, AError, False, nkBad);

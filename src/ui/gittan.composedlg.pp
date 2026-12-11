@@ -67,8 +67,9 @@ type
   TGittanComposePlanned = procedure(const APlan: TGittanComposePlan;
     const AError: string) of object;
   {** Asks the agent for a plan, which ADone is called with, at once
-    with why when it cannot be asked for a reason to show; False when
-    it could not be asked. }
+    with why when it cannot be asked; False when it could not be asked
+    and ADone was not called, which the dialog shows as a failure with
+    no reason. }
   TGittanComposeAsk = function(ADone: TGittanComposePlanned): boolean of object;
   TGittanComposeStop = procedure of object;
 
@@ -117,6 +118,7 @@ resourcestring
     'from the top down.';
   rsComposePlanning = '✦ %s is splitting the changes into commits...';
   rsComposePlanFailed = '%s could not split the changes.';
+  rsComposePlanNotAsked = 'It could not be asked.';
   rsComposeStop = 'Stop';
   rsComposeBack = 'Back';
   rsComposeNext = 'Next';
@@ -182,6 +184,9 @@ const
   SideWidth = 230;
   MiddleWidth = 320;
   ColumnMinWidth = 170;
+  { The least the preview keeps beside the two columns: they are made
+    narrower, or not wider, to leave it (FitColumns). }
+  PreviewMinWidth = 300;
   StartWidth = 440;
 
 var
@@ -311,6 +316,10 @@ type
     procedure BusyStopClick(Sender: TObject);
     procedure ShowBusy(AShown: boolean);
     procedure FormKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
+    function ColumnsRoom: integer;
+    procedure FitColumns;
+    procedure FormResize(Sender: TObject);
+    procedure ColumnCanResize(Sender: TObject; var NewSize: integer; var Accept: boolean);
     procedure StylePreview;
     procedure ShowPreview(const AChange: TGittanChange);
     procedure UpdatePreviewNumbers;
@@ -784,6 +793,8 @@ var
     Splitter.Left := Result.Width + 1;
     Splitter.Width := Scale96ToForm(Margin);
     Splitter.ResizeStyle := rsUpdate;
+    Splitter.Tag := PtrInt(Result);
+    Splitter.OnCanResize := @ColumnCanResize;
     Splitter.Parent := AParent;
   end;
 
@@ -818,11 +829,15 @@ begin
   Position := poMainFormCenter;
   Width := Scale96ToForm(DialogWidth);
   Height := Scale96ToForm(DialogHeight);
-  Constraints.MinWidth := Scale96ToForm(760);
+  { Both columns at their least with their splitters and margins, and
+    the preview's least, fit in this. }
+  Constraints.MinWidth := Scale96ToForm(Max(760, 4 * Margin + 2 * ColumnMinWidth +
+    PreviewMinWidth));
   Constraints.MinHeight := Scale96ToForm(460);
   { Escape closes from the start page too, where Close is not shown. }
   KeyPreview := True;
   OnKeyDown := @FormKeyDown;
+  OnResize := @FormResize;
 
   FIntro := TLabel.Create(Self);
   FIntro.Caption := rsComposeHint;
@@ -1325,11 +1340,9 @@ begin
     Exit;
   FBusyFromStart := FStart.Visible;
   FPlanning := True;
+  { Not asked, with no reason given: the page says so, with Back. }
   if not FSetup.OnPlan(@Planned) then
-  begin
-    FPlanning := False;
-    Exit;
-  end;
+    Planned(nil, rsComposePlanNotAsked);
   { Answered at once with why it cannot be asked (Planned), which the
     page shows with Back. }
   if FPlanning then
@@ -1376,6 +1389,49 @@ begin
       FSetup.OnStopPlan();
   end;
   ShowBusy(False);
+end;
+
+{ The width the two columns may take together: what the form has but
+  for its margins, the splitters and the preview's least. }
+function TComposeForm.ColumnsRoom: integer;
+begin
+  Result := ClientWidth - Scale96ToForm(4 * Margin + PreviewMinWidth);
+end;
+
+{ The columns made narrower, the message's first, when the form is,
+  so the preview keeps its width; never under their least. }
+procedure TComposeForm.FitColumns;
+var
+  Room: integer;
+begin
+  if (FSide = nil) or (FMiddle = nil) then
+    Exit;
+  Room := ColumnsRoom;
+  if FSide.Width + FMiddle.Width <= Room then
+    Exit;
+  FMiddle.Width := Max(Scale96ToForm(ColumnMinWidth), Room - FSide.Width);
+  if FSide.Width + FMiddle.Width > Room then
+    FSide.Width := Max(Scale96ToForm(ColumnMinWidth), Room - FMiddle.Width);
+end;
+
+procedure TComposeForm.FormResize(Sender: TObject);
+begin
+  FitColumns;
+end;
+
+{ A column is not dragged wider than leaves the preview its least. }
+procedure TComposeForm.ColumnCanResize(Sender: TObject; var NewSize: integer;
+  var Accept: boolean);
+var
+  Other: TPanel;
+begin
+  if TComponent(Sender).Tag = PtrInt(FSide) then
+    Other := FMiddle
+  else
+    Other := FSide;
+  if Other = nil then
+    Exit;
+  NewSize := Max(Scale96ToForm(ColumnMinWidth), Min(NewSize, ColumnsRoom - Other.Width));
 end;
 
 procedure TComposeForm.FormKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
@@ -1824,6 +1880,7 @@ begin
       F.SetBounds(F.Left, F.Top, LastWidth, LastHeight);
       F.FSide.Width := LastSide;
       F.FMiddle.Width := LastMiddle;
+      F.FitColumns;
     end;
     F.FillCommits(0);
     if F.ShowModal <> mrOK then

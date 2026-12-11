@@ -441,6 +441,10 @@ type
       asked to plan from the dialog (StartSplitJob), which become
       FPlanStamps when its plan takes the place of the one shown. }
     FPlanStamps, FAskedStamps: TComposeWholeStamps;
+    { FCommitPlan is the agent's answer to AI > Split into Commits, not
+      shown yet: the dialog that shows it holds the files the agent was
+      given to FAskedStamps, as they were when it was asked. }
+    FPlanAsked: boolean;
     { The plan as Commit All was answered with, each commit's changes a
       copy: a block edited or undone since is dropped from FCommitPlan
       by SyncPlan, and its commit is not made without it (ChangeLost). }
@@ -2063,6 +2067,7 @@ type
     function WholeStampChanged(const AShown: TGittanChanges; const AStamps: TStringArray;
       const AChanges: TGittanChanges): string;
     function TakeWholeStamps: TComposeWholeStamps;
+    procedure KeepAskedStamps(var AStamps: TComposeWholeStamps);
     function PlanStampsOf(const AChanges: TGittanChanges): TStringArray;
     procedure MenuComposeClick(Sender: TObject);
     {** The plan in the dialog (gittan.composedlg), brought in step with
@@ -2360,7 +2365,7 @@ type
     procedure FixupFoldClick(Sender: TObject);
     {** The notice with a failed commit's reason (a hook's output, in
       its colors), Commit Again and Copy Output. }
-    procedure ShowCommitFailure(const AError: string);
+    procedure ShowCommitFailure(const AError: string; APlanned: boolean);
     procedure CommitJobDone(Sender: TObject);
     procedure StopCommitJob(AWait: boolean);
     procedure DroppedCommitDone(Sender: TObject);
@@ -3297,6 +3302,8 @@ resourcestring
   rsComposeMenu = 'Compose Commits...';
   rsComposeCoAuthor = 'co-author %s';
   rsComposeNothing = 'There are no changes to compose commits of';
+  rsPlanNotNow = 'Commits cannot be composed now: a commit or another operation ' +
+    'is under way, Amend is ticked, or no agent is set up';
   rsPlanTicked = 'Included the changes of commit %d of %d: commit them, then Commit > ' +
     'Compose Commits for the rest';
   rsComposeDoneOne = 'Committed 1 commit of the plan';
@@ -8131,6 +8138,7 @@ begin
   FExtThreads := nil;
   FCommitPlan := nil;
   FPlanAgent := '';
+  FPlanAsked := False;
   FComposeMemos := nil;
   FComposing := False;
   { What Commit All laid out and agreed to was of the previous

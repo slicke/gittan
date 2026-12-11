@@ -705,9 +705,16 @@ function TRepoFrame.ComposeAsSeen(APaths: TStrings): boolean;
 var
   Now: TGittanChanges;
   Kept: TGittanKeepArray;
-  i, j: integer;
+  Taken: TStringList;
+  i, j, At: integer;
   Stamp: string;
   Readable: boolean;
+
+  function IsTaken(const APath: string): boolean;
+  begin
+    Result := Taken.Find(APath, At);
+  end;
+
 begin
   { A plan's commit adds one; Amend, ticked meanwhile from the keyboard
     while a failure's notice stayed, would replace HEAD with it. }
@@ -734,28 +741,40 @@ begin
   Now := ComposeChanges(APaths);
   if FComposeUnread <> '' then
     Exit(False);
-  j := 0;
-  for i := 0 to High(Now) do
-  begin
-    if APaths.IndexOf(Now[i].Path) < 0 then
-      Continue;
-    while (j <= High(FComposeSeen)) and (APaths.IndexOf(FComposeSeen[j].Path) < 0) do
-      Inc(j);
-    if (j > High(FComposeSeen)) or not SameChange(Now[i], FComposeSeen[j]) or
-      (Now[i].Block <> FComposeSeen[j].Block) or (Now[i].Line <> FComposeSeen[j].Line) then
-      Exit(False);
-    { A file not read, then or now, is not taken for the same. }
-    if (i = 0) or (Now[i - 1].Path <> Now[i].Path) then
+  { APaths is in the order of the selection, compared above; a sorted
+    copy answers which files it takes without a scan of it per change. }
+  Taken := TStringList.Create;
+  try
+    Taken.UseLocale := False;
+    Taken.CaseSensitive := True;
+    Taken.Sorted := True;
+    Taken.Duplicates := dupIgnore;
+    Taken.AddStrings(APaths);
+    j := 0;
+    for i := 0 to High(Now) do
     begin
-      Stamp := ComposeStamp(Now[i].Path, Readable);
-      if not Readable or (Stamp <> FComposeStamps[j]) then
+      if not IsTaken(Now[i].Path) then
+        Continue;
+      while (j <= High(FComposeSeen)) and not IsTaken(FComposeSeen[j].Path) do
+        Inc(j);
+      if (j > High(FComposeSeen)) or not SameChange(Now[i], FComposeSeen[j]) or
+        (Now[i].Block <> FComposeSeen[j].Block) or (Now[i].Line <> FComposeSeen[j].Line) then
         Exit(False);
+      { A file not read, then or now, is not taken for the same. }
+      if (i = 0) or (Now[i - 1].Path <> Now[i].Path) then
+      begin
+        Stamp := ComposeStamp(Now[i].Path, Readable);
+        if not Readable or (Stamp <> FComposeStamps[j]) then
+          Exit(False);
+      end;
+      Inc(j);
     end;
-    Inc(j);
+    while (j <= High(FComposeSeen)) and not IsTaken(FComposeSeen[j].Path) do
+      Inc(j);
+    Result := j > High(FComposeSeen);
+  finally
+    Taken.Free;
   end;
-  while (j <= High(FComposeSeen)) and (APaths.IndexOf(FComposeSeen[j].Path) < 0) do
-    Inc(j);
-  Result := j > High(FComposeSeen);
 end;
 
 { A diff per file, as the commit takes it (FileChanges): at most
@@ -1010,6 +1029,9 @@ begin
   begin
     FCommitPlan := Job.Plan;
     FPlanAgent := Job.AgentName;
+    { An edit while the agent planned is no part of what it wrote its
+      messages for: ShowPlan stamps its files as they were asked. }
+    FPlanAsked := True;
     if Length(FCommitPlan) = 1 then
       StatusNote(Format(rsPlanOne, [Job.AgentName]));
     FPlanWaiting := True;
@@ -1025,13 +1047,21 @@ begin
   StartSplitJob;
   Result := FSplitJob <> nil;
   if Result then
-    FPlanDone := ADone
-  { The dialog shows why, as an answer that failed. }
-  else if FComposeUnread <> '' then
   begin
-    ADone(nil, Format(rsPlanUnread, [FComposeUnread]));
-    Result := True;
+    FPlanDone := ADone;
+    Exit;
   end;
+  { The dialog shows why, as an answer that failed: the changes may have
+    gone, or the repository changed, while it was open. }
+  if FComposeUnread <> '' then
+    ADone(nil, Format(rsPlanUnread, [FComposeUnread]))
+  else if not AIAvailable or not CanCompose then
+    ADone(nil, rsPlanNotNow)
+  else if not FStatsOk then
+    ADone(nil, rsPlanStatusUnread)
+  else
+    ADone(nil, rsComposeNothing);
+  Result := True;
 end;
 
 procedure TRepoFrame.ComposeStopPlan;
@@ -1073,6 +1103,11 @@ begin
     dialog: an edit from then on is seen, by Show in Commit Section and
     by Commit All, of a file planned whole (WholeStampChanged). }
   FPlanStamps := TakeWholeStamps;
+  { The agent's plan from the menu, shown the first time: a file it was
+    given keeps the stamp it had then, so Commit All stops at one edited
+    since (WholeStampChanged), and the dialog is looked at again. }
+  if FPlanAsked then
+    KeepAskedStamps(FPlanStamps);
   { No changes read is not no changes: a status git failed to give would
     drop the plan as if all of it were committed. }
   if not FStatsOk then
@@ -1084,6 +1119,7 @@ begin
   if Changes = nil then
   begin
     FCommitPlan := nil;
+    FPlanAsked := False;
     StatusNote(rsComposeNothing);
     Exit;
   end;
@@ -1151,6 +1187,7 @@ begin
     FNotice.Close;
     FNoticeCommit := False;
   end;
+  FPlanAsked := False;
   FComposeOpen := True;
   FComposeBranch := ComposeBranch;
   try
@@ -1448,9 +1485,10 @@ end;
 { What stat tells of the file APath of the work tree (FileStatStamp)
   after an "x", so a file not there has one too: '' is none taken. A
   submodule's folder keeps its stat through a checkout inside it: after
-  a "#" its checked out commit (FileFingerprint), and a "?" that no
+  a "#" its checked out commit (FileFingerprint), and a #0 that no
   later look matches (WholeStampChanged) when that could not be
-  asked. }
+  asked: no path holds one, while a link's target, which a link to a
+  folder has there, may end in any other character. }
 function TRepoFrame.WholeStamp(const APath: string): string;
 var
   Full: string;
@@ -1462,7 +1500,7 @@ begin
   begin
     Result := Result + '#' + FileFingerprint(Full, Ok);
     if not Ok then
-      Result := Result + '?';
+      Result := Result + #0;
   end;
 end;
 
@@ -1491,7 +1529,8 @@ end;
   the same of it. A block of a file AShown does not have whole is held
   to its mode alone in FPlanStamps, as the dialog read it: its lines
   are compared anew (ComposeAsSeen), but they do not tell a chmod. A
-  stamp that ends in "?" (WholeStamp) matches nothing. }
+  stamp that ends in #0 (WholeStamp, a look that failed) matches
+  nothing. }
 function TRepoFrame.WholeStampChanged(const AShown: TGittanChanges;
   const AStamps: TStringArray; const AChanges: TGittanChanges): string;
 var
@@ -1524,7 +1563,7 @@ begin
       if Stamped.Find(AChanges[i].Path, At) then
       begin
         Stamp := AStamps[PtrInt(Stamped.Objects[At])];
-        if (Stamp[Length(Stamp)] = '?') or (WholeStamp(AChanges[i].Path) <> Stamp) then
+        if (Stamp[Length(Stamp)] = #0) or (WholeStamp(AChanges[i].Path) <> Stamp) then
           Exit(AChanges[i].Path);
       end
       else if (AChanges[i].Block <> 0) and Planned.Find(AChanges[i].Path, At) then
@@ -1559,6 +1598,30 @@ begin
     end;
   SetLength(Result.Paths, n);
   SetLength(Result.Stamps, n);
+end;
+
+{ The stamp of each file of AStamps that FAskedStamps has, in place of
+  the one in AStamps: the agent's plan was written for the files as
+  they were then. }
+procedure TRepoFrame.KeepAskedStamps(var AStamps: TComposeWholeStamps);
+var
+  Asked: TStringList;
+  i, At: integer;
+begin
+  Asked := TStringList.Create;
+  try
+    Asked.UseLocale := False;
+    Asked.CaseSensitive := True;
+    Asked.Sorted := True;
+    Asked.Duplicates := dupIgnore;
+    for i := 0 to High(FAskedStamps.Paths) do
+      Asked.AddObject(FAskedStamps.Paths[i], TObject(PtrInt(i)));
+    for i := 0 to High(AStamps.Paths) do
+      if Asked.Find(AStamps.Paths[i], At) then
+        AStamps.Stamps[i] := FAskedStamps.Stamps[PtrInt(Asked.Objects[At])];
+  finally
+    Asked.Free;
+  end;
 end;
 
 { Beside each change of AChanges taken whole, its file's stamp in
