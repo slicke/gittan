@@ -2668,8 +2668,13 @@ begin
   Git(['config', 'user.email', 'test@example.invalid']);
   AssertTrue(FRepo.Open(FDir));
   Git(['mv', 'a.txt', 'b.txt']);
-  AssertEquals('linked', 0, FpLink(IncludeTrailingPathDelimiter(FDir) + 'b.txt',
-    IncludeTrailingPathDelimiter(FDir) + 'a.txt'));
+  // Haiku's BFS has no hard links.
+  if FpLink(IncludeTrailingPathDelimiter(FDir) + 'b.txt',
+    IncludeTrailingPathDelimiter(FDir) + 'a.txt') <> 0 then
+  begin
+    Ignore('the file system has no hard links');
+    Exit;
+  end;
   Head := Trim(Git(['rev-parse', 'HEAD']));
   Paths := TStringList.Create;
   try
