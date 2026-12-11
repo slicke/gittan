@@ -71,7 +71,10 @@ begin
   AssertEquals('url https://x/(a) [https://x/(a)]', Links('(https://x/(a)).'));
   AssertEquals('url file:///tmp/a%20b [file:///tmp/a%20b]', Links('"file:///tmp/a%20b"'));
   AssertEquals('url http://a.se [http://a.se]|url http://b.se [http://b.se]',
-    Links('http://a.se http://b.se'));
+    Links('http://a.se http://b.se'));  { A web address's scheme in capitals, as a browser takes it. }
+  AssertEquals('url HTTP://Example.com/A [HTTP://Example.com/A]',
+    Links('see HTTP://Example.com/A.'));
+  AssertEquals('url HtTpS://x/y [HtTpS://x/y]', Links('HtTpS://x/y'));
 end;
 
 procedure TTermLinksTest.TestFiles;

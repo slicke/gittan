@@ -61,11 +61,20 @@ end;
 
 procedure TPtyTest.StartSh(const ALine: string; AEnv: TStrings; const ADir: string;
   ACols, ARows: integer);
+{$ifdef windows}
+var
+  Shell: string;
+{$endif}
 begin
   {$ifdef windows}
+  { cmd.exe where Windows keeps it when ComSpec is not set. }
+  Shell := GetEnvironmentVariable('ComSpec');
+  if Shell = '' then
+    Shell := IncludeTrailingPathDelimiter(GetEnvironmentVariable('SystemRoot')) +
+      'System32\cmd.exe';
   { /v:on for !NAME!, read when the line runs rather than when it is
     read. }
-  AssertTrue('start: ' + FPty.Error, FPty.Start(GetEnvironmentVariable('ComSpec'),
+  AssertTrue('start: ' + FPty.Error, FPty.Start(Shell,
     ['/v:on', '/c', ALine], ADir, AEnv, ACols, ARows));
   {$else}
   AssertTrue('start: ' + FPty.Error, FPty.Start('/bin/sh', ['-c', ALine], ADir, AEnv,

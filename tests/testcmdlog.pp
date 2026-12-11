@@ -116,6 +116,9 @@ begin
     HideUrlPassword('https://glpat-xYz789@gitlab.com/o/r.git'));
   AssertEquals('https://***@host/r.git',
     HideUrlPassword('https://0123456789abcdef0123456789abcdef@host/r.git'));
+  { Read decoded: %67 is g. }
+  AssertEquals('https://***@host',
+    HideUrlPassword('https://%67lpat-abcdefghijklmnopqrst@host'));
   AssertEquals('a https://***@h b https://me@i',
     HideUrlPassword('a https://github_pat_11AB@h b https://me@i'));
   { A token as the name, with a filler as the password. }
@@ -304,6 +307,7 @@ begin
     Log.Add('/usr/bin/security', '', ['find-generic-password', '-s', 'x', '-w'], 0, True, 0, '', '');
     Log.Add('tool', '', ['--token=abc', '--password', 'pw', '--name', 'n'], 0, True, 0, '', '');
     Log.Add('tool', '', ['-w', 'kept', '--password=', '--token', '--x'], 0, True, 0, '', '');
+    Log.Add('/usr/bin/env', '', ['A=b', 'cmd', 'X=y'], 0, True, 0, '', '');
     E := Log.Since(0);
     AssertEquals('SECRET', Args[6]);
     AssertEquals('***', E[0].Args[6]);
@@ -313,6 +317,9 @@ begin
       string.Join(' ', E[1].Args));
     AssertEquals('--token=*** --password *** --name n', string.Join(' ', E[2].Args));
     AssertEquals('-w kept --password=*** --token --x', string.Join(' ', E[3].Args));
+    { env's settings before the command, not the command's arguments. }
+    AssertEquals('A=*** cmd X=y', string.Join(' ', E[4].Args));
+    AssertEquals('env ''A=***'' cmd X=y', CmdLogLine(E[4], False));
   finally
     Log.Free;
   end;

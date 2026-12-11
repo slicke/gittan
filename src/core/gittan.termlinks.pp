@@ -111,6 +111,12 @@ begin
     (CompareByte(AText[APos], AWhat[1], Length(AWhat)) = 0);
 end;
 
+{ AWhat at APos, its letters in either case. }
+function StartsAtText(const AText, AWhat: string; APos: integer): boolean;
+begin
+  Result := SameText(Copy(AText, APos, Length(AWhat)), AWhat);
+end;
+
 function FindTermLinks(const AText: string): TGittanTermLinks;
 var
   Count: integer;
@@ -303,7 +309,8 @@ begin
       Inc(i);
       Continue;
     end;
-    if StartsAt(AText, 'http://', i) or StartsAt(AText, 'https://', i) or
+    { A web address's scheme in either case, as a browser takes it. }
+    if StartsAtText(AText, 'http://', i) or StartsAtText(AText, 'https://', i) or
       StartsAt(AText, 'file://', i) then
     begin
       i := Url(i);

@@ -452,11 +452,17 @@ begin
   if (Length(Path) > 2) and (Path[2] = ':') then
     Exit(IsFile(Path));
   {$ENDIF}
-  Dir := FTermView.Screen.WorkDir;
-  if (Dir = '') or not DirectoryExists(Dir) then
-    Dir := FTermView.Dir;
-  if (Dir <> '') and IsFile(IncludeTrailingPathDelimiter(Dir) + Path) then
-    Exit(True);
+  { The folder the shell is in, unless OSC 7 named one too long to keep:
+    the shell has left the one named before, and where it started is
+    not where it is. }
+  if not FTermView.Screen.WorkUnknown then
+  begin
+    Dir := FTermView.Screen.WorkDir;
+    if (Dir = '') or not DirectoryExists(Dir) then
+      Dir := FTermView.Dir;
+    if (Dir <> '') and IsFile(IncludeTrailingPathDelimiter(Dir) + Path) then
+      Exit(True);
+  end;
   if FRepo.Root = '' then
     Exit;
   Dir := IncludeTrailingPathDelimiter(FRepo.Root);

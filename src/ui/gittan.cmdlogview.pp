@@ -519,14 +519,16 @@ var
 begin
   if (FSel < 0) or (FSel >= FCount) then
     Exit;
-  S := FEntries[FSel].Output;
+  { Each stream made plain on its own: an escape sequence or a carriage
+    return the output ends in must not reach into the error stream. }
+  S := TerminalPlainText(FEntries[FSel].Output);
   if FEntries[FSel].Error <> '' then
   begin
     if S <> '' then
       S := S + LineEnding;
-    S := S + FEntries[FSel].Error;
+    S := S + TerminalPlainText(FEntries[FSel].Error);
   end;
-  Clipboard.AsText := TerminalPlainText(S);
+  Clipboard.AsText := S;
 end;
 
 procedure TGittanCmdLogView.MenuPopup(Sender: TObject);

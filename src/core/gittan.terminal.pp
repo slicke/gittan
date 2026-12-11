@@ -276,10 +276,23 @@ var
     Result := EnsureRange(Num(S), 0, 255);
   end;
 
+  { An index or channels all given: an empty one is no 0, and the color
+    then stays, as in xterm. }
+  function Given(const A: array of string): boolean;
+  var
+    k: integer;
+  begin
+    for k := 0 to High(A) do
+      if A[k] = '' then
+        Exit(False);
+    Result := True;
+  end;
+
   { 38 and 48 with ";" between the numbers: 5;n or 2;r;g;b after them,
-    which i is moved past. Without them (cut short, or another kind) the
-    color stays and the rest of the parameters are passed over, as in
-    xterm, rather than read as codes of their own. }
+    which i is moved past; with one of them empty the color stays. Without
+    them (cut short, or another kind) the color stays and the rest of the
+    parameters are passed over, as in xterm, rather than read as codes of
+    their own. }
   procedure Extended(var AColor: longint);
   begin
     if i + 1 <= High(Parts) then
@@ -287,15 +300,17 @@ var
         5:
           if i + 2 <= High(Parts) then
           begin
-            AColor := Channel(Parts[i + 2]);
+            if Given([Parts[i + 2]]) then
+              AColor := Channel(Parts[i + 2]);
             Inc(i, 2);
             Exit;
           end;
         2:
           if i + 4 <= High(Parts) then
           begin
-            AColor := TermRGB or (Channel(Parts[i + 2]) shl 16) or
-              (Channel(Parts[i + 3]) shl 8) or Channel(Parts[i + 4]);
+            if Given([Parts[i + 2], Parts[i + 3], Parts[i + 4]]) then
+              AColor := TermRGB or (Channel(Parts[i + 2]) shl 16) or
+                (Channel(Parts[i + 3]) shl 8) or Channel(Parts[i + 4]);
             Inc(i, 4);
             Exit;
           end;
@@ -304,7 +319,8 @@ var
   end;
 
   { The same with ":": 38:5:n, 38:2:r:g:b or 38:2:<color space>:r:g:b;
-    the color stays without them. }
+    the color stays without them or with one of them empty (an empty
+    color space is fine). }
   procedure ExtendedSubs(var AColor: longint);
   var
     First: integer;
@@ -312,14 +328,17 @@ var
     if Length(Subs) < 3 then
       Exit;
     case Num(Subs[1]) of
-      5: AColor := Channel(Subs[2]);
+      5:
+        if Given([Subs[2]]) then
+          AColor := Channel(Subs[2]);
       2:
         begin
           if Length(Subs) >= 6 then
             First := 3
           else
             First := 2;
-          if First + 2 <= High(Subs) then
+          if (First + 2 <= High(Subs)) and
+            Given([Subs[First], Subs[First + 1], Subs[First + 2]]) then
             AColor := TermRGB or (Channel(Subs[First]) shl 16) or
               (Channel(Subs[First + 1]) shl 8) or Channel(Subs[First + 2]);
         end;

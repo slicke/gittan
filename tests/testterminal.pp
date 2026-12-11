@@ -131,7 +131,18 @@ begin
   AssertEquals(42, From31('38:5:42').Fore);
   Style := From31('58;2;1;2;3;1');
   AssertEquals(1, Style.Fore);
+  AssertTrue(Style.Attrs = [taBold]);  { An empty index or channel is no 0: the color stays, and what follows
+    is still read. }
+  AssertEquals(1, From31('38;5;').Fore);
+  AssertEquals(1, From31('38;2;1;;3').Fore);
+  AssertEquals(1, From31('38:5:').Fore);
+  AssertEquals(1, From31('38:2:1::3').Fore);
+  Style := From31('38;5;;1');
+  AssertEquals(1, Style.Fore);
   AssertTrue(Style.Attrs = [taBold]);
+  AssertEquals(0, From31('38;5;0').Fore);
+  { An empty color space is fine. }
+  AssertEquals(TermRGB or $010203, From31('38:2::1:2:3').Fore);
 end;
 
 procedure TTerminalTest.TestAttributes;

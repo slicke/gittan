@@ -522,6 +522,47 @@ begin
   {$endif}
 end;
 
+{$if defined(GITTAN_PTY) and (defined(linux) or defined(freebsd))}
+const
+  { newlocale's mask for LC_CTYPE: its category is 0 in glibc and musl,
+    2 in FreeBSD, whose masks start at LC_COLLATE's (1). }
+  LcCtypeMask = {$ifdef linux}1{$else}2{$endif};
+
+function newlocale(AMask: cint; ALocale: PChar; ABase: Pointer): Pointer; cdecl;
+  external 'c';
+procedure freelocale(ALocale: Pointer); cdecl; external 'c';
+
+{ This system has the locale AName (a Linux without en_US built has
+  C.UTF-8 only, and one that has neither would warn at every program). }
+function LocaleLoads(const AName: string): boolean;
+var
+  L: Pointer;
+begin
+  L := newlocale(LcCtypeMask, PChar(AName), nil);
+  Result := L <> nil;
+  if Result then
+    freelocale(L);
+end;
+{$endif}
+
+{ The LANG= the shell gets when no locale is set, '' for none. }
+function FallbackLang: string;
+begin
+  {$if defined(windows)}
+  Result := '';
+  {$elseif defined(GITTAN_PTY) and (defined(linux) or defined(freebsd))}
+  if LocaleLoads('C.UTF-8') then
+    Result := 'C.UTF-8'
+  else if LocaleLoads('en_US.UTF-8') then
+    Result := 'en_US.UTF-8'
+  else
+    Result := '';
+  {$else}
+  { macOS has en_US.UTF-8 always, and no C.UTF-8 before macOS 15. }
+  Result := 'en_US.UTF-8';
+  {$endif}
+end;
+
 procedure TermEnvironment(AList: TStrings);
 const
   Dropped: array[0..6] of string = ('TERM', 'COLORTERM', 'TERM_PROGRAM',
@@ -570,10 +611,12 @@ begin
   {$endif}
   AList.Add('COLORTERM=truecolor');
   AList.Add('TERM_PROGRAM=Gittan');
-  {$ifndef windows}
   if not HasLocale then
-    AList.Add('LANG=en_US.UTF-8');
-  {$endif}
+  begin
+    S := FallbackLang;
+    if S <> '' then
+      AList.Add('LANG=' + S);
+  end;
 end;
 
 { TGittanPty }

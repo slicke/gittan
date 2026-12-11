@@ -90,6 +90,10 @@ type
       reads it, however slowly, from one that reads none. }
     FUnreadWas: integer;
     FSelWords, FSelLines: boolean;
+    { When a tick first saw the shell gone (0 while it runs): a child
+      left in the background that holds the terminal keeps the reader
+      from its end, and the view finishes a moment after all the same. }
+    FGoneAt: QWord;
     { The buttons a program that takes the mouse heard go down and not
       up yet (0 left, 1 middle, 2 right). }
     FMouseHeld: set of 0..2;
@@ -128,8 +132,8 @@ type
     procedure ExtendSel(var A, B: TSelPoint);
     procedure Send(const AData: string);
     procedure SendReport(const AData: string);
-    procedure SendMouse(AButton, ACol, ARow: integer; APress: boolean;
-      AShift: TShiftState);
+    function SendMouse(AButton, ACol, ARow: integer; APress: boolean;
+      AShift: TShiftState): boolean;
     function MouseTaken(AShift: TShiftState): boolean;
     procedure ScrollLines(ADelta: integer);
     function LinkAt(ACol, ARow: integer; out ALink: TGittanTermLink;
@@ -320,6 +324,7 @@ begin
     Exit;
   end;
   FRunning := True;
+  FGoneAt := 0;
   FReader := TGittanPtyReader.Create(FPty);
   FTimer.Enabled := True;
 end;
@@ -430,10 +435,18 @@ begin
       Invalidate;
     end;
   end;
-  { The terminal closed and the shell is gone: a shell that only closed
-    its terminal still runs. }
-  if not Took and WasEnded and not FPty.Running then
-    Finish;
+  { The shell is gone and the terminal closed, or a moment has passed
+    since it went (a child it left in the background may hold the
+    terminal open); a shell that only closed its terminal still runs. }
+  if FPty.Running then
+    FGoneAt := 0
+  else
+  begin
+    if FGoneAt = 0 then
+      FGoneAt := GetTickCount64 or 1;
+    if not Took and (WasEnded or (GetTickCount64 - FGoneAt >= 300)) then
+      Finish;
+  end;
 end;
 
 procedure TGittanTermView.Finish;
@@ -1221,11 +1234,14 @@ begin
   Result := FRunning and (FScreen.Mouse <> tmNone) and not (ssShift in AShift);
 end;
 
-procedure TGittanTermView.SendMouse(AButton, ACol, ARow: integer; APress: boolean;
-  AShift: TShiftState);
+{ Whether the report went out: the old encoding cannot tell a press
+  past column or row 223. }
+function TGittanTermView.SendMouse(AButton, ACol, ARow: integer; APress: boolean;
+  AShift: TShiftState): boolean;
 var
   B: integer;
 begin
+  Result := False;
   B := AButton;
   { X10's reports (mode 9) are presses alone, with no modifiers and no
     moves. }
@@ -1247,14 +1263,24 @@ begin
       Send(Format(#27'[<%d;%d;%dM', [B, ACol + 1, ARow + 1]))
     else
       Send(Format(#27'[<%d;%d;%dm', [B, ACol + 1, ARow + 1]));
+    Result := True;
   end
   else
   begin
-    { The old encoding has no release of a button, only 3. }
+    { The old encoding has no release of a button, only 3. A release
+      always goes out, at the last cell it can name, so a program that
+      heard the press is not left with the button down. }
     if not APress then
+    begin
       B := 3 + (B and not 3);
+      ACol := Min(ACol, 222);
+      ARow := Min(ARow, 222);
+    end;
     if (ACol < 223) and (ARow < 223) then
+    begin
       Send(#27'[M' + Chr(32 + B) + Chr(33 + ACol) + Chr(33 + ARow));
+      Result := True;
+    end;
   end;
 end;
 
@@ -1293,10 +1319,12 @@ begin
       else
         Exit;
     end;
-    Include(FMouseHeld, B);
+    { Held only when the program heard the press, or a release it
+      never had a press for would follow. }
+    if SendMouse(B, Col, Row, True, Shift) then
+      Include(FMouseHeld, B);
     FMouseCol := Col;
     FMouseRow := Row;
-    SendMouse(B, Col, Row, True, Shift);
     Exit;
   end;
   if Button <> mbLeft then
@@ -1408,9 +1436,11 @@ begin
       if FRunning and (FScreen.Mouse <> tmNone) then
         SendMouse(B, Col, Row, False, Shift);
       Exclude(FMouseHeld, B);
+      Exit;
     end;
-    Exit;
   end;
+  { Another button's release, one the program never heard go down,
+    ends a selection as when none is held. }
   FSelecting := False;
 end;
 
@@ -1457,21 +1487,34 @@ end;
 function TGittanTermView.LinkAt(ACol, ARow: integer; out ALink: TGittanTermLink;
   out A, B: TSelPoint): boolean;
 var
-  Index, First, Last, Row, C, Count, At, i: integer;
-  R: PGittanTermRow;
+  Index, First, Last, Lowest, Row, C, Count, At, i: integer;
+  R, Other: PGittanTermRow;
   Line, S: string;
   Map: array of TSelPoint;
   Id: cardinal;
+
+  { The cells of a row the view shows. }
+  function Width(ARowP: PGittanTermRow): integer;
+  begin
+    Result := Min(FScreen.Cols, Length(ARowP^.Cells));
+  end;
+
 begin
   Result := False;
   ALink := Default(TGittanTermLink);
   A := SelPoint(ACol, ARow);
   B := A;
   Index := ARow - FScroll;
-  if (Index < -FScreen.HistoryCount) or (Index >= FScreen.Rows) then
+  { The rows above the screen are the main screen's history, which the
+    alternate screen has none of. }
+  if FScreen.AltScreen then
+    Lowest := 0
+  else
+    Lowest := -FScreen.HistoryCount;
+  if (Index < Lowest) or (Index >= FScreen.Rows) then
     Exit;
   R := FScreen[Index];
-  Count := Min(FScreen.Cols, Length(R^.Cells));
+  Count := Width(R);
   if ACol >= Count then
     Exit;
   Id := R^.Cells[ACol].Link;
@@ -1481,13 +1524,44 @@ begin
       Dec(A.Col);
     while (B.Col < Count - 1) and (R^.Cells[B.Col + 1].Link = Id) do
       Inc(B.Col);
+    { An OSC 8 link the line wrapped goes on in the row above or below,
+      as far as a text link is read. }
+    First := Index;
+    while (A.Col = 0) and (First > Lowest) and (Index - First < LinkRows) do
+    begin
+      Other := FScreen[First - 1];
+      C := Width(Other);
+      if not Other^.Wrapped or (C = 0) or (Other^.Cells[C - 1].Link <> Id) then
+        Break;
+      Dec(First);
+      A.Line := A.Line - 1;
+      A.Col := C - 1;
+      while (A.Col > 0) and (Other^.Cells[A.Col - 1].Link = Id) do
+        Dec(A.Col);
+    end;
+    Last := Index;
+    R := FScreen[Last];
+    while (B.Col = Width(R) - 1) and R^.Wrapped and (Last < FScreen.Rows - 1) and
+      (Last - Index < LinkRows) do
+    begin
+      Other := FScreen[Last + 1];
+      C := Width(Other);
+      if (C = 0) or (Other^.Cells[0].Link <> Id) then
+        Break;
+      Inc(Last);
+      R := Other;
+      B.Line := B.Line + 1;
+      B.Col := 0;
+      while (B.Col < C - 1) and (Other^.Cells[B.Col + 1].Link = Id) do
+        Inc(B.Col);
+    end;
     ALink.Kind := tlUrl;
     ALink.Target := FScreen.LinkText(Id);
   end
   else
   begin
     First := Index;
-    while (First > -FScreen.HistoryCount) and (Index - First < LinkRows) and
+    while (First > Lowest) and (Index - First < LinkRows) and
       FScreen[First - 1]^.Wrapped do
       Dec(First);
     Last := Index;
@@ -1534,7 +1608,7 @@ begin
     { The line goes on past the rows read: a link with no blank between
       it and such an edge may be the end or the start of a longer one,
       another file or address than the text shows. }
-    if (First > -FScreen.HistoryCount) and FScreen[First - 1]^.Wrapped and
+    if (First > Lowest) and FScreen[First - 1]^.Wrapped and
       not HasBlank(Copy(Line, 1, ALink.Start - 1)) then
       Exit;
     if (Last < FScreen.Rows - 1) and FScreen[Last]^.Wrapped and

@@ -138,7 +138,7 @@ type
     FUtf8Min: cardinal;
     FResponse: string;
     FTitle, FWorkDir: string;
-    FWorkRemote: boolean;
+    FWorkRemote, FWorkUnknown: boolean;
     { The characters REP may still write in this Write. }
     FRepLeft: integer;
     FBells: integer;
@@ -189,8 +189,9 @@ type
     {** Back to the state a new screen has, the history kept (RIS).
       The folder OSC 7 named stays: the shell is still in it. }
     procedure Reset;
-    {** Forgets the folder OSC 7 named (WorkDir, WorkRemote), for the
-      next shell, which has not said where it is yet. }
+    {** Forgets the folder OSC 7 named (WorkDir, WorkRemote,
+      WorkUnknown), for the next shell, which has not said where it is
+      yet. }
     procedure ForgetWorkDir;
     {** Forgets the history. }
     procedure ClearHistory;
@@ -257,6 +258,9 @@ type
     {** OSC 7 last named a folder on another host: WorkDir is empty and
       the shell's folder is none of this machine's. }
     property WorkRemote: boolean read FWorkRemote;
+    {** OSC 7 last named a folder too long to keep: WorkDir is empty and
+      the shell's folder is not known. }
+    property WorkUnknown: boolean read FWorkUnknown;
     {** How many times the program rang the bell. }
     property Bells: integer read FBells;
     {** Goes up with every change of what the screen shows. }
@@ -311,9 +315,11 @@ const
     $2264, $2265, $03C0, $2260, $00A3, $00B7);
 
   { First and last of each range, in order. }
-  ZeroWidth: array[0..53] of cardinal = (
-    $0300, $036F, $0483, $0489, $0591, $05BD, $05BF, $05C7, $0610, $061A,
-    $064B, $065F, $0670, $0670, $06D6, $06ED, $0900, $0903, $093A, $094F,
+  ZeroWidth: array[0..67] of cardinal = (
+    $0300, $036F, $0483, $0489, $0591, $05BD, $05BF, $05BF, $05C1, $05C2,
+    $05C4, $05C5, $05C7, $05C7, $0610, $061A, $064B, $065F, $0670, $0670,
+    $06D6, $06DC, $06DF, $06E4, $06E7, $06E8, $06EA, $06ED, $0900, $0903,
+    $093A, $093C, $093E, $094F,
     $0E31, $0E31, $0E34, $0E3A, $0E47, $0E4E, $1AB0, $1AFF, $1DC0, $1DFF,
     $200B, $200F, $2060, $2064, $20D0, $20FF, $302A, $302F, $3099, $309A,
     $FE00, $FE0F, $FE20, $FE2F, $FEFF, $FEFF, $1F3FB, $1F3FF, $E0001,
@@ -499,6 +505,7 @@ procedure TGittanTermScreen.ForgetWorkDir;
 begin
   FWorkDir := '';
   FWorkRemote := False;
+  FWorkUnknown := False;
   Inc(FVersion);
 end;
 
@@ -914,8 +921,12 @@ begin
           FLines[i] := NewRow(FCols);
       end;
     2:
-      for i := 0 to FRows - 1 do
-        FLines[i] := NewRow(FCols);
+      begin
+        for i := 0 to FRows - 1 do
+          FLines[i] := NewRow(FCols);
+        { Every row holds other text now, as after Reset. }
+        Moved(0, FRows - 1);
+      end;
     3: ClearHistory;
   end;
   LeaveLast;
@@ -1426,15 +1437,25 @@ begin
         begin
           FWorkDir := '';
           FWorkRemote := True;
+          FWorkUnknown := False;
+        end
+        else if FStringCut then
+        begin
+          { The start of a longer path is another folder, and the
+            folder named before is left: where the shell is is not
+            known. }
+          FWorkDir := '';
+          FWorkRemote := False;
+          FWorkUnknown := True;
         end
         else
         begin
           Text := DecodeFileUrl(Text);
-          { The start of a longer path is another folder. }
-          if (Text <> '') and not FStringCut then
+          if Text <> '' then
           begin
             FWorkDir := Text;
             FWorkRemote := False;
+            FWorkUnknown := False;
           end;
         end;
       end;
@@ -1724,8 +1745,10 @@ begin
           end;
         end;
       psDcs:
+        { Only OSC ends on BEL: a DCS, SOS, PM or APC runs to ST, CAN
+          or SUB. }
         case B of
-          7, $18, $1A: FState := psGround;
+          $18, $1A: FState := psGround;
           $1B: FState := psDcsEsc;
         end;
       psDcsEsc:
@@ -1860,14 +1883,22 @@ begin
   FTop := 0;
   FBottom := FRows - 1;
   FX := Min(FX, FCols - 1);
-  FY := EnsureRange(FY, 0, FRows - 1);
-  if not SameWidth then
+  { The cursor's row cut off (the alternate screen's bottom): a wrap
+    waiting, or a mark for the last character, was for a cell no longer
+    there. }
+  if not SameWidth or (FY > FRows - 1) then
     LeaveLast;
+  FY := EnsureRange(FY, 0, FRows - 1);
   for i := 0 to 1 do
-  begin
-    FSaved[i = 1].X := Min(FSaved[i = 1].X, FCols - 1);
-    FSaved[i = 1].Y := EnsureRange(FSaved[i = 1].Y, 0, FRows - 1);
-  end;
+    with FSaved[i = 1] do
+    begin
+      { A wrap waiting at a column or on a row cut off is not one at the
+        cell the cursor comes back to. }
+      if (X > FCols - 1) or (Y > FRows - 1) then
+        WrapNext := False;
+      X := Min(X, FCols - 1);
+      Y := EnsureRange(Y, 0, FRows - 1);
+    end;
   j := Length(FTabs);
   SetLength(FTabs, FCols);
   for i := j to FCols - 1 do

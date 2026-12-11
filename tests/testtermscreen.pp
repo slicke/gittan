@@ -49,6 +49,11 @@ type
     procedure TestJoinerThenTab;
     procedure TestModes;
     procedure TestCharWidth;
+    procedure TestResizeSavedWrap;
+    procedure TestResizeCutCursorRow;
+    procedure TestOscCut;
+    procedure TestStringEnds;
+    procedure TestEraseMoved;
   end;
 
 implementation
@@ -857,8 +862,128 @@ begin
   AssertEquals(2, TermCharWidth($1F600));
   AssertEquals(0, TermCharWidth($FE0F));
   AssertEquals(1, TermCharWidth($2500));
+  { Hebrew points are marks, its punctuation among them is not. }
+  AssertEquals(0, TermCharWidth($05BF));
+  AssertEquals(1, TermCharWidth($05C0));
+  AssertEquals(0, TermCharWidth($05C1));
+  AssertEquals(0, TermCharWidth($05C2));
+  AssertEquals(1, TermCharWidth($05C3));
+  AssertEquals(0, TermCharWidth($05C4));
+  AssertEquals(0, TermCharWidth($05C5));
+  AssertEquals(1, TermCharWidth($05C6));
+  AssertEquals(0, TermCharWidth($05C7));
+  { The Quran's marks, without the signs and letters among them. }
+  AssertEquals(0, TermCharWidth($06D6));
+  AssertEquals(0, TermCharWidth($06DC));
+  AssertEquals(1, TermCharWidth($06DD));
+  AssertEquals(1, TermCharWidth($06DE));
+  AssertEquals(0, TermCharWidth($06DF));
+  AssertEquals(0, TermCharWidth($06E4));
+  AssertEquals(1, TermCharWidth($06E5));
+  AssertEquals(1, TermCharWidth($06E6));
+  AssertEquals(0, TermCharWidth($06E7));
+  AssertEquals(0, TermCharWidth($06E8));
+  AssertEquals(1, TermCharWidth($06E9));
+  AssertEquals(0, TermCharWidth($06EA));
+  AssertEquals(0, TermCharWidth($06ED));
+  { Devanagari's avagraha is a letter between its signs. }
+  AssertEquals(0, TermCharWidth($093C));
+  AssertEquals(1, TermCharWidth($093D));
+  AssertEquals(0, TermCharWidth($093E));
+  AssertEquals(0, TermCharWidth($094F));
   AssertEquals('日', TermUtf8($65E5));
   AssertEquals('😀', TermUtf8($1F600));
+end;
+
+procedure TTermScreenTest.TestResizeSavedWrap;
+begin
+  { A cursor saved with a wrap due at a column the screen loses: back,
+    it stands on the new last column with no wrap, so the next
+    character goes there. }
+  FScreen.Write('0123456789' + Esc + '7');
+  FScreen.Resize(8, 4);
+  FScreen.Write(Esc + '8X');
+  AssertEquals('0123456X', FScreen.RowText(0));
+  AssertEquals('', FScreen.RowText(1));
+  CheckCursor(7, 0);
+end;
+
+procedure TTermScreenTest.TestResizeCutCursorRow;
+begin
+  { The alternate screen cut under the cursor, at the same width: the
+    wrap due on the row cut off, and its last character, are gone. }
+  FScreen.Write(Esc + '[?1049h' + Esc + '[2;1Hrow1abcdeZ' + Esc + '[4;1H0123456789');
+  FScreen.Resize(10, 2);
+  CheckCursor(9, 1);
+  FScreen.Write(#$CC#$81);
+  AssertEquals('Z', FScreen.CellText(FScreen[1]^.Cells[9]));
+  FScreen.Write('Q');
+  AssertEquals('', FScreen.RowText(0));
+  AssertEquals('Q', FScreen.CellText(FScreen[1]^.Cells[9]));
+  CheckCursor(9, 1);
+end;
+
+procedure TTermScreenTest.TestOscCut;
+var
+  Host: string;
+begin
+  Host := TermLocalHost;
+  TermLocalHost := 'host';
+  try
+    FScreen.Write(Esc + ']7;file://host/tmp' + Esc + '\');
+    AssertEquals('/tmp', FScreen.WorkDir);
+    AssertFalse(FScreen.WorkUnknown);
+    { A folder too long to keep: the shell has left /tmp for one not
+      known. }
+    FScreen.Write(Esc + ']7;file://host/' + StringOfChar('a', 5000) + Esc + '\');
+    AssertEquals('', FScreen.WorkDir);
+    AssertFalse(FScreen.WorkRemote);
+    AssertTrue(FScreen.WorkUnknown);
+    { RIS keeps it, a folder named again ends it. }
+    FScreen.Write(Esc + 'c');
+    AssertTrue(FScreen.WorkUnknown);
+    FScreen.Write(Esc + ']7;file://host/tmp' + Esc + '\');
+    AssertEquals('/tmp', FScreen.WorkDir);
+    AssertFalse(FScreen.WorkUnknown);
+    { So do another host and the next shell. }
+    FScreen.Write(Esc + ']7;file://host/' + StringOfChar('a', 5000) + Esc + '\');
+    FScreen.Write(Esc + ']7;file://other/tmp' + Esc + '\');
+    AssertTrue(FScreen.WorkRemote);
+    AssertFalse(FScreen.WorkUnknown);
+    FScreen.Write(Esc + ']7;file://host/' + StringOfChar('a', 5000) + Esc + '\');
+    FScreen.ForgetWorkDir;
+    AssertFalse(FScreen.WorkUnknown);
+    AssertEquals('', FScreen.WorkDir);
+  finally
+    TermLocalHost := Host;
+  end;
+end;
+
+procedure TTermScreenTest.TestStringEnds;
+begin
+  { BEL ends an OSC string only: an APC or a DCS goes on to ST, CAN or
+    SUB, its text after the BEL unshown. }
+  FScreen.Write(Esc + '_a'#7'b' + Esc + '\c');
+  AssertEquals('c', FScreen.RowText(0));
+  FScreen.Write(#13 + Esc + '[2K' + Esc + 'Px'#7'y'#24'z');
+  AssertEquals('z', FScreen.RowText(0));
+  FScreen.Write(#13 + Esc + '[2K' + Esc + '^x'#7'y'#26'w' + Esc + 'Xx'#7'y' + Esc + '\v');
+  AssertEquals('wv', FScreen.RowText(0));
+end;
+
+procedure TTermScreenTest.TestEraseMoved;
+var
+  First, Last: int64;
+begin
+  { ED 2 (clear) blanks the rows under the same numbers: they hold
+    other text, as after a reset. }
+  FScreen.Write('x'#13#10'y'#13#10'z'#13#10'w'#13#10);
+  FScreen.TakeMoved(First, Last);
+  FScreen.Write(Esc + '[2J');
+  AssertTrue('clear', FScreen.TakeMoved(First, Last));
+  AssertEquals(FScreen.LinesPushed, First);
+  AssertEquals(FScreen.LinesPushed + FScreen.Rows - 1, Last);
+  AssertFalse('asked once', FScreen.TakeMoved(First, Last));
 end;
 
 initialization

@@ -171,20 +171,52 @@ begin
   Result := AArg;
 end;
 
+{ The %XX escapes of an address's user part decoded, as git and curl
+  read it; one that is not two hex digits stays as it is. }
+function PercentDecoded(const AText: string): string;
+var
+  i, n, V: integer;
+begin
+  SetLength(Result, Length(AText));
+  i := 1;
+  n := 0;
+  while i <= Length(AText) do
+  begin
+    Inc(n);
+    if (AText[i] = '%') and (i + 2 <= Length(AText)) and
+      (AText[i + 1] in ['0'..'9', 'A'..'F', 'a'..'f']) and
+      (AText[i + 2] in ['0'..'9', 'A'..'F', 'a'..'f']) then
+    begin
+      V := StrToInt('$' + Copy(AText, i + 1, 2));
+      Result[n] := Chr(V);
+      Inc(i, 3);
+    end
+    else
+    begin
+      Result[n] := AText[i];
+      Inc(i);
+    end;
+  end;
+  SetLength(Result, n);
+end;
+
 { A user part with no password that is a token: what GitHub, GitLab and
   the like issue start with a prefix of their own; a name that long is
-  taken for one too. }
+  taken for one too. It is read decoded (%67lpat- is glpat-), and the
+  callers star the span as it is written. }
 function LooksLikeToken(const AUser: string): boolean;
 const
   Prefixes: array[0..9] of string = ('ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_',
     'github_pat_', 'glpat-', 'gldt-', 'glptt-', 'glrt-');
 var
+  User: string;
   i: integer;
 begin
+  User := PercentDecoded(AUser);
   for i := Low(Prefixes) to High(Prefixes) do
-    if Copy(AUser, 1, Length(Prefixes[i])) = Prefixes[i] then
+    if Copy(User, 1, Length(Prefixes[i])) = Prefixes[i] then
       Exit(True);
-  Result := Length(AUser) >= 32;
+  Result := Length(User) >= 32;
 end;
 
 function HideUrlPassword(const AText: string; ACut: boolean): string;
@@ -378,8 +410,25 @@ function LoggedArg(const ATool: string; const AArgs: array of string;
   AIndex: integer): string;
 var
   Prev: string;
+  i, Eq: integer;
+  Assignment: boolean;
 begin
   Result := AArgs[AIndex];
+  { env's NAME=value settings, before the command it runs: options and
+    other settings come first, the command's own arguments after. }
+  Eq := Pos('=', Result);
+  if (ATool = 'env') and (Eq > 1) and (Result[1] <> '-') then
+  begin
+    Assignment := True;
+    for i := 0 to AIndex - 1 do
+      if (Copy(AArgs[i], 1, 1) <> '-') and (Pos('=', AArgs[i]) = 0) then
+      begin
+        Assignment := False;
+        Break;
+      end;
+    if Assignment then
+      Exit(Copy(Result, 1, Eq) + '***');
+  end;
   if AIndex > 0 then
   begin
     Prev := AArgs[AIndex - 1];
