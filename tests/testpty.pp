@@ -464,7 +464,7 @@ end;
 { A file left open above the limit (the limit lowered after it was
   opened) does not reach the shell. }
 procedure TPtyTest.TestHighFileClosed;
-{$ifdef unix}
+{$if defined(unix) and declared(RLIMIT_NOFILE)}
 const
   High = 2000;
 var
@@ -472,8 +472,8 @@ var
   Null, Fd: cint;
 {$endif}
 begin
-  {$ifndef unix}
-  Ignore('no descriptors on Windows');
+  {$if not (defined(unix) and declared(RLIMIT_NOFILE))}
+  Ignore('no descriptor limit here');
   {$else}
   AssertEquals('getrlimit', 0, FpGetRLimit(RLIMIT_NOFILE, @Old));
   if Old.rlim_max <= High then
