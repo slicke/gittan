@@ -43,6 +43,7 @@ type
     procedure TestSyncManyMoved;
     procedure TestSyncManyDistinct;
     procedure TestSyncManyAlike;
+    procedure TestChangeLostManyAlike;
     procedure TestWholeCut;
     procedure TestNoNewline;
     procedure TestInput;
@@ -784,6 +785,32 @@ begin
   AssertEquals(Count div 2, Length(Plan[0].Changes));
   AssertEquals(Now[Count div 2].Line, Plan[0].Changes[0].Line);
   AssertEquals(Now[0].Line, Plan[1].Changes[0].Line);
+end;
+
+{ Thousands of one edit agreed to and there: each agreed block takes the
+  first of its hash not taken yet, not going through those taken again
+  (billions of steps at 40,000). }
+procedure TComposeTest.TestChangeLostManyAlike;
+const
+  Count = 40000;
+var
+  Now: TGittanChanges;
+  Start: QWord;
+  i: integer;
+begin
+  FLines.Clear;
+  for i := 1 to Count do
+  begin
+    FLines.Add('-old');
+    FLines.Add('+new');
+    FLines.Add(' same');
+  end;
+  Now := FileChangesOf('big.sql', FLines, True, Count, Count);
+  AssertEquals(Count, Length(Now));
+  Start := GetTickCount64;
+  AssertEquals('each there', '', ChangeLost(Now, Now));
+  AssertTrue('fast', GetTickCount64 - Start < 10000);
+  AssertEquals('one undone', 'big.sql', ChangeLost(Now, Copy(Now, 1, Count - 1)));
 end;
 
 { A name with a line break: shown as a JSON string, on its line, and

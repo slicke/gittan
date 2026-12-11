@@ -385,6 +385,15 @@ begin
   AssertEquals(3, T[0].Line);
   AssertFalse('no array', ParseReviewFindings('Nothing to point out.', 'Claude Code', T));
   AssertFalse('not JSON', ParseReviewFindings('[oops', 'Claude Code', T));
+  { A broken answer is no answer: not the "[]" of the prose after it,
+    nor an array inside one of its items. }
+  AssertFalse('broken, a [] after it', ParseReviewFindings(
+    '[{"path":"a","line":1,"body":"x",}]'#10'Else [].', 'Claude Code', T));
+  AssertFalse('broken, an array in an item', ParseReviewFindings(
+    '[{"a":"x"y"}, {"b":[{"c":1}]}]', 'Claude Code', T));
+  AssertTrue('a [] in the prose after a whole one', ParseReviewFindings(
+    '[{"path":"a","line":1,"body":"x"}]'#10'Else [].', 'Claude Code', T));
+  AssertEquals(1, Length(T));
   Many := '[';
   for i := 1 to 15 do
   begin
@@ -1008,13 +1017,6 @@ begin
   {$IFDEF UNIX}
   Outside := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'gittan-split-outside-' +
     IntToStr(GetProcessID) + '.txt';
-  with TStringList.Create do
-    try
-      Text := 'not for the agent';
-      SaveToFile(Outside);
-    finally
-      Free;
-    end;
   {$ENDIF}
   TFakeAI.Reset;
   TFakeAI.Answers := ['[{"changes": ["b.txt", "a.txt#2"], "message": "```\nAdd b\n```"}, ' +
@@ -1028,6 +1030,13 @@ begin
   try
     try
       {$IFDEF UNIX}
+      with TStringList.Create do
+        try
+          Text := 'not for the agent';
+          SaveToFile(Outside);
+        finally
+          Free;
+        end;
       AssertEquals(0, fpSymlink(PChar(Outside), PChar(IncludeTrailingPathDelimiter(FDir) +
         'link.txt')));
       {$ENDIF}

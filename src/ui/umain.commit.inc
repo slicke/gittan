@@ -1528,13 +1528,16 @@ begin
     for this commit; last, so its busy note is not written over. One
     that waits goes with a commit that failed, also when the background
     fetch still runs: a push would go without the commit, and its end
-    close the notice that says why. }
+    close the notice that says why. One of Commit All's with more to
+    come leaves it waiting for the rest: ComposeEnd runs it once the
+    plan is made, or drops it when the plan stops short. }
   if FPendingRemote and not Job.Ok then
   begin
     FPendingRemote := False;
     StatusNote(rsWaitingDropped, True);
   end
-  else if FPendingRemote and (FAutoFetchJob = nil) then
+  else if FPendingRemote and (FAutoFetchJob = nil) and
+    not (FComposing and (FComposeLeft > 0)) then
     RunPendingRemote;
   { Commit All goes on with the plan's next commit, once this one's
     events are done with. }

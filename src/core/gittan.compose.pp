@@ -160,8 +160,10 @@ function MoveCommit(var APlan: TGittanComposePlan; AIndex, ADelta: integer): int
   each one before it, to each '[' in turn, the first that parses as an
   array of objects or an empty one; nil when none does. With AAnyObject
   an array with an object anywhere in it does too, for the answers whose
-  items are read one by one and a stray one is passed over. The caller
-  frees it. }
+  items are read one by one and a stray one is passed over. Nil too when
+  a '[' before the one found opens objects (a brace next) and parses up to no
+  ']': the answer was broken, and a later "[]" or an array nested in its
+  items is not it. The caller frees it. }
 function FindJSONArray(const AText: string; AAnyObject: boolean = False): TJSONArray;
 
 {** The first line of a message. }
@@ -652,7 +654,11 @@ function ChangeLost(const AAgreed, ANow: TGittanChanges): string;
 var
   Have: TStringList;
   Used: array of boolean;
-  i, At, Other: integer;
+  { At the first entry of each group of a hash, the first of the group
+    that may still be unused: thousands of one edit are not gone through
+    again from the start for each agreed one. }
+  Skip: array of integer;
+  i, At, Start, Other: integer;
   Key: string;
   Kept: boolean;
 begin
@@ -661,6 +667,7 @@ begin
     edit agreed to twice, one undone is missed. }
   Used := nil;
   SetLength(Used, Length(ANow));
+  Skip := nil;
   { Each change of ANow under its hash and each file under its path, so
     a commit of thousands of blocks is not held against itself. }
   Have := TStringList.Create;
@@ -674,6 +681,9 @@ begin
       Have.AddObject('#' + IntToHex(ChangeHash(ANow[i]), 8), TObject(PtrInt(i)));
       Have.AddObject('/' + ANow[i].Path, TObject(PtrInt(i)));
     end;
+    SetLength(Skip, Have.Count);
+    for i := 0 to High(Skip) do
+      Skip[i] := i;
     for i := 0 to High(AAgreed) do
     begin
       if AAgreed[i].Block = 0 then
@@ -684,9 +694,13 @@ begin
         Key := '#' + IntToHex(ChangeHash(AAgreed[i]), 8);
         if Have.Find(Key, At) then
         begin
-          { From the first of those alike. }
+          { From the first of those alike not taken yet. A hash shared
+            by changes that differ leaves those not taken, which
+            SameChange still tells apart. }
           while (At > 0) and (Have[At - 1] = Key) do
             Dec(At);
+          Start := At;
+          At := Skip[Start];
           while not Kept and (At < Have.Count) and (Have[At] = Key) do
           begin
             Other := PtrInt(Have.Objects[At]);
@@ -695,6 +709,11 @@ begin
               Used[Other] := True;
             Inc(At);
           end;
+          At := Skip[Start];
+          while (At < Have.Count) and (Have[At] = Key) and
+            Used[PtrInt(Have.Objects[At])] do
+            Inc(At);
+          Skip[Start] := At;
         end;
       end;
       if not Kept then
@@ -1238,13 +1257,43 @@ function FindJSONArray(const AText: string; AAnyObject: boolean): TJSONArray;
           Exit(True);
   end;
 
+  { The '[' at AText[AAt] opens an array of objects: an opening brace
+    comes next, whitespace passed over. }
+  function OpensObjects(AAt: integer): boolean;
+  begin
+    Inc(AAt);
+    while (AAt <= Length(AText)) and (AText[AAt] in [' ', #9, #10, #13]) do
+      Inc(AAt);
+    Result := (AAt <= Length(AText)) and (AText[AAt] = '{');
+  end;
+
+  { The '[' at AAt parses up to one of the ']' after it. }
+  function ParsesFrom(AAt: integer; const ACloses: array of integer): boolean;
+  var
+    k: integer;
+    Tried: TJSONData;
+  begin
+    for k := 0 to High(ACloses) do
+      if ACloses[k] > AAt then
+      begin
+        try
+          Tried := GetJSON(Copy(AText, AAt, ACloses[k] - AAt + 1));
+        except
+          Continue;
+        end;
+        Tried.Free;
+        Exit(True);
+      end;
+    Result := False;
+  end;
+
 const
   { Brackets tried each way, so prose full of them costs little. }
   MaxTries = 20;
 var
   Opens, Closes: array of integer;
   Data: TJSONData;
-  i, o, c: integer;
+  i, o, c, k: integer;
 begin
   Result := nil;
   Opens := nil;
@@ -1266,7 +1315,19 @@ begin
         Continue;
       end;
       if (Data is TJSONArray) and HasObject(Data) then
+      begin
+        { An array of objects before it that is broken (an item that is
+          no JSON, a comma too many) was the answer: what comes later, a
+          "[]" in the prose or an array inside one of its items, is not
+          taken in its place. }
+        for k := 0 to o - 1 do
+          if OpensObjects(Opens[k]) and not ParsesFrom(Opens[k], Closes) then
+          begin
+            Data.Free;
+            Exit(nil);
+          end;
         Exit(TJSONArray(Data));
+      end;
       Data.Free;
     end;
 end;

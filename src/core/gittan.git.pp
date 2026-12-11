@@ -1794,6 +1794,8 @@ type
   end;
 function GetFileInformationByHandleEx(AHandle: THandle; AClass: integer; AInfo: Pointer;
   ASize: cardinal): LongBool; stdcall; external 'kernel32' name 'GetFileInformationByHandleEx';
+function GetFileAttributesW(AName: PWideChar): cardinal; stdcall;
+  external 'kernel32' name 'GetFileAttributesW';
 {$endif}
 
 function EnvironmentVariable(const AName: string): string;
@@ -4817,6 +4819,76 @@ begin
   {$ENDIF}
 end;
 
+{ True only when the path is surely not there: the look itself says so,
+  not a folder on the way that cannot be searched. }
+function PathAbsent(const AFull: string): boolean;
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+var
+  St: Stat;
+begin
+  Result := (FpLStat(AFull, St) <> 0) and
+    ((fpgeterrno = ESysENOENT) or (fpgeterrno = ESysENOTDIR));
+end;
+{$ELSEIF DEFINED(WINDOWS)}
+const
+  InvalidAttributes = cardinal($FFFFFFFF);
+  ErrorFileNotFound = 2;
+  ErrorPathNotFound = 3;
+var
+  Err: integer;
+begin
+  Result := GetFileAttributesW(PWideChar(UTF8Decode(AFull))) = InvalidAttributes;
+  if Result then
+  begin
+    Err := GetLastOSError;
+    Result := (Err = ErrorFileNotFound) or (Err = ErrorPathNotFound);
+  end;
+end;
+{$ELSE}
+begin
+  Result := True;
+end;
+{$ENDIF}
+
+{ True when both paths are the same entry on disk: one file under two
+  spellings on a volume that ignores case (or composes names), its
+  device and inode, or volume and file index, the same. }
+function SameDiskEntry(const A, B: string): boolean;
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+var
+  StA, StB: Stat;
+begin
+  Result := (FpLStat(A, StA) = 0) and (FpLStat(B, StB) = 0) and
+    (StA.st_dev = StB.st_dev) and (StA.st_ino = StB.st_ino);
+end;
+{$ELSEIF DEFINED(WINDOWS)}
+  function Identity(const AName: string; out AInfo: TByHandleInfo): boolean;
+  var
+    Handle: THandle;
+  begin
+    { Backup semantics for a folder, and the link itself. }
+    Handle := CreateFileW(PWideChar(UTF8Decode(AName)), 0, 7, nil, 3, $02200000, 0);
+    Result := Handle <> THandle(-1);
+    if Result then
+      try
+        Result := GetFileInformationByHandle(Handle, AInfo);
+      finally
+        CloseHandle(Handle);
+      end;
+  end;
+var
+  InfoA, InfoB: TByHandleInfo;
+begin
+  Result := Identity(A, InfoA) and Identity(B, InfoB) and
+    (InfoA.Volume = InfoB.Volume) and (InfoA.IndexHigh = InfoB.IndexHigh) and
+    (InfoA.IndexLow = InfoB.IndexLow);
+end;
+{$ELSE}
+begin
+  Result := False;
+end;
+{$ENDIF}
+
 function FileFingerprint(const AFull: string): string;
 var
   Ok: boolean;
@@ -4841,8 +4913,13 @@ begin
   AOk := True;
   if LinkTargetAt(AFull, Target) then
     Exit('l' + Target);
+  { Gone only when the look says so: a folder on the way that cannot be
+    searched hides the file without its being gone. }
   if not StatExact(AFull, Info) then
+  begin
+    AOk := PathAbsent(AFull);
     Exit('-');
+  end;
   { A submodule: the commit checked out in it, which a checkout there
     moves while the folder's size and mode stay. }
   if (Info.Attr and faDirectory) <> 0 then
@@ -5436,9 +5513,9 @@ function TGittanRepo.Commit(const AMessage: string; APaths: TStrings;
 var
   Output, Entry, Path, XY, Op, Err, SpecFile, AddFile, MsgFile, PartFile, Index,
     Source: string;
-  Fields, Chosen, Spec, Added, Untrack: TStringList;
+  Fields, Chosen, Spec, Added, Untrack, Aliased: TStringList;
   Args: TStringArray;
-  Whole: boolean;
+  Whole, Same: boolean;
   i: integer;
 
   { Runs git on the real index, again for a second or two while another
@@ -5536,6 +5613,17 @@ var
       Result := RunGit(FRoot, ['read-tree', '--empty'], Output, Index);
     if not Result then
       Exit;
+    { The old name of a rename in case alone goes first: git adds no
+      file under a name the index holds in another case. }
+    if Aliased.Count > 0 then
+    begin
+      WriteBytes(AddFile, NulList(Aliased));
+      Result := RunGit(FRoot, ['--literal-pathspecs', 'rm', '--cached', '-q',
+        '--ignore-unmatch', '--pathspec-from-file=' + AddFile, '--pathspec-file-nul'],
+        Output, Index);
+      if not Result then
+        Exit;
+    end;
     WriteBytes(SpecFile, NulList(Spec));
     Result := RunGit(FRoot, ['--literal-pathspecs', 'add', '-A',
       '--pathspec-from-file=' + SpecFile, '--pathspec-file-nul'], Output, Index) and
@@ -5563,9 +5651,20 @@ var
     { And should one have begun in just that time, the commit is its
       merge commit: said, so that nothing goes on from it, with its id,
       which tells a commit made from one that was refused. The index is
-      the merge's to finish now, and left alone. }
-    if (coNoOperation in AOptions) and RunGit(FRoot, ['rev-list', '--parents', '-n', '1',
-      'HEAD'], Output) and (Length(Trim(Output).Split([' '])) > 2) then
+      the merge's to finish now, and left alone. A look that fails is
+      no answer either: the commit is made, unchecked, and said so. }
+    if (coNoOperation in AOptions) and not RunGit(FRoot, ['rev-list', '--parents', '-n',
+      '1', 'HEAD'], Output) then
+    begin
+      Err := FError;
+      if RunGit(FRoot, ['rev-parse', 'HEAD'], Output) then
+        AId := Trim(Output);
+      if AId = '' then
+        AId := '?';
+      FError := 'The commit was made but could not be checked: ' + Err;
+      Exit(False);
+    end;
+    if (coNoOperation in AOptions) and (Length(Trim(Output).Split([' '])) > 2) then
     begin
       AId := Trim(Output).Split([' '])[0];
       FError := 'A merge begun while the commit was made went into it: the last commit ' +
@@ -5573,6 +5672,11 @@ var
       Exit(False);
     end;
     Err := FError;
+    if Aliased.Count > 0 then
+    begin
+      Spec.AddStrings(Aliased);
+      WriteBytes(SpecFile, NulList(Spec));
+    end;
     if not RunUnlocked(['--literal-pathspecs', 'reset', '-q', '--pathspec-from-file=' +
       SpecFile, '--pathspec-file-nul']) then
       FCommitNote := FError;
@@ -5605,6 +5709,7 @@ begin
   Spec := TStringList.Create;
   Added := TStringList.Create;
   Untrack := TStringList.Create;
+  Aliased := TStringList.Create;
   SpecFile := TempFileName('gittan-paths-');
   AddFile := TempFileName('gittan-add-');
   MsgFile := TempFileName('gittan-message-');
@@ -5635,18 +5740,27 @@ begin
       begin
         if (i < Fields.Count) and (Pos('R', XY) > 0) and (Chosen.IndexOf(Path) >= 0) then
         begin
+          { A rename in case alone on a volume that ignores case finds
+            the new file under the old name too: the same entry, which
+            is no source back. git commit --only refuses both names
+            ("will not add file alias"), so the commit goes through an
+            index of its own, the old name taken out of it first. }
+          Same := SameDiskEntry(FullPath(Fields[i]), FullPath(Path));
           { A planned commit takes the rename as it was laid out: with
             its source on disk again, the source's path would commit
             that file back, and the rename would be a copy. }
-          if (coNoOperation in AOptions) and (FileExists(FullPath(Fields[i])) or
-            DirectoryExists(FullPath(Fields[i])) or
+          if (coNoOperation in AOptions) and not Same and
+            (FileExists(FullPath(Fields[i])) or DirectoryExists(FullPath(Fields[i])) or
             LinkTargetAt(FullPath(Fields[i]), Source)) then
           begin
             FError := Format('Not committed: %s, renamed to %s, is on disk again.',
               [Fields[i], Path]);
             Exit(False);
           end;
-          Spec.Add(Fields[i]);
+          if Same then
+            Aliased.Add(Fields[i])
+          else
+            Spec.Add(Fields[i]);
         end;
         Inc(i);
       end;
@@ -5666,7 +5780,8 @@ begin
       if Added.IndexOf(Path) >= 0 then
         Added.Delete(Added.IndexOf(Path));
 
-    if ((Length(AParts) > 0) or (Untrack.Count > 0)) and not Whole then
+    if ((Length(AParts) > 0) or (Untrack.Count > 0) or (Aliased.Count > 0)) and
+      not Whole then
       Exit(CommitThroughIndex);
     if Added.Count > 0 then
     begin
@@ -5714,6 +5829,7 @@ begin
     Spec.Free;
     Added.Free;
     Untrack.Free;
+    Aliased.Free;
     DeleteFile(SpecFile);
     DeleteFile(AddFile);
     DeleteFile(MsgFile);

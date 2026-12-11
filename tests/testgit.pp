@@ -101,6 +101,7 @@ type
     procedure TestCommitPartOfDeletedScript;
     procedure TestCommitMerge;
     procedure TestCommitRenameBack;
+    procedure TestCommitRenameCase;
     procedure TestToolSearchPath;
     procedure TestNodeManagerBins;
     procedure TestPushFetchPull;
@@ -2651,6 +2652,37 @@ begin
   end;
 end;
 
+{ A rename in case alone on a volume that ignores case finds the new
+  file under the old name too: the same file, no source back. }
+procedure TGitRepoTest.TestCommitRenameCase;
+var
+  Paths: TStringList;
+  Head, Id, Tree: string;
+begin
+  MakeHistory;
+  WriteFile('x.txt', 'x');
+  if not FileExists(IncludeTrailingPathDelimiter(FDir) + 'X.TXT') then
+    Exit;
+  DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'x.txt');
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Git(['mv', 'a.txt', 'A.txt']);
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Paths := TStringList.Create;
+  try
+    Paths.Add('A.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('renamed', Paths, False, Id, nil, [coNoOperation]));
+    AssertTrue(Head <> Trim(Git(['rev-parse', 'HEAD'])));
+    Tree := Git(['ls-tree', '-z', '--name-only', 'HEAD']);
+    AssertTrue(Tree, Pos('A.txt'#0, Tree) > 0);
+    AssertFalse(Tree, Pos('a.txt'#0, Tree) > 0);
+    AssertEquals('nothing left over', '', Git(['status', '--porcelain', '-z']));
+  finally
+    Paths.Free;
+  end;
+end;
+
 { Gittan's PATH comes first and no folder twice; git is found on it,
   and the hooks git runs get it as their PATH. }
 procedure TGitRepoTest.TestToolSearchPath;
@@ -5026,13 +5058,30 @@ begin
   FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'none', Ok);
   AssertTrue('no file is a fingerprint too', Ok);
   {$ifdef unix}
-  { A file that cannot be read is no fingerprint to compare. }
-  AssertEquals(0, FpChmod(Name, &000));
-  try
-    Was := FileFingerprint(Name, Ok);
-    AssertFalse(Was, Ok);
-  finally
-    FpChmod(Name, &644);
+  { A file that cannot be read is no fingerprint to compare, nor one in
+    a folder that cannot be searched, which is not gone. Root reads and
+    searches them all the same. }
+  if FpGeteuid <> 0 then
+  begin
+    AssertEquals(0, FpChmod(Name, &000));
+    try
+      Was := FileFingerprint(Name, Ok);
+      AssertFalse(Was, Ok);
+    finally
+      FpChmod(Name, &644);
+    end;
+    ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'shut');
+    WriteFile('shut' + PathDelim + 'f.txt', 'f');
+    AssertEquals(0, FpChmod(IncludeTrailingPathDelimiter(FDir) + 'shut', &000));
+    try
+      Was := FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'shut' + PathDelim +
+        'f.txt', Ok);
+      AssertFalse('in a folder that cannot be searched: ' + Was, Ok);
+    finally
+      FpChmod(IncludeTrailingPathDelimiter(FDir) + 'shut', &755);
+    end;
+    FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'none', Ok);
+    AssertTrue('no file is still a fingerprint', Ok);
   end;
   Was := FileFingerprint(Name);
   AssertEquals(0, FpChmod(Name, &755));

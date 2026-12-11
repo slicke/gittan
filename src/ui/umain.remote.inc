@@ -986,8 +986,9 @@ begin
     StartLfsLocks;
   end;
   { A commit started while the action waited: it waits for that too,
-    and CommitJobDone runs it, where StartRemote refused it unsaid. }
-  if FPendingRemote and (FCommitJob = nil) then
+    and CommitJobDone runs it, where StartRemote refused it unsaid;
+    Commit All between two commits runs it from ComposeEnd. }
+  if FPendingRemote and (FCommitJob = nil) and not FComposing then
     RunPendingRemote;
 end;
 

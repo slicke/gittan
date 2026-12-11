@@ -290,6 +290,11 @@ type
     Part: TGittanChanges;
   end;
   TComposeMemos = array of TComposeMemo;
+  {** What stat told of each changed file (WholeStamp) before its changes
+    were read for a plan: Paths and Stamps go together. }
+  TComposeWholeStamps = record
+    Paths, Stamps: TStringArray;
+  end;
 
   TRepoFrame = class(TFrame)
     Edit: TATSynEdit;
@@ -425,11 +430,17 @@ type
       All was answered: an edit since is no other change (SameChange),
       and is not committed under the message written for it. }
     FComposeShown: TGittanChanges;
-    { Of each of FComposeShown whose text does not show all of it
-      (ShownInPart: a binary, a file past those diffed or past the
-      lines its text holds), what stat told of it then (WholeStamp);
-      '' for the others. }
-    FComposeWholeStamps: array of string;
+    { Of each of FComposeShown, what stat told of it before its changes
+      were read for the plan the dialog showed (FPlanStamps): its text
+      and counts cannot tell an edit of a binary, of a file past those
+      diffed or past the lines its text holds, nor of a file planned
+      whole that comes in blocks now. '' for one not stamped. }
+    FComposeWholeStamps: TStringArray;
+    { What stat told of each changed file before the changes of the plan
+      in the dialog were read (ShowPlan), and before those the agent was
+      asked to plan from the dialog (StartSplitJob), which become
+      FPlanStamps when its plan takes the place of the one shown. }
+    FPlanStamps, FAskedStamps: TComposeWholeStamps;
     { The plan as Commit All was answered with, each commit's changes a
       copy: a block edited or undone since is dropped from FCommitPlan
       by SyncPlan, and its commit is not made without it (ChangeLost). }
@@ -2038,7 +2049,10 @@ type
     function ComposeChanges(AFresh: TStrings = nil): TGittanChanges;
     function ComposeStamp(const APath: string; out AOk: boolean): string;
     function WholeStamp(const APath: string): string;
-    function WholeStampChanged(const AChanges: TGittanChanges): string;
+    function WholeStampChanged(const AShown: TGittanChanges; const AStamps: TStringArray;
+      const AChanges: TGittanChanges): string;
+    function TakeWholeStamps: TComposeWholeStamps;
+    function PlanStampsOf(const AChanges: TGittanChanges): TStringArray;
     procedure MenuComposeClick(Sender: TObject);
     {** The plan in the dialog (gittan.composedlg), brought in step with
       the changes first, a plan of one commit when there is none; then
@@ -4089,6 +4103,8 @@ resourcestring
   rsLfsDownloaded = 'Downloaded %s';
   rsLfsDownloadFailed = 'The Git LFS download failed';
   rsWaitingDropped = 'The waiting fetch, pull or push was dropped, as the commit failed';
+  rsComposeWaitingDropped = 'The waiting fetch, pull or push was dropped, as Commit All ' +
+    'stopped short';
   rsWaitingForFetch = 'Waiting for the background fetch...';
   rsAlreadyWaiting = 'Another action is already waiting for the background fetch.';
   rsLfsMissingTitle = 'Git LFS is not installed';

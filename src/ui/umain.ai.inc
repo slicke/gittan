@@ -811,6 +811,13 @@ begin
     begin
       if FStats[i].Kind = ckConflict then
         Continue;
+      { A submodule with changes inside it alone, its commit the one
+        recorded: nothing a commit here takes. One moved to another
+        commit (1 added, 1 deleted) stays. }
+      if (FStats[i].Kind = ckModified) and (FStats[i].Added = 0) and
+        (FStats[i].Deleted = 0) and not FStats[i].Binary and
+        (SubmoduleAt(FStats[i].Path) >= 0) then
+        Continue;
       Diff := not FStats[i].Binary and ((Diffs < ComposeMaxDiffs) or
         PlannedInBlocks(FStats[i].Path));
       if Diff then
@@ -937,6 +944,8 @@ var
 begin
   if (FSplitJob <> nil) or not AIAvailable or not CanCompose then
     Exit;
+  { Before the changes are read, so an edit while they are is seen. }
+  FAskedStamps := TakeWholeStamps;
   Changes := ComposeChanges;
   if Changes = nil then
     Exit;
@@ -980,6 +989,8 @@ begin
     if Job.Ok then
     begin
       FPlanAgent := Job.AgentName;
+      { The dialog shows the changes the agent planned from now. }
+      FPlanStamps := FAskedStamps;
       Done(Job.Plan, '');
     end
     else
@@ -1050,6 +1061,10 @@ begin
   if not CanCompose or FComposing or FComposeOpen or (FSplitJob <> nil) then
     Exit;
   Setup := Default(TGittanComposeSetup);
+  { What stat tells of each file before its changes are read for the
+    dialog: an edit from then on is seen, by Show in Commit Section and
+    by Commit All, of a file planned whole (WholeStampChanged). }
+  FPlanStamps := TakeWholeStamps;
   Changes := ComposeChanges;
   if Changes = nil then
   begin
@@ -1112,6 +1127,14 @@ begin
   Look.ListDot := Palette.Accent;
   Look.ListAdded := Palette.Added;
   Look.ListDeleted := Palette.Deleted;
+  { Commit Again of a planned commit that failed is held to the plan and
+    branch Commit All had then (FRetryPlanned), which this dialog takes
+    the place of. }
+  if FNoticeCommit and FNoticePlanned and FNotice.Visible and not FNotice.Busy then
+  begin
+    FNotice.Close;
+    FNoticeCommit := False;
+  end;
   FComposeOpen := True;
   FComposeBranch := ComposeBranch;
   try
@@ -1154,9 +1177,11 @@ begin
           begin
             SyncPlan(FCommitPlan, Changes, Index, Merged);
             { A file whose blocks are one whole change now went to one
-              commit with the count unchanged: looked at again too. }
+              commit with the count unchanged: looked at again too. So is
+              a file shown whole that stat tells was edited since. }
             if (Index < 0) or (Length(FCommitPlan[Index].Changes) <> Had) or
-              (Merged <> nil) or (WholeNotShown(Shown, FCommitPlan[Index].Changes) <> '') then
+              (Merged <> nil) or (WholeNotShown(Shown, FCommitPlan[Index].Changes) <> '') or
+              (WholeStampChanged(Shown, PlanStampsOf(Shown), FCommitPlan[Index].Changes) <> '') then
               StatusNote(rsPlanStale, True)
             else
             begin
@@ -1304,10 +1329,11 @@ begin
   begin
     Edited := WholeNotShown(FComposeShown, FCommitPlan[0].Changes);
     { Nor can its text and counts tell an edit of a binary, of a file
-      past those diffed or past the lines its text holds: what stat
-      tells of it as Commit All was answered does. }
+      past those diffed or past the lines its text holds, nor of one
+      that comes in blocks now (SyncPlan): what stat told of it before
+      the dialog read it does. }
     if Edited = '' then
-      Edited := WholeStampChanged(FCommitPlan[0].Changes);
+      Edited := WholeStampChanged(FComposeShown, FComposeWholeStamps, FCommitPlan[0].Changes);
     if Edited <> '' then
     begin
       ComposeEnd(StringReplace(Format(rsComposeWholeChanged, [FComposeMade, Edited]),
@@ -1374,25 +1400,19 @@ end;
 { The plan's files taken whole as the dialog showed them, which Commit
   All was agreed to with (WholeNotShown), and the plan itself, each
   commit's changes a copy, since SyncPlan writes into them (ChangeLost).
-  Of a file whose text does not show all of it (ShownInPart) what stat
-  tells (FileStatStamp), cheap for thousands of files, in
-  FComposeWholeStamps. }
+  Of each file taken whole, what stat told (FileStatStamp, cheap for
+  thousands of files) before the dialog read its changes (FPlanStamps),
+  in FComposeWholeStamps. }
 procedure TRepoFrame.KeepComposeShown;
 var
   i, j: integer;
 begin
   FComposeShown := nil;
-  FComposeWholeStamps := nil;
   for i := 0 to High(FCommitPlan) do
     for j := 0 to High(FCommitPlan[i].Changes) do
       if FCommitPlan[i].Changes[j].Block = 0 then
-      begin
         Insert(FCommitPlan[i].Changes[j], FComposeShown, Length(FComposeShown));
-        SetLength(FComposeWholeStamps, Length(FComposeShown));
-        if ShownInPart(FCommitPlan[i].Changes[j]) then
-          FComposeWholeStamps[High(FComposeWholeStamps)] := WholeStamp(
-            FCommitPlan[i].Changes[j].Path);
-      end;
+  FComposeWholeStamps := PlanStampsOf(FComposeShown);
   FComposeAgreed := Copy(FCommitPlan);
   for i := 0 to High(FComposeAgreed) do
     FComposeAgreed[i].Changes := Copy(FCommitPlan[i].Changes);
@@ -1406,10 +1426,15 @@ begin
     SetDirSeparators(APath));
 end;
 
-{ The path of a file AChanges takes whole whose stat was taken as
-  Commit All was answered (FComposeWholeStamps) and is another now; ''
-  for none. }
-function TRepoFrame.WholeStampChanged(const AChanges: TGittanChanges): string;
+{ The path of a change of AChanges, whole or a block, of a file AShown
+  has whole with a stamp (AStamps, beside AShown's changes) that is
+  another now; '' for none. A block is held to it too: a file planned
+  whole that comes in blocks now (SyncPlan puts them in its place, a
+  deletion restored but a line, a file come under those diffed) is
+  not committed under the message written for it, unless stat tells
+  the same of it. }
+function TRepoFrame.WholeStampChanged(const AShown: TGittanChanges;
+  const AStamps: TStringArray; const AChanges: TGittanChanges): string;
 var
   Stamped: TStringList;
   i, At: integer;
@@ -1421,18 +1446,65 @@ begin
     Stamped.CaseSensitive := True;
     Stamped.Sorted := True;
     Stamped.Duplicates := dupIgnore;
-    for i := 0 to High(FComposeShown) do
-      if (i <= High(FComposeWholeStamps)) and (FComposeWholeStamps[i] <> '') then
-        Stamped.AddObject(FComposeShown[i].Path, TObject(PtrInt(i)));
+    for i := 0 to High(AShown) do
+      if (i <= High(AStamps)) and (AStamps[i] <> '') then
+        Stamped.AddObject(AShown[i].Path, TObject(PtrInt(i)));
     if Stamped.Count = 0 then
       Exit;
     for i := 0 to High(AChanges) do
-      if (AChanges[i].Block = 0) and Stamped.Find(AChanges[i].Path, At) and
-        (WholeStamp(AChanges[i].Path) <>
-        FComposeWholeStamps[PtrInt(Stamped.Objects[At])]) then
+      { A file's blocks are side by side: its stat is taken once. }
+      if ((i = 0) or (AChanges[i - 1].Path <> AChanges[i].Path)) and
+        Stamped.Find(AChanges[i].Path, At) and
+        (WholeStamp(AChanges[i].Path) <> AStamps[PtrInt(Stamped.Objects[At])]) then
         Exit(AChanges[i].Path);
   finally
     Stamped.Free;
+  end;
+end;
+
+{ What stat tells of each changed file but a conflict (WholeStamp), as
+  ComposeChanges goes through them: taken before it reads them. }
+function TRepoFrame.TakeWholeStamps: TComposeWholeStamps;
+var
+  i, n: integer;
+begin
+  Result := Default(TComposeWholeStamps);
+  SetLength(Result.Paths, Length(FStats));
+  SetLength(Result.Stamps, Length(FStats));
+  n := 0;
+  for i := 0 to High(FStats) do
+    if FStats[i].Kind <> ckConflict then
+    begin
+      Result.Paths[n] := FStats[i].Path;
+      Result.Stamps[n] := WholeStamp(FStats[i].Path);
+      Inc(n);
+    end;
+  SetLength(Result.Paths, n);
+  SetLength(Result.Stamps, n);
+end;
+
+{ Beside each change of AChanges taken whole, its file's stamp in
+  FPlanStamps; '' for a block and a file not stamped. }
+function TRepoFrame.PlanStampsOf(const AChanges: TGittanChanges): TStringArray;
+var
+  Paths: TStringList;
+  i, At: integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(AChanges));
+  Paths := TStringList.Create;
+  try
+    Paths.UseLocale := False;
+    Paths.CaseSensitive := True;
+    Paths.Sorted := True;
+    Paths.Duplicates := dupIgnore;
+    for i := 0 to High(FPlanStamps.Paths) do
+      Paths.AddObject(FPlanStamps.Paths[i], TObject(PtrInt(i)));
+    for i := 0 to High(AChanges) do
+      if (AChanges[i].Block = 0) and Paths.Find(AChanges[i].Path, At) then
+        Result[i] := FPlanStamps.Stamps[PtrInt(Paths.Objects[At])];
+  finally
+    Paths.Free;
   end;
 end;
 
@@ -1464,6 +1536,19 @@ begin
   else if FComposeMade > 1 then
     StatusNote(Format(rsComposeDone, [FComposeMade]));
   UpdateSplitItem;
+  { A fetch, pull or push asked for while the plan's commits were made
+    waited for all of them (CommitJobDone): it goes once they are made,
+    or with the background fetch's end when that still runs; a plan
+    stopped short is no branch to push, and it is dropped. Last, so its
+    busy note is not written over. }
+  if FPendingRemote then
+    if ANote <> '' then
+    begin
+      FPendingRemote := False;
+      StatusNote(rsComposeWaitingDropped, True);
+    end
+    else if (FAutoFetchJob = nil) and (FCommitJob = nil) then
+      RunPendingRemote;
 end;
 
 { ---------------------------------------------------------------------------
