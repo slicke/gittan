@@ -1197,9 +1197,10 @@ begin
             SyncPlan(FCommitPlan, Changes, Index, Merged);
             { A file whose blocks are one whole change now went to one
               commit with the count unchanged: looked at again too. So is
-              a file shown whole that stat tells was edited since. }
+              a file shown whole that stat tells was edited since, and a
+              block edited into one that took its place, the count the same. }
             if (Index < 0) or (Length(FCommitPlan[Index].Changes) <> Had) or
-              (Merged <> nil) or (WholeNotShown(Shown, FCommitPlan[Index].Changes) <> '') or
+              (Merged <> nil) or (ChangeLost(Shown, FCommitPlan[Index].Changes) <> '') or (WholeNotShown(Shown, FCommitPlan[Index].Changes) <> '') or
               (WholeStampChanged(Shown, PlanStampsOf(Shown), FCommitPlan[Index].Changes) <> '') then
               StatusNote(rsPlanStale, True)
             else
