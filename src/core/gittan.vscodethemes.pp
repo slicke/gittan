@@ -123,29 +123,15 @@ end;
 
 { ---- reading ---- }
 
-{ The JSON (comments and trailing commas allowed) of AFileName, or nil
-  when it cannot be read, is no plain file (a FIFO there would hold the
-  read until something wrote to it), is too large or too deep, or is no
-  object. }
-function ReadJsonFile(const AFileName: string): TJSONObject;
+{ The JSON object S holds (comments and trailing commas allowed), or nil
+  when it is too deep, no JSON or no object. }
+function ParseJsonObject(S: RawByteString): TJSONObject;
 var
-  S: RawByteString;
   P: TJSONParser;
   D: TJSONData;
-  SR: TSearchRec;
-  Size: int64;
 begin
   Result := nil;
-  if not IsRegularFile(AFileName) then
-    Exit;
-  if FindFirst(AFileName, faAnyFile, SR) <> 0 then
-    Exit;
-  Size := SR.Size;
-  FindClose(SR);
-  if Size > MaxJsonBytes then
-    Exit;
   try
-    S := ReadFileBytes(AFileName);
     { A UTF-8 byte order mark, which some theme files start with. }
     if Copy(S, 1, 3) = #$EF#$BB#$BF then
       Delete(S, 1, 3);
@@ -166,6 +152,18 @@ begin
   except
     Result := nil;
   end;
+end;
+
+{ The JSON object of AFileName, or nil when it cannot be read, is no
+  plain file (a FIFO there would hold the read until something wrote to
+  it), is larger than MaxJsonBytes, or ParseJsonObject gives none. }
+function ReadJsonFile(const AFileName: string): TJSONObject;
+var
+  S: RawByteString;
+begin
+  Result := nil;
+  if ReadPlainFileBytes(AFileName, MaxJsonBytes, S) then
+    Result := ParseJsonObject(S);
 end;
 
 function ParseThemeColor(const S: string): cardinal;
@@ -290,6 +288,47 @@ begin
   end;
 end;
 
+{ Where the DOCTYPE of AXml starts, 0 for none: the one in its prolog,
+  after the XML declaration, comments, processing instructions and white
+  space, so the text "<!DOCTYPE" in a comment before it, or in what
+  follows the root element's start, is none. }
+function DocTypeStart(const AXml: RawByteString): SizeInt;
+const
+  DocType = '<!DOCTYPE';
+var
+  i, Stop: SizeInt;
+begin
+  Result := 0;
+  i := 1;
+  if Copy(AXml, 1, 3) = #$EF#$BB#$BF then
+    i := 4;
+  while i <= Length(AXml) do
+  begin
+    if AXml[i] in [' ', #9, #10, #13] then
+      Inc(i)
+    else if Copy(AXml, i, 4) = '<!--' then
+    begin
+      Stop := Pos('-->', AXml, i + 4);
+      if Stop = 0 then
+        Exit;
+      i := Stop + 3;
+    end
+    else if Copy(AXml, i, 2) = '<?' then
+    begin
+      Stop := Pos('?>', AXml, i + 2);
+      if Stop = 0 then
+        Exit;
+      i := Stop + 2;
+    end
+    else
+    begin
+      if Copy(AXml, i, Length(DocType)) = DocType then
+        Result := i;
+      Exit;
+    end;
+  end;
+end;
+
 { Whether the XML has a DOCTYPE with declarations of its own (an
   internal subset, in brackets) or declares an entity: fcl-xml expands
   entities as it reads, and a few that each name the one before ten
@@ -305,7 +344,7 @@ var
 begin
   if (Pos(#0, AXml) > 0) or (Pos('<!ENTITY', AXml) > 0) then
     Exit(True);
-  i := Pos(DocType, AXml);
+  i := DocTypeStart(AXml);
   if i = 0 then
     Exit(False);
   Inc(i, Length(DocType));
@@ -343,7 +382,7 @@ var
   i, Start: SizeInt;
   Quote: char;
 begin
-  Start := Pos(DocType, AXml);
+  Start := DocTypeStart(AXml);
   if Start = 0 then
     Exit;
   UniqueString(AXml);
@@ -375,23 +414,15 @@ var
   Entry, Scope, Settings, Fore, Style: TDOMNode;
   ScopeText: TJSONString;
   Foreground, FontStyle: string;
-  SR: TSearchRec;
-  Size: int64;
   Bytes: RawByteString;
 begin
-  if not IsRegularFile(AFileName) then
-    Exit;
-  if FindFirst(AFileName, faAnyFile, SR) <> 0 then
-    Exit;
-  Size := SR.Size;
-  FindClose(SR);
-  if Size > MaxJsonBytes then
+  { A plain file of at most MaxJsonBytes only. }
+  if not ReadPlainFileBytes(AFileName, MaxJsonBytes, Bytes) then
     Exit;
   Doc := nil;
   Source := nil;
   try
     try
-      Bytes := ReadFileBytes(AFileName);
       { Elements nested without end would use up the stack, in the
         parser and again when the document is freed. }
       if XmlTooDeep(Bytes) or XmlDeclaresEntities(Bytes) then
@@ -717,30 +748,20 @@ var
   Ref: TVSCodeThemeRef;
   Path, Fallback: string;
   Nls: TJSONObject;
-  NlsRead, TooLarge: boolean;
-  SR: TSearchRec;
+  NlsRead: boolean;
 begin
   Nls := nil;
   NlsRead := False;
-  { A plain file only: a FIFO in its place would hold the read. }
-  if not IsRegularFile(AExtDir + 'package.json') then
+  { A plain file only (a FIFO in its place would hold the read), and one
+    past MaxJsonBytes is not read at all. }
+  if not ReadPlainFileBytes(AExtDir + 'package.json', MaxJsonBytes, S) then
     Exit;
-  { Most extensions bring no theme; their package.json is not parsed,
-    and one past what ReadJsonFile takes is not read at all. }
-  if (FindFirst(AExtDir + 'package.json', faAnyFile, SR) <> 0) then
+  { Most extensions bring no theme; their package.json is not parsed.
+    A JSON string may write a letter of the key as \u0074, so a file
+    with such an escape is parsed though "themes" is not in it. }
+  if (Pos('"themes"', S) = 0) and (Pos('\u', S) = 0) then
     Exit;
-  TooLarge := SR.Size > MaxJsonBytes;
-  FindClose(SR);
-  if TooLarge then
-    Exit;
-  try
-    S := ReadFileBytes(AExtDir + 'package.json');
-  except
-    Exit;
-  end;
-  if Pos('"themes"', S) = 0 then
-    Exit;
-  Pkg := ReadJsonFile(AExtDir + 'package.json');
+  Pkg := ParseJsonObject(S);
   if Pkg = nil then
     Exit;
   try

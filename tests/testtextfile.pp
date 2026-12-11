@@ -16,6 +16,7 @@ type
   published
     procedure TestReadFileBytes;
     procedure TestIsRegularFile;
+    procedure TestReadPlainFileBytes;
     procedure TestSplitLf;
     procedure TestBareLine;
     procedure TestNextLine;
@@ -64,6 +65,47 @@ begin
     AssertEquals('', ReadFileBytes(Path));
   finally
     DeleteFile(Path);
+  end;
+end;
+
+{ A plain file up to the limit, through a link too; nothing larger,
+  no folder, nothing missing, and on Unix a FIFO with no writer passed
+  over without waiting. }
+procedure TTextFileTest.TestReadPlainFileBytes;
+var
+  Dir, Path: string;
+  Bytes: RawByteString;
+begin
+  Dir := IncludeTrailingPathDelimiter(GetTempDir) + 'gittan-plainread-' +
+    IntToStr(GetProcessID) + PathDelim;
+  RemoveTree(Dir);
+  ForceDirectories(Dir);
+  try
+    Path := Dir + 'a.txt';
+    AssertFalse('missing', ReadPlainFileBytes(Path, 100, Bytes));
+    AssertEquals('', Bytes);
+    AssertFalse('a folder', ReadPlainFileBytes(Dir, 100, Bytes));
+    WriteFileReplacing(Path, 'a'#0'b'#13#10);
+    AssertTrue(ReadPlainFileBytes(Path, 100, Bytes));
+    AssertEquals('a'#0'b'#13#10, Bytes);
+    AssertTrue('at the limit', ReadPlainFileBytes(Path, 5, Bytes));
+    AssertFalse('over the limit', ReadPlainFileBytes(Path, 4, Bytes));
+    AssertEquals('', Bytes);
+    WriteFileReplacing(Path, '');
+    AssertTrue('empty', ReadPlainFileBytes(Path, 0, Bytes));
+    AssertEquals('', Bytes);
+    {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+    WriteFileReplacing(Path, 'linked');
+    AssertEquals(0, FpSymlink(PChar(Path), PChar(Dir + 'link')));
+    AssertTrue('through a link', ReadPlainFileBytes(Dir + 'link', 100, Bytes));
+    AssertEquals('linked', Bytes);
+    AssertEquals(0, FpMkFifo(Dir + 'fifo', &600));
+    AssertFalse('a FIFO', ReadPlainFileBytes(Dir + 'fifo', 100, Bytes));
+    AssertEquals(0, FpSymlink(PChar(Dir + 'fifo'), PChar(Dir + 'tofifo')));
+    AssertFalse('a link to a FIFO', ReadPlainFileBytes(Dir + 'tofifo', 100, Bytes));
+    {$ENDIF}
+  finally
+    RemoveTree(Dir);
   end;
 end;
 

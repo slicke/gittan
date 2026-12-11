@@ -18,6 +18,16 @@ uses
   be read, or gives fewer bytes than its size (EReadError). }
 function ReadFileBytes(const AFileName: string): RawByteString;
 
+{** The bytes of AFileName in ABytes when it is a plain file of at most
+  AMaxBytes, read through the one handle its type and size are asked of,
+  so a file put in its place or grown after a check of the name is
+  never read past the limit. On Unix the open does not wait: a FIFO with
+  no writer at the name is passed over, as are a socket, a device and a
+  folder; a symbolic link to a plain file is followed. False, with
+  ABytes empty, when it is none of that or cannot be read whole. }
+function ReadPlainFileBytes(const AFileName: string; AMaxBytes: Int64;
+  out ABytes: RawByteString): boolean;
+
 {** Whether AName is a plain file, following a symbolic link: not a
   FIFO, socket or device, whose open or read would wait, nor a folder.
   On Windows, where there are none of those to meet, FileExists. }
@@ -128,36 +138,103 @@ uses
   { The parser GetJSON reads with. }
   jsonparser;
 
-function ReadFileBytes(const AFileName: string): RawByteString;
+{ ASize bytes of AStream from where it stands, every one of them:
+  ReadBuffer raises EReadError when a read comes short (an I/O error, a
+  file cut meanwhile), where Read would give 0 and a prefix would pass
+  for the whole file. }
+function ReadStreamBytes(AStream: TStream; ASize: Int64): RawByteString;
 const
   { ReadBuffer takes a Longint count: a file over 2 GiB is read in parts. }
   Chunk = 1 shl 30;
 var
-  F: TFileStream;
-  Size, Got, n: Int64;
+  Got, n: Int64;
 begin
   Result := '';
+  SetLength(Result, ASize);
+  Got := 0;
+  while Got < ASize do
+  begin
+    n := ASize - Got;
+    if n > Chunk then
+      n := Chunk;
+    AStream.ReadBuffer(Result[Got + 1], n);
+    Inc(Got, n);
+  end;
+end;
+
+function ReadFileBytes(const AFileName: string): RawByteString;
+var
+  F: TFileStream;
+begin
   F := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyNone);
   try
-    { The size asked once, and every byte of it read: ReadBuffer raises
-      EReadError when a read comes short (an I/O error, a file cut
-      meanwhile), where Read would give 0 and a prefix would pass for
-      the whole file. }
-    Size := F.Size;
-    SetLength(Result, Size);
-    Got := 0;
-    while Got < Size do
-    begin
-      n := Size - Got;
-      if n > Chunk then
-        n := Chunk;
-      F.ReadBuffer(Result[Got + 1], n);
-      Inc(Got, n);
-    end;
+    { The size asked once, and every byte of it read. }
+    Result := ReadStreamBytes(F, F.Size);
   finally
     F.Free;
   end;
 end;
+
+function ReadPlainFileBytes(const AFileName: string; AMaxBytes: Int64;
+  out ABytes: RawByteString): boolean;
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+var
+  Fd: cint;
+  Info: Stat;
+  Stream: THandleStream;
+begin
+  ABytes := '';
+  Result := False;
+  { Without waiting: a FIFO put there would hold the open until a writer
+    came, and is refused below with what is not a plain file. }
+  repeat
+    Fd := FpOpen(AFileName, O_RDONLY or O_NONBLOCK);
+  until (Fd >= 0) or (fpgeterrno <> ESysEINTR);
+  if Fd < 0 then
+    Exit;
+  try
+    if (FpFStat(Fd, Info) <> 0) or not FpS_ISREG(Info.st_mode) or
+      (Info.st_size > AMaxBytes) then
+      Exit;
+    Stream := THandleStream.Create(Fd);
+    try
+      ABytes := ReadStreamBytes(Stream, Info.st_size);
+      Result := True;
+    except
+      on Exception do
+        ABytes := '';
+    end;
+    Stream.Free;
+  finally
+    FpClose(Fd);
+  end;
+end;
+{$ELSE}
+var
+  F: TFileStream;
+  Size: Int64;
+begin
+  ABytes := '';
+  Result := False;
+  if not FileExists(AFileName) then
+    Exit;
+  try
+    F := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyNone);
+    try
+      Size := F.Size;
+      if Size > AMaxBytes then
+        Exit;
+      ABytes := ReadStreamBytes(F, Size);
+      Result := True;
+    finally
+      F.Free;
+    end;
+  except
+    on Exception do
+      ABytes := '';
+  end;
+end;
+{$ENDIF}
 
 function IsRegularFile(const AName: string): boolean;
 {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}

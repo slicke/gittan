@@ -139,14 +139,19 @@ begin
     '{"name":"c","contributes":{"commands":[]}}');
   WriteText(ExtDir + 'd.gone-1.0.0' + PathDelim + 'package.json',
     '{"contributes":{"themes":[{"label":"Gone","path":"./nope.json"}]}}');
+  { A key written with an escape is the same key to a JSON reader. }
+  WriteText(ExtDir + 'e.escaped-1.0.0' + PathDelim + 'package.json',
+    '{"contributes":{"\u0074hemes":[{"label":"Escaped","path":"./t.json"}]}}');
+  WriteText(ExtDir + 'e.escaped-1.0.0' + PathDelim + 't.json', DarkTheme);
   Refs := FindVSCodeThemes([ExtDir]);
-  AssertEquals(2, Length(Refs));
+  AssertEquals(3, Length(Refs));
   { Newer versions first sorts the folders from Z to A. }
-  AssertEquals('From Nls', Refs[0].Name);
-  AssertTrue('vs is light', Refs[0].Side = tsLight);
-  AssertTrue(FileExists(Refs[0].FileName));
-  AssertEquals('Plain Dark', Refs[1].Name);
-  AssertTrue('vs-dark is dark', Refs[1].Side = tsDark);
+  AssertEquals('Escaped', Refs[0].Name);
+  AssertEquals('From Nls', Refs[1].Name);
+  AssertTrue('vs is light', Refs[1].Side = tsLight);
+  AssertTrue(FileExists(Refs[1].FileName));
+  AssertEquals('Plain Dark', Refs[2].Name);
+  AssertTrue('vs-dark is dark', Refs[2].Side = tsDark);
 end;
 
 procedure TVSCodeThemesTest.TestObsoleteAndNewerVersionFirst;
@@ -271,6 +276,18 @@ begin
     '"http://www.apple.com/DTDs/PropertyList-1.0.dtd"', 'SYSTEM "file://' +
     ExtDir + 'ents.dtd"', []));
   AssertTrue(LoadVSCodeTheme(Ref, T));
+  { "<!DOCTYPE" in a comment before the DOCTYPE is none: the DOCTYPE
+    after it, which names the DTD on disk, is still left unread. }
+  WriteText(ExtDir + 'ents.dtd', '<!ENTITY k "keyword">');
+  WriteText(ExtDir + 'a.t-1.0.0' + PathDelim + 'themes' + PathDelim + 'old.tmTheme',
+    StringReplace(StringReplace(Plist, '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" ' +
+    '"http://www.apple.com/DTDs/PropertyList-1.0.dtd"', '<!-- <!DOCTYPE x> -->'#10 +
+    '<!DOCTYPE plist SYSTEM "file://' + ExtDir + 'ents.dtd"', []),
+    '<string>keyword, storage</string>', '<string>&k;</string>', []));
+  AssertFalse(LoadVSCodeTheme(Ref, T));
+  WriteText(ExtDir + 'a.t-1.0.0' + PathDelim + 'themes' + PathDelim + 'old.tmTheme',
+    StringReplace(Plist, '<!DOCTYPE', '<!-- <!DOCTYPE x [ --><!DOCTYPE', []));
+  AssertTrue('a comment before the DOCTYPE', LoadVSCodeTheme(Ref, T));
   { A [ in the DOCTYPE's quoted name is no internal subset. }
   WriteText(ExtDir + 'a.t-1.0.0' + PathDelim + 'themes' + PathDelim + 'old.tmTheme',
     StringReplace(Plist, 'PropertyList-1.0.dtd', 'PropertyList[1].dtd', []));
