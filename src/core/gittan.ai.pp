@@ -298,9 +298,10 @@ function ConflictInput(const ARoot, APath, AOperation: string; ARebase: boolean;
 
 {** What the agent gets to split AChanges, the changes of the
   repository at ARoot (gittan.compose), into commits: the recent
-  subjects and the summary as CommitChanges gives them, then the
-  changes under their names (ComposeInput). False, with git's reason in
-  AError, when git failed; an empty AText when nothing would change. }
+  subjects (left out when git cannot give them), the lines added and
+  deleted per file, counted from AChanges themselves, then the changes
+  under their names (ComposeInput). Always True, with AError empty; an
+  empty AText when AChanges is. }
 function SplitInput(const ARoot: string; const AChanges: TGittanChanges;
   out AText, AError: string): boolean;
 

@@ -411,7 +411,7 @@ type
       started, what the file held and its mode then (ComposeStamp,
       FileFingerprint): a file taken whole has no lines to tell an edit
       by, and a block's pairs tell neither a mode nor the newline at the
-      file's end. }
+      file's end. #0 for a file that could not be read. }
     FComposeStamps: array of string;
     { The files the commit being started takes, in order, and of each
       what it leaves out, as the plan laid them out (SaveComposeChoice):
@@ -425,6 +425,11 @@ type
       All was answered: an edit since is no other change (SameChange),
       and is not committed under the message written for it. }
     FComposeShown: TGittanChanges;
+    { Of each of FComposeShown whose text does not show all of it
+      (ShownInPart: a binary, a file past those diffed or past the
+      lines its text holds), what stat told of it then (WholeStamp);
+      '' for the others. }
+    FComposeWholeStamps: array of string;
     { The plan as Commit All was answered with, each commit's changes a
       copy: a block edited or undone since is dropped from FCommitPlan
       by SyncPlan, and its commit is not made without it (ChangeLost). }
@@ -2031,7 +2036,9 @@ type
     function ComposeAsSeen(APaths: TStrings): boolean;
     procedure SaveComposeChoice;
     function ComposeChanges(AFresh: TStrings = nil): TGittanChanges;
-    function ComposeStamp(const APath: string): string;
+    function ComposeStamp(const APath: string; out AOk: boolean): string;
+    function WholeStamp(const APath: string): string;
+    function WholeStampChanged(const AChanges: TGittanChanges): string;
     procedure MenuComposeClick(Sender: TObject);
     {** The plan in the dialog (gittan.composedlg), brought in step with
       the changes first, a plan of one commit when there is none; then
@@ -8096,6 +8103,13 @@ begin
   FPlanAgent := '';
   FComposeMemos := nil;
   FComposing := False;
+  { What Commit All laid out and agreed to was of the previous
+    repository. }
+  FComposeSeen := nil;
+  FComposeStamps := nil;
+  FComposeShown := nil;
+  FComposeWholeStamps := nil;
+  FComposeAgreed := nil;
   StopCommitJob(False);
   StopRemoteJob(False);
   { A failure's notice, which Try Again would run on this one. }

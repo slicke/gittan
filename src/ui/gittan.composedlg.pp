@@ -308,6 +308,8 @@ type
     procedure FormKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
     procedure StylePreview;
     procedure ShowPreview(const AChange: TGittanChange);
+    procedure UpdatePreviewNumbers;
+    procedure PreviewZoom(Sender: TObject);
     procedure PreviewLineNumber(Sender: TObject; ALine: integer; var AText: string;
       var AColor: TColor);
     procedure PreviewBookmarkColor(Sender: TObject; ABookmarkKind: integer;
@@ -1025,7 +1027,11 @@ begin
   FPreview.OptScrollbarsNew := True;
   FPreview.OptGutterShowFoldAlways := False;
   FPreview.OptNumbersStyle := TATEditorNumbersStyle.All;
+  { The band is sized from the numbers shown (UpdatePreviewNumbers), not
+    from the count of rows. }
+  FPreview.OptNumbersAutosize := False;
   FPreview.OnCalcLineNumber := @PreviewLineNumber;
+  FPreview.OnChangeZoom := @PreviewZoom;
   FPreview.OnCalcBookmarkColor := @PreviewBookmarkColor;
   for i in [ATEditorOptions.GutterTagFolding, ATEditorOptions.GutterTagLineStates,
     ATEditorOptions.GutterTagBookmarks] do
@@ -1445,6 +1451,35 @@ begin
   FPreview.Font.Assign(FLook.Template.Font);
   FPreview.OptScaleFont := FLook.Template.OptScaleFont;
   FPreview.OptTabSize := FLook.Template.OptTabSize;
+  UpdatePreviewNumbers;
+end;
+
+{ The number band: room for the widest number shown (two digits at
+  least) and the editor's indent on both sides, as the change view sizes
+  its own (UpdateNumberWidth in umain.pp); the editor sizes it from the
+  count of rows, which says nothing of the numbers. }
+procedure TComposeForm.UpdatePreviewNumbers;
+var
+  C: TCanvas;
+  Widest, CharW, i: integer;
+begin
+  Widest := 2;
+  for i := 0 to High(FRowNumbers) do
+    Widest := Max(Widest, UTF8Length(FRowNumbers[i]));
+  C := MeasureCanvas(FPreview.Font);
+  if FPreview.OptScaleFont > 0 then
+    C.Font.Size := FPreview.Font.Size * FPreview.OptScaleFont div 100
+  else
+    C.Font.Size := ATEditorScaleFont(FPreview.Font.Size);
+  CharW := Max(1, C.TextWidth(ATEditorOptions.SampleChar));
+  FPreview.OptGutterWidthNumbers := Widest * CharW +
+    2 * (CharW * FPreview.OptNumbersIndentPercents div 100);
+end;
+
+{ Zoomed with the wheel: the digits are wider or narrower. }
+procedure TComposeForm.PreviewZoom(Sender: TObject);
+begin
+  UpdatePreviewNumbers;
 end;
 
 { AChange's lines in the preview: each without its marker and with its
@@ -1518,6 +1553,7 @@ begin
     end;
     SetLength(FRowNumbers, Rows);
     SetLength(FRowKinds, Rows);
+    UpdatePreviewNumbers;
     Lexer := nil;
     if (FLook.Lexers <> nil) and (AChange.Path <> '') and (AChange.Text <> '') then
       Lexer := FLook.Lexers.ForFile(AChange.Path, FLook.Root);

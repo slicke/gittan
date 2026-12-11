@@ -74,6 +74,12 @@ function SameChange(const A, B: TGittanChange): boolean;
   is not compared, the counts alone. }
 function SameShown(const A, B: TGittanChange): boolean;
 
+{** Whether AChange is a file taken whole whose text does not show all
+  of it: none read (a binary, a file past the diffs read, a change of
+  the mode alone) or cut at ComposeWholeLines. An edit of it may leave
+  its text and counts as they were (SameShown cannot see it). }
+function ShownInPart(const AChange: TGittanChange): boolean;
+
 {** The path of a file ANow takes whole that is not as AShown has it
   (SameShown), or that AShown has in blocks or not at all; '' when each
   is as shown. AShown's blocks are passed over. }
@@ -81,8 +87,9 @@ function WholeNotShown(const AShown, ANow: TGittanChanges): string;
 
 {** The path of a change of AAgreed that ANow does not have (SameChange,
   where they are aside), '' when ANow has each: a block edited or undone
-  since it was agreed to is gone from the plan once it is synced. A file
-  agreed to whole may be in blocks now, as SyncPlan puts them in its
+  since it was agreed to is gone from the plan once it is synced. A
+  block of ANow stands for one agreed block alone, so the same edit
+  agreed to twice needs it twice. A file agreed to whole may be in blocks now, as SyncPlan puts them in its
   place (WholeNotShown looks at it while it is whole). }
 function ChangeLost(const AAgreed, ANow: TGittanChanges): string;
 
@@ -182,8 +189,9 @@ function ComposeInput(const AChanges: TGittanChanges; out ANames: string): strin
   another case when that is one file alone; a file's path alone is
   every change of it not yet taken. Each change goes in the first
   commit that names it, a commit left with nothing is dropped, at most
-  AMax commits are read, and the changes none took go in one more
-  without a message, so the plan holds every change. False when AText
+  AMax commits that name a change are kept, and the changes none took,
+  those of the commits past the last kept too, go in one more without
+  a message, so the plan holds every change. False when AText
   holds no such array. }
 function ParseComposePlan(const AText: string; const AChanges: TGittanChanges;
   AMax: integer; out APlan: TGittanComposePlan): boolean;
@@ -329,6 +337,17 @@ function SameShown(const A, B: TGittanChange): boolean;
 begin
   Result := (A.Added = B.Added) and (A.Deleted = B.Deleted) and
     ((A.Text = B.Text) or (A.Text = '') or (B.Text = ''));
+end;
+
+function ShownInPart(const AChange: TGittanChange): boolean;
+var
+  Text: string;
+begin
+  if AChange.Block <> 0 then
+    Exit(False);
+  Text := TrimRight(AChange.Text);
+  Result := (Text = '') or (Copy(Text, Length(Text) - Length(rsComposeCut) + 1, MaxInt) =
+    rsComposeCut);
 end;
 
 function WholeNotShown(const AShown, ANow: TGittanChanges): string;
@@ -632,11 +651,16 @@ end;
 function ChangeLost(const AAgreed, ANow: TGittanChanges): string;
 var
   Have: TStringList;
-  i, At: integer;
+  Used: array of boolean;
+  i, At, Other: integer;
   Key: string;
   Kept: boolean;
 begin
   Result := '';
+  { A block of ANow stands for one agreed block alone, so of the same
+    edit agreed to twice, one undone is missed. }
+  Used := nil;
+  SetLength(Used, Length(ANow));
   { Each change of ANow under its hash and each file under its path, so
     a commit of thousands of blocks is not held against itself. }
   Have := TStringList.Create;
@@ -665,7 +689,10 @@ begin
             Dec(At);
           while not Kept and (At < Have.Count) and (Have[At] = Key) do
           begin
-            Kept := SameChange(AAgreed[i], ANow[PtrInt(Have.Objects[At])]);
+            Other := PtrInt(Have.Objects[At]);
+            Kept := not Used[Other] and SameChange(AAgreed[i], ANow[Other]);
+            if Kept then
+              Used[Other] := True;
             Inc(At);
           end;
         end;
@@ -1334,6 +1361,18 @@ begin
   Result := ASpelled <> '';
 end;
 
+{ Whether AChanges has block ABlock of the file APath. }
+function HasBlock(const AChanges: TGittanChanges; const APath: string;
+  ABlock: integer): boolean;
+var
+  i: integer;
+begin
+  for i := 0 to High(AChanges) do
+    if (AChanges[i].Path = APath) and (AChanges[i].Block = ABlock) then
+      Exit(True);
+  Result := False;
+end;
+
 { The file a name is of, in the list's spelling, and the block it names
   (0 for the file: every change of it); False for a name of nothing. }
 function ResolveName(const AChanges: TGittanChanges; AName: string; out APath: string;
@@ -1359,7 +1398,10 @@ begin
     begin
       Path := Copy(AName, 1, Hash - 1);
       ABlock := StrToIntDef(Copy(AName, Hash + 1, MaxInt), 0);
-      if (ABlock > 0) and HasPath(AChanges, Path, APath) then
+      { Only a block there is: a/notes#2 is block 2 of notes when
+        a/notes is a file taken whole. }
+      if (ABlock > 0) and HasPath(AChanges, Path, APath) and
+        HasBlock(AChanges, APath, ABlock) then
         Exit(True);
       ABlock := 0;
     end;

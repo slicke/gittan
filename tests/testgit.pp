@@ -100,6 +100,7 @@ type
     procedure TestCommitParts;
     procedure TestCommitPartOfDeletedScript;
     procedure TestCommitMerge;
+    procedure TestCommitRenameBack;
     procedure TestToolSearchPath;
     procedure TestNodeManagerBins;
     procedure TestPushFetchPull;
@@ -130,6 +131,7 @@ type
     procedure TestRevertLinks;
     procedure TestFileChangesLoneCR;
     procedure TestFileFingerprint;
+    procedure TestFileStatStamp;
     procedure TestKernelLinkTarget;
     procedure TestReadOwnBytes;
     procedure TestFileChangesLiteral;
@@ -2564,7 +2566,7 @@ procedure TGitRepoTest.TestCommitMerge;
 var
   Paths: TStringList;
   Parts: TGittanCommitParts;
-  Branch, Output, Id: string;
+  Branch, Output, Id, Head, Status: string;
   Code: integer;
 begin
   MakeHistory;
@@ -2593,6 +2595,14 @@ begin
     AssertFalse(FRepo.Commit('merged', Paths, False, Id));
     AssertTrue(FRepo.Error, Pos('a.txt', FRepo.Error) > 0);
     Git(['add', 'a.txt']);
+    { Resolved too, it is not made: the merge is still going on. }
+    Head := Trim(Git(['rev-parse', 'HEAD']));
+    Status := Git(['status', '--porcelain', '-z']);
+    AssertFalse(FRepo.Commit('planned', Paths, False, Id, nil, [coNoOperation]));
+    AssertTrue(FRepo.Error, Pos('merging', FRepo.Error) > 0);
+    AssertEquals('HEAD stays', Head, Trim(Git(['rev-parse', 'HEAD'])));
+    AssertEquals('the index stays', Status, Git(['status', '--porcelain', '-z']));
+    AssertEquals('merging', FRepo.Operation);
     { A part goes into the index the merge commits. }
     WriteFile('extra.txt', 'extra'#10'left out'#10);
     SetLength(Parts, 1);
@@ -2607,6 +2617,38 @@ begin
   AssertEquals('both'#10, HeadFile(FDir, 'a.txt'));
   AssertEquals('extra'#10, HeadFile(FDir, 'extra.txt'));
   AssertEquals(' M extra.txt'#0, Git(['status', '--porcelain', '-z']));
+end;
+
+{ A planned commit of a rename whose source is on disk again is not
+  made: the source's path would commit that file back beside the new
+  one. }
+procedure TGitRepoTest.TestCommitRenameBack;
+var
+  Paths: TStringList;
+  Head, Id: string;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Git(['mv', 'a.txt', 'b.txt']);
+  WriteFile('a.txt', 'back'#10);
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Paths := TStringList.Create;
+  try
+    Paths.Add('b.txt');
+    AssertFalse(FRepo.Commit('renamed', Paths, False, Id, nil, [coNoOperation]));
+    AssertTrue(FRepo.Error, Pos('on disk again', FRepo.Error) > 0);
+    AssertTrue(FRepo.Error, Pos('a.txt', FRepo.Error) > 0);
+    AssertEquals('HEAD stays', Head, Trim(Git(['rev-parse', 'HEAD'])));
+    { Without it gone, the rename is made. }
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'a.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('renamed', Paths, False, Id, nil, [coNoOperation]));
+    AssertTrue(Head <> Trim(Git(['rev-parse', 'HEAD'])));
+    AssertEquals('one'#10'two'#10'three'#10, HeadFile(FDir, 'b.txt'));
+  finally
+    Paths.Free;
+  end;
 end;
 
 { Gittan's PATH comes first and no folder twice; git is found on it,
@@ -4958,6 +5000,7 @@ end;
 procedure TGitRepoTest.TestFileFingerprint;
 var
   Name, Was, Out1, Out2: string;
+  Ok: boolean;
 begin
   Name := IncludeTrailingPathDelimiter(FDir) + 'whole.bin';
   AssertEquals('-', FileFingerprint(Name));
@@ -4978,7 +5021,19 @@ begin
   WriteFile('whole.bin', StringOfChar('x', 32) + #0);
   AssertTrue('a zero at the end', Was <> FileFingerprint(Name));
   WriteFile('whole.bin', 'abd');
+  FileFingerprint(Name, Ok);
+  AssertTrue('read', Ok);
+  FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'none', Ok);
+  AssertTrue('no file is a fingerprint too', Ok);
   {$ifdef unix}
+  { A file that cannot be read is no fingerprint to compare. }
+  AssertEquals(0, FpChmod(Name, &000));
+  try
+    Was := FileFingerprint(Name, Ok);
+    AssertFalse(Was, Ok);
+  finally
+    FpChmod(Name, &644);
+  end;
   Was := FileFingerprint(Name);
   AssertEquals(0, FpChmod(Name, &755));
   AssertTrue('the mode alone', Was <> FileFingerprint(Name));
@@ -5011,6 +5066,31 @@ begin
   AssertTrue(Length(Was) > 30);
   AssertTrue(RunGitIn(Name, ['checkout', '-q', 'HEAD^'], Out1, Out2));
   AssertTrue('another commit checked out', Was <> FileFingerprint(Name));
+end;
+
+{ What stat tells of a file: the same while it is left alone, another
+  after a write of the same size or a change of the mode. }
+procedure TGitRepoTest.TestFileStatStamp;
+var
+  Name, Was: string;
+begin
+  Name := IncludeTrailingPathDelimiter(FDir) + 'stamped.bin';
+  AssertEquals('no file', '', FileStatStamp(Name));
+  WriteFile('stamped.bin', 'abc');
+  Was := FileStatStamp(Name);
+  AssertTrue(Was <> '');
+  AssertEquals('the size first', '3@', Copy(Was, 1, 2));
+  AssertEquals(Was, FileStatStamp(Name));
+  WriteFile('stamped.bin', 'abd');
+  AssertTrue('written again', Was <> FileStatStamp(Name));
+  {$ifdef unix}
+  Was := FileStatStamp(Name);
+  AssertEquals(0, FpChmod(Name, &755));
+  AssertTrue('the mode alone', Was <> FileStatStamp(Name));
+  { A link itself, not where it leads. }
+  AssertEquals(0, fpSymlink('stamped.bin', PChar(Name + '.link')));
+  AssertEquals('11@', Copy(FileStatStamp(Name + '.link'), 1, 3));
+  {$endif}
 end;
 
 { A link's target as Windows keeps it, with git's slashes. }

@@ -1210,11 +1210,25 @@ var
   Parts: TGittanCommitParts;
   Options: TGittanCommitOptions;
   Err: string;
-  Planned: boolean;
+  Planned, Skip: boolean;
+  Co: TStringArray;
 begin
   { Commit Again of a planned commit that failed is held to the plan
-    as the commit was: Commit All itself is over by then. }
+    as the commit was: Commit All itself is over by then. It is made
+    with the Skip Hooks and co-authors it was made with, which the end
+    of Commit All took off the More menu; those there are left as they
+    are, also when it does not start. }
   Planned := FComposing or FRetryPlanned;
+  if FRetryPlanned and not FComposing then
+  begin
+    Skip := FRetrySkipHooks;
+    Co := Copy(FRetryCoAuthors);
+  end
+  else
+  begin
+    Skip := FSkipHooks;
+    Co := Copy(FCoAuthors);
+  end;
   FRetryPlanned := False;
   if (FCommitJob <> nil) or (FRemoteJob <> nil) or not FCanCommit or
     not EnsureIdentity then
@@ -1247,7 +1261,7 @@ begin
     if ExtListens('commit.before') then
     begin
       if not ExtFire('commit.before',
-        TJSONObject.Create(['message', WithCoAuthors(FCommitMemo.Text, FCoAuthors),
+        TJSONObject.Create(['message', WithCoAuthors(FCommitMemo.Text, Co),
         'paths', ListJson(Paths), 'amend', FCommitAmend.Checked])) then
         Exit;
       { A listener may have shown an alert, which leaves the same time
@@ -1263,7 +1277,7 @@ begin
     Options := [];
     if FSignOff then
       Include(Options, coSignOff);
-    if FSkipHooks then
+    if Skip then
       Include(Options, coNoVerify);
     { One of Commit All's takes its files alone: a merge begun since
       it was laid out would make it a commit of the whole index. }
@@ -1271,7 +1285,7 @@ begin
       Include(Options, coNoOperation);
     FCommitWhole := FRepo.Operation <> '';
     FCommitJob := TGittanCommitJob.Create(FRepo.Root, WithCoAuthors(FCommitMemo.Text,
-      FCoAuthors), Paths, FCommitAmend.Checked, Parts, Options);
+      Co), Paths, FCommitAmend.Checked, Parts, Options);
     FCommitJob.Draft := FCommitMemo.Text;
     { And on the branch the plan was agreed to for, which the job asks
       about itself as it starts. }

@@ -1708,6 +1708,20 @@ function ReadOwnBytes(const AFull: string; out ABytes: RawByteString): boolean;
   keep the size differ by it, and so does a change of the mode alone. }
 function FileFingerprint(const AFull: string): string;
 
+{** FileFingerprint, with AOk False when the file could not be read
+  (or a submodule's commit not asked), which no other look should take
+  for the file as it was: its fingerprint then ends in "?". }
+function FileFingerprint(const AFull: string; out AOk: boolean): string;
+
+{** What stat tells of the file at AFull itself, not following a
+  symbolic link: its size, its modification and change times to the
+  nanosecond, its inode and its mode (on Windows the size, the write
+  and change times, the file's id and its attributes); '' when there is
+  no such file or it cannot be looked at. Cheap, for a file too large
+  or too opaque to compare by what it holds: the change time moves
+  with every write. }
+function FileStatStamp(const AFull: string): string;
+
 {** A symbolic link's target as Windows keeps it in the link's reparse
   data, with git's slashes: "\??\C:\x" is "C:/x" and "\??\UNC\srv\sh"
   the share "//srv/sh"; a relative one stays relative. }
@@ -4636,25 +4650,36 @@ begin
 end;
 {$ENDIF}
 
+type
+  { What FileHash raises for a file larger than it may read. }
+  EFileTooLarge = class(Exception);
+
 { A hash of the file at AFull for telling an edit, not a secret: four
   lanes of 64-bit words multiplied in turn, the last words filled with
   zeros (the size is told apart). 256 MB took 30 ms where MD5 took
-  850. }
+  850. A file of more than AMax bytes, as it opens or grown past that
+  while it is read, raises EFileTooLarge; one that cannot be read to
+  its end raises too. }
 {$PUSH}{$Q-}{$R-}
-function FileHash(const AFull: string): string;
+function FileHash(const AFull: string; AMax: int64): string;
 const
   P1 = QWord($9E3779B185EBCA87);
   P2 = QWord($C2B2AE3D27D4EB4F);
   BufSize = 1 shl 20;
 var
-  Stream: THandleStream;
   Buf: array of QWord;
   L: array[0..3] of QWord;
   Got, Part, Words, i: SizeInt;
+  Total: int64;
   H: QWord;
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
   Fd: cint;
   St: Stat;
+  {$ELSE}
+  Fd: THandle;
+  {$IFDEF WINDOWS}
+  ById: TByHandleInfo;
+  {$ENDIF}
   {$ENDIF}
 begin
   L[0] := QWord($60EA27EEADC0B5D6); // P1 + P2
@@ -4676,22 +4701,49 @@ begin
     FpClose(Fd);
     raise EFOpenError.CreateFmt('Not a regular file: %s', [AFull]);
   end;
-  Stream := THandleStream.Create(Fd);
+  if St.st_size > AMax then
+  begin
+    FpClose(Fd);
+    raise EFileTooLarge.CreateFmt('Too large: %s', [AFull]);
+  end;
   {$ELSE}
-  Stream := TFileStream.Create(AFull, fmOpenRead or fmShareDenyNone);
+  Fd := FileOpen(AFull, fmOpenRead or fmShareDenyNone);
+  if Fd = feInvalidHandle then
+    raise EFOpenError.CreateFmt('Cannot open %s', [AFull]);
+  {$IFDEF WINDOWS}
+  if GetFileInformationByHandle(Fd, ById) and
+    (int64(ById.SizeHigh) shl 32 + ById.SizeLow > AMax) then
+  begin
+    FileClose(Fd);
+    raise EFileTooLarge.CreateFmt('Too large: %s', [AFull]);
+  end;
   {$ENDIF}
+  {$ENDIF}
+  Total := 0;
   try
     repeat
       { The buffer filled whole but at the end, so the words fall the
-        same whatever pieces a read gives. }
+        same whatever pieces a read gives. A read that fails raises:
+        a part of the file hashed would tell an edit as no edit. }
       Got := 0;
       repeat
-        Part := Stream.Read(PByte(@Buf[0])[Got], BufSize - Got);
-        if Part > 0 then
-          Inc(Got, Part);
-      until (Part <= 0) or (Got = BufSize);
+        {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+        repeat
+          Part := FpRead(Fd, PByte(@Buf[0])[Got], BufSize - Got);
+        until (Part >= 0) or (fpgeterrno <> ESysEINTR);
+        {$ELSE}
+        Part := FileRead(Fd, PByte(@Buf[0])[Got], BufSize - Got);
+        {$ENDIF}
+        if Part < 0 then
+          raise EReadError.CreateFmt('Cannot read %s', [AFull]);
+        Inc(Got, Part);
+      until (Part = 0) or (Got = BufSize);
       if Got = 0 then
         Break;
+      { Grown past the most since it was opened. }
+      Inc(Total, Got);
+      if Total > AMax then
+        raise EFileTooLarge.CreateFmt('Too large: %s', [AFull]);
       Words := (Got + 31) div 32 * 4;
       FillChar(PByte(@Buf[0])[Got], Words * 8 - Got, 0);
       i := 0;
@@ -4705,9 +4757,10 @@ begin
       end;
     until Got < BufSize;
   finally
-    Stream.Free;
     {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
     FpClose(Fd);
+    {$ELSE}
+    FileClose(Fd);
     {$ENDIF}
   end;
   H := RolQWord(L[0], 1) + RolQWord(L[1], 7) + RolQWord(L[2], 12) + RolQWord(L[3], 18);
@@ -4717,22 +4770,75 @@ begin
 end;
 {$POP}
 
-function FileFingerprint(const AFull: string): string;
-const
-  { A larger file is told by its size, its times to the nanosecond and
-    its inode: reading it all would hold the window up. }
-  FingerprintMax = 1024 * 1024 * 1024;
+function FileStatStamp(const AFull: string): string;
 var
-  Target, Output, Error: string;
-  Info: TSearchRec;
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
   St: Stat;
   {$ELSEIF DEFINED(WINDOWS)}
   Handle: THandle;
   Basic: TFileBasicInfo;
   ById: TByHandleInfo;
+  {$ELSE}
+  Info: TSearchRec;
   {$ENDIF}
 begin
+  Result := '';
+  { The change time moves with every write and cannot be set back as
+    the modification time can. }
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  if FpLStat(AFull, St) = 0 then
+    Result := IntToStr(St.st_size) + '@' + IntToStr(St.st_mtime) + '.' +
+      {$IFDEF LINUX}IntToStr(St.st_mtime_nsec){$ELSE}IntToStr(St.st_mtimensec){$ENDIF} +
+      '/' + IntToStr(St.st_ctime) + '.' +
+      {$IFDEF LINUX}IntToStr(St.st_ctime_nsec){$ELSE}IntToStr(St.st_ctimensec){$ENDIF} +
+      '/' + IntToStr(St.st_ino) + '/' + OctStr(St.st_mode, 6);
+  {$ELSEIF DEFINED(WINDOWS)}
+  { Backup semantics for a folder, and the link itself, not where it
+    leads. }
+  Handle := CreateFileW(PWideChar(UTF8Decode(AFull)), 0, 7, nil, 3, $02200000, 0);
+  if Handle <> THandle(-1) then
+    try
+      if GetFileInformationByHandleEx(Handle, 0, @Basic, SizeOf(Basic)) and
+        GetFileInformationByHandle(Handle, ById) then
+        Result := IntToStr(int64(ById.SizeHigh) shl 32 + ById.SizeLow) + '@' +
+          IntToStr(Basic.Written) + '/' + IntToStr(Basic.Changed) + '/' +
+          IntToHex(ById.Volume, 8) + IntToHex(ById.IndexHigh, 8) +
+          IntToHex(ById.IndexLow, 8) + '/' + IntToHex(Basic.Attributes, 8);
+    finally
+      CloseHandle(Handle);
+    end;
+  {$ELSE}
+  if StatExact(AFull, Info) then
+  begin
+    Result := IntToStr(Info.Size) + '@' + FloatToStr(Info.TimeStamp) + '/' +
+      IntToStr(Info.Attr);
+    FindClose(Info);
+  end;
+  {$ENDIF}
+end;
+
+function FileFingerprint(const AFull: string): string;
+var
+  Ok: boolean;
+begin
+  Result := FileFingerprint(AFull, Ok);
+end;
+
+function FileFingerprint(const AFull: string; out AOk: boolean): string;
+const
+  { A larger file is told by its size, its times to the nanosecond and
+    its inode (FileStatStamp): reading it all would hold the window
+    up. }
+  FingerprintMax = 1024 * 1024 * 1024;
+var
+  Target, Output, Error, Stamp: string;
+  Info: TSearchRec;
+  Hashed: boolean;
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  St: Stat;
+  {$ENDIF}
+begin
+  AOk := True;
   if LinkTargetAt(AFull, Target) then
     Exit('l' + Target);
   if not StatExact(AFull, Info) then
@@ -4749,6 +4855,7 @@ begin
       Exit('d-');
     if RunGitIn(AFull, ['rev-parse', '--verify', '--quiet', 'HEAD'], Output, Error) then
       Exit('d' + Trim(Output));
+    AOk := False;
     Exit('d?');
   end;
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
@@ -4761,48 +4868,33 @@ begin
   end;
   {$ENDIF}
   Result := IntToStr(Info.Size);
-  try
-    if Info.Size <= FingerprintMax then
-      Result := Result + '/' + FileHash(AFull)
-    else
-    begin
-      { The change time moves with every write and cannot be set back
-        as the modification time can; not taken for a file hashed, as
-        a mere attribute set on it moves it too. }
-      {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
-      if FpStat(AFull, St) = 0 then
-        Result := Result + '@' + IntToStr(St.st_mtime) + '.' +
-          {$IFDEF LINUX}IntToStr(St.st_mtime_nsec){$ELSE}IntToStr(St.st_mtimensec){$ENDIF} +
-          '/' + IntToStr(St.st_ctime) + '.' +
-          {$IFDEF LINUX}IntToStr(St.st_ctime_nsec){$ELSE}IntToStr(St.st_ctimensec){$ENDIF} +
-          '/' + IntToStr(St.st_ino)
-      else
-        Result := Result + '?';
-      {$ELSEIF DEFINED(WINDOWS)}
-      Handle := CreateFileW(PWideChar(UTF8Decode(AFull)), 0, 7, nil, 3, $02000000, 0);
-      if Handle = THandle(-1) then
-        Result := Result + '?'
-      else
-        try
-          if GetFileInformationByHandleEx(Handle, 0, @Basic, SizeOf(Basic)) and
-            GetFileInformationByHandle(Handle, ById) then
-            Result := Result + '@' + IntToStr(Basic.Written) + '/' + IntToStr(Basic.Changed) +
-              '/' + IntToHex(ById.Volume, 8) + IntToHex(ById.IndexHigh, 8) +
-              IntToHex(ById.IndexLow, 8)
-          else
-            Result := Result + '?';
-        finally
-          CloseHandle(Handle);
-        end;
-      {$ELSE}
-      Result := Result + '@' + FloatToStr(Info.TimeStamp);
-      {$ENDIF}
-    end;
-  except
-    on Exception do
-      Result := Result + '?';
-  end;
   FindClose(Info);
+  Hashed := False;
+  if Info.Size <= FingerprintMax then
+    try
+      Result := Result + '/' + FileHash(AFull, FingerprintMax);
+      Hashed := True;
+    except
+      { Grown past the most since: told as a larger file is. }
+      on EFileTooLarge do ;
+      on Exception do
+      begin
+        AOk := False;
+        Exit(Result + '?');
+      end;
+    end;
+  if not Hashed then
+  begin
+    { The change time is not taken for a file hashed, as a mere
+      attribute set on it moves it too. }
+    Stamp := FileStatStamp(AFull);
+    if Stamp = '' then
+    begin
+      AOk := False;
+      Exit(Result + '?');
+    end;
+    Result := Result + '@' + Stamp;
+  end;
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
   if FpStat(AFull, St) = 0 then
     Result := Result + '/' + OctStr(St.st_mode, 6);
@@ -5342,7 +5434,8 @@ function TGittanRepo.Commit(const AMessage: string; APaths: TStrings;
   AAmend: boolean; out AId: string; const AParts: TGittanCommitParts;
   AOptions: TGittanCommitOptions): boolean;
 var
-  Output, Entry, Path, XY, Op, Err, SpecFile, AddFile, MsgFile, PartFile, Index: string;
+  Output, Entry, Path, XY, Op, Err, SpecFile, AddFile, MsgFile, PartFile, Index,
+    Source: string;
   Fields, Chosen, Spec, Added, Untrack: TStringList;
   Args: TStringArray;
   Whole: boolean;
@@ -5541,7 +5634,20 @@ begin
       if (Entry[1] in ['R', 'C']) or (Entry[2] in ['R', 'C']) then
       begin
         if (i < Fields.Count) and (Pos('R', XY) > 0) and (Chosen.IndexOf(Path) >= 0) then
+        begin
+          { A planned commit takes the rename as it was laid out: with
+            its source on disk again, the source's path would commit
+            that file back, and the rename would be a copy. }
+          if (coNoOperation in AOptions) and (FileExists(FullPath(Fields[i])) or
+            DirectoryExists(FullPath(Fields[i])) or
+            LinkTargetAt(FullPath(Fields[i]), Source)) then
+          begin
+            FError := Format('Not committed: %s, renamed to %s, is on disk again.',
+              [Fields[i], Path]);
+            Exit(False);
+          end;
           Spec.Add(Fields[i]);
+        end;
         Inc(i);
       end;
       if Chosen.IndexOf(Path) < 0 then

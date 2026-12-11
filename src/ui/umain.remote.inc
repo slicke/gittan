@@ -672,15 +672,10 @@ begin
           a notice of one is closed when another repository opens. }
         if FNoticeCommit then
         begin
-          FRetryPlanned := FNoticePlanned;
           { A commit of Commit All's is made again with the options it
-            was made with, which the end of Commit All put back. }
-          if FNoticePlanned then
-          begin
-            FSkipHooks := FRetrySkipHooks;
-            FCoAuthors := Copy(FRetryCoAuthors);
-            UpdateCommitOptions;
-          end;
+            was made with (StartCommit takes them from FRetrySkipHooks
+            and FRetryCoAuthors), not those of the More menu now. }
+          FRetryPlanned := FNoticePlanned;
           StartCommit;
           Exit;
         end;

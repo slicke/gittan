@@ -650,10 +650,12 @@ end;
 
 { What tells an edit of a file taken whole (a binary, a file past the
   limit of those diffed), which has no lines to compare: what it holds
-  and its mode (FileFingerprint), '-' when it is not there. }
-function TRepoFrame.ComposeStamp(const APath: string): string;
+  and its mode (FileFingerprint), '-' when it is not there. AOk is
+  False when the file could not be read, which tells nothing. }
+function TRepoFrame.ComposeStamp(const APath: string; out AOk: boolean): string;
 begin
-  Result := FileFingerprint(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath));
+  Result := FileFingerprint(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath),
+    AOk);
 end;
 
 { Whether the changes of APaths are still what ComposeNext laid its
@@ -696,6 +698,8 @@ var
   Now: TGittanChanges;
   Kept: TGittanKeepArray;
   i, j: integer;
+  Stamp: string;
+  Readable: boolean;
 begin
   { A plan's commit adds one; Amend, ticked meanwhile from the keyboard
     while a failure's notice stayed, would replace HEAD with it. }
@@ -732,9 +736,13 @@ begin
     if (j > High(FComposeSeen)) or not SameChange(Now[i], FComposeSeen[j]) or
       (Now[i].Block <> FComposeSeen[j].Block) or (Now[i].Line <> FComposeSeen[j].Line) then
       Exit(False);
-    if ((i = 0) or (Now[i - 1].Path <> Now[i].Path)) and
-      (ComposeStamp(Now[i].Path) <> FComposeStamps[j]) then
-      Exit(False);
+    { A file not read, then or now, is not taken for the same. }
+    if (i = 0) or (Now[i - 1].Path <> Now[i].Path) then
+    begin
+      Stamp := ComposeStamp(Now[i].Path, Readable);
+      if not Readable or (Stamp <> FComposeStamps[j]) then
+        Exit(False);
+    end;
     Inc(j);
   end;
   while (j <= High(FComposeSeen)) and (APaths.IndexOf(FComposeSeen[j].Path) < 0) do
@@ -1237,6 +1245,8 @@ var
   Next: TStringList;
   Merged: TStringArray;
   Edited: string;
+  Remaining: TGittanChanges;
+  Readable: boolean;
 begin
   if not FComposing then
     Exit;
@@ -1271,10 +1281,15 @@ begin
   { A block edited or undone since the plan was agreed to is gone from
     its commit, which is not made without it under the message written
     for it. The commits made are gone from the plan, so the first left
-    is the agreed one FComposeMade on. }
-  if (FCommitPlan <> nil) and (FComposeMade <= High(FComposeAgreed)) then
+    is the agreed one FComposeMade on. A plan emptied while agreed
+    commits are left lost theirs too, and does not end as if done. }
+  if FComposeMade <= High(FComposeAgreed) then
   begin
-    Edited := ChangeLost(FComposeAgreed[FComposeMade].Changes, FCommitPlan[0].Changes);
+    if FCommitPlan <> nil then
+      Remaining := FCommitPlan[0].Changes
+    else
+      Remaining := nil;
+    Edited := ChangeLost(FComposeAgreed[FComposeMade].Changes, Remaining);
     if Edited <> '' then
     begin
       ComposeEnd(StringReplace(Format(rsComposeLost, [FComposeMade, Edited]),
@@ -1288,6 +1303,11 @@ begin
   if FCommitPlan <> nil then
   begin
     Edited := WholeNotShown(FComposeShown, FCommitPlan[0].Changes);
+    { Nor can its text and counts tell an edit of a binary, of a file
+      past those diffed or past the lines its text holds: what stat
+      tells of it as Commit All was answered does. }
+    if Edited = '' then
+      Edited := WholeStampChanged(FCommitPlan[0].Changes);
     if Edited <> '' then
     begin
       ComposeEnd(StringReplace(Format(rsComposeWholeChanged, [FComposeMade, Edited]),
@@ -1310,10 +1330,16 @@ begin
       Next.Duplicates := dupIgnore;
       for i := 0 to High(FCommitPlan[0].Changes) do
         Next.Add(FCommitPlan[0].Changes[i].Path);
+      { #0, which no fingerprint is, for a file that could not be
+        read: ComposeAsSeen says no to it. }
       for i := 0 to High(FComposeSeen) do
         if ((i = 0) or (FComposeSeen[i - 1].Path <> FComposeSeen[i].Path)) and
           Next.Find(FComposeSeen[i].Path, At) then
-          FComposeStamps[i] := ComposeStamp(FComposeSeen[i].Path);
+        begin
+          FComposeStamps[i] := ComposeStamp(FComposeSeen[i].Path, Readable);
+          if not Readable then
+            FComposeStamps[i] := #0;
+        end;
     finally
       Next.Free;
     end;
@@ -1347,19 +1373,67 @@ end;
 
 { The plan's files taken whole as the dialog showed them, which Commit
   All was agreed to with (WholeNotShown), and the plan itself, each
-  commit's changes a copy, since SyncPlan writes into them (ChangeLost). }
+  commit's changes a copy, since SyncPlan writes into them (ChangeLost).
+  Of a file whose text does not show all of it (ShownInPart) what stat
+  tells (FileStatStamp), cheap for thousands of files, in
+  FComposeWholeStamps. }
 procedure TRepoFrame.KeepComposeShown;
 var
   i, j: integer;
 begin
   FComposeShown := nil;
+  FComposeWholeStamps := nil;
   for i := 0 to High(FCommitPlan) do
     for j := 0 to High(FCommitPlan[i].Changes) do
       if FCommitPlan[i].Changes[j].Block = 0 then
+      begin
         Insert(FCommitPlan[i].Changes[j], FComposeShown, Length(FComposeShown));
+        SetLength(FComposeWholeStamps, Length(FComposeShown));
+        if ShownInPart(FCommitPlan[i].Changes[j]) then
+          FComposeWholeStamps[High(FComposeWholeStamps)] := WholeStamp(
+            FCommitPlan[i].Changes[j].Path);
+      end;
   FComposeAgreed := Copy(FCommitPlan);
   for i := 0 to High(FComposeAgreed) do
     FComposeAgreed[i].Changes := Copy(FCommitPlan[i].Changes);
+end;
+
+{ What stat tells of the file APath of the work tree (FileStatStamp)
+  after an "x", so a file not there has one too: '' is none taken. }
+function TRepoFrame.WholeStamp(const APath: string): string;
+begin
+  Result := 'x' + FileStatStamp(IncludeTrailingPathDelimiter(FRepo.Root) +
+    SetDirSeparators(APath));
+end;
+
+{ The path of a file AChanges takes whole whose stat was taken as
+  Commit All was answered (FComposeWholeStamps) and is another now; ''
+  for none. }
+function TRepoFrame.WholeStampChanged(const AChanges: TGittanChanges): string;
+var
+  Stamped: TStringList;
+  i, At: integer;
+begin
+  Result := '';
+  Stamped := TStringList.Create;
+  try
+    Stamped.UseLocale := False;
+    Stamped.CaseSensitive := True;
+    Stamped.Sorted := True;
+    Stamped.Duplicates := dupIgnore;
+    for i := 0 to High(FComposeShown) do
+      if (i <= High(FComposeWholeStamps)) and (FComposeWholeStamps[i] <> '') then
+        Stamped.AddObject(FComposeShown[i].Path, TObject(PtrInt(i)));
+    if Stamped.Count = 0 then
+      Exit;
+    for i := 0 to High(AChanges) do
+      if (AChanges[i].Block = 0) and Stamped.Find(AChanges[i].Path, At) and
+        (WholeStamp(AChanges[i].Path) <>
+        FComposeWholeStamps[PtrInt(Stamped.Objects[At])]) then
+        Exit(AChanges[i].Path);
+  finally
+    Stamped.Free;
+  end;
 end;
 
 procedure TRepoFrame.ComposeNextAsync(Data: PtrInt);
@@ -1373,6 +1447,7 @@ procedure TRepoFrame.ComposeEnd(const ANote: string);
 begin
   FComposing := False;
   FComposeShown := nil;
+  FComposeWholeStamps := nil;
   FComposeAgreed := nil;
   { Skip Hooks and the co-authors were kept for the plan's next commit,
     which is not made: they are not the next commit by hand's. }

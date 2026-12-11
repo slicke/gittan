@@ -338,6 +338,15 @@ begin
   AssertEquals('whole, in blocks now', '', ChangeLost(Copy(C, 2, 1), Now));
   AssertEquals('whole, gone', 'src/b.pas', ChangeLost(Copy(C, 2, 1), Copy(C, 0, 2)));
   AssertEquals('more there is fine', '', ChangeLost(Copy(C, 0, 1), C));
+  { The same edit twice in a file: one block now stands for one of the
+    two agreed to, so one undone is missed. }
+  Lines([' one', '+same', ' two', ' three', ' four', ' five', ' six', ' seven', ' eight',
+    ' nine', '+same']);
+  C := FileChangesOf('twice.txt', FLines, True, 2, 0);
+  AssertEquals(2, Length(C));
+  AssertTrue('alike', SameChange(C[0], C[1]));
+  AssertEquals('both there', '', ChangeLost(C, Copy(C)));
+  AssertEquals('one undone', 'twice.txt', ChangeLost(C, Copy(C, 1, 1)));
 end;
 
 { HEAD a a a a b, the work tree b a b b a: git's three blocks, and once
@@ -608,6 +617,7 @@ begin
     FLines.Add('+new');
   C := FileChangesOf('new.txt', FLines, False, ComposeWholeLines - 4, 0);
   AssertTrue('all of it', Pos('not shown', C[0].Text) = 0);
+  AssertFalse('shown whole', ShownInPart(C[0]));
   { The first block and its heading fill the limit; the second is
     skipped. }
   for i := 1 to 10 do
@@ -615,6 +625,10 @@ begin
   FLines.Add('+last');
   C := FileChangesOf('new.txt', FLines, False, ComposeWholeLines - 3, 0);
   AssertTrue('cut', Pos('not shown', C[0].Text) > 0);
+  AssertTrue('shown in part', ShownInPart(C[0]));
+  AssertTrue('no text read', ShownInPart(FileChangesOf('big.bin', nil, False, 0, 0)[0]));
+  C := FileChangesOf('new.txt', FLines, True, ComposeWholeLines - 3, 0);
+  AssertFalse('a block is no file shown', ShownInPart(C[0]));
 end;
 
 { A side that ends without a newline says so in the block's text. }
@@ -934,6 +948,16 @@ begin
   AssertEquals(1, Plan[0].Changes[0].Block);
   AssertEquals('notes#1', Plan[1].Changes[0].Path);
   AssertEquals('the file''s path is what is left of it', 2, Plan[2].Changes[0].Block);
+  { a/notes taken whole beside notes in two blocks: a/notes#2 is no
+    block of a/notes, so it is notes#2 with the prefix. }
+  C := FileChangesOf('notes', FLines, True, 2, 1);
+  More := FileChangesOf('a/notes', nil, False, 1, 0);
+  Insert(More[0], C, Length(C));
+  AssertTrue(ParseComposePlan('[{"changes": ["a/notes#2"], "message": "m"}]', C, 10, Plan));
+  AssertEquals(2, Length(Plan));
+  AssertEquals(1, Length(Plan[0].Changes));
+  AssertEquals('notes', Plan[0].Changes[0].Path);
+  AssertEquals(2, Plan[0].Changes[0].Block);
   { Two files that differ in a blank at the end, each with two blocks,
     so a path names every block of one: the name as given first. }
   C := FileChangesOf('draft ', FLines, True, 2, 1);
