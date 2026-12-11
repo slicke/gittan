@@ -652,6 +652,14 @@ begin
     FScreen.Write(Esc + ']7;file://host/tmp' + Esc + '\');
     AssertEquals('/tmp', FScreen.WorkDir);
     AssertFalse(FScreen.WorkRemote);
+    { The scheme in capitals is the same address. }
+    FScreen.Write(Esc + ']7;FILE://other/tmp' + Esc + '\');
+    AssertEquals('', FScreen.WorkDir);
+    AssertTrue(FScreen.WorkRemote);
+    FScreen.Write(Esc + ']7;File://host/Tmp' + Esc + '\');
+    AssertEquals('/Tmp', FScreen.WorkDir);
+    AssertFalse(FScreen.WorkRemote);
+    FScreen.Write(Esc + ']7;file://host/tmp' + Esc + '\');
     { RIS (ESC c, what reset and tput reset send) leaves the shell
       where it was. }
     FScreen.Write(Esc + ']7;file://other/tmp' + Esc + '\');
@@ -735,6 +743,8 @@ begin
   AssertEquals('', FScreen.LinkText(99));
   AssertEquals('/tmp/a b', DecodeFileUrl('file:///tmp/a%20b'));
   AssertEquals('', DecodeFileUrl('http://x'));
+  { The scheme in any case; the path kept as it is. }
+  AssertEquals('/tmp/A b', DecodeFileUrl('FILE:///tmp/A%20b'));
   { Only this machine's paths: no host, localhost or its name, in any
     case and with or without a domain. }
   Host := TermLocalHost;
@@ -906,6 +916,17 @@ begin
   AssertEquals('0123456X', FScreen.RowText(0));
   AssertEquals('', FScreen.RowText(1));
   CheckCursor(7, 0);
+  { Saved with a wrap due on a row the resize moves into the history:
+    back on the top row, the next character goes to its last column,
+    not to the row under it. }
+  FScreen.Free;
+  FScreen := TGittanTermScreen.Create(10, 4, 100);
+  FScreen.Write('0123456789' + Esc + '7' + Esc + '[4;1H');
+  FScreen.Resize(10, 2);
+  FScreen.Write(Esc + '8X');
+  AssertEquals('X', FScreen.CellText(FScreen[0]^.Cells[9]));
+  AssertEquals('', FScreen.RowText(1));
+  CheckCursor(9, 0);
 end;
 
 procedure TTermScreenTest.TestResizeCutCursorRow;

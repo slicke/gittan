@@ -117,6 +117,10 @@ type
       it is. }
     FDownLink: TGittanTermLink;
     FDownA, FDownB: TSelPoint;
+    { Where the shell said it was at the press (WorkPlace): a file's
+      name is looked for there, so one said in between names another
+      file. }
+    FDownPlace: string;
     FHoverCol, FHoverRow: integer;
     FHoverVersion: QWord;
     { What the wheel turned that did not make a whole step yet: a trackpad
@@ -134,6 +138,10 @@ type
     function GridRows: integer;
     function ColorOf(AColor: longint; ADefault: TColor): TColor;
     function CellAt(X, Y: integer; out ACol, ARow: integer): boolean;
+    {** Where a file's name in the output is looked for from: the folder
+      the shell named last (or that it is remote, or not known) and the
+      one it started in. }
+    function WorkPlace: string;
     function SelPoint(ACol, ARow: integer): TSelPoint;
     function SelOrdered(out A, B: TSelPoint): boolean;
     function InSel(ARow, ACol: integer): boolean;
@@ -1062,6 +1070,12 @@ end;
 
 { ---- selection and clipboard ---- }
 
+function TGittanTermView.WorkPlace: string;
+begin
+  Result := FScreen.WorkDir + #0 + BoolToStr(FScreen.WorkRemote, '1', '0') +
+    BoolToStr(FScreen.WorkUnknown, '1', '0') + #0 + FDir;
+end;
+
 function TGittanTermView.CellAt(X, Y: integer; out ACol, ARow: integer): boolean;
 begin
   ACol := EnsureRange(Trunc((X - Px(6)) / FCellW), 0, FScreen.Cols - 1);
@@ -1344,6 +1358,7 @@ begin
       FDownLink := FHoverLink;
       FDownA := FHoverA;
       FDownB := FHoverB;
+      FDownPlace := WorkPlace;
       Exit;
     end;
   end;
@@ -1452,7 +1467,8 @@ begin
       (FHoverLink.Kind = FDownLink.Kind) and (FHoverLink.Line = FDownLink.Line) and
       (FHoverLink.Col = FDownLink.Col) and
       (FHoverA.Line = FDownA.Line) and (FHoverA.Col = FDownA.Col) and
-      (FHoverB.Line = FDownB.Line) and (FHoverB.Col = FDownB.Col) and Assigned(FOnLink) then
+      (FHoverB.Line = FDownB.Line) and (FHoverB.Col = FDownB.Col) and
+      ((FDownLink.Kind <> tlFile) or (WorkPlace = FDownPlace)) and Assigned(FOnLink) then
       FOnLink(Self, FDownLink);
     Exit;
   end;
@@ -1524,7 +1540,7 @@ end;
 function TGittanTermView.LinkAt(ACol, ARow: integer; out ALink: TGittanTermLink;
   out A, B: TSelPoint): boolean;
 var
-  Index, First, Last, Lowest, Row, C, Count, At, i: integer;
+  Index, First, Last, Lowest, Row, C, Count, At, i, Used: integer;
   R, Other: PGittanTermRow;
   Line, S: string;
   Map: array of TSelPoint;
@@ -1606,6 +1622,9 @@ begin
       Inc(Last);
     Line := '';
     Map := nil;
+    { Line and Map grow by doubling, Used of them filled: a cell at a
+      time would copy the text so far for every cell of wide rows. }
+    Used := 0;
     At := 0;
     { A row of the history keeps the width it was written at, wider
       than the screen after it narrowed: all of it is read, as a name
@@ -1617,7 +1636,7 @@ begin
       begin
         if (Row = Index) and (C = ACol) then
           { A wide character's tail has no text: its head's place. }
-          At := Length(Line) + Ord(R^.Cells[C].Ch <> TermWideTail);
+          At := Used + Ord(R^.Cells[C].Ch <> TermWideTail);
         S := FScreen.CellText(R^.Cells[C]);
         if S = '' then
           Continue;
@@ -1631,15 +1650,22 @@ begin
             At := 0;
           Continue;
         end;
-        SetLength(Map, Length(Line) + Length(S));
-        for i := Length(Line) to High(Map) do
+        if Used + Length(S) > Length(Line) then
+        begin
+          SetLength(Line, Max(2 * Length(Line), Used + Length(S) + 256));
+          SetLength(Map, Length(Line));
+        end;
+        Move(S[1], Line[Used + 1], Length(S));
+        for i := Used to Used + Length(S) - 1 do
         begin
           Map[i].Line := FScreen.LinesPushed + Row;
           Map[i].Col := C;
         end;
-        Line := Line + S;
+        Inc(Used, Length(S));
       end;
     end;
+    SetLength(Line, Used);
+    SetLength(Map, Used);
     if (At < 1) or not TermLinkAt(Line, At, ALink) then
       Exit;
     { The line goes on past the rows read: a link with no blank between

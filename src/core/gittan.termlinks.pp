@@ -309,9 +309,9 @@ begin
       Inc(i);
       Continue;
     end;
-    { A web address's scheme in either case, as a browser takes it. }
+    { An address's scheme in either case, as a browser takes it. }
     if StartsAtText(AText, 'http://', i) or StartsAtText(AText, 'https://', i) or
-      StartsAt(AText, 'file://', i) then
+      StartsAtText(AText, 'file://', i) then
     begin
       i := Url(i);
       Continue;

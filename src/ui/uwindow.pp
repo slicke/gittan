@@ -1054,8 +1054,10 @@ begin
   end;
   {$IFDEF LCLGtk3}
   FAltAlone := (Key in [VK_MENU, VK_LMENU, VK_RMENU]) and (Shift * [ssCtrl, ssShift, ssMeta] = []);
-  { F10 opens the menu, as GNOME's primary menu and Windows' menu bar. }
-  if (Key = VK_F10) and (Shift = []) then
+  { F10 opens the menu, as GNOME's primary menu and Windows' menu bar;
+    not in the terminal, whose programs read F10. }
+  if (Key = VK_F10) and (Shift = []) and
+    not (Screen.ActiveControl is TGittanTermView) then
   begin
     FOwnBar.OpenMenu;
     Key := 0;

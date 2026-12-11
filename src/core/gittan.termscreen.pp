@@ -1385,7 +1385,8 @@ var
   i, Slash: integer;
 begin
   Result := '';
-  if Copy(AUrl, 1, 7) <> 'file://' then
+  { The scheme in either case (RFC 3986); the path as it is. }
+  if not SameText(Copy(AUrl, 1, 7), 'file://') then
     Exit;
   { file://host/path: a path on another host is none here. }
   Slash := Pos('/', Copy(AUrl, 8, MaxInt));
@@ -1432,7 +1433,7 @@ begin
         { A folder on another host (ssh): the shell is in none of this
           machine's. }
         Semi := Pos('/', Copy(Text, 8, MaxInt));
-        if (Copy(Text, 1, 7) = 'file://') and (Semi > 0) and
+        if SameText(Copy(Text, 1, 7), 'file://') and (Semi > 0) and
           not IsLocalHost(Copy(Text, 8, Semi - 1)) then
         begin
           FWorkDir := '';
@@ -1894,9 +1895,10 @@ begin
   for i := 0 to 1 do
     with FSaved[i = 1] do
     begin
-      { A wrap waiting at a column or on a row cut off is not one at the
-        cell the cursor comes back to. }
-      if (X > FCols - 1) or (Y > FRows - 1) then
+      { A wrap waiting at a column or on a row cut off, or on a row gone
+        into the history, is not one at the cell the cursor comes back
+        to. }
+      if (X > FCols - 1) or (Y < 0) or (Y > FRows - 1) then
         WrapNext := False;
       X := Min(X, FCols - 1);
       Y := EnsureRange(Y, 0, FRows - 1);

@@ -74,6 +74,8 @@ begin
     Links('http://a.se http://b.se'));  { A web address's scheme in capitals, as a browser takes it. }
   AssertEquals('url HTTP://Example.com/A [HTTP://Example.com/A]',
     Links('see HTTP://Example.com/A.'));
+  AssertEquals('url FILE:///tmp/Notes.txt [FILE:///tmp/Notes.txt]',
+    Links('see FILE:///tmp/Notes.txt'));
   AssertEquals('url HtTpS://x/y [HtTpS://x/y]', Links('HtTpS://x/y'));
 end;
 

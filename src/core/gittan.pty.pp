@@ -209,6 +209,43 @@ function ptsname(AFd: cint): PChar; cdecl; external 'c';
 type
   TPCharArray = array of PChar;
 
+{ The highest descriptor open in Gittan, from the folder that lists them
+  (/proc/self/fd on Linux, /dev/fd elsewhere), or -1 where there is no
+  such folder. A file can be open above the limit (opened before the
+  limit came down) or above MaxClosed, which closing up to the limit
+  would leave to the shell. Read before the fork: the child may not
+  allocate. }
+function HighestOpenFd: cint;
+var
+  Dir: pDir;
+  Entry: pDirent;
+  Name: string;
+  Fd, Code: integer;
+begin
+  Result := -1;
+  {$ifdef LINUX}
+  Dir := FpOpendir('/proc/self/fd');
+  if Dir = nil then
+  {$endif}
+    Dir := FpOpendir('/dev/fd');
+  if Dir = nil then
+    Exit;
+  try
+    repeat
+      Entry := FpReaddir(Dir^);
+      if Entry <> nil then
+      begin
+        Name := StrPas(PChar(@Entry^.d_name[0]));
+        Val(Name, Fd, Code);
+        if (Code = 0) and (Fd > Result) then
+          Result := Fd;
+      end;
+    until Entry = nil;
+  finally
+    FpClosedir(Dir^);
+  end;
+end;
+
 function ToPChars(AList: TStrings): TPCharArray;
 var
   i: integer;
@@ -489,8 +526,9 @@ begin
   if (Result = '') or not FileExists(Result) then
     Result := '/bin/sh';
   {$elseif defined(windows)}
-  { The PATH only: ExeSearch looks in Gittan's working folder first. }
-  Result := FileSearch('pwsh.exe', EnvVar('PATH'), []);
+  { The PATH only: ExeSearch looks in Gittan's working folder first. A
+    folder in it may be quoted ("C:\Tools\PowerShell 7"). }
+  Result := FileSearch('pwsh.exe', EnvVar('PATH'), [sfoStripQuotes]);
   if Result = '' then
   begin
     Result := IncludeTrailingPathDelimiter(EnvVar('SystemRoot')) +
@@ -810,6 +848,11 @@ begin
       else if Limit.rlim_cur > 1024 then
         LastFd := Limit.rlim_cur - 1;
     {$ENDIF}
+    { Up to the highest one open now too: one opened on another thread
+      meanwhile takes the lowest free number, under the bound above. }
+    Fd := HighestOpenFd;
+    if Fd > LastFd then
+      LastFd := Fd;
     Child := FpFork;
     if Child = 0 then
     begin

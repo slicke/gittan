@@ -373,8 +373,12 @@ begin
       begin
         Row := UTF8Encode(Edit.Strings.Lines[Y]);
         { git counts the UTF-8 BOM in the first line's bytes; the editor
-          takes it off as it loads (and keeps it to save with). }
-        if (ARow = 1) and (Edit.Strings.Encoding = TATFileEncoding.UTF8) and
+          takes it off as it loads the file (and keeps it to save with).
+          Only the file loaded (gvFile): the change view's text is set,
+          which keeps a BOM in the line and leaves the flags as the file
+          loaded before had them. }
+        if (ARow = 1) and (FView = gvFile) and
+          (Edit.Strings.Encoding = TATFileEncoding.UTF8) and
           Edit.Strings.SaveSignUtf8 and (ACol > 3) then
           Dec(ACol, 3);
         { A match at the line's end ($) is past its CR for git, which the

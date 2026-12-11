@@ -37,6 +37,7 @@ type
     procedure TestReaderParts;
     procedure TestWriteDoesNotWait;
     procedure TestFreeReaps;
+    procedure TestHighFileClosed;
   end;
 
 implementation
@@ -460,6 +461,48 @@ begin
   {$endif}
 end;
 
+{ A file left open above the limit (the limit lowered after it was
+  opened) does not reach the shell. }
+procedure TPtyTest.TestHighFileClosed;
+{$ifdef unix}
+const
+  High = 2000;
+var
+  Old, Raised: TRLimit;
+  Null, Fd: cint;
+{$endif}
+begin
+  {$ifndef unix}
+  Ignore('no descriptors on Windows');
+  {$else}
+  AssertEquals('getrlimit', 0, FpGetRLimit(RLIMIT_NOFILE, @Old));
+  if Old.rlim_max <= High then
+    Ignore('the hard limit is too low');
+  Raised := Old;
+  Raised.rlim_cur := High + 1;
+  AssertEquals('raise', 0, FpSetRLimit(RLIMIT_NOFILE, @Raised));
+  { fcntl's F_DUPFD, 0 on Linux and macOS; not close-on-exec. }
+  Null := FpOpen('/dev/null', O_RDONLY);
+  Fd := FpFcntl(Null, 0, High);
+  FpClose(Null);
+  try
+    AssertEquals('dup', High, Fd);
+    Raised.rlim_cur := 1024;
+    AssertEquals('lower', 0, FpSetRLimit(RLIMIT_NOFILE, @Raised));
+    StartSh('if [ -e /dev/fd/' + IntToStr(High) + ' ]; then echo still-open; ' +
+      'else echo was-closed; fi');
+    AssertTrue(FOutput, ReadUntil('-'));
+    AssertTrue(FOutput, ReadToEnd);
+    AssertTrue(FOutput, Pos('was-closed', FOutput) > 0);
+  finally
+    if Fd >= 0 then
+      FpClose(Fd);
+    FpSetRLimit(RLIMIT_NOFILE, @Old);
+  end;
+  {$endif}
+end;
+
 initialization
   RegisterTest(TPtyTest);
+
 end.

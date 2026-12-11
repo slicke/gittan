@@ -196,9 +196,18 @@ begin
   AssertEquals('ok', TerminalPlainText(#27']0;t'#7'ok'));
   AssertEquals('ab', TerminalPlainText('a'#27'Px'#24'b'));
   AssertEquals('ab', TerminalPlainText('a'#27'_x'#26'b'));
+  { Another ESC pair inside a DCS does not end it; in an OSC it does. }
+  AssertEquals('ab', TerminalPlainText('a'#27'Pq'#27'Zx'#27'\b'));
+  AssertEquals('ab', TerminalPlainText('a'#27'Pq'#27#24'b'));
+  AssertEquals('ab', TerminalPlainText('a'#27']0;t'#27'Zb'));
   { ST split over two chunks. }
   FTerminal.Clear;
   FTerminal.Append('a'#27'Pq'#7'x'#27);
+  FTerminal.Append('\b');
+  AssertEquals('ab', FTerminal.PlainText);
+  FTerminal.Clear;
+  FTerminal.Append('a'#27'Pq'#27);
+  FTerminal.Append('Zx'#27);
   FTerminal.Append('\b');
   AssertEquals('ab', FTerminal.PlainText);
 end;
