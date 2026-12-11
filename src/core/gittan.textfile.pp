@@ -15,7 +15,7 @@ uses
   Classes, SysUtils, fpjson;
 
 {** The bytes of the file AFileName, unconverted; raises when it cannot
-  be read. }
+  be read, or gives fewer bytes than its size (EReadError). }
 function ReadFileBytes(const AFileName: string): RawByteString;
 
 {** Whether AName is a plain file, following a symbolic link: not a
@@ -129,6 +129,9 @@ uses
   jsonparser;
 
 function ReadFileBytes(const AFileName: string): RawByteString;
+const
+  { ReadBuffer takes a Longint count: a file over 2 GiB is read in parts. }
+  Chunk = 1 shl 30;
 var
   F: TFileStream;
   Size, Got, n: Int64;
@@ -136,19 +139,21 @@ begin
   Result := '';
   F := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyNone);
   try
-    { The size asked once: a file that is written meanwhile gives what
-      was read of it, not bytes it never had. }
+    { The size asked once, and every byte of it read: ReadBuffer raises
+      EReadError when a read comes short (an I/O error, a file cut
+      meanwhile), where Read would give 0 and a prefix would pass for
+      the whole file. }
     Size := F.Size;
     SetLength(Result, Size);
     Got := 0;
     while Got < Size do
     begin
-      n := F.Read(Result[Got + 1], Size - Got);
-      if n <= 0 then
-        Break;
+      n := Size - Got;
+      if n > Chunk then
+        n := Chunk;
+      F.ReadBuffer(Result[Got + 1], n);
       Inc(Got, n);
     end;
-    SetLength(Result, Got);
   finally
     F.Free;
   end;

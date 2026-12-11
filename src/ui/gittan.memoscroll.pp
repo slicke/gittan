@@ -45,12 +45,20 @@ begin
     Exit;
   Wnd := AMemo.Handle;
   Lines := SendMessage(Wnd, EM_GETLINECOUNT, 0, 0);
+  FillChar(Metrics, SizeOf(Metrics), 0);
   DC := GetDC(Wnd);
+  if DC = 0 then
+    Exit;
+  OldFont := 0;
   try
     OldFont := SelectObject(DC, HGDIOBJ(SendMessage(Wnd, WM_GETFONT, 0, 0)));
-    GetTextMetrics(DC, Metrics);
-    SelectObject(DC, OldFont);
+    { A failed call leaves no height, which the check below takes for
+      one that cannot be told. }
+    if not GetTextMetrics(DC, Metrics) then
+      Metrics.tmHeight := 0;
   finally
+    if OldFont <> 0 then
+      SelectObject(DC, OldFont);
     ReleaseDC(Wnd, DC);
   end;
   SendMessage(Wnd, EM_GETRECT, 0, LPARAM(@Rect));
@@ -76,12 +84,20 @@ begin
     Exit;
   Wnd := AMemo.Handle;
   Lines := SendMessage(Wnd, EM_GETLINECOUNT, 0, 0);
+  FillChar(Metrics, SizeOf(Metrics), 0);
   DC := GetDC(Wnd);
+  if DC = 0 then
+    Exit;
+  OldFont := 0;
   try
     OldFont := SelectObject(DC, HGDIOBJ(SendMessage(Wnd, WM_GETFONT, 0, 0)));
-    GetTextMetrics(DC, Metrics);
-    SelectObject(DC, OldFont);
+    { A failed call leaves no height, which the check below takes for
+      one that cannot be told. }
+    if not GetTextMetrics(DC, Metrics) then
+      Metrics.tmHeight := 0;
   finally
+    if OldFont <> 0 then
+      SelectObject(DC, OldFont);
     ReleaseDC(Wnd, DC);
   end;
   SendMessage(Wnd, EM_GETRECT, 0, LPARAM(@Rect));

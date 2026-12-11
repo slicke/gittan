@@ -225,6 +225,10 @@ begin
   AssertFalse(IsSecretCommand('gh', ['pr', 'list']));
   AssertFalse(IsSecretCommand('gh', ['auth', 'status']));
   AssertFalse(IsSecretCommand('git', ['-c', 'credential.helper=x', 'log']));
+  AssertTrue(IsSecretCommand('git', ['--config-env', 'credential.helper=H', 'credential', 'fill']));
+  AssertTrue(IsSecretCommand('git', ['--attr-source', 'HEAD', 'credential', 'fill']));
+  AssertFalse(IsSecretCommand('git', ['--config-env=a.b=H', 'log']));
+  AssertFalse(IsSecretCommand('git', ['--config-env', 'credential.x=H', 'log']));
   AssertFalse(IsSecretCommand('git', ['log', 'credential']));
   AssertFalse(IsSecretCommand('/usr/bin/security', ['find-generic-password', '-s', 'x']));
   Log := TGittanCmdLog.Create(4);

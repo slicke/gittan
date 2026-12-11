@@ -33,6 +33,7 @@ implementation
 
 procedure TTextFileTest.TestReadFileBytes;
 var
+  i: integer;
   Path: string;
   F: TFileStream;
   Data: RawByteString;
@@ -47,6 +48,17 @@ begin
   end;
   try
     AssertEquals(Data, ReadFileBytes(Path));
+    { Larger than one read of the stream: every byte back, in order. }
+    SetLength(Data, 3 * 1024 * 1024 + 7);
+    for i := 1 to Length(Data) do
+      Data[i] := Chr((i * 7 + i div 251) and $FF);
+    F := TFileStream.Create(Path, fmCreate);
+    try
+      F.WriteBuffer(Data[1], Length(Data));
+    finally
+      F.Free;
+    end;
+    AssertTrue('large file read back exactly', Data = ReadFileBytes(Path));
     F := TFileStream.Create(Path, fmCreate);
     F.Free;
     AssertEquals('', ReadFileBytes(Path));

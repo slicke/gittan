@@ -133,7 +133,11 @@ type
   private
     FPty: TGittanPty;
     FLock: TCriticalSection;
+    { What came and was not taken yet is FBuffer from FHead on: a Take of
+      a part moves FHead instead of moving the rest to the front, which
+      happens only once FHead is past half the buffer. }
     FBuffer: string;
+    FHead: integer;
     FEnded: boolean;
   protected
     procedure Execute; override;
@@ -1319,6 +1323,7 @@ end;
 constructor TGittanPtyReader.Create(APty: TGittanPty);
 begin
   FPty := APty;
+  FHead := 1;
   FLock := SyncObjs.TCriticalSection.Create;
   inherited Create(False);
 end;
@@ -1342,7 +1347,7 @@ begin
   repeat
     FLock.Enter;
     try
-      Full := Length(FBuffer) >= MaxBuffer;
+      Full := Length(FBuffer) - FHead + 1 >= MaxBuffer;
     finally
       FLock.Leave;
     end;
@@ -1383,15 +1388,24 @@ function TGittanPtyReader.Take(AMax: integer): string;
 begin
   FLock.Enter;
   try
-    if Length(FBuffer) <= AMax then
+    if Length(FBuffer) - FHead + 1 <= AMax then
     begin
-      Result := FBuffer;
+      if FHead = 1 then
+        Result := FBuffer
+      else
+        Result := Copy(FBuffer, FHead, MaxInt);
       FBuffer := '';
+      FHead := 1;
     end
     else
     begin
-      Result := Copy(FBuffer, 1, AMax);
-      Delete(FBuffer, 1, AMax);
+      Result := Copy(FBuffer, FHead, AMax);
+      Inc(FHead, AMax);
+      if FHead > Length(FBuffer) div 2 then
+      begin
+        Delete(FBuffer, 1, FHead - 1);
+        FHead := 1;
+      end;
     end;
   finally
     FLock.Leave;

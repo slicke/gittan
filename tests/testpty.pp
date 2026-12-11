@@ -34,6 +34,7 @@ type
     procedure TestTerminate;
     procedure TestMissingProgram;
     procedure TestReader;
+    procedure TestReaderParts;
     procedure TestWriteDoesNotWait;
     procedure TestFreeReaps;
   end;
@@ -329,6 +330,50 @@ begin
   end;
   AssertTrue('first', Pos('line 0'#13#10, S) > 0);
   AssertTrue('last', Pos('line 1999'#13#10, S) > 0);
+end;
+
+procedure TPtyTest.TestReaderParts;
+{$ifndef windows}
+var
+  Reader: TGittanPtyReader;
+  Stop: QWord;
+  S, Part, Want: string;
+  Done: boolean;
+  i: integer;
+{$endif}
+begin
+  {$ifdef windows}
+  Ignore('seq is Unix');
+  {$else}
+  { More than the reader keeps (it waits when full), taken in small
+    parts: every byte comes, in order, and none twice. }
+  StartSh('seq 1 300000');
+  Reader := TGittanPtyReader.Create(FPty);
+  try
+    S := '';
+    Stop := GetTickCount64 + 30000;
+    repeat
+      { Ended first: what came before it is all in the buffer. }
+      Done := Reader.Ended;
+      Part := Reader.Take(100);
+      AssertTrue('part size', Length(Part) <= 100);
+      if Part <> '' then
+        S := S + Part
+      else if Done then
+        Break
+      else
+        Sleep(1);
+    until GetTickCount64 > Stop;
+    AssertTrue('ended', Reader.Ended);
+  finally
+    Reader.Free;
+  end;
+  Want := '';
+  for i := 1 to 300000 do
+    Want := Want + IntToStr(i) + #13#10;
+  AssertEquals('length', Length(Want), Length(S));
+  AssertTrue('same text', Want = S);
+  {$endif}
 end;
 
 procedure TPtyTest.TestWriteDoesNotWait;

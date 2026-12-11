@@ -337,7 +337,7 @@ begin
     begin
       Arg := AArgs[i];
       if (Arg = '-c') or (Arg = '-C') or (Arg = '--git-dir') or (Arg = '--work-tree') or
-        (Arg = '--namespace') then
+        (Arg = '--namespace') or (Arg = '--config-env') or (Arg = '--attr-source') then
         Inc(i, 2)
       else if Copy(Arg, 1, 1) = '-' then
         Inc(i)
