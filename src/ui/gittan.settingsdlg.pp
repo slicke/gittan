@@ -1611,12 +1611,15 @@ begin
     ApplyTheme;
     StyleSample;
   end
-  { The window's own timer may be the later of the two: the sample was
-    then styled from the editor as it still was, and takes its colors
-    once they are the new appearance's. }
+  { The window's own timer may be the later of the two: the sample and
+    the sidebar's text were then styled from the editor as it still was,
+    and take its colors once they are the new appearance's. }
   else if (FTemplate <> nil) and ((FSampleEdit.Colors.TextBG <> FTemplate.Colors.TextBG) or
     (FSampleEdit.Colors.TextFont <> FTemplate.Colors.TextFont)) then
+  begin
+    ApplyTheme;
     StyleSample;
+  end;
 end;
 
 procedure TSettingsForm.PickTheme(ATheme: integer);
