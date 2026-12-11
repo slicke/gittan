@@ -2567,7 +2567,7 @@ procedure TGitRepoTest.TestCommitMerge;
 var
   Paths: TStringList;
   Parts: TGittanCommitParts;
-  Branch, Output, Id, Head, Status: string;
+  Branch, Output, Id, Head, Staged: string;
   Code: integer;
 begin
   MakeHistory;
@@ -2598,11 +2598,11 @@ begin
     Git(['add', 'a.txt']);
     { Resolved too, it is not made: the merge is still going on. }
     Head := Trim(Git(['rev-parse', 'HEAD']));
-    Status := Git(['status', '--porcelain', '-z']);
+    Staged := Git(['status', '--porcelain', '-z']);
     AssertFalse(FRepo.Commit('planned', Paths, False, Id, nil, [coNoOperation]));
     AssertTrue(FRepo.Error, Pos('merging', FRepo.Error) > 0);
     AssertEquals('HEAD stays', Head, Trim(Git(['rev-parse', 'HEAD'])));
-    AssertEquals('the index stays', Status, Git(['status', '--porcelain', '-z']));
+    AssertEquals('the index stays', Staged, Git(['status', '--porcelain', '-z']));
     AssertEquals('merging', FRepo.Operation);
     { A part goes into the index the merge commits. }
     WriteFile('extra.txt', 'extra'#10'left out'#10);
@@ -5130,6 +5130,9 @@ begin
   AssertTrue(Was <> '');
   AssertEquals('the size first', '3@', Copy(Was, 1, 2));
   AssertEquals(Was, FileStatStamp(Name));
+  { The clock the file times come from moves in steps (a jiffy on Linux,
+    about 16 ms on Windows): a write in the same step keeps the times. }
+  Sleep(50);
   WriteFile('stamped.bin', 'abd');
   AssertTrue('written again', Was <> FileStatStamp(Name));
   {$ifdef unix}

@@ -332,6 +332,19 @@ begin
   AssertTrue('last', Pos('line 1999'#13#10, S) > 0);
 end;
 
+{ Bytes as text, the control ones as #n: what a failed comparison shows. }
+function Shown(const S: string): string;
+var
+  i: integer;
+begin
+  Result := '';
+  for i := 1 to Length(S) do
+    if S[i] < ' ' then
+      Result := Result + '#' + IntToStr(Ord(S[i]))
+    else
+      Result := Result + S[i];
+end;
+
 procedure TPtyTest.TestReaderParts;
 {$ifndef windows}
 var
@@ -346,8 +359,11 @@ begin
   Ignore('seq is Unix');
   {$else}
   { More than the reader keeps (it waits when full), taken in small
-    parts: every byte comes, in order, and none twice. }
-  StartSh('seq 1 300000');
+    parts: every byte comes, in order, and none twice. Without ONLCR:
+    macOS's terminal driver writes a CR twice now and then when its
+    queue fills between the CR and the LF it makes of a newline, and
+    this tests the reader, not the driver. }
+  StartSh('stty -onlcr; seq 1 300000');
   Reader := TGittanPtyReader.Create(FPty);
   try
     S := '';
@@ -370,9 +386,15 @@ begin
   end;
   Want := '';
   for i := 1 to 300000 do
-    Want := Want + IntToStr(i) + #13#10;
-  AssertEquals('length', Length(Want), Length(S));
-  AssertTrue('same text', Want = S);
+    Want := Want + IntToStr(i) + #10;
+  if Want <> S then
+  begin
+    i := 1;
+    while (i <= Length(Want)) and (i <= Length(S)) and (Want[i] = S[i]) do
+      Inc(i);
+    Fail(Format('length %d, wanted %d; from byte %d: %s, wanted %s',
+      [Length(S), Length(Want), i, Shown(Copy(S, i - 20, 60)), Shown(Copy(Want, i - 20, 60))]));
+  end;
   {$endif}
 end;
 
