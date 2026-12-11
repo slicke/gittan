@@ -1341,11 +1341,15 @@ begin
   end;
   if not FSelecting then
     Exit;
-  { Dragged past the top or the bottom: the history scrolls along. }
-  if (Y < 0) and (FScroll < FScreen.HistoryCount) then
-    ScrollLines(1)
-  else if (Y > ClientHeight) and (FScroll > 0) then
-    ScrollLines(-1);
+  { Dragged past the top or the bottom: the history scrolls along, on
+    the main screen alone. }
+  if not FScreen.AltScreen then
+  begin
+    if (Y < 0) and (FScroll < FScreen.HistoryCount) then
+      ScrollLines(1)
+    else if (Y > ClientHeight) and (FScroll > 0) then
+      ScrollLines(-1);
+  end;
   P := SelPoint(Col, Row);
   if (P.Line <> FSelB.Line) or (P.Col <> FSelB.Col) then
   begin
@@ -1360,7 +1364,9 @@ var
   Col, Row, B: integer;
 begin
   inherited MouseUp(Button, Shift, X, Y);
-  if FLinkDown then
+  { The left button pressed on a link: another button's release goes
+    its own way. }
+  if FLinkDown and (Button = mbLeft) then
   begin
     { Released on the link it was pressed on: the one kept from the
       press, as the mouse moving over another link in between made that
@@ -1413,7 +1419,12 @@ var
   Was: integer;
 begin
   Was := FScroll;
-  FScroll := EnsureRange(FScroll + ADelta, 0, FScreen.HistoryCount);
+  { The alternate screen has no history: the main screen's is not
+    behind it. }
+  if FScreen.AltScreen then
+    FScroll := 0
+  else
+    FScroll := EnsureRange(FScroll + ADelta, 0, FScreen.HistoryCount);
   if FScroll <> Was then
   begin
     ClearHover;

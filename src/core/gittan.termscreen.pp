@@ -396,11 +396,12 @@ begin
   FScrollback := Max(0, AScrollback);
   SetLength(FHistory, FScrollback);
   FUnmoved := High(int64);
-  FMovedFirst := High(int64);
-  FMovedLast := Low(int64);
   FCols := EnsureRange(ACols, 2, MaxCols);
   FRows := EnsureRange(ARows, 1, MaxRows);
   Reset;
+  { A new screen has moved nothing, though Reset marks its rows. }
+  FMovedFirst := High(int64);
+  FMovedLast := Low(int64);
 end;
 
 destructor TGittanTermScreen.Destroy;
@@ -459,6 +460,9 @@ begin
   if FAlt then
     Inc(FAltSwitches);
   FAlt := False;
+  { The rows are blank now under the same lines' numbers: a selection
+    on them would name text that is gone. The history keeps its own. }
+  Moved(0, FRows - 1);
   FX := 0;
   FY := 0;
   LeaveLast;

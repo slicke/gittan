@@ -246,6 +246,14 @@ begin
   AssertEquals(4, First);
   AssertEquals(7, Last);
   FScreen.Write(Esc + '[?1049l');
+  { A reset blanks the main screen's rows under the same numbers: they
+    count as moved, the history's lines do not. }
+  FScreen.Write('x'#13#10'y'#13#10'z'#13#10'w'#13#10);
+  FScreen.TakeMoved(First, Last);
+  FScreen.Write(Esc + 'c');
+  AssertTrue('reset', FScreen.TakeMoved(First, Last));
+  AssertEquals(FScreen.LinesPushed, First);
+  AssertEquals(FScreen.LinesPushed + FScreen.Rows - 1, Last);
 end;
 
 procedure TTermScreenTest.TestAltScreen;

@@ -308,13 +308,14 @@ begin
     a local branch with the remote ones of its name, as its chip shows
     them. The branch HEAD is on stays (GraphCommits), so it has Show
     Only alone; its label is grHead (git's "HEAD -> main"), and a
-    detached HEAD's, named HEAD, is no branch. }
+    detached HEAD's, named HEAD, is no branch, nor a remote's HEAD
+    (origin/HEAD), though a local branch may end in /HEAD. }
   Labels := GroupGraphRefs(ACommit.Refs, FGraph.RemoteNames);
   Sub := nil;
   for i := 0 to High(Labels) do
     if ((Labels[i].Kind in [grBranch, grRemote]) or
       ((Labels[i].Kind = grHead) and (Labels[i].Name <> 'HEAD'))) and
-      not AnsiEndsStr('/HEAD', Labels[i].Name) then
+      not ((Labels[i].Kind = grRemote) and AnsiEndsStr('/HEAD', Labels[i].Name)) then
     begin
       if Sub = nil then
       begin

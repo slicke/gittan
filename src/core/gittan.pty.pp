@@ -183,7 +183,7 @@ implementation
 
 uses
   {$if defined(GITTAN_PTY)}
-  BaseUnix, Unix, TermIO, gittan.git;
+  BaseUnix, Unix, TermIO, initc, gittan.git;
   {$elseif defined(windows)}
   Windows, Math;
   {$else}
@@ -663,22 +663,26 @@ var
   Report: TFilDes;
   Failed: array[0..1] of cint;
   N: TSsize;
-  Status: cint;
+  Status, Err: cint;
 begin
   Result := False;
   FError := '';
   FCols := ACols;
   FRows := ARows;
-  { The master and the report pipe are made and set close-on-exec under
-    the lock every other start of a process takes (HoldSpawn): a git
-    forked on another thread in between would inherit them, and Start
-    would wait on the pipe for as long as that git ran. }
+  { The master and the report pipe are made and set close-on-exec while
+    holding the lock every other start of a process takes (HoldSpawn),
+    so no process forks before they are close-on-exec: one forked on
+    another thread afterwards holds them only until its exec, whereas a
+    git forked before the mark would keep them open through its exec,
+    and Start would wait on the pipe for as long as that git ran. }
   HoldSpawn(True);
   try
     FMaster := posix_openpt(O_RDWR or O_NOCTTY);
     if FMaster < 0 then
     begin
-      FError := 'posix_openpt: ' + SysErrorMessage(fpgeterrno);
+      { libc's own errno: the RTL's fpgeterrno holds what its own calls
+        left there. }
+      FError := 'posix_openpt: ' + SysErrorMessage(fpgetCerrno);
       Exit;
     end;
     { The master is Gittan's alone: a program it starts later must not
@@ -720,7 +724,7 @@ begin
   if (grantpt(FMaster) <> 0) or (unlockpt(FMaster) <> 0) or
     (ptsname(FMaster) = nil) then
   begin
-    FError := 'grantpt: ' + SysErrorMessage(fpgeterrno);
+    FError := 'grantpt: ' + SysErrorMessage(fpgetCerrno);
     FpClose(Report[0]);
     FpClose(Report[1]);
     FpClose(FMaster);
@@ -817,16 +821,31 @@ begin
     repeat
       N := FpRead(Report[0], Failed, SizeOf(Failed));
     until (N >= 0) or (fpgeterrno <> ESysEINTR);
+    Err := fpgeterrno;
     FpClose(Report[0]);
-    if N = SizeOf(Failed) then
+    { Nothing read is the exec closing the pipe: the start went well.
+      A report cut short, or a read that failed, tells nothing of the
+      child, which is ended rather than taken for a start. }
+    if N <> 0 then
     begin
-      case Failed[0] of
-        1: FError := SlaveName + ': ';
-        2: FError := Dir + ': ';
+      if N = SizeOf(Failed) then
+      begin
+        case Failed[0] of
+          1: FError := SlaveName + ': ';
+          2: FError := Dir + ': ';
+          else
+            FError := AProgram + ': ';
+        end;
+        FError := FError + SysErrorMessage(Failed[1]);
+      end
+      else
+      begin
+        if N < 0 then
+          FError := 'pipe: ' + SysErrorMessage(Err)
         else
-          FError := AProgram + ': ';
+          FError := 'pipe: short report';
+        FpKill(Child, SIGKILL);
       end;
-      FError := FError + SysErrorMessage(Failed[1]);
       repeat
       until (FpWaitPid(Child, Status, 0) >= 0) or (fpgeterrno <> ESysEINTR);
       FpClose(FMaster);
