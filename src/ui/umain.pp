@@ -1274,6 +1274,9 @@ type
     FHeadDetached: boolean;
     FFileCount: integer;
     FStats: TGittanFileStats;
+    { The last snapshot read the status; FStats is empty, not clean,
+      when it did not. }
+    FStatsOk: boolean;
     FLoadError: string;
     FDark: boolean;
     { The change view's own line numbers, per editor ([AEd = FEditOld]):
@@ -2979,7 +2982,7 @@ implementation
 
 uses
   Clipbrd, LCLIntf, Process, FileUtil, LazFileUtils, DateUtils, StrUtils, LazUTF8, LCLProc,
-  LConvEncoding, InkMarkdown, gittan.textfit
+  LConvEncoding, InkMarkdown, ATStrings, gittan.textfit
   {$IFDEF LCLCocoa}, CocoaConfig, gittan.titlebar{$ENDIF};
 
 resourcestring
@@ -3310,6 +3313,9 @@ resourcestring
   rsPlanUnread = 'The changes of %s could not be read, so the plan was left as it is';
   rsComposeUnread = 'Commit All stopped after %d of the plan''s commits, since the ' +
     'changes of a file in the plan could not be read';
+  rsComposeStatusUnread = 'Commit All stopped after %d of the plan''s commits, since ' +
+    'git status could not be read: Commit > Compose Commits has the rest';
+  rsPlanStatusUnread = 'Git status could not be read, so the plan was left as it is';
   rsComposeWholeChanged = 'Commit All stopped after %d of the plan''s commits, since %s ' +
     'changed after it was reviewed: look at it in Commit > Compose Commits';
   rsComposeLost = 'Commit All stopped after %d of the plan''s commits, since a change ' +
@@ -8417,6 +8423,7 @@ begin
   { The files a comment's paths link to may have come or gone. }
   FReviewSegments.Clear;
   FStats := ASnap.Stats;
+  FStatsOk := ASnap.Ok;
   FBranch := ASnap.Branch;
   FHeadDetached := ASnap.Detached;
   FSnapHead := ASnap.Head;

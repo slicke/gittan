@@ -158,14 +158,17 @@ function MoveCommit(var APlan: TGittanComposePlan; AIndex, ADelta: integer): int
 
 {** The JSON array in AText, an agent's answer, whatever is around it
   (a "[1]" in a sentence before or after): from the last ']' and then
-  each one before it, to each '[' in turn, the first that parses as an
-  array of objects or an empty one; nil when none does. With AAnyObject
-  an array with an object anywhere in it does too, for the answers whose
-  items are read one by one and a stray one is passed over. Nil too when
-  a '[' before the one found opens objects (a brace next, or with
-  AAnyObject a brace before its next ']') and parses up to no ']': the
-  answer was broken, and a later "[]" or an array nested in its items is
-  not it. The caller frees it. }
+  each one before it, to each '[' in turn whose own ']' it is (the
+  brackets counted, JSON strings passed over, so a "[]" in the prose
+  before it is not read as the whole), the first that parses as an
+  array whose first item is an object; failing that the first empty
+  one; nil when none does. With AAnyObject an array with an object
+  anywhere in it does too, for the answers whose items are read one by
+  one and a stray one is passed over. Nil too when a '[' before the one
+  found opens objects (a brace next, or with AAnyObject a brace before
+  its next ']') and does not parse up to its own ']': the answer was
+  broken, and a later "[]" or an array nested in its items is not it.
+  The caller frees it. }
 function FindJSONArray(const AText: string; AAnyObject: boolean = False): TJSONArray;
 
 {** The first line of a message. }
@@ -481,6 +484,25 @@ begin
   while (i > 0) and ChangeBefore(AChange, AChanges[i - 1]) do
     Dec(i);
   Insert(AChange, AChanges, i);
+end;
+
+{ AChanges in order by path and line, those alike left as they were. }
+procedure SortChanges(var AChanges: TGittanChanges);
+var
+  i, j: integer;
+  Change: TGittanChange;
+begin
+  for i := 1 to High(AChanges) do
+  begin
+    Change := AChanges[i];
+    j := i;
+    while (j > 0) and ChangeBefore(Change, AChanges[j - 1]) do
+    begin
+      AChanges[j] := AChanges[j - 1];
+      Dec(j);
+    end;
+    AChanges[j] := Change;
+  end;
 end;
 
 function OneCommitPlan(const AChanges: TGittanChanges; const AMessage: string): TGittanComposePlan;
@@ -1170,6 +1192,9 @@ begin
     for j := High(APlan[i].Changes) downto 0 do
       if Gone[i][j] then
         Delete(APlan[i].Changes, j, 1);
+    { A change kept took its line from now, and two blocks of a file
+      may have changed places: in order again before more are placed. }
+    SortChanges(APlan[i].Changes);
     for k := 0 to High(Blocks[i]) do
       PlaceChange(APlan[i].Changes, Blocks[i][k]);
     { Its blocks went to earlier commits: its message goes with them, to
@@ -1304,33 +1329,70 @@ function FindJSONArray(const AText: string; AAnyObject: boolean): TJSONArray;
           Exit(True);
   end;
 
-  { The '[' at AAt parses up to one of the ']' after it. }
-  function ParsesFrom(AAt: integer; const ACloses: array of integer): boolean;
+  { Where the bracket at AText[AAt] closes: the closing bracket or brace
+    that brings the count of them back to none, those in a JSON string
+    passed over; 0 when none does. GetJSON takes a valid start and leaves the
+    rest ("[] or [...]" is []), so a '[' and a ']' are tried together
+    only when this ']' is that '['s own. }
+  function MatchClose(AAt: integer): integer;
   var
-    k: integer;
+    k, Depth: integer;
+    InString: boolean;
+  begin
+    Depth := 0;
+    InString := False;
+    k := AAt;
+    while k <= Length(AText) do
+    begin
+      if InString then
+      begin
+        if AText[k] = '\' then
+          Inc(k)
+        else if AText[k] = '"' then
+          InString := False;
+      end
+      else
+        case AText[k] of
+          '"': InString := True;
+          '[', '{': Inc(Depth);
+          ']', '}':
+          begin
+            Dec(Depth);
+            if Depth = 0 then
+              Exit(k);
+          end;
+        end;
+      Inc(k);
+    end;
+    Result := 0;
+  end;
+
+  { The '[' at AAt parses up to its own ']'. }
+  function ParsesFrom(AAt: integer): boolean;
+  var
+    m: integer;
     Tried: TJSONData;
   begin
-    for k := 0 to High(ACloses) do
-      if ACloses[k] > AAt then
-      begin
-        try
-          Tried := GetJSON(Copy(AText, AAt, ACloses[k] - AAt + 1));
-        except
-          Continue;
-        end;
-        Tried.Free;
-        Exit(True);
-      end;
-    Result := False;
+    m := MatchClose(AAt);
+    if m = 0 then
+      Exit(False);
+    try
+      Tried := GetJSON(Copy(AText, AAt, m - AAt + 1));
+    except
+      Exit(False);
+    end;
+    Tried.Free;
+    Result := True;
   end;
 
 const
   { Brackets tried each way, so prose full of them costs little. }
   MaxTries = 20;
 var
-  Opens, Closes: array of integer;
+  Opens, Closes, Matches: array of integer;
   Data: TJSONData;
   i, o, c, k: integer;
+  Empty: boolean;
 begin
   Result := nil;
   Opens := nil;
@@ -1341,32 +1403,41 @@ begin
   for i := Length(AText) downto 1 do
     if (AText[i] = ']') and (Length(Closes) < MaxTries) then
       Insert(i, Closes, Length(Closes));
-  for c := 0 to High(Closes) do
-    for o := 0 to High(Opens) do
-    begin
-      if Opens[o] > Closes[c] then
-        Break;
-      try
-        Data := GetJSON(Copy(AText, Opens[o], Closes[c] - Opens[o] + 1));
-      except
-        Continue;
-      end;
-      if (Data is TJSONArray) and HasObject(Data) then
+  Matches := nil;
+  SetLength(Matches, Length(Opens));
+  for o := 0 to High(Opens) do
+    Matches[o] := MatchClose(Opens[o]);
+  { An array with objects first, an empty one ("[]" in the prose after
+    or before the answer) only when there is none. }
+  for Empty := False to True do
+    for c := 0 to High(Closes) do
+      for o := 0 to High(Opens) do
       begin
-        { An array of objects before it that is broken (an item that is
-          no JSON, a comma too many) was the answer: what comes later, a
-          "[]" in the prose or an array inside one of its items, is not
-          taken in its place. }
-        for k := 0 to o - 1 do
-          if OpensObjects(Opens[k]) and not ParsesFrom(Opens[k], Closes) then
-          begin
-            Data.Free;
-            Exit(nil);
-          end;
-        Exit(TJSONArray(Data));
+        if Opens[o] > Closes[c] then
+          Break;
+        if Matches[o] <> Closes[c] then
+          Continue;
+        try
+          Data := GetJSON(Copy(AText, Opens[o], Closes[c] - Opens[o] + 1));
+        except
+          Continue;
+        end;
+        if (Data is TJSONArray) and ((Data.Count = 0) = Empty) and HasObject(Data) then
+        begin
+          { An array of objects before it that is broken (an item that
+            is no JSON, a comma too many) was the answer: what comes
+            later, a "[]" in the prose or an array inside one of its
+            items, is not taken in its place. }
+          for k := 0 to o - 1 do
+            if OpensObjects(Opens[k]) and not ParsesFrom(Opens[k]) then
+            begin
+              Data.Free;
+              Exit(nil);
+            end;
+          Exit(TJSONArray(Data));
+        end;
+        Data.Free;
       end;
-      Data.Free;
-    end;
 end;
 
 function MessageSubject(const AMessage: string): string;

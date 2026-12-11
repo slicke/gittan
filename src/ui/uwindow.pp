@@ -207,6 +207,11 @@ implementation
 
 {$R *.lfm}
 
+{$IFNDEF DARWIN}
+uses
+  gittan.termview;
+{$ENDIF}
+
 const
   { How often CheckAccounts looks besides the window's activation, in ms. }
   AccountPoll = 60000;
@@ -999,9 +1004,12 @@ var
   Index: integer;
 begin
   { Cmd with a digit (Ctrl elsewhere) shows that tab, 9 the last one, as
-    in a web browser; no menu item has those keys. }
+    in a web browser; no menu item has those keys. Not Ctrl in the
+    terminal, where Ctrl+2 and Ctrl+6 are keys of their own (NUL, RS)
+    that the shell's programs read. }
   if (Key >= VK_1) and (Key <= VK_9) and (Shift * [ssShift, ssAlt, ssCtrl, ssMeta] =
-    [{$IFDEF DARWIN}ssMeta{$ELSE}ssCtrl{$ENDIF}]) then
+    [{$IFDEF DARWIN}ssMeta{$ELSE}ssCtrl{$ENDIF}])
+    {$IFNDEF DARWIN} and not (Screen.ActiveControl is TGittanTermView){$ENDIF} then
   begin
     { The forge view's tabs while it is shown, which the strip has. }
     if FForgeShown then
@@ -1017,9 +1025,12 @@ begin
       Index := FFrames.Count - 1
     else
       Index := Key - VK_1;
-    if Index < FFrames.Count then
+    { A digit past the last tab is left to the control with the focus. }
+    if (Index >= 0) and (Index < FFrames.Count) then
+    begin
       ActivateFrame(Frames[Index]);
-    Key := 0;
+      Key := 0;
+    end;
     Exit;
   end;
   if (Key = VK_TAB) and (Shift * [ssCtrl, ssAlt, ssMeta] = [ssCtrl]) then

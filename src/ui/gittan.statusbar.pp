@@ -1455,6 +1455,19 @@ var
       Inc(Result, 2 * Px(Gap));
   end;
 
+  { A part the mouse was over that this paint left out (the bar got
+    narrower, or the part went): its hint and hand cursor go with it.
+    Not through SetHot, which would paint again. }
+  procedure DropGoneHot;
+  begin
+    if (FHot <> spNone) and IsRectEmpty(FRects[FHot]) then
+    begin
+      HideHint;
+      FHot := spNone;
+      Cursor := crDefault;
+    end;
+  end;
+
 begin
   for P := Low(P) to High(P) do
     FRects[P] := Rect(0, 0, 0, 0);
@@ -1781,7 +1794,10 @@ begin
   { Middle: the transport over the track, centered in the window while
     the zones leave room for that, else between them. }
   if MidW = 0 then
+  begin
+    DropGoneHot;
     Exit;
+  end;
   MidX := (Width - MidW) div 2;
   if MidX < LeftW + Px(Gap) then
     MidX := LeftW + Px(Gap);
@@ -1800,7 +1816,10 @@ begin
     Inc(Y, Px(PrimaryHeight) + Px(TrackGap));
   end;
   if not ShowTrack then
+  begin
+    DropGoneHot;
     Exit;
+  end;
   if TrackNumbers then
   begin
     W := 2 * NumW + 2 * Px(Gap) + TrackW;
@@ -1893,6 +1912,7 @@ begin
     Canvas.Pen.Style := psSolid;
     Canvas.Brush.Style := bsClear;
   end;
+  DropGoneHot;
 end;
 
 { The repository's rectangle grows over its name, which spans both rows

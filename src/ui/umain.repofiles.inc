@@ -293,21 +293,19 @@ var
     Result := (APanel <> nil) and APanel.Visible and AHeader.Expanded;
   end;
 
-  function SectionHeight(AHeader: TGittanSectionHeader; ATree: TTreeView): integer;
+  function RowHeightOf(ATree: TTreeView): integer;
+  begin
+    Result := ATree.DefaultItemHeight;
+    if Result < 8 then
+      Result := 20;
+  end;
+
+  { What a list's rows take, all of them shown. }
+  function RowsHeight(ATree: TTreeView): integer;
   var
-    Rows, RowHeight: integer;
+    Rows: integer;
     Node: TTreeNode;
   begin
-    Result := AHeader.Height;
-    RowHeight := ATree.DefaultItemHeight;
-    if RowHeight < 8 then
-      RowHeight := 20;
-    { A list with no room for a row is not shown at all: a tree view
-      laid out 0 px high never draws its rows on Cocoa, even once it
-      has room. }
-    ATree.Visible := AHeader.Expanded and (Limit >= RowHeight);
-    if not ATree.Visible then
-      Exit;
     Rows := 0;
     Node := ATree.Items.GetFirstVisibleNode;
     while Node <> nil do
@@ -315,7 +313,35 @@ var
       Inc(Rows);
       Node := Node.GetNextVisible;
     end;
-    Result := Result + Min(Rows * RowHeight + 4, Limit);
+    Result := Rows * RowHeightOf(ATree) + 4;
+  end;
+
+  function SectionHeight(AHeader: TGittanSectionHeader; ATree: TTreeView): integer;
+  begin
+    Result := AHeader.Height;
+    { A list with no room for a row is not shown at all: a tree view
+      laid out 0 px high never draws its rows on Cocoa, even once it
+      has room. }
+    ATree.Visible := AHeader.Expanded and (Limit >= RowHeightOf(ATree));
+    if not ATree.Visible then
+      Exit;
+    Result := Result + Min(RowsHeight(ATree), Limit);
+  end;
+
+  { Both sections open: the one whose rows take less is laid out first
+    with half the room, and the other gets what it left, so a short
+    list does not cut a long one to half. }
+  procedure SplitSections(AFirstPanel, ASecondPanel: TPanel;
+    AFirstHeader, ASecondHeader: TGittanSectionHeader; AFirstTree, ASecondTree: TTreeView;
+    ABase: integer);
+  var
+    H: integer;
+  begin
+    Limit := Min(ABase, Room div 2);
+    H := SectionHeight(AFirstHeader, AFirstTree);
+    SetHeight(AFirstPanel, H);
+    Limit := Min(ABase, Room - (H - AFirstHeader.Height));
+    SetHeight(ASecondPanel, SectionHeight(ASecondHeader, ASecondTree));
   end;
 
 begin
@@ -358,8 +384,17 @@ begin
     Room - SectionKeep(FRepoPanel, FRepoHeader, FRepoTree) -
     SectionKeep(FSubPanel, FSubHeader, FSubTree)));
   Dec(Room, TreeKeep);
+  Room := Max(0, Room);
+  if Open = 2 then
+  begin
+    if RowsHeight(FRepoTree) <= RowsHeight(FSubTree) then
+      SplitSections(FRepoPanel, FSubPanel, FRepoHeader, FSubHeader, FRepoTree, FSubTree, Limit)
+    else
+      SplitSections(FSubPanel, FRepoPanel, FSubHeader, FRepoHeader, FSubTree, FRepoTree, Limit);
+    Exit;
+  end;
   if Open > 0 then
-    Limit := Min(Limit, Max(0, Room) div Open);
+    Limit := Min(Limit, Room div Open);
   SetHeight(FRepoPanel, SectionHeight(FRepoHeader, FRepoTree));
   if FSubPanel <> nil then
     SetHeight(FSubPanel, SectionHeight(FSubHeader, FSubTree));

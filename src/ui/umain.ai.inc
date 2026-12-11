@@ -1073,6 +1073,13 @@ begin
     dialog: an edit from then on is seen, by Show in Commit Section and
     by Commit All, of a file planned whole (WholeStampChanged). }
   FPlanStamps := TakeWholeStamps;
+  { No changes read is not no changes: a status git failed to give would
+    drop the plan as if all of it were committed. }
+  if not FStatsOk then
+  begin
+    StatusNote(rsPlanStatusUnread, True);
+    Exit;
+  end;
   Changes := ComposeChanges;
   if Changes = nil then
   begin
@@ -1177,6 +1184,9 @@ begin
           the plan, as Commit All does not (ComposeNext). }
         if ComposeBranch <> FComposeBranch then
           StatusNote(rsPlanBranch, True)
+        { Nor against a status git failed to give, which has no changes. }
+        else if not FStatsOk then
+          StatusNote(rsPlanStatusUnread, True)
         else
         begin
           Changes := ComposeChanges;
@@ -1290,6 +1300,13 @@ begin
   if ComposeBranch <> FComposeBranch then
   begin
     ComposeEnd(rsComposeBranch);
+    Exit;
+  end;
+  { A status git failed to give has no changes, and the plan would be
+    read as all committed: it stays as it is for another try. }
+  if not FStatsOk then
+  begin
+    ComposeEnd(rsComposeStatusUnread);
     Exit;
   end;
   FComposeSeen := ComposeChanges;

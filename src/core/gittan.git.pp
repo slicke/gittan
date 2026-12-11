@@ -5697,6 +5697,10 @@ var
         'is that merge''s, with these files alone.';
       Exit(False);
     end;
+    { The commit just made, as the look found it: HEAD read again after
+      the reset below could be another's by then. }
+    if (coNoOperation in AOptions) and (Trim(Output) <> '') then
+      AId := Trim(Output).Split([' '])[0];
     Err := FError;
     if Aliased.Count > 0 then
     begin
@@ -5707,7 +5711,7 @@ var
       SpecFile, '--pathspec-file-nul']) then
       FCommitNote := FError;
     FError := Err;
-    if RunGit(FRoot, ['rev-parse', 'HEAD'], Output) then
+    if (AId = '') and RunGit(FRoot, ['rev-parse', 'HEAD'], Output) then
       AId := Trim(Output);
   end;
 

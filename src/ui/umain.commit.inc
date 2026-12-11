@@ -1209,8 +1209,8 @@ var
   Paths: TStringList;
   Parts: TGittanCommitParts;
   Options: TGittanCommitOptions;
-  Err: string;
-  Planned, Skip: boolean;
+  Err, Msg: string;
+  Planned, Skip, Retried: boolean;
   Co: TStringArray;
 begin
   { Commit Again of a planned commit that failed is held to the plan
@@ -1229,11 +1229,15 @@ begin
     Skip := FSkipHooks;
     Co := Copy(FCoAuthors);
   end;
-  FCommitRetried := FRetryPlanned and not FComposing;
+  Retried := FRetryPlanned and not FComposing;
   FRetryPlanned := False;
   if (FCommitJob <> nil) or (FRemoteJob <> nil) or not FCanCommit or
     not EnsureIdentity then
     Exit;
+  { The message is read once, before the questions below: a Write Commit
+    Message that ends while one is open would put another in the memo,
+    and the commit would go with a text the user did not see. }
+  Msg := FCommitMemo.Text;
   Paths := TStringList.Create;
   try
     { A.txt is not a.txt to what looks a path up in the list. }
@@ -1262,7 +1266,7 @@ begin
     if ExtListens('commit.before') then
     begin
       if not ExtFire('commit.before',
-        TJSONObject.Create(['message', WithCoAuthors(FCommitMemo.Text, Co),
+        TJSONObject.Create(['message', WithCoAuthors(Msg, Co),
         'paths', ListJson(Paths), 'amend', FCommitAmend.Checked])) then
         Exit;
       { A listener may have shown an alert, which leaves the same time
@@ -1285,9 +1289,12 @@ begin
     if Planned then
       Include(Options, coNoOperation);
     FCommitWhole := FRepo.Operation <> '';
-    FCommitJob := TGittanCommitJob.Create(FRepo.Root, WithCoAuthors(FCommitMemo.Text,
-      Co), Paths, FCommitAmend.Checked, Parts, Options);
-    FCommitJob.Draft := FCommitMemo.Text;
+    FCommitJob := TGittanCommitJob.Create(FRepo.Root, WithCoAuthors(Msg, Co),
+      Paths, FCommitAmend.Checked, Parts, Options);
+    FCommitJob.Draft := Msg;
+    { Set with the job it is for, so a commit that did not start leaves
+      no Commit Again behind for the next job's end. }
+    FCommitRetried := Retried;
     if Planned then
       FPlannedCoAuthors := Copy(Co)
     else
@@ -1388,7 +1395,7 @@ procedure TRepoFrame.CommitJobDone(Sender: TObject);
 var
   Job: TGittanCommitJob;
   Subject: string;
-  Amended, Fixup, Moved, Merges, HistoryChanged: boolean;
+  Amended, Fixup, Moved, Merges, HistoryChanged, Retried: boolean;
   Steps: TGittanRebaseSteps;
   i, k: integer;
 begin
@@ -1396,6 +1403,10 @@ begin
   if Job <> FCommitJob then
     Exit;
   FCommitJob := nil;
+  { For this job alone: a fixup or a move to a branch that ends later
+    is no Commit Again. }
+  Retried := FCommitRetried;
+  FCommitRetried := False;
   Fixup := Job = FFixupJob;
   FFixupJob := nil;
   MarkNews;
@@ -1429,7 +1440,7 @@ begin
         commit of the plan that Commit All makes. Commit Again of a
         planned commit was made with its own (FRetrySkipHooks,
         FRetryCoAuthors): those of the More menu are left. }
-      if not (FComposing and (FComposeLeft > 0)) and not FCommitRetried then
+      if not (FComposing and (FComposeLeft > 0)) and not Retried then
       begin
         FSkipHooks := False;
         FCoAuthors := nil;

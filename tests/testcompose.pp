@@ -30,6 +30,7 @@ type
     procedure TestOnePerFile;
     procedure TestSync;
     procedure TestSyncTwins;
+    procedure TestSyncSwapped;
     procedure TestSyncWholeToBlocks;
     procedure TestSyncWholeEdited;
     procedure TestPlanPaths;
@@ -669,18 +670,23 @@ end;
 
 procedure TComposeTest.TestFindJSONArray;
 
+  function Count(AData: TJSONArray): string;
+  begin
+    if AData = nil then
+      Exit('nil');
+    try
+      Result := IntToStr(AData.Count);
+    finally
+      AData.Free;
+    end;
+  end;
+
   function Found(const AText: string): string;
   var
     Data: TJSONArray;
   begin
     Data := FindJSONArray(AText, True);
-    if Data = nil then
-      Exit('nil');
-    try
-      Result := IntToStr(Data.Count);
-    finally
-      Data.Free;
-    end;
+    Result := Count(Data);
   end;
 
 begin
@@ -688,6 +694,15 @@ begin
   AssertEquals('empty', '0', Found('[]'));
   AssertEquals('broken, a comma too many', 'nil', Found('[null, {"a":1,}] and []'));
   AssertEquals('broken, no JSON', 'nil', Found('[null, {"a":1 x}] and []'));
+  { GetJSON takes a valid start: a "[]" before the answer is not read
+    as the whole up to the answer's ']'. }
+  AssertEquals('a [] before', '1',
+    Found('Use [] or here: [{"changes":["a"],"message":"m"}]'));
+  AssertEquals('a [] before, strict', '1',
+    Count(FindJSONArray('Use [] or here: [{"changes":["a"],"message":"m"}]')));
+  AssertEquals('a [] after', '1', Found('[{"a":"x ] y"}] and []'));
+  AssertEquals('a [1] after', '1', Found('[{"a":1}] then [1]'));
+  AssertEquals('broken, a [] before it', 'nil', Found('[{"a":1,}] [] and []'));
 end;
 
 procedure TComposeTest.TestSync;
@@ -720,6 +735,37 @@ begin
   AssertEquals('by path', 'more.txt', Plan[1].Changes[0].Path);
   SyncPlan(Plan, nil);
   AssertEquals(0, Length(Plan));
+end;
+
+{ Two blocks of a file in one commit that changed places (lines moved
+  around them): the commit has them in line order again. }
+procedure TComposeTest.TestSyncSwapped;
+var
+  C, Now: TGittanChanges;
+  Plan: TGittanComposePlan;
+begin
+  Lines([' one', '-two', '+TWO', ' three', ' four', ' five', ' six', ' seven', ' eight',
+    ' nine', '+ten']);
+  C := FileChangesOf('src/a.pas', FLines, True, 2, 1);
+  AssertEquals(2, Length(C));
+  C[0].Line := 10;
+  C[1].Line := 50;
+  Plan := OneCommitPlan(C, 'Both');
+  Now := nil;
+  SetLength(Now, 2);
+  Now[0] := C[1];
+  Now[0].Block := 1;
+  Now[0].Line := 5;
+  Now[1] := C[0];
+  Now[1].Block := 2;
+  Now[1].Line := 60;
+  SyncPlan(Plan, Now);
+  AssertEquals(1, Length(Plan));
+  AssertEquals(2, Length(Plan[0].Changes));
+  AssertEquals('the lower one first now', 5, Plan[0].Changes[0].Line);
+  AssertEquals(1, Plan[0].Changes[0].Block);
+  AssertEquals(60, Plan[0].Changes[1].Line);
+  AssertEquals(2, Plan[0].Changes[1].Block);
 end;
 
 { The same edit twice in a file, in two commits: each commit keeps its
