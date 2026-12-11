@@ -133,7 +133,8 @@ end;
   and the rows in view, within half the tree panel, or a third of it
   each while both the Repository and the Submodules sections show. The
   tree of changed files gives way last: it keeps room for its rows as
-  long as the open sections keep MinSectionRows each. }
+  long as the open sections keep MinSectionRows each, or the rows they
+  have when fewer (SectionKeep). }
 { The Commit section gives up room before it runs over the headers and
   the tree of changed files above it, which a high DPI in a low window
   did (the page rows, the filter field and a tall tip left the tree
@@ -151,9 +152,31 @@ const
     gives up any of its own (LayoutRepoFiles, FitCommitPanel). }
   MinSectionRows = 2;
 
+{ What an open section keeps before the tree of changed files gives up
+  any of its own: MinSectionRows of its rows, or the rows it has when
+  fewer, so a section of one submodule leaves the tree the room of the
+  row it does not have. Nothing for one folded or not shown. }
+function SectionKeep(APanel: TPanel; AHeader: TGittanSectionHeader; ATree: TTreeView): integer;
+var
+  Rows: integer;
+  Node: TTreeNode;
+begin
+  Result := 0;
+  if (APanel = nil) or (ATree = nil) or not APanel.Visible or not AHeader.Expanded then
+    Exit;
+  Rows := 0;
+  Node := ATree.Items.GetFirstVisibleNode;
+  while (Node <> nil) and (Rows < MinSectionRows) do
+  begin
+    Inc(Rows);
+    Node := Node.GetNextVisible;
+  end;
+  Result := Rows * Max(ATree.DefaultItemHeight, 8) + 4;
+end;
+
 procedure TRepoFrame.FitCommitPanel;
 var
-  Avail, Full, Over, MemoFull, MemoLeast, TreeRows, Open: integer;
+  Avail, Full, Over, MemoFull, MemoLeast, TreeRows: integer;
   TipWanted, TipShown, NoRoom: boolean;
   Node: TTreeNode;
 begin
@@ -198,13 +221,9 @@ begin
       Node := Node.GetNextVisible;
     end;
     { And what the open sections keep below it (LayoutRepoFiles). }
-    Open := 0;
-    if FRepoPanel.Visible and FRepoHeader.Expanded then
-      Inc(Open);
-    if (FSubPanel <> nil) and FSubPanel.Visible and FSubHeader.Expanded then
-      Inc(Open);
     NoRoom := Over + TreeRows * Max(FileTree.DefaultItemHeight, 8) + 4 - Px(MinFileTree) +
-      Open * (MinSectionRows * Max(FRepoTree.DefaultItemHeight, 8) + 4) > 0;
+      SectionKeep(FRepoPanel, FRepoHeader, FRepoTree) +
+      SectionKeep(FSubPanel, FSubHeader, FSubTree) > 0;
   end;
   if NoRoom then
     Dec(Over, FTipHeight);
@@ -336,7 +355,8 @@ begin
   if TreeRows > 0 then
     TreeFloor := Min(TreeFloor, TreeKeep);
   TreeKeep := Max(TreeFloor, Min(Max(TreeFloor, TreeKeep),
-    Room - Open * (MinSectionRows * Max(FRepoTree.DefaultItemHeight, 8) + 4)));
+    Room - SectionKeep(FRepoPanel, FRepoHeader, FRepoTree) -
+    SectionKeep(FSubPanel, FSubHeader, FSubTree)));
   Dec(Room, TreeKeep);
   if Open > 0 then
     Limit := Min(Limit, Max(0, Room) div Open);

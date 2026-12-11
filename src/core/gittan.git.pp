@@ -4852,14 +4852,17 @@ end;
 
 { True when both paths are the same entry on disk: one file under two
   spellings on a volume that ignores case (or composes names), its
-  device and inode, or volume and file index, the same. }
+  device and inode, or volume and file index, the same. A file with
+  more than one link is not: two hard links are two names of their own,
+  and the old one is a file on disk again. }
 function SameDiskEntry(const A, B: string): boolean;
 {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
 var
   StA, StB: Stat;
 begin
   Result := (FpLStat(A, StA) = 0) and (FpLStat(B, StB) = 0) and
-    (StA.st_dev = StB.st_dev) and (StA.st_ino = StB.st_ino);
+    (StA.st_dev = StB.st_dev) and (StA.st_ino = StB.st_ino) and
+    (fpS_ISDIR(StA.st_mode) or (StA.st_nlink = 1));
 end;
 {$ELSEIF DEFINED(WINDOWS)}
   function Identity(const AName: string; out AInfo: TByHandleInfo): boolean;
@@ -4881,7 +4884,9 @@ var
 begin
   Result := Identity(A, InfoA) and Identity(B, InfoB) and
     (InfoA.Volume = InfoB.Volume) and (InfoA.IndexHigh = InfoB.IndexHigh) and
-    (InfoA.IndexLow = InfoB.IndexLow);
+    (InfoA.IndexLow = InfoB.IndexLow) and
+    { FILE_ATTRIBUTE_DIRECTORY }
+    ((InfoA.Attributes and $10 <> 0) or (InfoA.Links = 1));
 end;
 {$ELSE}
 begin
@@ -5603,14 +5608,35 @@ var
     takes the committed paths as the new HEAD has them, as git commit
     --only leaves them. }
   function CommitThroughIndex: boolean;
+
+    { HEAD is a branch with no commit yet: its name read and no ref of
+      that name there. A HEAD that could not be read is not, or a
+      rev-parse that failed for a moment would commit every other file
+      as deleted. }
+    function HeadUnborn: boolean;
+    var
+      Ref, Listed: string;
+    begin
+      Result := RunGit(FRoot, ['symbolic-ref', '-q', 'HEAD'], Ref);
+      Ref := Trim(Ref);
+      Result := Result and (Ref <> '') and
+        RunGit(FRoot, ['for-each-ref', '--format=%(refname)', Ref], Listed) and
+        (Trim(Listed) = '');
+    end;
+
   begin
     Result := False;
     Index := TempFileName('gittan-commit-index-');
     DeleteFile(Index);
     if HasCommit('HEAD') then
       Result := RunGit(FRoot, ['read-tree', 'HEAD'], Output, Index)
+    else if HeadUnborn then
+      Result := RunGit(FRoot, ['read-tree', '--empty'], Output, Index)
     else
-      Result := RunGit(FRoot, ['read-tree', '--empty'], Output, Index);
+    begin
+      FError := 'Not committed: HEAD could not be read.';
+      Exit;
+    end;
     if not Result then
       Exit;
     { The old name of a rename in case alone goes first: git adds no

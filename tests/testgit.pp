@@ -101,6 +101,7 @@ type
     procedure TestCommitPartOfDeletedScript;
     procedure TestCommitMerge;
     procedure TestCommitRenameBack;
+    procedure TestCommitRenameBackLink;
     procedure TestCommitRenameCase;
     procedure TestToolSearchPath;
     procedure TestNodeManagerBins;
@@ -2650,6 +2651,40 @@ begin
   finally
     Paths.Free;
   end;
+end;
+
+{ A source on disk again as a hard link to the new file is the same
+  inode, but a name of its own: on disk again, as a copy would be. }
+procedure TGitRepoTest.TestCommitRenameBackLink;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Head, Id: string;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Git(['mv', 'a.txt', 'b.txt']);
+  AssertEquals('linked', 0, FpLink(IncludeTrailingPathDelimiter(FDir) + 'b.txt',
+    IncludeTrailingPathDelimiter(FDir) + 'a.txt'));
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Paths := TStringList.Create;
+  try
+    Paths.Add('b.txt');
+    AssertFalse(FRepo.Commit('renamed', Paths, False, Id, nil, [coNoOperation]));
+    AssertTrue(FRepo.Error, Pos('on disk again', FRepo.Error) > 0);
+    AssertTrue(FRepo.Error, Pos('a.txt', FRepo.Error) > 0);
+    AssertEquals('HEAD stays', Head, Trim(Git(['rev-parse', 'HEAD'])));
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
+  {$IFNDEF UNIX}
+  Ignore('hard links made on Unix alone');
+  {$ENDIF}
 end;
 
 { A rename in case alone on a volume that ignores case finds the new

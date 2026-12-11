@@ -110,34 +110,37 @@ procedure TGittanCommitJob.Execute;
 var
   Repo: TGittanRepo;
   Now: string;
-  Detached: boolean;
+  Detached, Made: boolean;
 begin
+  { FOk, what Done reports, is set once the commit has returned: a
+    commit that raises is not reported as made. }
+  Made := False;
   Repo := TGittanRepo.Create;
   try
-    FOk := Repo.Open(FRoot);
-    if FOk and (FOnBranch <> '') then
+    Made := Repo.Open(FRoot);
+    if Made and (FOnBranch <> '') then
     begin
       Now := Repo.Branch(Detached);
       if Detached then
         Now := #0;
-      FOk := Now = FOnBranch;
-      if not FOk then
+      Made := Now = FOnBranch;
+      if not Made then
         FError := 'Not committed: another branch is checked out now.';
     end;
-    if FOk then
+    if Made then
     begin
       if FBranch <> '' then
-        FOk := Repo.MoveToBranch(FBranch, FMessage, FPaths, FId, FBack, FParts, FRest, FOptions)
+        Made := Repo.MoveToBranch(FBranch, FMessage, FPaths, FId, FBack, FParts, FRest, FOptions)
       else
-        FOk := Repo.Commit(FMessage, FPaths, FAmend, FId, FParts, FOptions);
-      if FOk then
+        Made := Repo.Commit(FMessage, FPaths, FAmend, FId, FParts, FOptions);
+      if Made then
       begin
         FNote := Repo.CommitNote;
         if (FBranch = '') and (FId <> '') then
           FParent := Repo.CommitId(FId + '^');
       end;
       { A move that is back may still have a file it could not write. }
-      if not FOk or (FBranch <> '') then
+      if not Made or (FBranch <> '') then
         FError := Repo.Error;
     end
     else if FError = '' then
@@ -145,6 +148,7 @@ begin
   finally
     Repo.Free;
   end;
+  FOk := Made;
   Done;
 end;
 

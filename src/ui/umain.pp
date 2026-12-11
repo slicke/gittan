@@ -1167,6 +1167,14 @@ type
       with, which ComposeEnd put back: Commit Again uses them again. }
     FRetrySkipHooks: boolean;
     FRetryCoAuthors: TStringArray;
+    { The co-authors the planned commit under way was made with, which
+      the More menu may change while it runs: FRetryCoAuthors when it
+      fails. }
+    FPlannedCoAuthors: TStringArray;
+    { The commit under way is Commit Again of a planned commit, made with
+      FRetrySkipHooks and FRetryCoAuthors: the More menu's own are left
+      as they are when it is made. }
+    FCommitRetried: boolean;
     { The commit under way is of the whole index (a merge's): it wrote
       more files than those chosen. }
     FCommitWhole: boolean;

@@ -65,7 +65,8 @@ function FileChangesOf(const APath: string; ALines: TStrings; ASplit: boolean;
   AAdded, ADeleted: integer): TGittanChanges;
 
 {** Whether A and B are the same change: the same file whole, or blocks
-  of it with the same pairs (where they are aside). }
+  of it with the same pairs (where they are aside) and the same lines
+  without a newline at the end (NoNewlineNote in their text). }
 function SameChange(const A, B: TGittanChange): boolean;
 
 {** Whether A and B show the same: the same line counts and text, which
@@ -161,9 +162,10 @@ function MoveCommit(var APlan: TGittanComposePlan; AIndex, ADelta: integer): int
   array of objects or an empty one; nil when none does. With AAnyObject
   an array with an object anywhere in it does too, for the answers whose
   items are read one by one and a stray one is passed over. Nil too when
-  a '[' before the one found opens objects (a brace next) and parses up to no
-  ']': the answer was broken, and a later "[]" or an array nested in its
-  items is not it. The caller frees it. }
+  a '[' before the one found opens objects (a brace next, or with
+  AAnyObject a brace before its next ']') and parses up to no ']': the
+  answer was broken, and a later "[]" or an array nested in its items is
+  not it. The caller frees it. }
 function FindJSONArray(const AText: string; AAnyObject: boolean = False): TJSONArray;
 
 {** The first line of a message. }
@@ -323,6 +325,29 @@ begin
   end;
 end;
 
+{ The added and deleted lines of a block's text that have no newline
+  (a NoNewlineNote after them), one per line: the pairs hold the lines
+  alone, so an edit of the last line's ending is only seen here. The
+  unchanged lines around the block are passed over. }
+function NoNewlineMarks(const AText: string): string;
+var
+  Note: string;
+  At, LineStart: integer;
+begin
+  Result := '';
+  Note := #10 + NoNewlineNote + #10;
+  At := Pos(Note, AText);
+  while At > 0 do
+  begin
+    LineStart := At;
+    while (LineStart > 1) and (AText[LineStart - 1] <> #10) do
+      Dec(LineStart);
+    if (LineStart < At) and (AText[LineStart] in ['+', '-']) then
+      Result := Result + Copy(AText, LineStart, At - LineStart) + #10;
+    At := Pos(Note, AText, At + 1);
+  end;
+end;
+
 function SameChange(const A, B: TGittanChange): boolean;
 var
   i: integer;
@@ -333,6 +358,8 @@ begin
     for i := 0 to High(A.Pairs) do
       if not SameKeep(A.Pairs[i], B.Pairs[i]) then
         Exit(False);
+  if Result and (A.Block <> 0) then
+    Result := NoNewlineMarks(A.Text) = NoNewlineMarks(B.Text);
 end;
 
 function SameShown(const A, B: TGittanChange): boolean;
@@ -1258,13 +1285,23 @@ function FindJSONArray(const AText: string; AAnyObject: boolean): TJSONArray;
   end;
 
   { The '[' at AText[AAt] opens an array of objects: an opening brace
-    comes next, whitespace passed over. }
+    comes next, whitespace passed over. With AAnyObject, where an object
+    may come after other items, a brace anywhere before the next ']'
+    does too. }
   function OpensObjects(AAt: integer): boolean;
+  var
+    k: integer;
   begin
-    Inc(AAt);
-    while (AAt <= Length(AText)) and (AText[AAt] in [' ', #9, #10, #13]) do
-      Inc(AAt);
-    Result := (AAt <= Length(AText)) and (AText[AAt] = '{');
+    k := AAt + 1;
+    while (k <= Length(AText)) and (AText[k] in [' ', #9, #10, #13]) do
+      Inc(k);
+    Result := (k <= Length(AText)) and (AText[k] = '{');
+    if not Result and AAnyObject then
+      for k := AAt + 1 to Length(AText) do
+        if AText[k] = ']' then
+          Break
+        else if AText[k] = '{' then
+          Exit(True);
   end;
 
   { The '[' at AAt parses up to one of the ']' after it. }

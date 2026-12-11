@@ -9,7 +9,7 @@ unit testcompose;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, gittan.keep, gittan.leaveout, gittan.compose, gittan.textfile;
+  Classes, SysUtils, fpcunit, testregistry, gittan.keep, gittan.leaveout, gittan.compose, gittan.textfile, fpjson;
 
 type
   TComposeTest = class(TTestCase)
@@ -46,6 +46,8 @@ type
     procedure TestChangeLostManyAlike;
     procedure TestWholeCut;
     procedure TestNoNewline;
+    procedure TestNoNewlineLost;
+    procedure TestFindJSONArray;
     procedure TestInput;
     procedure TestParse;
     procedure TestParseCase;
@@ -643,6 +645,49 @@ begin
   AssertEquals('@@ line 2 @@'#10' one'#10'-two'#10 + NoNewlineNote + #10'+two'#10, C[0].Text);
   AssertEquals(1, C[0].Added);
   AssertEquals(1, C[0].Deleted);
+end;
+
+procedure TComposeTest.TestNoNewlineLost;
+var
+  C, Now: TGittanChanges;
+begin
+  { The same line added, with a newline when agreed to and without one
+    now: the pairs are alike, the change is not. }
+  Lines([' one', '+two']);
+  C := FileChangesOf('a.txt', FLines, True, 1, 0);
+  Lines([' one', '+two']);
+  FLines.Objects[1] := NoNewlineMark;
+  Now := FileChangesOf('a.txt', FLines, True, 1, 0);
+  AssertEquals(1, Length(C));
+  AssertEquals(1, Length(Now));
+  AssertFalse('newline taken away', SameChange(C[0], Now[0]));
+  AssertEquals('lost, newline taken away', 'a.txt', ChangeLost(C, Now));
+  AssertEquals('lost, newline added', 'a.txt', ChangeLost(Now, C));
+  AssertTrue('as it was', SameChange(Now[0], Copy(Now)[0]));
+  AssertEquals('none lost', '', ChangeLost(Now, Copy(Now)));
+end;
+
+procedure TComposeTest.TestFindJSONArray;
+
+  function Found(const AText: string): string;
+  var
+    Data: TJSONArray;
+  begin
+    Data := FindJSONArray(AText, True);
+    if Data = nil then
+      Exit('nil');
+    try
+      Result := IntToStr(Data.Count);
+    finally
+      Data.Free;
+    end;
+  end;
+
+begin
+  AssertEquals('an object after null', '2', Found('[null,{"a":1}]'));
+  AssertEquals('empty', '0', Found('[]'));
+  AssertEquals('broken, a comma too many', 'nil', Found('[null, {"a":1,}] and []'));
+  AssertEquals('broken, no JSON', 'nil', Found('[null, {"a":1 x}] and []'));
 end;
 
 procedure TComposeTest.TestSync;

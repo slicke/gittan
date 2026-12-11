@@ -88,6 +88,9 @@ type
     OnPlan: TGittanComposeAsk;
     OnStopPlan: TGittanComposeStop;
     Fresh: boolean;
+    {** The branch has no commit yet: Branch > Undo cannot take back
+      the first commit the plan makes. }
+    Unborn: boolean;
   end;
 
 {** Shows APlan and lets the user change it; APlan is as it was left,
@@ -158,6 +161,8 @@ resourcestring
   rsComposeOrderOne = 'Commit makes it as the Commit section would.';
   rsComposeOrder = 'Commit All makes the %d commits from the top; Branch > Undo takes ' +
     'them back one at a time.';
+  rsComposeOrderUnborn = 'Commit All makes the %d commits from the top; Branch > Undo ' +
+    'takes back all but the first, one at a time.';
   rsComposeAll = 'Commit All';
   rsComposeAllN = 'Commit All (%d)';
   rsComposeOne = 'Commit';
@@ -1200,6 +1205,8 @@ begin
   end;
   if Blank >= 0 then
     FNote.Caption := Format(rsComposeNeedsMessage, [Blank + 1])
+  else if (Length(FPlan) > 1) and FSetup.Unborn then
+    FNote.Caption := Format(rsComposeOrderUnborn, [Length(FPlan)])
   else if Length(FPlan) > 1 then
     FNote.Caption := Format(rsComposeOrder, [Length(FPlan)])
   else
@@ -1500,8 +1507,6 @@ begin
   try
     { At LF only, as the lines were cut: a lone CR is inside its line. }
     SplitLf(AChange.Text, Lines);
-    for i := 0 to Lines.Count - 1 do
-      Lines[i] := BareLine(Lines[i]);
     if (Lines.Count = 0) and (AChange.Path <> '') then
       Lines.Add(rsComposeNoPreview);
     FRowNumbers := nil;

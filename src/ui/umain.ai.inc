@@ -580,28 +580,36 @@ begin
 end;
 
 { What a file's changes are made of: its line in FStats, what it is
-  compared with (the HEAD apart, in the memo's Head), and its size and
-  time; '' for a file written in the last
-  seconds, which is diffed every time, as its time may stay the same
-  through another edit (seconds alone are kept). }
+  compared with (the HEAD apart, in the memo's Head), and what stat
+  tells of it (FileStatStamp: its size, its times to the nanosecond,
+  its inode and its mode), with a submodule's checked out commit
+  (FileFingerprint), as checking out inside it leaves its folder's stat
+  as it was; '' for a file written in the last seconds, which is diffed
+  every time, as a file system that keeps seconds alone may keep its
+  times through another edit. }
 function TRepoFrame.ComposeKey(const AStat: TGittanFileStat; ADiff: boolean): string;
 const
   Racy = 2;
 var
   Size, Time: int64;
+  Full, Stamp: string;
+  Ok: boolean;
 begin
   Result := '';
-  if not FileStamp(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(AStat.Path),
-    Size, Time) then
-  begin
-    Size := -1;
-    Time := 0;
-  end
-  else if Time >= Round(Now * SecsPerDay) - Racy then
+  Full := IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(AStat.Path);
+  if FileStamp(Full, Size, Time) and (Time >= Round(Now * SecsPerDay) - Racy) then
     Exit;
+  Stamp := FileStatStamp(Full);
+  if SubmoduleAt(AStat.Path) >= 0 then
+  begin
+    Stamp := Stamp + '#' + FileFingerprint(Full, Ok);
+    { Its commit not asked: nothing kept of it holds. }
+    if not Ok then
+      Exit;
+  end;
   Result := AStat.Path + #0 + IntToStr(Ord(AStat.Kind)) + #0 + IntToStr(AStat.Added) + #0 +
     IntToStr(AStat.Deleted) + #0 + BoolToStr(AStat.Binary, '1', '0') + #0 +
-    BoolToStr(ADiff, '1', '0') + #0 + IntToStr(Size) + #0 + IntToStr(Time) + #0 +
+    BoolToStr(ADiff, '1', '0') + #0 + Stamp + #0 +
     FRepo.Base + #0 + BoolToStr(FRepo.IgnoreWhitespace, '1', '0');
 end;
 
@@ -665,7 +673,7 @@ end;
   an edit, a checkout or a merge from outside, and a block that came
   meanwhile is in no list of what the commit leaves out, so it would go
   in with it. The files asked about are diffed anew, not taken from
-  what was kept of them (FComposeMemos), which goes by size and time: a
+  what was kept of them (FComposeMemos), which goes by what stat tells: a
   file whose changes the commit takes all of goes in as it is on disk,
   whatever was read of it before. Each file is told by what it holds
   and its mode too (FComposeStamps): a file taken whole has no lines to
@@ -1096,6 +1104,7 @@ begin
   Setup.OnWho := @ComposeWho;
   Setup.OnPlan := @ComposePlan;
   Setup.OnStopPlan := @ComposeStopPlan;
+  Setup.Unborn := FSnapHead = '';
   { The options of the Commit section's More menu, which every commit
     of Commit All is made with. Sign Off is read again, as git config
     may have changed it from outside, so the commits are made as the
@@ -1419,11 +1428,40 @@ begin
 end;
 
 { What stat tells of the file APath of the work tree (FileStatStamp)
-  after an "x", so a file not there has one too: '' is none taken. }
+  after an "x", so a file not there has one too: '' is none taken. A
+  submodule's folder keeps its stat through a checkout inside it: after
+  a "#" its checked out commit (FileFingerprint), and a "?" that no
+  later look matches (WholeStampChanged) when that could not be
+  asked. }
 function TRepoFrame.WholeStamp(const APath: string): string;
+var
+  Full: string;
+  Ok: boolean;
 begin
-  Result := 'x' + FileStatStamp(IncludeTrailingPathDelimiter(FRepo.Root) +
-    SetDirSeparators(APath));
+  Full := IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath);
+  Result := 'x' + FileStatStamp(Full);
+  if (SubmoduleAt(APath) >= 0) or DirectoryExists(Full) then
+  begin
+    Result := Result + '#' + FileFingerprint(Full, Ok);
+    if not Ok then
+      Result := Result + '?';
+  end;
+end;
+
+{ The mode in a stamp of WholeStamp: its last field, the submodule's
+  commit after it left out. }
+function StampMode(const AStamp: string): string;
+var
+  i: integer;
+begin
+  Result := AStamp;
+  i := Pos('#', Result);
+  if i > 0 then
+    SetLength(Result, i - 1);
+  i := Length(Result);
+  while (i > 0) and (Result[i] <> '/') do
+    Dec(i);
+  Delete(Result, 1, i);
 end;
 
 { The path of a change of AChanges, whole or a block, of a file AShown
@@ -1432,32 +1470,54 @@ end;
   whole that comes in blocks now (SyncPlan puts them in its place, a
   deletion restored but a line, a file come under those diffed) is
   not committed under the message written for it, unless stat tells
-  the same of it. }
+  the same of it. A block of a file AShown does not have whole is held
+  to its mode alone in FPlanStamps, as the dialog read it: its lines
+  are compared anew (ComposeAsSeen), but they do not tell a chmod. A
+  stamp that ends in "?" (WholeStamp) matches nothing. }
 function TRepoFrame.WholeStampChanged(const AShown: TGittanChanges;
   const AStamps: TStringArray; const AChanges: TGittanChanges): string;
 var
-  Stamped: TStringList;
+  Stamped, Planned: TStringList;
   i, At: integer;
+  Stamp: string;
 begin
   Result := '';
   Stamped := TStringList.Create;
+  Planned := TStringList.Create;
   try
     Stamped.UseLocale := False;
     Stamped.CaseSensitive := True;
     Stamped.Sorted := True;
     Stamped.Duplicates := dupIgnore;
+    Planned.UseLocale := False;
+    Planned.CaseSensitive := True;
+    Planned.Sorted := True;
+    Planned.Duplicates := dupIgnore;
     for i := 0 to High(AShown) do
       if (i <= High(AStamps)) and (AStamps[i] <> '') then
         Stamped.AddObject(AShown[i].Path, TObject(PtrInt(i)));
-    if Stamped.Count = 0 then
-      Exit;
+    for i := 0 to High(FPlanStamps.Paths) do
+      Planned.AddObject(FPlanStamps.Paths[i], TObject(PtrInt(i)));
     for i := 0 to High(AChanges) do
+    begin
       { A file's blocks are side by side: its stat is taken once. }
-      if ((i = 0) or (AChanges[i - 1].Path <> AChanges[i].Path)) and
-        Stamped.Find(AChanges[i].Path, At) and
-        (WholeStamp(AChanges[i].Path) <> AStamps[PtrInt(Stamped.Objects[At])]) then
-        Exit(AChanges[i].Path);
+      if (i > 0) and (AChanges[i - 1].Path = AChanges[i].Path) then
+        Continue;
+      if Stamped.Find(AChanges[i].Path, At) then
+      begin
+        Stamp := AStamps[PtrInt(Stamped.Objects[At])];
+        if (Stamp[Length(Stamp)] = '?') or (WholeStamp(AChanges[i].Path) <> Stamp) then
+          Exit(AChanges[i].Path);
+      end
+      else if (AChanges[i].Block <> 0) and Planned.Find(AChanges[i].Path, At) then
+      begin
+        Stamp := FPlanStamps.Stamps[PtrInt(Planned.Objects[At])];
+        if StampMode(WholeStamp(AChanges[i].Path)) <> StampMode(Stamp) then
+          Exit(AChanges[i].Path);
+      end;
+    end;
   finally
+    Planned.Free;
     Stamped.Free;
   end;
 end;

@@ -1229,6 +1229,7 @@ begin
     Skip := FSkipHooks;
     Co := Copy(FCoAuthors);
   end;
+  FCommitRetried := FRetryPlanned and not FComposing;
   FRetryPlanned := False;
   if (FCommitJob <> nil) or (FRemoteJob <> nil) or not FCanCommit or
     not EnsureIdentity then
@@ -1287,6 +1288,10 @@ begin
     FCommitJob := TGittanCommitJob.Create(FRepo.Root, WithCoAuthors(FCommitMemo.Text,
       Co), Paths, FCommitAmend.Checked, Parts, Options);
     FCommitJob.Draft := FCommitMemo.Text;
+    if Planned then
+      FPlannedCoAuthors := Copy(Co)
+    else
+      FPlannedCoAuthors := nil;
     { And on the branch the plan was agreed to for, which the job asks
       about itself as it starts. }
     if Planned then
@@ -1421,8 +1426,10 @@ begin
       FAmendMessage := '';
       FMergeMessage := '';
       { Skip Hooks and the co-authors are for one commit, or for every
-        commit of the plan that Commit All makes. }
-      if not (FComposing and (FComposeLeft > 0)) then
+        commit of the plan that Commit All makes. Commit Again of a
+        planned commit was made with its own (FRetrySkipHooks,
+        FRetryCoAuthors): those of the More menu are left. }
+      if not (FComposing and (FComposeLeft > 0)) and not FCommitRetried then
       begin
         FSkipHooks := False;
         FCoAuthors := nil;
@@ -1551,11 +1558,13 @@ begin
     begin
       { A commit that failed ends Commit All, with the options that were
         kept for the commits after it. Commit Again makes it with those
-        it was made with (FRetrySkipHooks, FRetryCoAuthors). }
+        it was made with (FRetrySkipHooks, FRetryCoAuthors): those
+        StartCommit gave it, not the More menu's, which stays enabled
+        while it runs. }
       FComposing := False;
       FComposeAgreed := nil;
       FRetrySkipHooks := coNoVerify in Job.Options;
-      FRetryCoAuthors := Copy(FCoAuthors);
+      FRetryCoAuthors := Copy(FPlannedCoAuthors);
       if FComposeMade > 0 then
       begin
         FSkipHooks := False;
