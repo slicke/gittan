@@ -28,6 +28,8 @@ What a screen reader (VoiceOver on macOS) is told about the controls Gittan draw
 - A press is queued (`Application.QueueAsyncCall`) and is not run inside AppKit's call.
   - Compose opens a modal dialog, and its loop would keep the screen reader's call waiting until the call timed out.
   - Pressing an item that is not enabled does nothing and returns false.
+  - Each press is kept and run in turn (`TPresser`, a list of pending presses, one queued call each), so a press on Commit and one on Compose before either ran both run; a control freed meanwhile is skipped.
+  - A press on a control behind an open modal form (one whose form is not the topmost modal form, `BehindModal`) is refused, when it comes and again when it runs, since the modal loop runs queued calls: Commit pressed behind a dialog would otherwise start a commit. A press inside the modal form itself runs.
 - Without changes, the LCL's views hid the whole window from a screen reader. Every scroll host reported no children, so navigation stopped at the window's scroll area. Only a hit test over a native control, such as the message field, found anything.
 - At startup, `gittan.access` gives some LCL classes accessibility methods that they lack (`class_addMethod`, so a method a class has of its own stays):
   - `TCocoaScrollView` gets children: the unignored elements of its document view.

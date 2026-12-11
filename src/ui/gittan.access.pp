@@ -19,7 +19,9 @@
   the control. Changing the class of a live object is safe as the
   subclass adds no fields; a view of any other class is left alone. A
   press is queued, so that AppKit's call returns before a click that
-  runs a dialog's loop.
+  runs a dialog's loop; every press is kept, in order, and one of a
+  control behind an open modal form is refused, when it comes and again
+  as it runs.
 
   The LCL's views also hid the whole window from a screen reader: each
   scroll host told no children. At startup the unit lends the LCL's
@@ -142,12 +144,18 @@ begin
 end;
 
 type
+  TPendingPress = record
+    { nil once the control is freed. }
+    Control: TWinControl;
+    Index: integer;
+  end;
+
   { Presses later, so that the screen reader's call returns before a
-    click that runs a dialog's loop. }
+    click that runs a dialog's loop. Each press is kept and run in turn,
+    so a second one before the first ran loses neither. }
   TPresser = class(TComponent)
   private
-    FControl: TWinControl;
-    FIndex: integer;
+    FPending: array of TPendingPress;
     procedure Run(AData: PtrInt);
   protected
     procedure Notification(AComponent: TComponent; Operation: TOperation); override;
@@ -158,36 +166,72 @@ type
 var
   Presser: TPresser;
 
+{ Whether a modal form other than AControl's own is open: the modal loop
+  runs queued calls, and a press of a control behind the dialog (Commit
+  in the main window) would start what the dialog is to come before. The
+  topmost modal form is the first in Screen's order (ShowModal moves it
+  to the front), so a press inside a dialog shown over another dialog
+  still counts. }
+function BehindModal(AControl: TControl): boolean;
+var
+  i: integer;
+  F: TCustomForm;
+begin
+  for i := 0 to Screen.CustomFormCount - 1 do
+  begin
+    F := Screen.CustomForms[i];
+    if fsModal in F.FormState then
+      Exit(F <> GetParentForm(AControl));
+  end;
+  Result := False;
+end;
+
 procedure TPresser.Press(AControl: TWinControl; AIndex: integer);
 begin
-  if FControl <> nil then
-    FControl.RemoveFreeNotification(Self);
-  FControl := AControl;
-  FIndex := AIndex;
-  FControl.FreeNotification(Self);
-  Application.RemoveAsyncCalls(Self);
+  SetLength(FPending, Length(FPending) + 1);
+  FPending[High(FPending)].Control := AControl;
+  FPending[High(FPending)].Index := AIndex;
+  AControl.FreeNotification(Self);
   Application.QueueAsyncCall(@Run, 0);
 end;
 
+{ Runs the first press waiting; one call is queued per press. }
 procedure TPresser.Run(AData: PtrInt);
 var
-  C: TWinControl;
+  P: TPendingPress;
+  i: integer;
+  Again: boolean;
   Intf: IGittanAccessible;
 begin
-  C := FControl;
-  if C = nil then
+  if Length(FPending) = 0 then
     Exit;
-  C.RemoveFreeNotification(Self);
-  FControl := nil;
-  if Supports(C, IGittanAccessible, Intf) then
-    Intf.AccessPress(FIndex);
+  P := FPending[0];
+  for i := 1 to High(FPending) do
+    FPending[i - 1] := FPending[i];
+  SetLength(FPending, Length(FPending) - 1);
+  if P.Control = nil then
+    Exit;
+  Again := False;
+  for i := 0 to High(FPending) do
+    Again := Again or (FPending[i].Control = P.Control);
+  if not Again then
+    P.Control.RemoveFreeNotification(Self);
+  { Asked again as the press runs: a dialog may have opened since. }
+  if BehindModal(P.Control) then
+    Exit;
+  if Supports(P.Control, IGittanAccessible, Intf) then
+    Intf.AccessPress(P.Index);
 end;
 
 procedure TPresser.Notification(AComponent: TComponent; Operation: TOperation);
+var
+  i: integer;
 begin
   inherited Notification(AComponent, Operation);
-  if (Operation = opRemove) and (AComponent = FControl) then
-    FControl := nil;
+  if Operation = opRemove then
+    for i := 0 to High(FPending) do
+      if FPending[i].Control = AComponent then
+        FPending[i].Control := nil;
 end;
 
 function NS(const S: string): NSString;
@@ -283,7 +327,7 @@ begin
   Intf := AccessOf(Self, Item);
   if Intf = nil then
     Exit(inherited accessibilityPerformPress);
-  Result := Item.Enabled;
+  Result := Item.Enabled and not BehindModal(TWinControl(lclGetTarget));
   if Result then
     Presser.Press(TWinControl(lclGetTarget), 0);
 end;
