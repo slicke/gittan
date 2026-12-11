@@ -108,6 +108,15 @@ function NoNewlineMark: TObject;
 {** Whether ALines' line AIndex has NoNewlineMark. }
 function HasNoNewline(ALines: TStrings; AIndex: integer): boolean;
 
+{** The object TGittanRepo.FileChanges gives a line of a diff that ended
+  in CR before the CR was taken off it, a line of HEAD's side ('-' or
+  ' ') put back as it was (LeaveOutText); NoNewlineMark goes first. A
+  mark, never an object to use or free. }
+function CrMark: TObject;
+
+{** Whether ALines' line AIndex has CrMark. }
+function HasCr(ALines: TStrings; AIndex: integer): boolean;
+
 {** A path in the temporary folder that no other call, in this process
   or another, gets: APrefix, the process id and a count. Nothing is
   there (a file an earlier run with the same id left is deleted); the
@@ -714,6 +723,16 @@ end;
 function HasNoNewline(ALines: TStrings; AIndex: integer): boolean;
 begin
   Result := (AIndex >= 0) and (AIndex < ALines.Count) and (ALines.Objects[AIndex] = NoNewlineMark);
+end;
+
+function CrMark: TObject;
+begin
+  Result := TObject(PtrUInt(2));
+end;
+
+function HasCr(ALines: TStrings; AIndex: integer): boolean;
+begin
+  Result := (AIndex >= 0) and (AIndex < ALines.Count) and (ALines.Objects[AIndex] = CrMark);
 end;
 
 {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}

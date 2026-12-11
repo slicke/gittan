@@ -12,7 +12,10 @@ unit gittan.leaveout;
   the diff may have been taken with whitespace ignored: the added lines
   are checked against the file first, so a file that changed since the
   diff was taken is not committed with the wrong lines, and its line
-  ends (LF or CRLF) and whether it ends with a newline are kept. No LCL;
+  ends (LF or CRLF) and whether it ends with a newline are kept: a line
+  put back ends as HEAD's did (CrMark) when HEAD's side of the diff has
+  a CR anywhere, else as the file's first line does, since a file
+  that git turns from CRLF to LF (core.autocrlf) has none there. No LCL;
   tested in tests/testleaveout.pp. }
 
 {$mode objfpc}{$H+}
@@ -55,7 +58,7 @@ var
   Found: array of boolean;
   Cr: string;
   i, k, Old, Next, Left, Emitted, NewLine, Seen: integer;
-  FinalNewline, EndNewline, BareCr: boolean;
+  FinalNewline, EndNewline, BareCr, OwnCr: boolean;
 
   { ALine goes into the result; ABare when no newline may follow it,
     as the last line of a side git marks so. }
@@ -113,13 +116,21 @@ begin
   Out := TStringBuilder.Create;
   try
     { The lines as they are, each with the CR it may end with, split at
-      LF; a line put back gets the CR when the file's first line has
-      one. }
+      LF; a line put back gets the CR its line in HEAD had when HEAD's
+      side has CRs (OwnCr: a CRLF line in an LF file stays one), else
+      when the file's first line has one. }
     FinalNewline := (AText = '') or (AText[Length(AText)] = #10);
     SplitLf(AText, FileLines);
     Cr := '';
     if (FileLines.Count > 0) and (FileLines[0] <> BareLine(FileLines[0])) then
       Cr := #13;
+    OwnCr := False;
+    for i := 0 to ALines.Count - 1 do
+      if (ALines[i][1] <> '+') and HasCr(ALines, i) then
+      begin
+        OwnCr := True;
+        Break;
+      end;
     Next := 0;
     Emitted := 0;
     BareCr := False;
@@ -163,8 +174,12 @@ begin
               Emit(Pairs[k].Old, True);
               BareCr := True;
             end
+            else if not OwnCr then
+              Emit(Pairs[k].Old + Cr, False)
+            else if HasCr(ALines, i + k) then
+              Emit(Pairs[k].Old + #13, False)
             else
-              Emit(Pairs[k].Old + Cr, False);
+              Emit(Pairs[k].Old, False);
           if Pairs[k].HasNew and not Take(Pairs[k].New, False) then
             Exit;
         end

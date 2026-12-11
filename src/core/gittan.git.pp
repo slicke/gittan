@@ -5518,7 +5518,7 @@ function TGittanRepo.Commit(const AMessage: string; APaths: TStrings;
 var
   Output, Entry, Path, XY, Op, Err, SpecFile, AddFile, MsgFile, PartFile, Index,
     Source: string;
-  Fields, Chosen, Spec, Added, Untrack, Aliased: TStringList;
+  Fields, Chosen, Spec, Added, Untrack, Aliased, AliasedTo: TStringList;
   Args: TStringArray;
   Whole, Same: boolean;
   i: integer;
@@ -5624,6 +5624,43 @@ var
         (Trim(Listed) = '');
     end;
 
+    { The new name of a rename in case alone keeps the mode the real
+      index has for it (git mv's, the old name's), else HEAD's for the
+      old name: with core.filemode false git add gives a name new to
+      this index 100644, and a script would lose its executable bit. }
+    function KeepAliasModes: boolean;
+    var
+      j: integer;
+      Mode, Now, Blob: string;
+    begin
+      Result := True;
+      if not RunGit(FRoot, ['config', '--type=bool', 'core.filemode'], Mode) or
+        (Trim(Mode) <> 'false') then
+        Exit;
+      for j := 0 to Aliased.Count - 1 do
+      begin
+        if not RunGit(FRoot, ['--literal-pathspecs', 'ls-files', '-s', '--', AliasedTo[j]],
+          Now, Index) then
+          Exit(False);
+        { "<mode> <blob> <stage>\t<path>" }
+        Blob := Copy(Now, Pos(' ', Now) + 1, MaxInt);
+        Blob := Copy(Blob, 1, Pos(' ', Blob) - 1);
+        Now := Copy(Now, 1, Pos(' ', Now) - 1);
+        if (Now <> '100644') and (Now <> '100755') then
+          Continue;
+        Mode := '';
+        if RunGit(FRoot, ['--literal-pathspecs', 'ls-files', '-s', '--', AliasedTo[j]], Mode) then
+          Mode := Copy(Mode, 1, Pos(' ', Mode) - 1);
+        if (Mode = '') and RunGit(FRoot, ['--literal-pathspecs', 'ls-tree', 'HEAD', '--',
+          Aliased[j]], Mode) then
+          Mode := Copy(Mode, 1, Pos(' ', Mode) - 1);
+        if ((Mode = '100644') or (Mode = '100755')) and (Mode <> Now) and
+          not RunGit(FRoot, ['update-index', '--cacheinfo', Mode + ',' + Blob + ',' +
+          AliasedTo[j]], Output, Index) then
+          Exit(False);
+      end;
+    end;
+
   begin
     Result := False;
     Index := TempFileName('gittan-commit-index-');
@@ -5653,7 +5690,7 @@ var
     WriteBytes(SpecFile, NulList(Spec));
     Result := RunGit(FRoot, ['--literal-pathspecs', 'add', '-A',
       '--pathspec-from-file=' + SpecFile, '--pathspec-file-nul'], Output, Index) and
-      WriteParts(Index);
+      KeepAliasModes and WriteParts(Index);
     if Result and (Untrack.Count > 0) then
     begin
       WriteBytes(AddFile, NulList(Untrack));
@@ -5740,6 +5777,7 @@ begin
   Added := TStringList.Create;
   Untrack := TStringList.Create;
   Aliased := TStringList.Create;
+  AliasedTo := TStringList.Create;
   SpecFile := TempFileName('gittan-paths-');
   AddFile := TempFileName('gittan-add-');
   MsgFile := TempFileName('gittan-message-');
@@ -5788,7 +5826,10 @@ begin
             Exit(False);
           end;
           if Same then
-            Aliased.Add(Fields[i])
+          begin
+            Aliased.Add(Fields[i]);
+            AliasedTo.Add(Path);
+          end
           else
             Spec.Add(Fields[i]);
         end;
@@ -5860,6 +5901,7 @@ begin
     Added.Free;
     Untrack.Free;
     Aliased.Free;
+    AliasedTo.Free;
     DeleteFile(SpecFile);
     DeleteFile(AddFile);
     DeleteFile(MsgFile);
@@ -10350,7 +10392,13 @@ begin
       if not InHunk then
         InHunk := Copy(Line, 1, 2) = '@@'
       else if (Line <> '') and (Line[1] in [' ', '+', '-']) then
-        ALines.Add(BareLine(Line))
+      begin
+        { Leave Out puts HEAD's line back with the CR it had (CrMark). }
+        if BareLine(Line) <> Line then
+          ALines.AddObject(BareLine(Line), CrMark)
+        else
+          ALines.Add(Line);
+      end
       else if (Line <> '') and (Line[1] = '\') and (ALines.Count > 0) then
         { "\ No newline at end of file": the line before ends its side
           without one, which Discard and Leave Out keep (NoNewlineMark). }

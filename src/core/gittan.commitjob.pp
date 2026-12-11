@@ -113,7 +113,8 @@ var
   Detached, Made: boolean;
 begin
   { FOk, what Done reports, is set once the commit has returned: a
-    commit that raises is not reported as made. }
+    commit that raises is not reported as made, and one made is not
+    reported as failed by what is looked up after it. }
   Made := False;
   Repo := TGittanRepo.Create;
   try
@@ -135,9 +136,17 @@ begin
         Made := Repo.Commit(FMessage, FPaths, FAmend, FId, FParts, FOptions);
       if Made then
       begin
+        { Made it is, whatever the lookups after it do. }
+        FOk := True;
         FNote := Repo.CommitNote;
+        { The parent is only for the cache (Parent): a lookup that fails
+          leaves it empty, which carries nothing over. }
         if (FBranch = '') and (FId <> '') then
-          FParent := Repo.CommitId(FId + '^');
+          try
+            FParent := Repo.CommitId(FId + '^');
+          except
+            FParent := '';
+          end;
       end;
       { A move that is back may still have a file it could not write. }
       if not Made or (FBranch <> '') then

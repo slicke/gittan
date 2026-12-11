@@ -165,10 +165,12 @@ function MoveCommit(var APlan: TGittanComposePlan; AIndex, ADelta: integer): int
   one; nil when none does. With AAnyObject an array with an object
   anywhere in it does too, for the answers whose items are read one by
   one and a stray one is passed over. Nil too when a '[' before the one
-  found opens objects (a brace next, or with AAnyObject a brace before
-  its next ']') and does not parse up to its own ']': the answer was
-  broken, and a later "[]" or an array nested in its items is not it.
-  The caller frees it. }
+  found opens objects (a brace next, or with AAnyObject a brace that
+  starts a later item of its own, after one of its commas) and does not
+  parse up to its own ']': the answer was broken, and a later "[]" or
+  an array nested in its items is not it. Only the first 20 '['s are
+  tried, each with its own ']', so examples after the answer do not
+  crowd it out. The caller frees it. }
 function FindJSONArray(const AText: string; AAnyObject: boolean = False): TJSONArray;
 
 {** The first line of a message. }
@@ -1311,22 +1313,49 @@ function FindJSONArray(const AText: string; AAnyObject: boolean): TJSONArray;
 
   { The '[' at AText[AAt] opens an array of objects: an opening brace
     comes next, whitespace passed over. With AAnyObject, where an object
-    may come after other items, a brace anywhere before the next ']'
-    does too. }
+    may come after other items, a brace that starts a later item does
+    too: one after a comma of the array's own, not one nested in an
+    item or inside a JSON string, so "[See {this}]" in the prose is no
+    array of objects. }
   function OpensObjects(AAt: integer): boolean;
   var
-    k: integer;
+    k, Depth: integer;
+    AtItem, InString: boolean;
   begin
+    Depth := 0;
+    AtItem := True;
+    InString := False;
     k := AAt + 1;
-    while (k <= Length(AText)) and (AText[k] in [' ', #9, #10, #13]) do
-      Inc(k);
-    Result := (k <= Length(AText)) and (AText[k] = '{');
-    if not Result and AAnyObject then
-      for k := AAt + 1 to Length(AText) do
-        if AText[k] = ']' then
-          Break
-        else if AText[k] = '{' then
+    while k <= Length(AText) do
+    begin
+      if InString then
+      begin
+        if AText[k] = '\' then
+          Inc(k)
+        else if AText[k] = '"' then
+          InString := False;
+      end
+      else if not (AText[k] in [' ', #9, #10, #13]) then
+      begin
+        if AtItem and (Depth = 0) and (AText[k] = '{') then
           Exit(True);
+        if not AAnyObject then
+          Exit(False);
+        AtItem := False;
+        case AText[k] of
+          '"': InString := True;
+          '[', '{': Inc(Depth);
+          ']', '}':
+            if Depth = 0 then
+              Exit(False)
+            else
+              Dec(Depth);
+          ',': AtItem := Depth = 0;
+        end;
+      end;
+      Inc(k);
+    end;
+    Result := False;
   end;
 
   { Where the bracket at AText[AAt] closes: the closing bracket or brace
@@ -1386,58 +1415,62 @@ function FindJSONArray(const AText: string; AAnyObject: boolean): TJSONArray;
   end;
 
 const
-  { Brackets tried each way, so prose full of them costs little. }
+  { The first '['s tried, so prose full of them costs little. }
   MaxTries = 20;
 var
-  Opens, Closes, Matches: array of integer;
+  Opens, Matches, Order: array of integer;
   Data: TJSONData;
-  i, o, c, k: integer;
+  i, o, n, k: integer;
   Empty: boolean;
 begin
   Result := nil;
   Opens := nil;
-  Closes := nil;
   for i := 1 to Length(AText) do
     if (AText[i] = '[') and (Length(Opens) < MaxTries) then
       Insert(i, Opens, Length(Opens));
-  for i := Length(AText) downto 1 do
-    if (AText[i] = ']') and (Length(Closes) < MaxTries) then
-      Insert(i, Closes, Length(Closes));
   Matches := nil;
   SetLength(Matches, Length(Opens));
   for o := 0 to High(Opens) do
     Matches[o] := MatchClose(Opens[o]);
+  { The '['s with a ']' of their own, the last ']' first: the budget
+    goes on whole arrays, so a run of "[0]" examples after the answer
+    does not use up the ']'s to try before its own is reached. }
+  Order := nil;
+  for o := 0 to High(Opens) do
+    if Matches[o] > 0 then
+    begin
+      n := Length(Order);
+      while (n > 0) and (Matches[Order[n - 1]] < Matches[o]) do
+        Dec(n);
+      Insert(o, Order, n);
+    end;
   { An array with objects first, an empty one ("[]" in the prose after
     or before the answer) only when there is none. }
   for Empty := False to True do
-    for c := 0 to High(Closes) do
-      for o := 0 to High(Opens) do
-      begin
-        if Opens[o] > Closes[c] then
-          Break;
-        if Matches[o] <> Closes[c] then
-          Continue;
-        try
-          Data := GetJSON(Copy(AText, Opens[o], Closes[c] - Opens[o] + 1));
-        except
-          Continue;
-        end;
-        if (Data is TJSONArray) and ((Data.Count = 0) = Empty) and HasObject(Data) then
-        begin
-          { An array of objects before it that is broken (an item that
-            is no JSON, a comma too many) was the answer: what comes
-            later, a "[]" in the prose or an array inside one of its
-            items, is not taken in its place. }
-          for k := 0 to o - 1 do
-            if OpensObjects(Opens[k]) and not ParsesFrom(Opens[k]) then
-            begin
-              Data.Free;
-              Exit(nil);
-            end;
-          Exit(TJSONArray(Data));
-        end;
-        Data.Free;
+    for i := 0 to High(Order) do
+    begin
+      o := Order[i];
+      try
+        Data := GetJSON(Copy(AText, Opens[o], Matches[o] - Opens[o] + 1));
+      except
+        Continue;
       end;
+      if (Data is TJSONArray) and ((Data.Count = 0) = Empty) and HasObject(Data) then
+      begin
+        { An array of objects before it that is broken (an item that
+          is no JSON, a comma too many) was the answer: what comes
+          later, a "[]" in the prose or an array inside one of its
+          items, is not taken in its place. }
+        for k := 0 to o - 1 do
+          if OpensObjects(Opens[k]) and not ParsesFrom(Opens[k]) then
+          begin
+            Data.Free;
+            Exit(nil);
+          end;
+        Exit(TJSONArray(Data));
+      end;
+      Data.Free;
+    end;
 end;
 
 function MessageSubject(const AMessage: string): string;
@@ -1598,6 +1631,22 @@ var
   i, j, k, t, Block, Named: integer;
   Path, Name: string;
   Found: boolean;
+
+  { The change of the one name given that is AName in another case
+    (NOTES#1~ for notes#1~), -1 for none or two. }
+  function GivenCase(const AName: string): integer;
+  var
+    n: integer;
+  begin
+    Result := -1;
+    for n := 0 to High(Given) do
+      if SameText(Given[n], AName) then
+        if Result >= 0 then
+          Exit(-1)
+        else
+          Result := n;
+  end;
+
 begin
   APlan := nil;
   Data := FindJSONArray(AText);
@@ -1665,6 +1714,15 @@ begin
           begin
             Named := PtrInt(Index.Objects[t]);
             Found := True;
+          end;
+          { A given name in another case, when it is one name alone;
+            ResolveName tries a path so, but cannot read notes#1~. }
+          if not Found then
+          begin
+            Named := GivenCase(Name);
+            if (Named < 0) and ((Copy(Name, 1, 2) = 'a/') or (Copy(Name, 1, 2) = 'b/')) then
+              Named := GivenCase(Copy(Name, 3, MaxInt));
+            Found := Named >= 0;
           end;
           if Found then
             Break;

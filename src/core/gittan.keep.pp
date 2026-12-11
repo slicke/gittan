@@ -290,7 +290,9 @@ function MatchKeeps(ALines: TStrings; const AKeeps: array of TGittanKeep): TInte
 type
   TCandidate = record
     Pair: TGittanKeep;
-    Start, Index, Keep: integer;
+    { Old: the deleted lines of the block, counted once for all its
+      pairs, since a block of 40,000 was 40,000 counts each. }
+    Start, Old, Index, Keep: integer;
   end;
 var
   Cands: array of TCandidate;
@@ -373,12 +375,16 @@ begin
     NewLine := NextNewLine(ALines, Seen, NewLine, i);
     Seen := i;
     Pairs := BlockPairsAt(ALines, i, NewLine);
+    Old := 0;
+    while (i + Old < ALines.Count) and (ALines[i + Old][1] = '-') do
+      Inc(Old);
     n := Length(Cands);
     SetLength(Cands, n + Length(Pairs));
     for k := 0 to High(Pairs) do
     begin
       Cands[n + k].Pair := Pairs[k];
       Cands[n + k].Start := i;
+      Cands[n + k].Old := Old;
       Cands[n + k].Index := k;
       Cands[n + k].Keep := -1;
     end;
@@ -487,13 +493,10 @@ begin
     if Cands[k].Keep >= 0 then
     begin
       i := Cands[k].Start;
-      Old := 0;
-      while (i + Old < ALines.Count) and (ALines[i + Old][1] = '-') do
-        Inc(Old);
       if Cands[k].Pair.HasOld then
         Result[i + Cands[k].Index] := Cands[k].Keep;
       if Cands[k].Pair.HasNew then
-        Result[i + Old + Cands[k].Index] := Cands[k].Keep;
+        Result[i + Cands[k].Old + Cands[k].Index] := Cands[k].Keep;
     end;
 end;
 

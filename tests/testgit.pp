@@ -12,7 +12,7 @@ uses
   { gittan.repoinfo first: its ParseTags is not the one tested here. }
   Classes, SysUtils, fpcunit, testregistry, gittan.repoinfo, gittan.git, gittan.history,
   gittan.graph, gittan.rebase, gittan.blame, gittan.conflicts, gittan.discard, gittan.issuelinks,
-  testhelpers;
+  gittan.keep, gittan.leaveout, testhelpers;
 
 type
   TGitRepoTest = class(TTestCase)
@@ -98,6 +98,7 @@ type
     procedure TestHeadPaths;
     procedure TestCommitUnborn;
     procedure TestCommitParts;
+    procedure TestCommitPartsKeepCr;
     procedure TestCommitPartOfDeletedScript;
     procedure TestCommitMerge;
     procedure TestCommitRenameBack;
@@ -2459,6 +2460,53 @@ end;
   takes parts too. }
 { A deleted file with lines left out of the commit is gone from the
   temporary index after add -A; its part keeps the mode HEAD has. }
+{ A block left out of a commit goes in as HEAD has it, a CRLF line in
+  an LF file with its CR (FileChanges' CrMark, LeaveOutText). }
+procedure TGitRepoTest.TestCommitPartsKeepCr;
+var
+  Paths, Lines: TStringList;
+  Parts: TGittanCommitParts;
+  Left: array of TGittanKeep;
+  Res: RawByteString;
+  Id, Err: string;
+  Found: integer;
+begin
+  Git(['init', '-q']);
+  Git(['config', 'core.autocrlf', 'false']);
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  WriteFile('m.txt', 'one'#10'two'#13#10'three'#10'four'#10);
+  Commit('files');
+  WriteFile('m.txt', 'one'#10'TWO'#10'three'#10'FOUR'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Lines := TStringList.Create;
+  Paths := TStringList.Create;
+  try
+    AssertTrue(FRepo.Error, FRepo.FileChanges('m.txt', Lines));
+    Left := nil;
+    SetLength(Left, 1);
+    Left[0].HasOld := True;
+    Left[0].HasNew := True;
+    Left[0].Old := 'two';
+    Left[0].New := 'TWO';
+    Left[0].Line := 2;
+    AssertTrue(Err, LeaveOutText(ReadFileBytes(IncludeTrailingPathDelimiter(FDir) + 'm.txt'),
+      Lines, Left, Res, Found, Err));
+    AssertEquals(1, Found);
+    Parts := nil;
+    SetLength(Parts, 1);
+    Parts[0].Path := 'm.txt';
+    Parts[0].Text := Res;
+    Paths.Add('m.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts));
+    AssertEquals('the blob as HEAD had the line', 'one'#10'two'#13#10'three'#10'FOUR'#10,
+      HeadFile(FDir, 'm.txt'));
+  finally
+    Paths.Free;
+    Lines.Free;
+  end;
+end;
+
 procedure TGitRepoTest.TestCommitPartOfDeletedScript;
 var
   Paths: TStringList;
@@ -2718,6 +2766,19 @@ begin
     AssertTrue(Tree, Pos('A.txt'#0, Tree) > 0);
     AssertFalse(Tree, Pos('a.txt'#0, Tree) > 0);
     AssertEquals('nothing left over', '', Git(['status', '--porcelain', '-z']));
+    { A script keeps its executable bit through the commit's own index,
+      where git add would give it 100644 with core.filemode false. }
+    WriteFile('Tool.sh', '#!/bin/sh'#10);
+    Git(['add', 'Tool.sh']);
+    Git(['update-index', '--chmod=+x', 'Tool.sh']);
+    Git(['commit', '-q', '-m', 'script']);
+    Git(['config', 'core.filemode', 'false']);
+    Git(['mv', 'Tool.sh', 'tool.sh']);
+    Paths.Clear;
+    Paths.Add('tool.sh');
+    AssertTrue(FRepo.Error, FRepo.Commit('renamed script', Paths, False, Id, nil,
+      [coNoOperation]));
+    AssertEquals('the mode it had', '100755', Copy(Git(['ls-tree', 'HEAD', 'tool.sh']), 1, 6));
   finally
     Paths.Free;
   end;

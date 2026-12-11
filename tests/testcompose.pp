@@ -9,7 +9,8 @@ unit testcompose;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, gittan.keep, gittan.leaveout, gittan.compose, gittan.textfile, fpjson;
+  Classes, SysUtils, StrUtils, fpcunit, testregistry, gittan.keep, gittan.leaveout, gittan.compose,
+  gittan.textfile, fpjson;
 
 type
   TComposeTest = class(TTestCase)
@@ -703,6 +704,15 @@ begin
   AssertEquals('a [] after', '1', Found('[{"a":"x ] y"}] and []'));
   AssertEquals('a [1] after', '1', Found('[{"a":1}] then [1]'));
   AssertEquals('broken, a [] before it', 'nil', Found('[{"a":1,}] [] and []'));
+  { Examples after the answer do not use up the brackets tried. }
+  AssertEquals('twenty [0] after', '1',
+    Found('[{"a":1}]' + DupeString(' e.g. [0]', 20)));
+  { A brace in bracketed prose is no item that opens an object. }
+  AssertEquals('bracketed prose before', '1', Found('[See {details}] [{"a":1}]'));
+  AssertEquals('bracketed prose, strict', '1',
+    Count(FindJSONArray('[See {details}] [{"a":1}]')));
+  AssertEquals('broken, an object after a string', 'nil',
+    Found('["x, {y}", {"a":1,}] and []'));
 end;
 
 procedure TComposeTest.TestSync;
@@ -1066,6 +1076,13 @@ begin
   AssertEquals(1, Plan[0].Changes[0].Block);
   AssertEquals('notes#1', Plan[1].Changes[0].Path);
   AssertEquals('the file''s path is what is left of it', 2, Plan[2].Changes[0].Block);
+  { A given name in another case, which is no path and a number. }
+  AssertTrue(ParseComposePlan('[{"changes": ["NOTES#1~"], "message": "block"}, ' +
+    '{"changes": ["notes#1"], "message": "file"}]', C, 10, Plan));
+  AssertEquals(3, Length(Plan));
+  AssertEquals('notes', Plan[0].Changes[0].Path);
+  AssertEquals(1, Plan[0].Changes[0].Block);
+  AssertEquals('notes#1', Plan[1].Changes[0].Path);
   { a/notes taken whole beside notes in two blocks: a/notes#2 is no
     block of a/notes, so it is notes#2 with the prefix. }
   C := FileChangesOf('notes', FLines, True, 2, 1);
