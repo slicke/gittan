@@ -9505,12 +9505,28 @@ var
     row's line, "src/ui" or "assets/logo.bin": the row moves up in the
     folder's place with the folder's name before its own, so its path
     (GetTextPath) is what it was, and so on down while the folder it
-    made has one row too. }
+    made has one row too. A folder the filter hides changes of keeps
+    its row, which acts on all of them (HidesChanges). }
+  function HidesChanges(ANode: TTreeNode): boolean;
+  var
+    Prefix: string;
+    j: integer;
+  begin
+    Result := False;
+    if FTreeFilterText = '' then
+      Exit;
+    Prefix := ANode.GetTextPath + '/';
+    for j := 0 to High(AStats) do
+      if (Copy(AStats[j].Path, 1, Length(Prefix)) = Prefix) and
+        (Pos(FTreeFilterText, LowerCase(AStats[j].Path)) = 0) then
+        Exit(True);
+  end;
+
   procedure Compact(ANode: TTreeNode);
   var
     Child, Next: TTreeNode;
   begin
-    while (ANode.Data = nil) and (ANode.Count = 1) do
+    while (ANode.Data = nil) and (ANode.Count = 1) and not HidesChanges(ANode) do
     begin
       Child := ANode.GetFirstChild;
       Child.Text := ANode.Text + '/' + Child.Text;
