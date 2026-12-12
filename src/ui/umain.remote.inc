@@ -78,6 +78,7 @@ begin
     FPendingArg := AArg;
     FPendingRemoteName := ARemote;
     FPendingNoVerify := ANoVerify;
+    FPendingHead := FRepo.Branch;
     FStatus.ShowBusy(rsWaitingForFetch, HintFetch);
     Exit;
   end;
@@ -1001,6 +1002,15 @@ procedure TRepoFrame.RunPendingRemote;
 begin
   FPendingRemote := False;
   FStatus.ShowMessage('', stNormal, 0);
+  { A plain push or pull takes the branch checked out when it runs: one
+    asked on another branch is dropped rather than publish or move a
+    branch the user did not pick. }
+  if (FPendingKind in [rkPush, rkForcePush, rkPull]) and
+    (FRepo.Branch <> FPendingHead) then
+  begin
+    StatusNote(rsBranchWaitingDropped, True);
+    Exit;
+  end;
   if FPendingKind = rkFetchPull then
     StartPullFetch(StrToIntDef(FPendingArg, 0), FPendingRemoteName, FPendingBranch)
   else
@@ -1131,7 +1141,9 @@ begin
   if FRepo.Root = '' then
     Exit;
   FSyncPopup.Clear;
-  if FRemoteJob = nil then
+  { Only what can start, as UpdateRemoteItems has the menu: not while a
+    job or a commit runs, nor between Commit All's commits. }
+  if (FRemoteJob = nil) and (FCommitJob = nil) and not FComposing then
   begin
     Detail := '';
     if FHasUpstream and (FBehind > 0) then

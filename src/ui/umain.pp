@@ -1235,7 +1235,8 @@ type
       that looks once a minute whether one is due, and what StartRemote
       was asked meanwhile, run once it is done (FPendingRemote; for a
       pull request's fetch, rkFetchPull, its number in FPendingArg and
-      its base in FPendingBranch). }
+      its base in FPendingBranch; for a push or a pull, the branch it was
+      asked on in FPendingHead). }
     FAutoFetchJob: TGittanRemoteJob;
     { Where the repository stands with Git LFS: the job reading it, the
       root and HEAD it last read it for (FLfsChecked, so a snapshot of
@@ -1271,7 +1272,7 @@ type
     FAutoFetchFails: integer;
     FPendingKind: TGittanRemoteKind;
     FPendingMode: TGittanPullMode;
-    FPendingArg, FPendingRemoteName, FPendingBranch: string;
+    FPendingArg, FPendingRemoteName, FPendingBranch, FPendingHead: string;
     FPendingNoVerify: boolean;
     { The list a click on the status bar's pull request drops down; each
       row's tag is what it does (the pa* constants). }
@@ -4167,6 +4168,8 @@ resourcestring
   rsWaitingDropped = 'The waiting fetch, pull or push was dropped, as the commit failed';
   rsComposeWaitingDropped = 'The waiting fetch, pull or push was dropped, as Commit All ' +
     'stopped short';
+  rsBranchWaitingDropped = 'The waiting pull or push was dropped, as another branch ' +
+    'was checked out meanwhile';
   rsWaitingForFetch = 'Waiting for the background fetch...';
   rsAlreadyWaiting = 'Another action is already waiting for the background fetch.';
   rsLfsMissingTitle = 'Git LFS is not installed';
@@ -9511,6 +9514,8 @@ var
   LastDirPath: string;
   i, Start, Sep: integer;
   Kind, FolderKind: TGittanChangeKind;
+  { The folders above a path the filter hides, nil while none is. }
+  Hidden: TStringList;
 
   { A folder whose one row is a file or another folder shares that
     row's line, "src/ui" or "assets/logo.bin": the row moves up in the
@@ -9519,18 +9524,27 @@ var
     made has one row too. A folder the filter hides changes of keeps
     its row, which acts on all of them (HidesChanges). }
   function HidesChanges(ANode: TTreeNode): boolean;
+  begin
+    Result := (Hidden <> nil) and (Hidden.IndexOf(ANode.GetTextPath) >= 0);
+  end;
+
+  { Notes the folders above APath, a path the filter hides, in Hidden:
+    one pass over the paths, where looking through all of them for each
+    folder made a filter edit in a large change slow. }
+  procedure NoteHidden(const APath: string);
   var
-    Prefix: string;
     j: integer;
   begin
-    Result := False;
-    if FTreeFilterText = '' then
-      Exit;
-    Prefix := ANode.GetTextPath + '/';
-    for j := 0 to High(AStats) do
-      if (Copy(AStats[j].Path, 1, Length(Prefix)) = Prefix) and
-        (Pos(FTreeFilterText, LowerCase(AStats[j].Path)) = 0) then
-        Exit(True);
+    if Hidden = nil then
+    begin
+      Hidden := TStringList.Create;
+      Hidden.CaseSensitive := True;
+      Hidden.Sorted := True;
+      Hidden.Duplicates := dupIgnore;
+    end;
+    for j := Length(APath) downto 2 do
+      if APath[j] = '/' then
+        Hidden.Add(Copy(APath, 1, j - 1));
   end;
 
   procedure Compact(ANode: TTreeNode);
@@ -9555,6 +9569,7 @@ var
   end;
 
 begin
+  Hidden := nil;
   FileTree.BeginUpdate;
   try
     FileTree.Items.Clear;
@@ -9563,9 +9578,13 @@ begin
     for i := 0 to High(AStats) do
     begin
       Path := AStats[i].Path;
-      if (Path = '') or ((FTreeFilterText <> '') and
-        (Pos(FTreeFilterText, LowerCase(Path)) = 0)) then
+      if Path = '' then
         Continue;
+      if (FTreeFilterText <> '') and (Pos(FTreeFilterText, LowerCase(Path)) = 0) then
+      begin
+        NoteHidden(Path);
+        Continue;
+      end;
       Dir := ExtractFilePath(Path);
       if (i > 0) and (Dir = LastDirPath) then
         DirNode := LastDir
@@ -9635,6 +9654,7 @@ begin
   finally
     FTreeFolding := False;
     FileTree.EndUpdate;
+    Hidden.Free;
   end;
   LayoutRepoFiles;
   if FTreeClean <> (Length(AStats) = 0) then
