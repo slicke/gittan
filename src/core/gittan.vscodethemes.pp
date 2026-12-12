@@ -951,7 +951,7 @@ var
   Refs: TVSCodeThemeRefs;
   Names: TStringList;
   T: TSyntaxTheme;
-  i, First: integer;
+  i, k, First: integer;
 begin
   Result := 0;
   SyntaxThemeLoader := @LoadAddedTheme;
@@ -970,8 +970,10 @@ begin
     Names.Duplicates := dupIgnore;
     for i := 0 to High(SyntaxThemes) do
       Names.AddObject(SyntaxThemes[i].Name, TObject(PtrInt(-1)));
+    { Find first: FPC 3.2.2's AddObject sets the object of the line a
+      duplicate was ignored for, which gave a built-in's name to a ref. }
     for i := 0 to High(Refs) do
-      if Refs[i].Name <> '' then
+      if (Refs[i].Name <> '') and not Names.Find(Refs[i].Name, k) then
         Names.AddObject(Refs[i].Name, TObject(PtrInt(i)));
     { Each name is new, so AddSyntaxTheme's own check (another scan) is
       not needed: the list grows once. }
