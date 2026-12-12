@@ -430,6 +430,13 @@ type
       (git rm --cached) holds the same bytes, but would be committed as
       deleted (ComposeAsSeen). }
     FComposeKinds: TStringArray;
+    { Of the files of the commit being started that git has as a rename's
+      new path, that path, #0 and the old one, as git status gave them as
+      the commit was laid out, sorted: a rename from another file with
+      the same content leaves the new path's diff and kind as they were,
+      and its old path would be committed in its place (ComposeAsSeen).
+      #0 alone when git could not tell, which matches no look after. }
+    FComposeSources: TStringArray;
     { The files the commit being started takes, in order, and of each
       what it leaves out, as the plan laid them out (SaveComposeChoice):
       Commit Again of it takes those or nothing. }
@@ -2083,6 +2090,9 @@ type
     function OfferCommitRemote(const AId, ASubject: string): boolean;
     function ComposeAsSeen(APaths: TStrings): boolean;
     function ComposeKindsOf(APaths: TStringList; AStatus: TStrings): TStringArray;
+    function ComposeSourcesOf(APaths: TStringList; ASources: TStrings): TStringArray;
+    function ComposeLiveSources(APaths: TStringList): TStringArray;
+    function KindsLive(const AChanges: TGittanChanges): boolean;
     procedure SaveComposeChoice;
     function ComposeChanges(AFresh: TStrings = nil): TGittanChanges;
     function ComposeStamp(const APath: string; out AOk: boolean): string;
@@ -8188,6 +8198,7 @@ begin
   FComposeSeen := nil;
   FComposeStamps := nil;
   FComposeKinds := nil;
+  FComposeSources := nil;
   FComposeShown := nil;
   FComposeWholeStamps := nil;
   FComposeAgreed := nil;

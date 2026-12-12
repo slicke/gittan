@@ -491,10 +491,15 @@ type
       over them, and the real index takes the committed paths as the new
       HEAD has them, so what was left out shows as not staged; during a
       merge, a cherry-pick or a revert AParts go into the real index.
-      AOptions add a sign-off or skip the hooks. }
+      AOptions add a sign-off or skip the hooks. AHead, when given, is
+      the commit HEAD was agreed to be at (#0 for an unborn branch, as
+      HeadCommit in gittan.commitjob gives it): a commit made through
+      the temporary index reads its tree from that commit and takes it
+      as the parent it is to have, and with HEAD elsewhere then nothing
+      is committed. }
     function Commit(const AMessage: string; APaths: TStrings; AAmend: boolean;
       out AId: string; const AParts: TGittanCommitParts = nil;
-      AOptions: TGittanCommitOptions = []): boolean;
+      AOptions: TGittanCommitOptions = []; const AHead: string = ''): boolean;
     {** The whole message of HEAD, without its trailing line ends; false
       before the first commit. }
     function HeadMessage(out AMessage: string): boolean;
@@ -948,13 +953,16 @@ type
     {** Changed files as "XY path" entries in the shape of `git status
       --porcelain`, untracked files included, one per file: a rename is
       listed under its new path alone. Paths are plain UTF-8 with "/"
-      separators, never quoted. Returns false when git failed. }
-    function ChangedFiles(AList: TStrings): boolean;
+      separators, never quoted. Returns false when git failed.
+      ASources, when given, gets the old path of each rename or copy git
+      status lists, as "<new path>"#0"<old path>". }
+    function ChangedFiles(AList: TStrings; ASources: TStrings = nil): boolean;
     {** Paths of the changed files from ChangedFiles, relative to Root.
       Each Objects entry holds the file's TGittanChangeKind as
       TObject(PtrUInt(Ord(Kind))), with flagStaged and flagUnstaged added
-      from the two status columns. Returns false when git failed. }
-    function ChangedPaths(AList: TStrings): boolean;
+      from the two status columns. Returns false when git failed.
+      ASources as ChangedFiles gives it. }
+    function ChangedPaths(AList: TStrings; ASources: TStrings = nil): boolean;
     {** The changed files of ChangedPaths with their added and deleted line
       counts from `git diff --numstat`. A file git does not know yet has
       every line counted as added. Returns false when git failed. }
@@ -5564,7 +5572,7 @@ end;
   gone. }
 function TGittanRepo.Commit(const AMessage: string; APaths: TStrings;
   AAmend: boolean; out AId: string; const AParts: TGittanCommitParts;
-  AOptions: TGittanCommitOptions): boolean;
+  AOptions: TGittanCommitOptions; const AHead: string): boolean;
 var
   Output, Entry, Path, XY, Op, Err, SpecFile, AddFile, MsgFile, PartFile, Index,
     Source: string;
@@ -5678,7 +5686,8 @@ var
     files under it, which are changes of their own. HEAD is read once,
     for the tree and for the parent the new commit is to have: another
     commit made on the branch in the meantime would be its parent, and
-    the commit would undo it with the old tree's files, which is said. }
+    the commit would undo it with the old tree's files, which is said.
+    With AHead, HEAD read anywhere else commits nothing. }
   function CommitThroughIndex: boolean;
   var
     HeadId, Expected: string;
@@ -5777,6 +5786,13 @@ var
     if RunGit(FRoot, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'], HeadId) then
     begin
       HeadId := Trim(HeadId);
+      { The commit agreed to, not another made on the branch since,
+        which the tree would be read from and the commit made on. }
+      if (AHead <> '') and (HeadId <> AHead) then
+      begin
+        FError := 'Not committed: HEAD has moved to another commit since.';
+        Exit;
+      end;
       { The new commit's first parent: HEAD, or for an amend HEAD's
         own, none for a root commit. }
       if AAmend then
@@ -5793,7 +5809,14 @@ var
       Result := RunGit(FRoot, ['read-tree', HeadId], Output, Index);
     end
     else if HeadUnborn then
-      Result := RunGit(FRoot, ['read-tree', '--empty'], Output, Index)
+    begin
+      if (AHead <> '') and (AHead <> #0) then
+      begin
+        FError := 'Not committed: HEAD has moved to another commit since.';
+        Exit;
+      end;
+      Result := RunGit(FRoot, ['read-tree', '--empty'], Output, Index);
+    end
     else
     begin
       FError := 'Not committed: HEAD could not be read.';
@@ -5882,7 +5905,9 @@ var
       Spec.AddStrings(Aliased);
       WriteBytes(SpecFile, NulList(Spec));
     end;
-    if (Spec.Count > 0) and not RunUnlocked(['--literal-pathspecs', 'reset', '-q',
+    { Against the commit just made, not HEAD, which another checkout
+      may have moved while index.lock was waited for. }
+    if (Spec.Count > 0) and not RunUnlocked(['--literal-pathspecs', 'reset', '-q', AId,
       '--pathspec-from-file=' + SpecFile, '--pathspec-file-nul']) then
       FCommitNote := FError;
     if (Gone.Count > 0) and not RemoveGone('') then
@@ -5894,6 +5919,11 @@ var
     begin
       FError := 'Another commit was made on the branch while this one was prepared: ' +
         'the last commit is on top of it, and may undo its changes to other files.';
+      { Nor could the index be set to it: the files committed may
+        show as staged still. }
+      if FCommitNote <> '' then
+        FError := FError + LineEnding + 'The index could not be updated, so the ' +
+          'committed files may still show as staged: ' + FCommitNote;
       Exit(False);
     end;
   end;
@@ -8918,13 +8948,15 @@ begin
     Result := True;
 end;
 
-function TGittanRepo.ChangedFiles(AList: TStrings): boolean;
+function TGittanRepo.ChangedFiles(AList: TStrings; ASources: TStrings): boolean;
 var
   Output, Entry: string;
   Fields, Removed: TStringList;
   i: integer;
 begin
   AList.Clear;
+  if ASources <> nil then
+    ASources.Clear;
   if FRoot = '' then
     Exit(False);
   Fields := TStringList.Create;
@@ -8950,7 +8982,11 @@ begin
         if Length(Entry) < 4 then
           Continue;
         if (Entry[1] in ['R', 'C']) or (Entry[2] in ['R', 'C']) then
+        begin
+          if (ASources <> nil) and (i < Fields.Count) then
+            ASources.Add(Copy(Entry, 4, MaxInt) + #0 + Fields[i]);
           Inc(i);
+        end;
         { A file git rm --cached took out of the index is listed once,
           as the deletion to commit, not also as untracked (those come
           last). }
@@ -8993,11 +9029,11 @@ begin
     Result := Result or flagUnstaged;
 end;
 
-function TGittanRepo.ChangedPaths(AList: TStrings): boolean;
+function TGittanRepo.ChangedPaths(AList: TStrings; ASources: TStrings): boolean;
 var
   i: integer;
 begin
-  Result := ChangedFiles(AList);
+  Result := ChangedFiles(AList, ASources);
   if not Result then
     Exit;
   for i := 0 to AList.Count - 1 do

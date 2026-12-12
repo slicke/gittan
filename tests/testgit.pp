@@ -104,6 +104,8 @@ type
     procedure TestCommitPartOfDeletedScript;
     procedure TestCommitDeletedNowFolder;
     procedure TestCommitThroughIndexRaced;
+    procedure TestCommitAgreedHead;
+    procedure TestChangedPathsSources;
     procedure TestCommitUnchecked;
     procedure TestCommitMerge;
     procedure TestCommitRenameBack;
@@ -2725,6 +2727,67 @@ begin
     Paths.Free;
   end;
   {$ENDIF}
+end;
+
+{ A commit through the temporary index given the commit HEAD was
+  agreed to be at (AHead) reads its tree there and is made on it: with
+  HEAD at another commit, or at a commit where an unborn branch was
+  agreed to (#0), nothing is committed. }
+procedure TGitRepoTest.TestCommitAgreedHead;
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, First, Second: string;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  First := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['commit', '-q', '--allow-empty', '-m', 'outside']);
+  Second := Trim(Git(['rev-parse', 'HEAD']));
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    AssertFalse('HEAD moved since', FRepo.Commit('part', Paths, False, Id, Parts, [],
+      First));
+    AssertTrue(FRepo.Error, Pos('HEAD has moved', FRepo.Error) > 0);
+    AssertEquals('', Id);
+    AssertFalse('unborn agreed to', FRepo.Commit('part', Paths, False, Id, Parts, [], #0));
+    AssertTrue(FRepo.Error, Pos('HEAD has moved', FRepo.Error) > 0);
+    AssertEquals('nothing committed', Second, Trim(Git(['rev-parse', 'HEAD'])));
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts, [], Second));
+    AssertEquals(Second, Trim(Git(['rev-parse', Id + '^'])));
+  finally
+    Paths.Free;
+  end;
+end;
+
+{ ChangedPaths gives the old path of a staged rename beside its new
+  one when asked. }
+procedure TGitRepoTest.TestChangedPathsSources;
+var
+  List, Sources: TStringList;
+begin
+  MakeHistory;
+  Git(['mv', 'a.txt', 'b.txt']);
+  AssertTrue(FRepo.Open(FDir));
+  List := TStringList.Create;
+  Sources := TStringList.Create;
+  try
+    AssertTrue(FRepo.Error, FRepo.ChangedPaths(List, Sources));
+    AssertTrue(List.IndexOf('b.txt') >= 0);
+    AssertEquals(1, Sources.Count);
+    AssertEquals('b.txt'#0'a.txt', Sources[0]);
+  finally
+    Sources.Free;
+    List.Free;
+  end;
 end;
 
 { A commit made whose HEAD cannot be read after it (a post-commit hook

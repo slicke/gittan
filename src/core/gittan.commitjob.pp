@@ -61,7 +61,10 @@ type
       unborn branch, as HeadCommit gives it), '' for wherever it is; a
       HEAD git cannot read then is not committed on. Asked as OnBranch is, so a
       checkout or reset from outside does not have the commit made on
-      a history nobody looked at. }
+      a history nobody looked at. The commit is made on that commit
+      (TGittanRepo.Commit's AHead), and one git made on another, a
+      commit from outside in the time git takes to start, is said as
+      not made (Ok false, Id set). }
     property OnHead: string read FOnHead write FOnHead;
     {** Whether the commit was made. }
     property Ok: boolean read FOk;
@@ -170,7 +173,7 @@ begin
       if FBranch <> '' then
         Made := Repo.MoveToBranch(FBranch, FMessage, FPaths, FId, FBack, FParts, FRest, FOptions)
       else
-        Made := Repo.Commit(FMessage, FPaths, FAmend, FId, FParts, FOptions);
+        Made := Repo.Commit(FMessage, FPaths, FAmend, FId, FParts, FOptions, FOnHead);
       if Made then
       begin
         { Made it is, whatever the lookups after it do. }
@@ -184,9 +187,23 @@ begin
           except
             FParent := '';
           end;
+        { git commit --only reads HEAD itself: a commit made on the
+          branch from outside after the look above is the parent of
+          this one, which may then undo its changes. Made, but not as
+          agreed to, which nothing goes on from. A parent that could
+          not be read tells nothing. }
+        if (FBranch = '') and not FAmend and (FOnHead <> '') and (FId <> '') and
+          (((FOnHead = #0) and (FParent <> '')) or
+          ((FOnHead <> #0) and (FParent <> '') and (FParent <> FOnHead))) then
+        begin
+          FOk := False;
+          Made := False;
+          FError := 'Another commit was made on the branch while this one was prepared: ' +
+            'the last commit is on top of it, and may undo its changes to other files.';
+        end;
       end;
       { A move that is back may still have a file it could not write. }
-      if not Made or (FBranch <> '') then
+      if (not Made and (FError = '')) or (FBranch <> '') then
         FError := Repo.Error;
     end
     else if FError = '' then

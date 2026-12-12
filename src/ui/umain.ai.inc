@@ -719,8 +719,8 @@ var
   i, j, At: integer;
   Stamp: string;
   Readable: boolean;
-  Fresh: TStringList;
-  Kinds: TStringArray;
+  Fresh, Sources: TStringList;
+  Kinds, Renames: TStringArray;
 
   function IsTaken(const APath: string): boolean;
   begin
@@ -791,19 +791,29 @@ begin
       laid out as. One taken out of the index but kept on disk (git rm
       --cached) holds the same bytes, but is deleted now, not modified.
       A staged edit keeps its kind and goes in as the work tree has it. }
+    { And a rename's old path, which the commit takes with the new one:
+      one from another file of the same bytes leaves the new path as it
+      was. }
     Fresh := TStringList.Create;
+    Sources := TStringList.Create;
     try
       Fresh.CaseSensitive := True;
-      if not FRepo.ChangedPaths(Fresh) then
+      if not FRepo.ChangedPaths(Fresh, Sources) then
         Exit(False);
       Kinds := ComposeKindsOf(Taken, Fresh);
+      Renames := ComposeSourcesOf(Taken, Sources);
     finally
+      Sources.Free;
       Fresh.Free;
     end;
-    if Length(Kinds) <> Length(FComposeKinds) then
+    if (Length(Kinds) <> Length(FComposeKinds)) or
+      (Length(Renames) <> Length(FComposeSources)) then
       Exit(False);
     for i := 0 to High(Kinds) do
       if Kinds[i] <> FComposeKinds[i] then
+        Exit(False);
+    for i := 0 to High(Renames) do
+      if Renames[i] <> FComposeSources[i] then
         Exit(False);
     Result := True;
   finally
@@ -838,6 +848,85 @@ begin
   finally
     List.Free;
   end;
+end;
+
+{ Of each file of APaths, a sorted list, that git has as a rename's new
+  path in ASources (ChangedPaths), the entry as it gives it: the new
+  path, #0 and the old one; sorted. }
+function TRepoFrame.ComposeSourcesOf(APaths: TStringList; ASources: TStrings): TStringArray;
+var
+  List: TStringList;
+  i, At: integer;
+begin
+  List := TStringList.Create;
+  try
+    List.UseLocale := False;
+    List.CaseSensitive := True;
+    for i := 0 to ASources.Count - 1 do
+      if APaths.Find(Copy(ASources[i], 1, Pos(#0, ASources[i]) - 1), At) then
+        List.Add(ASources[i]);
+    List.Sort;
+    Result := List.ToStringArray;
+  finally
+    List.Free;
+  end;
+end;
+
+{ ComposeSourcesOf APaths with git asked now; #0 alone when it could
+  not tell. }
+function TRepoFrame.ComposeLiveSources(APaths: TStringList): TStringArray;
+var
+  Fresh, Sources: TStringList;
+begin
+  Fresh := TStringList.Create;
+  Sources := TStringList.Create;
+  try
+    if FRepo.ChangedPaths(Fresh, Sources) then
+      Result := ComposeSourcesOf(APaths, Sources)
+    else
+      Result := TStringArray.Create(#0);
+  finally
+    Sources.Free;
+    Fresh.Free;
+  end;
+end;
+
+{ Whether each file of AChanges is of the kinds in git status now that
+  FStats has for it: what the plan was read against (WholeStampChanged
+  takes them from FStats) is not older than the index. A file taken out
+  of the index but kept on disk (git rm --cached) holds the same bytes,
+  but is deleted now, not modified. }
+function TRepoFrame.KindsLive(const AChanges: TGittanChanges): boolean;
+var
+  Paths, Fresh: TStringList;
+  Seen, Now: TStringArray;
+  i: integer;
+begin
+  Result := False;
+  Paths := TStringList.Create;
+  Fresh := TStringList.Create;
+  try
+    Paths.UseLocale := False;
+    Paths.CaseSensitive := True;
+    Paths.Sorted := True;
+    Paths.Duplicates := dupIgnore;
+    for i := 0 to High(AChanges) do
+      Paths.Add(AChanges[i].Path);
+    Fresh.CaseSensitive := True;
+    if not FRepo.ChangedPaths(Fresh) then
+      Exit;
+    Seen := ComposeKindsOf(Paths, nil);
+    Now := ComposeKindsOf(Paths, Fresh);
+  finally
+    Fresh.Free;
+    Paths.Free;
+  end;
+  if Length(Seen) <> Length(Now) then
+    Exit;
+  for i := 0 to High(Seen) do
+    if Seen[i] <> Now[i] then
+      Exit;
+  Result := True;
 end;
 
 { A diff per file, as the commit takes it (FileChanges): at most
@@ -1319,7 +1408,10 @@ begin
               block edited into one that took its place, the count the same. }
             if (Index < 0) or (Length(FCommitPlan[Index].Changes) <> Had) or
               (Merged <> nil) or (ChangeLost(Shown, FCommitPlan[Index].Changes) <> '') or (WholeNotShown(Shown, FCommitPlan[Index].Changes) <> '') or
-              (WholeStampChanged(Shown, PlanStampsOf(Shown), FCommitPlan[Index].Changes) <> '') then
+              (WholeStampChanged(Shown, PlanStampsOf(Shown), FCommitPlan[Index].Changes) <> '') or
+              { The kinds stat and the stamps were read with may be
+                older than the index: git is asked again. }
+              not KindsLive(FCommitPlan[Index].Changes) then
               StatusNote(rsPlanStale, True)
             else
             begin
@@ -1501,6 +1593,7 @@ begin
     after. }
   FComposeStamps := nil;
   FComposeKinds := nil;
+  FComposeSources := nil;
   SetLength(FComposeStamps, Length(FComposeSeen));
   if FCommitPlan <> nil then
   begin
@@ -1523,6 +1616,7 @@ begin
             FComposeStamps[i] := #0;
         end;
       FComposeKinds := ComposeKindsOf(Next, nil);
+      FComposeSources := ComposeLiveSources(Next);
     finally
       Next.Free;
     end;
