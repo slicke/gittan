@@ -504,7 +504,8 @@ type
       commit. }
     function HeadPaths(AList: TStrings): boolean;
     {** The paths that differ between the commits AFrom and ATo, a rename
-      as its two paths, in AList; false when git cannot tell. }
+      as its two paths and a gitlink that moved whatever .gitmodules'
+      ignore says, in AList; false when git cannot tell. }
     function PathsBetween(const AFrom, ATo: string; AList: TStrings): boolean;
     {** Whether ARef names a commit in the repository. }
     function HasCommit(const ARef: string): boolean;
@@ -1709,7 +1710,8 @@ function ReadOwnBytes(const AFull: string; out ABytes: RawByteString): boolean;
 function FileFingerprint(const AFull: string): string;
 
 {** FileFingerprint, with AOk False when the file could not be read
-  (or a submodule's commit not asked), which no other look should take
+  (or a submodule's commit not asked, or a folder on the way to it not
+  searched, which does not make it gone), which no other look should take
   for the file as it was: its fingerprint then ends in "?". }
 function FileFingerprint(const AFull: string; out AOk: boolean): string;
 
@@ -4927,7 +4929,9 @@ begin
   if not StatExact(AFull, Info) then
   begin
     AOk := PathAbsent(AFull);
-    Exit('-');
+    if AOk then
+      Exit('-');
+    Exit('-?');
   end;
   { A submodule: the commit checked out in it, which a checkout there
     moves while the folder's size and mode stay. }
@@ -5524,8 +5528,25 @@ var
     Source: string;
   Fields, Chosen, Spec, Added, Untrack, Aliased, AliasedTo: TStringList;
   Args: TStringArray;
-  Whole, Same: boolean;
+  Whole, Same, EmptyOld: boolean;
   i: integer;
+
+  { Whether ADir holds nothing at all, no hidden file either. }
+  function EmptyFolder(const ADir: string): boolean;
+  var
+    Found: TSearchRec;
+  begin
+    Result := True;
+    if FindFirst(IncludeTrailingPathDelimiter(ADir) + AllFilesMask, faAnyFile, Found) = 0 then
+      try
+        repeat
+          if (Found.Name <> '.') and (Found.Name <> '..') then
+            Exit(False);
+        until FindNext(Found) <> 0;
+      finally
+        FindClose(Found);
+      end;
+  end;
 
   { Runs git on the real index, again for a second or two while another
     git holds index.lock. }
@@ -5787,6 +5808,7 @@ begin
   MsgFile := TempFileName('gittan-message-');
   PartFile := TempFileName('gittan-part-');
   Index := '';
+  EmptyOld := False;
   try
     Chosen.CaseSensitive := True;
     Chosen.Sorted := True;
@@ -5822,13 +5844,21 @@ begin
             its source on disk again, the source's path would commit
             that file back, and the rename would be a copy. }
           if (coNoOperation in AOptions) and not Same and
-            (FileExists(FullPath(Fields[i])) or DirectoryExists(FullPath(Fields[i])) or
-            LinkTargetAt(FullPath(Fields[i]), Source)) then
+            (FileExists(FullPath(Fields[i])) or LinkTargetAt(FullPath(Fields[i]), Source) or
+            (DirectoryExists(FullPath(Fields[i])) and not EmptyFolder(FullPath(Fields[i])))) then
           begin
             FError := Format('Not committed: %s, renamed to %s, is on disk again.',
               [Fields[i], Path]);
             Exit(False);
           end;
+          { An empty folder there holds no file to commit back, but git
+            commit --only cannot index the path ("does not have a commit
+            checked out"); add -A in an index of its own takes the old
+            path out. }
+          if not Same and DirectoryExists(FullPath(Fields[i])) and
+            not LinkTargetAt(FullPath(Fields[i]), Source) and
+            EmptyFolder(FullPath(Fields[i])) then
+            EmptyOld := True;
           if Same then
           begin
             Aliased.Add(Fields[i]);
@@ -5855,7 +5885,7 @@ begin
       if Added.IndexOf(Path) >= 0 then
         Added.Delete(Added.IndexOf(Path));
 
-    if ((Length(AParts) > 0) or (Untrack.Count > 0) or (Aliased.Count > 0)) and
+    if ((Length(AParts) > 0) or (Untrack.Count > 0) or (Aliased.Count > 0) or EmptyOld) and
       not Whole then
       Exit(CommitThroughIndex);
     if Added.Count > 0 then
@@ -8647,7 +8677,10 @@ var
 begin
   AList.Clear;
   Result := (FRoot <> '') and (AFrom <> '') and (ATo <> '') and
-    RunGit(FRoot, ['diff-tree', '-r', '-z', '--name-only', '--no-renames', AFrom, ATo], Output);
+    { A gitlink that moved is listed whatever .gitmodules' ignore says:
+      that is how it is shown, not whether the commits differ there. }
+    RunGit(FRoot, ['diff-tree', '-r', '-z', '--name-only', '--no-renames',
+      '--ignore-submodules=none', AFrom, ATo], Output);
   if Result then
     SplitNul(Output, AList);
 end;
@@ -10405,8 +10438,13 @@ begin
       end
       else if (Line <> '') and (Line[1] = '\') and (ALines.Count > 0) then
         { "\ No newline at end of file": the line before ends its side
-          without one, which Discard and Leave Out keep (NoNewlineMark). }
-        ALines.Objects[ALines.Count - 1] := NoNewlineMark
+          without one, which Discard and Leave Out keep (NoNewlineMark);
+          a CR it ended in is its own then, no CRLF's, and Leave Out puts
+          it back too (NoNewlineCrMark). }
+        if HasCr(ALines, ALines.Count - 1) then
+          ALines.Objects[ALines.Count - 1] := NoNewlineCrMark
+        else
+          ALines.Objects[ALines.Count - 1] := NoNewlineMark
       else
         { Any other line ends the hunk: a file whose type changed (a
           file made a link) has a second diff after the first, whose

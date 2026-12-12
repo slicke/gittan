@@ -99,10 +99,13 @@ type
     procedure TestCommitUnborn;
     procedure TestCommitParts;
     procedure TestCommitPartsKeepCr;
+    procedure TestCommitPartsKeepBareCr;
+    procedure TestPathsBetweenGitlink;
     procedure TestCommitPartOfDeletedScript;
     procedure TestCommitMerge;
     procedure TestCommitRenameBack;
     procedure TestCommitRenameBackLink;
+    procedure TestCommitRenameEmptyFolder;
     procedure TestCommitRenameCase;
     procedure TestToolSearchPath;
     procedure TestNodeManagerBins;
@@ -2507,6 +2510,86 @@ begin
   end;
 end;
 
+{ A last line that ends in a CR of its own and no newline is put back
+  with its CR (NoNewlineCrMark). }
+procedure TGitRepoTest.TestCommitPartsKeepBareCr;
+var
+  Paths, Lines: TStringList;
+  Parts: TGittanCommitParts;
+  Left: array of TGittanKeep;
+  Res: RawByteString;
+  Id, Err: string;
+  Found: integer;
+begin
+  Git(['init', '-q']);
+  Git(['config', 'core.autocrlf', 'false']);
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  WriteFile('m.txt', 'one'#10'two'#10'three'#13);
+  Commit('files');
+  WriteFile('m.txt', 'ONE'#10'two'#10'THREE');
+  AssertTrue(FRepo.Open(FDir));
+  Lines := TStringList.Create;
+  Paths := TStringList.Create;
+  try
+    AssertTrue(FRepo.Error, FRepo.FileChanges('m.txt', Lines));
+    AssertEquals('-one|+ONE| two|-three|+THREE|', Joined(Lines));
+    AssertTrue('the old last line', Lines.Objects[3] = NoNewlineCrMark);
+    AssertTrue('the new last line', Lines.Objects[4] = NoNewlineMark);
+    Left := nil;
+    SetLength(Left, 1);
+    Left[0].HasOld := True;
+    Left[0].HasNew := True;
+    Left[0].Old := 'three';
+    Left[0].New := 'THREE';
+    Left[0].Line := 3;
+    AssertTrue(Err, LeaveOutText(ReadFileBytes(IncludeTrailingPathDelimiter(FDir) + 'm.txt'),
+      Lines, Left, Res, Found, Err));
+    AssertEquals(1, Found);
+    AssertEquals('ONE'#10'two'#10'three'#13, Res);
+    Parts := nil;
+    SetLength(Parts, 1);
+    Parts[0].Path := 'm.txt';
+    Parts[0].Text := Res;
+    Paths.Add('m.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts));
+    AssertEquals('the blob as HEAD had its end', 'ONE'#10'two'#10'three'#13,
+      HeadFile(FDir, 'm.txt'));
+  finally
+    Paths.Free;
+    Lines.Free;
+  end;
+end;
+
+{ A gitlink that moved is a path between the commits, also with
+  .gitmodules' ignore = all, which hides it from what is shown. }
+procedure TGitRepoTest.TestPathsBetweenGitlink;
+var
+  List: TStringList;
+  First: string;
+begin
+  Git(['init', '-q']);
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  WriteFile('.gitmodules', '[submodule "sub"]'#10#9'path = sub'#10#9'url = ./sub'#10 +
+    #9'ignore = all'#10);
+  Git(['add', '.gitmodules']);
+  Git(['update-index', '--add', '--cacheinfo',
+    '160000,1111111111111111111111111111111111111111,sub']);
+  Git(['commit', '-q', '-m', 'one']);
+  First := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['update-index', '--cacheinfo', '160000,2222222222222222222222222222222222222222,sub']);
+  Git(['commit', '-q', '-m', 'two']);
+  AssertTrue(FRepo.Open(FDir));
+  List := TStringList.Create;
+  try
+    AssertTrue(FRepo.Error, FRepo.PathsBetween(First, 'HEAD', List));
+    AssertEquals('sub|', Joined(List));
+  finally
+    List.Free;
+  end;
+end;
+
 procedure TGitRepoTest.TestCommitPartOfDeletedScript;
 var
   Paths: TStringList;
@@ -2696,6 +2779,54 @@ begin
     AssertTrue(FRepo.Error, FRepo.Commit('renamed', Paths, False, Id, nil, [coNoOperation]));
     AssertTrue(Head <> Trim(Git(['rev-parse', 'HEAD'])));
     AssertEquals('one'#10'two'#10'three'#10, HeadFile(FDir, 'b.txt'));
+  finally
+    Paths.Free;
+  end;
+end;
+
+{ An empty folder at a rename's old path is no file back: the planned
+  commit takes the rename, with a part of another file too; a folder
+  with a file in it is refused, as that file would go in. }
+procedure TGitRepoTest.TestCommitRenameEmptyFolder;
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Head, Id: string;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Git(['mv', 'a.txt', 'b.txt']);
+  AssertTrue(ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'a.txt'));
+  WriteFile('a.txt' + PathDelim + 'f', 'f'#10);
+  WriteFile('staged.txt', 'new'#10'more'#10);
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Paths := TStringList.Create;
+  try
+    Paths.Add('b.txt');
+    Paths.Add('staged.txt');
+    Parts := nil;
+    SetLength(Parts, 1);
+    Parts[0].Path := 'staged.txt';
+    Parts[0].Text := 'new'#10;
+    AssertFalse('a file in the folder',
+      FRepo.Commit('renamed', Paths, False, Id, Parts, [coNoOperation]));
+    AssertTrue(FRepo.Error, Pos('on disk again', FRepo.Error) > 0);
+    AssertEquals('HEAD stays', Head, Trim(Git(['rev-parse', 'HEAD'])));
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'a.txt' + PathDelim + 'f');
+    AssertTrue(FRepo.Error, FRepo.Commit('renamed', Paths, False, Id, Parts, [coNoOperation]));
+    AssertEquals('', HeadFile(FDir, 'a.txt'));
+    AssertEquals('one'#10'two'#10'three'#10, HeadFile(FDir, 'b.txt'));
+    AssertEquals('new'#10, HeadFile(FDir, 'staged.txt'));
+    { Without a part, too. }
+    Git(['mv', 'b.txt', 'c.txt']);
+    AssertTrue(ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'b.txt'));
+    Paths.Clear;
+    Paths.Add('c.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('again', Paths, False, Id, nil, [coNoOperation]));
+    AssertEquals('', HeadFile(FDir, 'b.txt'));
+    AssertEquals('one'#10'two'#10'three'#10, HeadFile(FDir, 'c.txt'));
   finally
     Paths.Free;
   end;
@@ -5178,6 +5309,7 @@ begin
       Was := FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'shut' + PathDelim +
         'f.txt', Ok);
       AssertFalse('in a folder that cannot be searched: ' + Was, Ok);
+      AssertEquals('not gone', '-?', Was);
     finally
       FpChmod(IncludeTrailingPathDelimiter(FDir) + 'shut', &755);
     end;

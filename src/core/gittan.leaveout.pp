@@ -171,8 +171,15 @@ begin
           if Pairs[k].HasOld then
             if HasNoNewline(ALines, i + k) then
             begin
-              Emit(Pairs[k].Old, True);
-              BareCr := True;
+              { With the CR it ended in, "old\r" at the end, which
+                makes a CRLF of it when a line still follows. }
+              if HasCr(ALines, i + k) then
+                Emit(Pairs[k].Old + #13, True)
+              else
+              begin
+                Emit(Pairs[k].Old, True);
+                BareCr := True;
+              end;
             end
             else if not OwnCr then
               Emit(Pairs[k].Old + Cr, False)

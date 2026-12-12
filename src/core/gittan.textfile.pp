@@ -105,16 +105,23 @@ function Utf8Clean(const S: RawByteString): RawByteString;
   after it): a mark, never an object to use or free. }
 function NoNewlineMark: TObject;
 
-{** Whether ALines' line AIndex has NoNewlineMark. }
+{** Whether ALines' line AIndex has NoNewlineMark or NoNewlineCrMark. }
 function HasNoNewline(ALines: TStrings; AIndex: integer): boolean;
 
 {** The object TGittanRepo.FileChanges gives a line of a diff that ended
   in CR before the CR was taken off it, a line of HEAD's side ('-' or
-  ' ') put back as it was (LeaveOutText); NoNewlineMark goes first. A
-  mark, never an object to use or free. }
+  ' ') put back as it was (LeaveOutText). A mark, never an object to
+  use or free. }
 function CrMark: TObject;
 
-{** Whether ALines' line AIndex has CrMark. }
+{** The object TGittanRepo.FileChanges gives the last line of a side
+  that ends in a CR of its own and no newline after it ("old\r" at the
+  end of the file): both NoNewlineMark and CrMark, so the CR, taken off
+  the text as for any line, is put back with it (LeaveOutText). A mark,
+  never an object to use or free. }
+function NoNewlineCrMark: TObject;
+
+{** Whether ALines' line AIndex has CrMark or NoNewlineCrMark. }
 function HasCr(ALines: TStrings; AIndex: integer): boolean;
 
 {** A path in the temporary folder that no other call, in this process
@@ -722,7 +729,8 @@ end;
 
 function HasNoNewline(ALines: TStrings; AIndex: integer): boolean;
 begin
-  Result := (AIndex >= 0) and (AIndex < ALines.Count) and (ALines.Objects[AIndex] = NoNewlineMark);
+  Result := (AIndex >= 0) and (AIndex < ALines.Count) and
+    ((ALines.Objects[AIndex] = NoNewlineMark) or (ALines.Objects[AIndex] = NoNewlineCrMark));
 end;
 
 function CrMark: TObject;
@@ -730,9 +738,15 @@ begin
   Result := TObject(PtrUInt(2));
 end;
 
+function NoNewlineCrMark: TObject;
+begin
+  Result := TObject(PtrUInt(3));
+end;
+
 function HasCr(ALines: TStrings; AIndex: integer): boolean;
 begin
-  Result := (AIndex >= 0) and (AIndex < ALines.Count) and (ALines.Objects[AIndex] = CrMark);
+  Result := (AIndex >= 0) and (AIndex < ALines.Count) and
+    ((ALines.Objects[AIndex] = CrMark) or (ALines.Objects[AIndex] = NoNewlineCrMark));
 end;
 
 {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
