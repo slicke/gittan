@@ -797,6 +797,16 @@ begin
   AssertEquals('after null, keyed', '2',
     Count(FindJSONArray('[null,{"path":"a"}]', True, ['path'])));
   AssertEquals('empty, keyed', '0', Count(FindJSONArray('[]', True, ['path'])));
+  { A quoted example of the answer's own shape after it is not taken in
+    its place; an answer in backticks alone is still the answer. }
+  AssertEquals('quoted example after, keyed', '2', Count(FindJSONArray(
+    '[{"path":"a","line":3,"body":"Bug."},{"path":"b","line":1,"body":"x"}] ' +
+    'Each finding looks like `[{"path":"x"}]`.', True, ['path'])));
+  AssertEquals('quoted example after, strict', '2', Count(FindJSONArray(
+    '[{"changes":["a"],"message":"m"},{"changes":["b"],"message":"n"}] ' +
+    'The shape is "[{"changes":[]}]".')));
+  AssertEquals('answer in backticks', '1',
+    Count(FindJSONArray('Found: `[{"path":"a"}]`', True, ['path'])));
   { An example "[]" before an answer cut off is no answer. }
   AssertEquals('[] before a cut answer', 'nil',
     Count(FindJSONArray('Example: [] then [{"changes":["a"],"message":"A"')));

@@ -1217,9 +1217,17 @@ begin
   end;
   for i := High(APlan) downto 0 do
   begin
-    for j := High(APlan[i].Changes) downto 0 do
-      if Gone[i][j] then
-        Delete(APlan[i].Changes, j, 1);
+    { The changes kept moved down over the gone ones in one pass: a
+      Delete each would move the rest every time. }
+    k := 0;
+    for j := 0 to High(APlan[i].Changes) do
+      if not Gone[i][j] then
+      begin
+        if k <> j then
+          APlan[i].Changes[k] := APlan[i].Changes[j];
+        Inc(k);
+      end;
+    SetLength(APlan[i].Changes, k);
     { A change kept took its line from now, and two blocks of a file
       may have changed places: in order again before more are placed. }
     SortChanges(APlan[i].Changes);
@@ -1483,7 +1491,7 @@ var
   Opens, Matches, Order: array of integer;
   Data: TJSONData;
   i, o, n, k, First, Last, LastOpen, Reach: integer;
-  Empty, Hidden: boolean;
+  Empty, Hidden, InQuotes: boolean;
 
   { The '[' Opens[AOpen] is inside an array that parses: an item of it,
     or deeper, and no answer of its own, as in [[{...}]]. }
@@ -1558,37 +1566,40 @@ begin
     end;
   { An array with objects first, an empty one ("[]" in the prose after
     or before the answer) only when there is none and no '[' was left
-    untried. }
+    untried. One quoted in the prose (an example of the answer's shape
+    in backticks after it) only when no other is an answer: an
+    answer wrapped in backticks alone is still read. }
   for Empty := False to not Hidden do
-    for i := 0 to High(Order) do
-    begin
-      o := Order[i];
-      if InsideArray(o) then
-        Continue;
-      try
-        Data := GetJSON(Copy(AText, Opens[o], Matches[o] - Opens[o] + 1));
-      except
-        Continue;
-      end;
-      if (Data is TJSONArray) and ((Data.Count = 0) = Empty) and HasObject(Data) then
+    for InQuotes := False to True do
+      for i := 0 to High(Order) do
       begin
-        { An array of objects before it that is broken (an item that
-          is no JSON, a comma too many) was the answer: what comes
-          later, a "[]" in the prose or an array inside one of its
-          items, is not taken in its place. An empty one is no answer
-          beside a broken one after it either: an example "[]" before
-          an answer cut off. One quoted in the prose is no answer. }
-        for k := 0 to High(Opens) do
-          if ((k < o) or (Empty and (k <> o))) and OpensObjects(Opens[k]) and
-            not ParsesFrom(Opens[k]) and not Quoted(Opens[k]) then
-          begin
-            Data.Free;
-            Exit(nil);
-          end;
-        Exit(TJSONArray(Data));
+        o := Order[i];
+        if (Quoted(Opens[o]) <> InQuotes) or InsideArray(o) then
+          Continue;
+        try
+          Data := GetJSON(Copy(AText, Opens[o], Matches[o] - Opens[o] + 1));
+        except
+          Continue;
+        end;
+        if (Data is TJSONArray) and ((Data.Count = 0) = Empty) and HasObject(Data) then
+        begin
+          { An array of objects before it that is broken (an item that
+            is no JSON, a comma too many) was the answer: what comes
+            later, a "[]" in the prose or an array inside one of its
+            items, is not taken in its place. An empty one is no answer
+            beside a broken one after it either: an example "[]" before
+            an answer cut off. One quoted in the prose is no answer. }
+          for k := 0 to High(Opens) do
+            if ((k < o) or (Empty and (k <> o))) and OpensObjects(Opens[k]) and
+              not ParsesFrom(Opens[k]) and not Quoted(Opens[k]) then
+            begin
+              Data.Free;
+              Exit(nil);
+            end;
+          Exit(TJSONArray(Data));
+        end;
+        Data.Free;
       end;
-      Data.Free;
-    end;
   { An answer that is an array and nothing else, a code fence around it
     at most, is the answer whatever its items are, for the answers read
     item by item: "[null]" is no finding, not a broken answer. }
