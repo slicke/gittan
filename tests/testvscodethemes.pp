@@ -124,6 +124,9 @@ begin
   AssertTrue(ParseThemeColor('red') = NoColor);
   AssertTrue(ParseThemeColor('#12345') = NoColor);
   AssertTrue(ParseThemeColor('#GGHHII') = NoColor);
+  AssertTrue('a bad digit of #RGBA', ParseThemeColor('#123Z') = NoColor);
+  AssertTrue('a bad alpha', ParseThemeColor('#112233ZZ') = NoColor);
+  AssertTrue('no sign', ParseThemeColor('#-12345') = NoColor);
 end;
 
 procedure TVSCodeThemesTest.TestFindsThemesAndLabels;
@@ -288,6 +291,10 @@ begin
   WriteText(ExtDir + 'a.t-1.0.0' + PathDelim + 'themes' + PathDelim + 'old.tmTheme',
     StringReplace(Plist, '<!DOCTYPE', '<!-- <!DOCTYPE x [ --><!DOCTYPE', []));
   AssertTrue('a comment before the DOCTYPE', LoadVSCodeTheme(Ref, T));
+  { An entity's declaration in a comment declares none. }
+  WriteText(ExtDir + 'a.t-1.0.0' + PathDelim + 'themes' + PathDelim + 'old.tmTheme',
+    StringReplace(Plist, '<plist version', '<!-- <!ENTITY k "keyword"> --><plist version', []));
+  AssertTrue('an entity in a comment', LoadVSCodeTheme(Ref, T));
   { A [ in the DOCTYPE's quoted name is no internal subset. }
   WriteText(ExtDir + 'a.t-1.0.0' + PathDelim + 'themes' + PathDelim + 'old.tmTheme',
     StringReplace(Plist, 'PropertyList-1.0.dtd', 'PropertyList[1].dtd', []));

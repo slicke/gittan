@@ -170,11 +170,17 @@ function ParseThemeColor(const S: string): cardinal;
 var
   H: string;
   V: longint;
+  i: integer;
 begin
   Result := NoColor;
   if (Length(S) < 2) or (S[1] <> '#') then
     Exit;
   H := Copy(S, 2, MaxInt);
+  { Every digit, the alpha's too: TryStrToInt would let a sign or a
+    blank through, and the alpha is cut off unread. }
+  for i := 1 to Length(H) do
+    if not (H[i] in ['0'..'9', 'A'..'F', 'a'..'f']) then
+      Exit;
   case Length(H) of
     3, 4: H := H[1] + H[1] + H[2] + H[2] + H[3] + H[3];
     6: ;
@@ -330,9 +336,10 @@ begin
 end;
 
 { Whether the XML has a DOCTYPE with declarations of its own (an
-  internal subset, in brackets) or declares an entity: fcl-xml expands
-  entities as it reads, and a few that each name the one before ten
-  times (700 bytes) make gigabytes. A property list's DOCTYPE names
+  internal subset, in brackets): fcl-xml expands entities as it reads,
+  and a few that each name the one before ten times (700 bytes) make
+  gigabytes. An entity can be declared nowhere else, so "<!ENTITY" in a
+  comment or a string is let be. A property list's DOCTYPE names
   Apple's DTD alone. A NUL means UTF-16, where the bytes would not show
   the declarations: no property list is written so. }
 function XmlDeclaresEntities(const AXml: RawByteString): boolean;
@@ -342,7 +349,7 @@ var
   i: SizeInt;
   Quote: char;
 begin
-  if (Pos(#0, AXml) > 0) or (Pos('<!ENTITY', AXml) > 0) then
+  if Pos(#0, AXml) > 0 then
     Exit(True);
   i := DocTypeStart(AXml);
   if i = 0 then

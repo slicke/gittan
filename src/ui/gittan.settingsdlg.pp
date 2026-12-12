@@ -1564,8 +1564,23 @@ begin
   Preview;
 end;
 
+{ A theme of the other appearance is in the list only while it is the
+  one picked (PickTheme): another pick takes it out. }
 procedure TSettingsForm.ThemeChange(Sender: TObject);
+var
+  i, Picked: integer;
 begin
+  if not FLoading then
+  begin
+    Picked := PickedTheme;
+    for i := FThemeBox.Items.Count - 1 downto 0 do
+      if (PtrInt(FThemeBox.Items.Objects[i]) <> Picked) and
+        not SyntaxThemeFits(PtrInt(FThemeBox.Items.Objects[i]), IsDarkMode) then
+      begin
+        FThemeBox.Items.Delete(i);
+        FThemeBox.ItemIndex := FThemeBox.Items.IndexOfObject(TObject(PtrInt(Picked)));
+      end;
+  end;
   Preview;
 end;
 
