@@ -318,7 +318,7 @@ var
   Args: TStringArray;
 begin
   Args := TStringArray.Create('add-generic-password', '-a', 'x', '-s', 'y', '-w', 'SECRET');
-  Log := TGittanCmdLog.Create(8);
+  Log := TGittanCmdLog.Create(16);
   try
     Log.Add('/usr/bin/security', '', Args, 0, True, 0, '', '');
     Log.Add('/usr/bin/security', '', ['find-generic-password', '-s', 'x', '-w'], 0, True, 0, '', '');
@@ -328,6 +328,9 @@ begin
     Log.Add('/usr/bin/env', '', ['-u', 'NAME', 'A=b', 'cmd', 'X=y'], 0, True, 0, '', '');
     Log.Add('/usr/bin/env', '', ['-iuNAME', '--unset', 'N', '-C', 'd=x', '--', 'A=b', 'B=c',
       'cmd', '-u', 'X=y'], 0, True, 0, '', '');
+    Log.Add('/usr/bin/env', '', ['-S', 'GH_TOKEN=secret sh -c true'], 0, True, 0, '', '');
+    Log.Add('/usr/bin/env', '', ['-iSGH_TOKEN=secret sh', '--split-string=T=s x',
+      '--split-string', 'U=v y', '-S', 'cmd arg', 'A=b', 'cmd', '-S', 'X=y'], 0, True, 0, '', '');
     E := Log.Since(0);
     AssertEquals('SECRET', Args[6]);
     AssertEquals('***', E[0].Args[6]);
@@ -344,6 +347,11 @@ begin
     AssertEquals('-u NAME A=*** cmd X=y', string.Join(' ', E[5].Args));
     AssertEquals('-iuNAME --unset N -C d=x -- A=*** B=*** cmd -u X=y',
       string.Join(' ', E[6].Args));
+    { -S's string sets variables too: starred whole when it has an =,
+      given after the option or in its word; the command's -S stays. }
+    AssertEquals('-S ***', string.Join(' ', E[7].Args));
+    AssertEquals('-iS*** --split-string=*** --split-string *** -S cmd arg A=*** cmd -S X=y',
+      string.Join(' ', E[8].Args));
   finally
     Log.Free;
   end;

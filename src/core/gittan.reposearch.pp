@@ -200,11 +200,13 @@ begin
   SetLength(Result, n);
 end;
 
-{ The first byte of a UTF-8 character at or after APos. }
-function CharStart(const S: string; APos: integer): integer;
+{ The first byte of a UTF-8 character at or after APos, looking no
+  further than AMax, which it is when none starts before (a run of
+  bytes that start no character, which is no UTF-8). }
+function CharStart(const S: string; APos, AMax: integer): integer;
 begin
   Result := APos;
-  while (Result <= Length(S)) and (Ord(S[Result]) and $C0 = $80) do
+  while (Result < AMax) and (Result <= Length(S)) and (Ord(S[Result]) and $C0 = $80) do
     Inc(Result);
 end;
 
@@ -317,10 +319,11 @@ begin
   { A long row starts a little before its match, and never after it
     (a run of bytes that do not start a character). }
   if (Start > 0) and (Start - First > MaxSearchLine div 2) then
-    First := Min(CharStart(S, Start - LeadBytes), Start);
+    First := CharStart(S, Start - LeadBytes, Start);
   Stop := Length(S) + 1;
   if Stop - First > MaxSearchLine then
-    Stop := CharStart(S, First + MaxSearchLine);
+    { A character has no more than three bytes after its first. }
+    Stop := CharStart(S, First + MaxSearchLine, First + MaxSearchLine + 3);
   AHit.Line := Copy(S, First, Stop - First);
   if Stop <= Length(S) then
     AHit.Line := AHit.Line + Dots;

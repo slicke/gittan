@@ -433,16 +433,18 @@ begin
     end;
     { A region that ends over the last row scrolled: the rows under it
       stayed while the lines' numbers moved on, so a selection that
-      reaches them would name other text. }
+      reaches them would name other text. So would a drag whose press
+      is there and has not moved yet (FSelecting without FHasSel): its
+      anchor is in FSelA and FSelB all the same. }
     Unmoved := FScreen.TakeUnmoved;
-    if FHasSel and (Max(FSelA.Line, FSelB.Line) >= Unmoved) then
+    if (FHasSel or FSelecting) and (Max(FSelA.Line, FSelB.Line) >= Unmoved) then
     begin
       FHasSel := False;
       FSelecting := False;
     end;
     { A region that scrolled inside the screen, or lines inserted or
       deleted, put other text under the numbers of the rows they moved. }
-    if FScreen.TakeMoved(MovedFirst, MovedLast) and FHasSel and
+    if FScreen.TakeMoved(MovedFirst, MovedLast) and (FHasSel or FSelecting) and
       (Max(FSelA.Line, FSelB.Line) >= MovedFirst) and
       (Min(FSelA.Line, FSelB.Line) <= MovedLast) then
     begin
@@ -1570,6 +1572,23 @@ var
     Result := Min(FScreen.Cols, Length(ARowP^.Cells));
   end;
 
+  { The last cell of AUpper that link AId can go on from into ALower,
+    which AUpper wrapped into: its last, or the one before when a wide
+    character of the link did not fit there, so the last was left blank
+    and unlinked and the character starts ALower; -1 when neither. }
+  function WrapEnd(AUpper, ALower: PGittanTermRow; AId: cardinal): integer;
+  begin
+    Result := Width(AUpper) - 1;
+    if Result < 0 then
+      Exit;
+    if (AUpper^.Cells[Result].Link = 0) and (AUpper^.Cells[Result].Ch = 0) and
+      (Result > 0) and (Width(ALower) > 1) and (ALower^.Cells[0].Link = AId) and
+      (ALower^.Cells[1].Ch = TermWideTail) then
+      Dec(Result);
+    if AUpper^.Cells[Result].Link <> AId then
+      Result := -1;
+  end;
+
 begin
   Result := False;
   ALink := Default(TGittanTermLink);
@@ -1601,23 +1620,24 @@ begin
     while (A.Col = 0) and (First > Lowest) and (Index - First < LinkRows) do
     begin
       Other := FScreen[First - 1];
-      C := Width(Other);
-      if not Other^.Wrapped or (C = 0) or (Other^.Cells[C - 1].Link <> Id) then
+      if not Other^.Wrapped then
+        Break;
+      C := WrapEnd(Other, FScreen[First], Id);
+      if C < 0 then
         Break;
       Dec(First);
       A.Line := A.Line - 1;
-      A.Col := C - 1;
+      A.Col := C;
       while (A.Col > 0) and (Other^.Cells[A.Col - 1].Link = Id) do
         Dec(A.Col);
     end;
     Last := Index;
     R := FScreen[Last];
-    while (B.Col = Width(R) - 1) and R^.Wrapped and (Last < FScreen.Rows - 1) and
-      (Last - Index < LinkRows) do
+    while R^.Wrapped and (Last < FScreen.Rows - 1) and (Last - Index < LinkRows) do
     begin
       Other := FScreen[Last + 1];
       C := Width(Other);
-      if (C = 0) or (Other^.Cells[0].Link <> Id) then
+      if (C = 0) or (Other^.Cells[0].Link <> Id) or (B.Col <> WrapEnd(R, Other, Id)) then
         Break;
       Inc(Last);
       R := Other;

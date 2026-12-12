@@ -413,12 +413,16 @@ end;
   --password or --token, and for security the word after -w
   (add-generic-password -w SECRET; a -w with no word after it asks for
   the password to be printed and stays). }
-{ Whether the word of env's arguments at AIndex is a NAME=value setting
-  before the command env runs: options come first (with the word an
-  option such as -u NAME, -C DIR or -S STRING takes after it, which is
-  not the command), then the settings, then the command and its own
-  arguments. }
-function EnvAssignment(const AArgs: array of string; AIndex: integer): boolean;
+{ What the word of env's arguments at AIndex is: options come first
+  (with the word an option such as -u NAME, -C DIR or -S STRING takes
+  after it, which is not the command), then the NAME=value settings,
+  then the command and its own arguments. ewSplit is -S's string, given
+  after it or in the same word (-S'A=b cmd', --split-string=...), whose
+  settings env makes as it makes its own. }
+type
+  TEnvWord = (ewOther, ewSetting, ewSplit);
+
+function EnvWord(const AArgs: array of string; AIndex: integer): TEnvWord;
 const
   { The short options of GNU and BSD env that take a word, and the long
     ones. }
@@ -426,26 +430,39 @@ const
 var
   Arg: string;
   i, j: integer;
-  Options, Operand: boolean;
+  Options, Operand, Split: boolean;
 begin
-  Arg := AArgs[AIndex];
-  if (Pos('=', Arg) <= 1) or (Arg[1] = '-') then
-    Exit(False);
   Options := True;
   Operand := False;
-  for i := 0 to AIndex - 1 do
+  Split := False;
+  for i := 0 to AIndex do
   begin
     Arg := AArgs[i];
     if Operand then
     begin
+      if i = AIndex then
+        if Split then
+          Exit(ewSplit)
+        else
+          Exit(ewOther);
       Operand := False;
       Continue;
     end;
     if Options and (Arg = '--') then
       Options := False
     else if Options and (Copy(Arg, 1, 2) = '--') then
-      Operand := (Pos('=', Arg) = 0) and ((Arg = '--unset') or
-        (Arg = '--chdir') or (Arg = '--split-string') or (Arg = '--argv0'))
+    begin
+      if Copy(Arg, 1, 15) = '--split-string=' then
+        Split := True
+      else
+      begin
+        Operand := (Pos('=', Arg) = 0) and ((Arg = '--unset') or
+          (Arg = '--chdir') or (Arg = '--split-string') or (Arg = '--argv0'));
+        Split := Arg = '--split-string';
+      end;
+      if (i = AIndex) and Split and not Operand then
+        Exit(ewSplit);
+    end
     else if Options and (Length(Arg) > 1) and (Arg[1] = '-') then
     begin
       { -iu NAME takes the next word, -uNAME has it in itself. }
@@ -453,17 +470,23 @@ begin
         if Arg[j] in ShortOperand then
         begin
           Operand := j = Length(Arg);
+          Split := Arg[j] = 'S';
+          if (i = AIndex) and Split and not Operand then
+            Exit(ewSplit);
           Break;
         end;
     end
     else if Pos('=', Arg) > 1 then
-      Options := False
+    begin
+      Options := False;
+      if i = AIndex then
+        Exit(ewSetting);
+    end
     else if not (Options and (Arg = '-')) then
       { The command: what follows is its own. }
-      Exit(False);
+      Exit(ewOther);
   end;
-  { The word an option takes is no setting either. }
-  Result := not Operand;
+  Result := ewOther;
 end;
 
 function LoggedArg(const ATool: string; const AArgs: array of string;
@@ -473,8 +496,21 @@ var
 begin
   Result := AArgs[AIndex];
   { env's NAME=value settings, before the command it runs. }
-  if (ATool = 'env') and EnvAssignment(AArgs, AIndex) then
-    Exit(Copy(Result, 1, Pos('=', Result)) + '***');
+  if ATool = 'env' then
+    case EnvWord(AArgs, AIndex) of
+      ewSetting:
+        Exit(Copy(Result, 1, Pos('=', Result)) + '***');
+      { -S's string may set variables of its own: kept only without an =,
+        the option of a word that holds it too. }
+      ewSplit:
+        if Pos('=', Result) > 0 then
+          if Copy(Result, 1, 1) <> '-' then
+            Exit('***')
+          else if Copy(Result, 1, 2) = '--' then
+            Exit('--split-string=***')
+          else
+            Exit(Copy(Result, 1, Pos('S', Result)) + '***');
+    end;
   if AIndex > 0 then
   begin
     Prev := AArgs[AIndex - 1];

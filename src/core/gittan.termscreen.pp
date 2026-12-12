@@ -161,6 +161,7 @@ type
     procedure Attach(ACode: cardinal);
     procedure FixWide(AY, AX: integer);
     procedure EraseDisplay(AMode: integer);
+    procedure TopReplaced;
     procedure EraseLine(AMode: integer);
     procedure InsertChars(ACount: integer);
     procedure DeleteChars(ACount: integer);
@@ -472,6 +473,7 @@ begin
   if FAlt then
     Inc(FAltSwitches);
   FAlt := False;
+  TopReplaced;
   { The rows are blank now under the same lines' numbers: a selection
     on them would name text that is gone. The history keeps its own. }
   Moved(0, FRows - 1);
@@ -547,10 +549,11 @@ procedure TGittanTermScreen.ClearHistory;
 var
   i: integer;
 begin
-  { What the screen's first row went on from is gone too, but with the
-    screen most often cleared beside the history (clear sends ED 2 and
-    ED 3) it rarely went on from anything. }
-  FLostWrapped := False;
+  { The oldest row kept is the screen's first now, which goes on from
+    the newest row of the history when that one went on into it (and
+    with no history from what it went on from before). }
+  if FHistCount > 0 then
+    FLostWrapped := GetRow(-1)^.Wrapped;
   for i := 0 to High(FHistory) do
     FHistory[i].Cells := nil;
   FHistStart := 0;
@@ -917,10 +920,27 @@ begin
   Inc(FVersion);
 end;
 
+{ The main screen's first row holds other text now: the line above it
+  (the history's newest row, or the one it lost) no longer goes on into
+  it. clear sends ED 2 before ED 3, so the text that follows is no
+  longer taken for the end of a longer word. }
+procedure TGittanTermScreen.TopReplaced;
+begin
+  if FAlt then
+    Exit;
+  if FHistCount > 0 then
+    GetRow(-1)^.Wrapped := False
+  else
+    FLostWrapped := False;
+end;
+
 procedure TGittanTermScreen.EraseDisplay(AMode: integer);
 var
   i: integer;
 begin
+  { Each erase that takes the first row's first cell. }
+  if (AMode in [1, 2]) or ((AMode = 0) and (FY = 0) and (FX = 0)) then
+    TopReplaced;
   case AMode of
     0:
       begin

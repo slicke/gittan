@@ -207,6 +207,22 @@ begin
     AssertTrue(S.LostWrapped);
     S.Write(Esc + '[3J');
     AssertFalse(S.LostWrapped);
+    { ED 3 takes the history whose newest row goes on into the screen's
+      first: that row goes on from a lost one now. }
+    S.Write(#13#10#13#10'aaaaaaaaaabbbbbbbbbbcc');
+    AssertEquals('aaaaaaaaaa', S.RowText(-1));
+    AssertEquals('bbbbbbbbbb', S.RowText(0));
+    S.Write(Esc + '[3J');
+    AssertEquals(0, S.HistoryCount);
+    AssertTrue(S.LostWrapped);
+    { Until that row is erased. }
+    S.Write(Esc + '[2J');
+    AssertFalse(S.LostWrapped);
+    { clear: ED 2 and then ED 3, the first row erased before. }
+    S.Write(#13#10#13#10'aaaaaaaaaabbbbbbbbbbcc');
+    AssertEquals('bbbbbbbbbb', S.RowText(0));
+    S.Write(Esc + '[H' + Esc + '[2J' + Esc + '[3J');
+    AssertFalse(S.LostWrapped);
   finally
     S.Free;
   end;

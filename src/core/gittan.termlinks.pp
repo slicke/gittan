@@ -263,7 +263,10 @@ var
     end
     else if StartsAt(AText, '", line ', P) then
     begin
-      { Python's `File "name", line 12`: the name alone is the link. }
+      { Python's `File "name", line 12`: the name alone is the link.
+        A name with a space is none, and its last word is not it. }
+      if (AStart = 1) or (AText[AStart - 1] <> '"') then
+        Exit;
       P := P + 8;
       ReadNumber(AText, P, Line);
       P := Stop;

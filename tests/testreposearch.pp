@@ -214,6 +214,12 @@ begin
   AssertEquals('...xx', Copy(H[0].Line, 1, 5));
   AssertEquals(43, H[0].Start);
   AssertEquals('needle', Copy(H[0].Line, H[0].Start, H[0].Len));
+  { A long run of bytes that start no character (no UTF-8) is cut all
+    the same, not kept to its end. }
+  Line := 'needle ' + StringOfChar(#$A9, 100000);
+  H := ParseSearch(Rec('a', 1, 1, Line), Opt('needle'), 10, More);
+  AssertEquals(MaxSearchLine + 3 + 3, Length(H[0].Line));
+  AssertEquals('needle', Copy(H[0].Line, H[0].Start, H[0].Len));
 end;
 
 procedure TRepoSearchTest.TestRegexLength;

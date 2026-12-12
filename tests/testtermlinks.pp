@@ -98,6 +98,9 @@ begin
   AssertEquals('file umain.pp 120 7 [umain.pp(120,7)]', Links('umain.pp(120,7) Error: Identifier'));
   AssertEquals('file a.c 3 0 [a.c(3)]', Links('a.c(3): warning'));
   AssertEquals('file tool.py 12 0 [tool.py]', Links('  File "tool.py", line 12, in main'));
+  { A quoted name with a space: not its last word, which may be another
+    file's name. }
+  AssertEquals('', Links('  File "my tool.py", line 12, in main'));
   { A colon or a bracket with no number after it ends the name. }
   AssertEquals('file a.pp [a.pp]', Links('a.pp: no such file'));
   AssertEquals('file main [main]', Links('main()', True));
