@@ -564,6 +564,17 @@ begin
   end;
   AssertTrue(ParseFoundFiles(Many + ']', F));
   AssertEquals('at most the limit', FindMaxFiles, Length(F));
+  { The second round, for the lines: an example of paths alone after the
+    answer is not taken for it; in the first round paths alone are an
+    answer. }
+  Many := 'Result: [{"path":"src/a.pp","line":3}]. Example: [{"path":"src/a.pp"}]';
+  AssertTrue(ParseFoundFiles(Many, F, True));
+  AssertEquals(1, Length(F));
+  AssertEquals('the line kept', 3, F[0].Line);
+  AssertTrue(ParseFoundFiles('[{"path":"src/a.pp"}]', F, True));
+  AssertEquals('paths alone still read', 1, Length(F));
+  AssertTrue(ParseFoundFiles('[{"path":"src/b.pp"}]', F));
+  AssertEquals('src/b.pp', F[0].Path);
 end;
 
 procedure TAiTest.TestTaskPrompt;

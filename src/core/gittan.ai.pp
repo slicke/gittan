@@ -277,8 +277,11 @@ procedure MergeFoundLines(var AFiles: TGittanFoundFiles; const ALines: TGittanFo
   or after a sentence. Each with a path is kept, "./" taken off it and
   its backslashes made /, a missing or negative line 0, at most
   FindMaxFiles. False when AText holds no such array; an empty array is
-  no file. }
-function ParseFoundFiles(const AText: string; out AFiles: TGittanFoundFiles): boolean;
+  no file. With ALines (the second round, for the lines) an array whose
+  objects have a line is taken before one of paths alone, an example
+  after the answer say. }
+function ParseFoundFiles(const AText: string; out AFiles: TGittanFoundFiles;
+  ALines: boolean = False): boolean;
 
 {** AText as a commit message: blank lines around it trimmed, and a code
   fence around the whole of it taken off, which a model adds at times. }
@@ -1663,7 +1666,8 @@ begin
   end;
 end;
 
-function ParseFoundFiles(const AText: string; out AFiles: TGittanFoundFiles): boolean;
+function ParseFoundFiles(const AText: string; out AFiles: TGittanFoundFiles;
+  ALines: boolean): boolean;
 var
   Data: TJSONData;
   Item: TJSONObject;
@@ -1672,7 +1676,11 @@ var
 begin
   AFiles := nil;
   { The array, whatever is around it, a stray item in it passed over. }
-  Data := FindJSONArray(AText, True, ['path']);
+  Data := nil;
+  if ALines then
+    Data := FindJSONArray(AText, True, ['line']);
+  if Data = nil then
+    Data := FindJSONArray(AText, True, ['path']);
   if Data = nil then
     Exit(False);
   try
@@ -2474,7 +2482,7 @@ begin
   Input := FindLinesInput(FRoot, FQuestion, AList, FFiles, Last);
   if (Input = '') or Terminated then
     Exit;
-  if Ask(atLocate, Input, Answer, Why) and ParseFoundFiles(Answer, Lines) then
+  if Ask(atLocate, Input, Answer, Why) and ParseFoundFiles(Answer, Lines, True) then
     MergeFoundLines(FFiles, Lines, Last);
 end;
 
