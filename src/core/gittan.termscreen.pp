@@ -1486,14 +1486,18 @@ begin
       '#':
         if AFinal = '8' then
         begin
-          { DECALN: the screen full of E, for lining it up. }
+          { DECALN: the screen full of E, for lining it up, each row a
+            line of its own. }
           for i := 0 to FRows - 1 do
+          begin
             for j := 0 to FCols - 1 do
             begin
               FLines[i].Cells[j].Ch := Ord('E');
               FLines[i].Cells[j].Style := DefaultTermStyle;
               FLines[i].Cells[j].Link := 0;
             end;
+            FLines[i].Wrapped := False;
+          end;
           { Every row holds other text under its number now. }
           Moved(0, FRows - 1);
           FTop := 0;

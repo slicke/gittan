@@ -1013,6 +1013,13 @@ begin
   AssertTrue('decaln', FScreen.TakeMoved(First, Last));
   AssertEquals(FScreen.LinesPushed, First);
   AssertEquals(FScreen.LinesPushed + FScreen.Rows - 1, Last);
+  { A row that wrapped before is a line of its own after it. }
+  FScreen.Reset;
+  FScreen.Write('0123456789ab');
+  AssertTrue('wrapped', FScreen[0]^.Wrapped);
+  FScreen.Write(Esc + '#8');
+  AssertFalse('decaln ends the row', FScreen[0]^.Wrapped);
+  AssertEquals('EEEEEEEEEE' + LineEnding + 'EEEEEEEEEE', FScreen.TextRange(0, 0, 1, 10));
 end;
 
 initialization

@@ -230,6 +230,9 @@ begin
   AssertFalse(IsSecretCommand('git', ['-c', 'credential.helper=x', 'log']));
   AssertTrue(IsSecretCommand('git', ['--config-env', 'credential.helper=H', 'credential', 'fill']));
   AssertTrue(IsSecretCommand('git', ['--attr-source', 'HEAD', 'credential', 'fill']));
+  AssertTrue(IsSecretCommand('git', ['--shallow-file', '/tmp/s', 'credential', 'fill']));
+  AssertTrue(IsSecretCommand('git', ['--super-prefix', 'sub/', 'credential', 'fill']));
+  AssertFalse(IsSecretCommand('git', ['--shallow-file', '/tmp/s', 'log']));
   AssertFalse(IsSecretCommand('git', ['--config-env=a.b=H', 'log']));
   AssertFalse(IsSecretCommand('git', ['--config-env', 'credential.x=H', 'log']));
   AssertFalse(IsSecretCommand('git', ['log', 'credential']));

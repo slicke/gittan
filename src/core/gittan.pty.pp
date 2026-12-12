@@ -1191,6 +1191,10 @@ end;
 function TGittanPty.Write(const AData: string): boolean;
 begin
   {$ifdef windows}
+  { The writer first: one that cannot start leaves nothing queued for
+    the next to send. }
+  if (FWriter = nil) and (FInput <> 0) then
+    FWriter := TPtyWriter.Create(Self);
   FLock.Enter;
   try
     Result := (FInput <> 0) and not FInputGone;
@@ -1199,11 +1203,8 @@ begin
   finally
     FLock.Leave;
   end;
-  if not Result then
-    Exit;
-  if FWriter = nil then
-    FWriter := TPtyWriter.Create(Self);
-  RTLEventSetEvent(FWake);
+  if Result then
+    RTLEventSetEvent(FWake);
   {$else}
   FPending := FPending + AData;
   Result := Flush;
