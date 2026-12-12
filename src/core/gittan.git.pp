@@ -5692,8 +5692,8 @@ var
   var
     HeadId, Expected: string;
     Parents: TStringArray;
-    Raced: boolean;
-    j: integer;
+    Raced, Parted: boolean;
+    j, k: integer;
 
     { update-index --force-remove of the Gone paths, in AIndex ('' for
       the repository's): that name alone, not what is under it. The
@@ -5900,11 +5900,23 @@ var
     else
       Raced := Expected <> '';
     Err := FError;
+    { A path deleted with a folder in its place whose lines were partly
+      taken (AParts): the commit has the file, which the real index gets
+      from it as the others do, not a removal. }
+    Parted := False;
+    for j := Gone.Count - 1 downto 0 do
+      for k := 0 to High(AParts) do
+        if AParts[k].Path = Gone[j] then
+        begin
+          Spec.Add(Gone[j]);
+          Gone.Delete(j);
+          Parted := True;
+          Break;
+        end;
     if Aliased.Count > 0 then
-    begin
       Spec.AddStrings(Aliased);
+    if (Aliased.Count > 0) or Parted then
       WriteBytes(SpecFile, NulList(Spec));
-    end;
     { Against the commit just made, not HEAD, which another checkout
       may have moved while index.lock was waited for. }
     if (Spec.Count > 0) and not RunUnlocked(['--literal-pathspecs', 'reset', '-q', AId,

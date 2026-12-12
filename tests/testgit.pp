@@ -2664,6 +2664,22 @@ begin
     AssertEquals('D'#9'del.txt'#10, Git(['diff', '--name-status', 'HEAD~1', 'HEAD']));
     AssertEquals('?? del.txt/child'#0,
       Git(['status', '--porcelain', '-z', '--untracked-files=all']));
+    { One of its lines deleted alone: the commit has the file with the
+      other, and so has the real index, not a deletion staged. }
+    Git(['reset', '-q', '--hard', 'HEAD~1']);
+    WriteFile('del.txt', 'one'#10'two'#10);
+    Git(['commit', '-q', '-am', 'two lines']);
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'del.txt');
+    AssertTrue(ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'del.txt'));
+    WriteFile('del.txt' + PathDelim + 'child', 'child'#10);
+    Parts := nil;
+    SetLength(Parts, 1);
+    Parts[0].Path := 'del.txt';
+    Parts[0].Text := 'two'#10;
+    AssertTrue(FRepo.Error, FRepo.Commit('one line', Paths, False, Id, Parts, [coNoOperation]));
+    AssertEquals('two'#10, Git(['show', 'HEAD:del.txt']));
+    AssertEquals(' D del.txt'#0'?? del.txt/child'#0,
+      Git(['status', '--porcelain', '-z', '--untracked-files=all']));
   finally
     Paths.Free;
   end;
