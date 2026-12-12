@@ -2771,7 +2771,7 @@ var
   Writer: TToolInputWriter;
   Skip: array of string;
   i: integer;
-  Got, OutOpen, ErrOpen, Spawned: boolean;
+  Got, OutOpen, ErrOpen, Spawned, IsGit: boolean;
   OutLen, ErrLen: SizeInt;
   Began: QWord;
 begin
@@ -2783,6 +2783,10 @@ begin
   Result := False;
   Spawned := False;
   Began := GetTickCount64;
+  { Whether the Git Log takes the tool for git is asked as it starts:
+    SetGitExe may give git another path while it runs, and git's
+    credential command run by the old one must still keep no output. }
+  IsGit := (CmdLog <> nil) and CmdLog.IsGitExe(AExe);
   { An argument is passed as a C string (Windows: in the command line),
     which a NUL ends: the tool would get less than the caller checked
     or meant. }
@@ -2884,7 +2888,7 @@ begin
       command that worked into one that raised. }
     try
       if CmdLog <> nil then
-        CmdLog.Add(AExe, ADir, AArgs, integer(GetTickCount64 - Began), Spawned,
+        CmdLog.Add(AExe, ADir, AArgs, IsGit, integer(GetTickCount64 - Began), Spawned,
           LogStatus(Result, AStatus), AOutput, AError);
     except
     end;

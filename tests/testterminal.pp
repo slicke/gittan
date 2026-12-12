@@ -200,6 +200,8 @@ begin
   AssertEquals('ab', TerminalPlainText('a'#27'Pq'#27'Zx'#27'\b'));
   AssertEquals('ab', TerminalPlainText('a'#27'Pq'#27#24'b'));
   AssertEquals('ab', TerminalPlainText('a'#27']0;t'#27'Zb'));
+  { An ESC right before the ST: the second one starts it. }
+  AssertEquals('ab', TerminalPlainText('a'#27'Pq'#27#27'\b'));
   { ST split over two chunks. }
   FTerminal.Clear;
   FTerminal.Append('a'#27'Pq'#7'x'#27);

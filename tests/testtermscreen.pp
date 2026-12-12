@@ -990,6 +990,9 @@ begin
   AssertEquals('z', FScreen.RowText(0));
   FScreen.Write(#13 + Esc + '[2K' + Esc + '^x'#7'y'#26'w' + Esc + 'Xx'#7'y' + Esc + '\v');
   AssertEquals('wv', FScreen.RowText(0));
+  { An ESC right before the ST: the second one starts it. }
+  FScreen.Write(#13 + Esc + '[2K' + Esc + 'Px' + Esc + Esc + '\u');
+  AssertEquals('u', FScreen.RowText(0));
 end;
 
 procedure TTermScreenTest.TestEraseMoved;

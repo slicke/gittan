@@ -341,10 +341,12 @@ begin
     Invalidate;
     Exit;
   end;
-  FRunning := True;
   FGone := False;
   FGoneAt := 0;
+  { Running only once the reader is up: a reader that cannot start
+    leaves the view not running, so the next ShowBottom starts again. }
   FReader := TGittanPtyReader.Create(FPty);
+  FRunning := True;
   FTimer.Enabled := True;
 end;
 

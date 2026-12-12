@@ -288,6 +288,20 @@ begin
   finally
     Log.Free;
   end;
+  { Git when it started is git when it ends, though the path was changed
+    in between (RunTool asks IsGitExe at the start). }
+  Log := TGittanCmdLog.Create(2);
+  try
+    Log.SetGitExes('/opt/x/other', '');
+    Log.Add('/opt/x/mygit', '', ['credential', 'fill'], True, 0, True, 0,
+      'password=hunter2', '');
+    E := Log.Since(0);
+    AssertEquals('git', E[0].Tool);
+    AssertEquals('', E[0].Output);
+    AssertEquals(Length('password=hunter2'), E[0].OutputSize);
+  finally
+    Log.Free;
+  end;
 end;
 
 { Where the log was emptied comes with what is new. }
@@ -308,6 +322,9 @@ begin
     Log.Add('tool', '', ['--token=abc', '--password', 'pw', '--name', 'n'], 0, True, 0, '', '');
     Log.Add('tool', '', ['-w', 'kept', '--password=', '--token', '--x'], 0, True, 0, '', '');
     Log.Add('/usr/bin/env', '', ['A=b', 'cmd', 'X=y'], 0, True, 0, '', '');
+    Log.Add('/usr/bin/env', '', ['-u', 'NAME', 'A=b', 'cmd', 'X=y'], 0, True, 0, '', '');
+    Log.Add('/usr/bin/env', '', ['-iuNAME', '--unset', 'N', '-C', 'd=x', '--', 'A=b', 'B=c',
+      'cmd', '-u', 'X=y'], 0, True, 0, '', '');
     E := Log.Since(0);
     AssertEquals('SECRET', Args[6]);
     AssertEquals('***', E[0].Args[6]);
@@ -320,6 +337,10 @@ begin
     { env's settings before the command, not the command's arguments. }
     AssertEquals('A=*** cmd X=y', string.Join(' ', E[4].Args));
     AssertEquals('env ''A=***'' cmd X=y', CmdLogLine(E[4], False));
+    { The word -u, --unset and -C take is not the command. }
+    AssertEquals('-u NAME A=*** cmd X=y', string.Join(' ', E[5].Args));
+    AssertEquals('-iuNAME --unset N -C d=x -- A=*** B=*** cmd -u X=y',
+      string.Join(' ', E[6].Args));
   finally
     Log.Free;
   end;

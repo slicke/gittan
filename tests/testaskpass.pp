@@ -413,13 +413,14 @@ var
   Dir, Id, Prompt, Kind: string;
   Info: TSearchRec;
   i: integer;
-  Left: boolean;
+  Left, Asked: boolean;
 {$ENDIF}
 begin
   {$IFDEF UNIX}
   if not FAsk.Ok then
     Fail('no askpass');
   Dir := ExtractFileDir(FAsk.Script);
+  Asked := False;
   { The shell waits on the script, as git does, and is ended once the
     question is out; the script is not. }
   P := Started(['/bin/sh', '-c', '"$0" "Password: " </dev/null >/dev/null 2>&1 & wait', FAsk.Script],
@@ -430,6 +431,7 @@ begin
       if FindFirst(Dir + '/*.ask', faAnyFile, Info) = 0 then
       begin
         FindClose(Info);
+        Asked := True;
         Break;
       end;
       Sleep(50);
@@ -439,6 +441,8 @@ begin
   finally
     P.Free;
   end;
+  { Else what follows passes with nothing asked at all. }
+  AssertTrue('the script asked', Asked);
   AssertFalse('not asked', FAsk.Next(Id, Prompt, Kind));
   { The script was given the question up: its FIFO goes as it ends. }
   for i := 1 to 100 do

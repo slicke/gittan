@@ -9,7 +9,8 @@ unit testpty;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, {$ifdef unix}BaseUnix,{$endif} gittan.pty;
+  Classes, SysUtils, fpcunit, testregistry, {$ifdef unix}BaseUnix,{$endif}
+  {$ifdef freebsd}Process,{$endif} gittan.pty;
 
 type
   TPtyTest = class(TTestCase)
@@ -175,10 +176,14 @@ begin
     TermEnvironment(Env);
     Env.Add('GITTAN_PTY_TEST=hello there åäö');
     {$ifdef windows}
-    { A folder the system put in the environment, which is not all ASCII
-      under a user name such as Björn. cd takes the rest of its line as
-      the folder, where if exist would stop at a space in the name. }
-    StartSh('echo [!GITTAN_PTY_TEST!]& cd& cd /d !APPDATA!&& echo APPDATA-OK',
+    { A folder named in the environment that is not all ASCII, as
+      APPDATA is under a user name such as Björn: the name must come
+      through the environment block whole for cd to find it. cd takes
+      the rest of its line as the folder, where if exist would stop at a
+      space in the name. }
+    ForceDirectories(Dir + '\Björn åäö');
+    Env.Add('GITTAN_PTY_DIR=' + Dir + '\Björn åäö');
+    StartSh('echo [!GITTAN_PTY_TEST!]& cd& cd /d !GITTAN_PTY_DIR!&& echo DIR-OK',
       Env, Dir);
     {$else}
     StartSh('echo "[$GITTAN_PTY_TEST]"; pwd', Env, Dir);
@@ -186,12 +191,15 @@ begin
     AssertTrue('read to end', ReadToEnd);
   finally
     Env.Free;
+    {$ifdef windows}
+    RemoveDir(Dir + '\Björn åäö');
+    {$endif}
     RemoveDir(Dir);
   end;
   AssertTrue(FOutput, Pos('[hello there åäö]', FOutput) > 0);
   AssertTrue(FOutput, Pos(ExtractFileName(Dir), FOutput) > 0);
   {$ifdef windows}
-  AssertTrue(FOutput, Pos('APPDATA-OK', FOutput) > 0);
+  AssertTrue(FOutput, Pos('DIR-OK', FOutput) > 0);
   {$endif}
 end;
 
@@ -462,7 +470,11 @@ begin
 end;
 
 { A file left open above the limit (the limit lowered after it was
-  opened) does not reach the shell. }
+  opened) does not reach the shell. Whether the shell has it open is
+  asked of /dev/fd, which lists the open ones on Linux and macOS, and on
+  FreeBSD, whose /dev/fd lists 0 to 2 only without fdescfs, of procstat;
+  the same question asked of Gittan itself first must find it open, so
+  an answer of closed means closed. }
 procedure TPtyTest.TestHighFileClosed;
 {$if defined(unix) and declared(RLIMIT_NOFILE)}
 const
@@ -470,6 +482,22 @@ const
 var
   Old, Raised: TRLimit;
   Null, Fd: cint;
+  {$ifdef freebsd}
+  Answer: string;
+  {$endif}
+
+  { A line for sh that prints still-open or was-closed for descriptor
+    High of the process APid. }
+  function OpenCheck(const APid: string): string;
+  begin
+    {$ifdef freebsd}
+    Result := 'procstat -f ' + APid + ' | awk ''$3 == "' + IntToStr(High) +
+      '" { f = 1 } END { if (f) print "still-open"; else print "was-closed" }''';
+    {$else}
+    Result := 'if [ -e /dev/fd/' + IntToStr(High) + ' ]; then echo still-open; ' +
+      'else echo was-closed; fi';
+    {$endif}
+  end;
 {$endif}
 begin
   {$if not (defined(unix) and declared(RLIMIT_NOFILE))}
@@ -489,8 +517,15 @@ begin
     AssertEquals('dup', High, Fd);
     Raised.rlim_cur := 1024;
     AssertEquals('lower', 0, FpSetRLimit(RLIMIT_NOFILE, @Raised));
-    StartSh('if [ -e /dev/fd/' + IntToStr(High) + ' ]; then echo still-open; ' +
-      'else echo was-closed; fi');
+    { The check sees the file where it is open: in Gittan. }
+    {$ifdef freebsd}
+    AssertTrue('procstat', RunCommand('/bin/sh', ['-c', OpenCheck(IntToStr(GetProcessID))],
+      Answer, [poNoConsole]));
+    AssertTrue(Answer, Pos('still-open', Answer) > 0);
+    {$else}
+    AssertTrue('/dev/fd shows it', FileExists('/dev/fd/' + IntToStr(High)));
+    {$endif}
+    StartSh(OpenCheck('$$'));
     AssertTrue(FOutput, ReadUntil('-'));
     AssertTrue(FOutput, ReadToEnd);
     AssertTrue(FOutput, Pos('was-closed', FOutput) > 0);

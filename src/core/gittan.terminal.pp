@@ -498,10 +498,13 @@ begin
           #27: FState := tsStringEsc;
         end;
       { A DCS, SOS, PM or APC is not ended by another ESC pair: what
-        follows the ESC stays in the string, as on the terminal screen. }
+        follows the ESC stays in the string, as on the terminal screen;
+        another ESC may start the ST. }
       tsStringEsc:
         if C in ['\', #24, #26] then
           FState := tsText
+        else if not FOsc and (C = #27) then
+          FState := tsStringEsc
         else if not FOsc then
           FState := tsString
         else if C = '[' then

@@ -1755,9 +1755,10 @@ begin
           $1B: FState := psDcsEsc;
         end;
       psDcsEsc:
+        { Another ESC may start the ST that ends the string. }
         if C in ['\', #24, #26] then
           FState := psGround
-        else
+        else if C <> #27 then
           FState := psDcs;
     end;
   end;

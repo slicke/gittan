@@ -66,6 +66,12 @@ type
     {** Adds a command that ended now. }
     procedure Add(const AExe, ADir: string; const AArgs: array of string; AMs: integer;
       AStarted: boolean; AStatus: integer; const AOutput, AError: string);
+    {** The same for a command that was git when it started (IsGitExe
+      asked then, AGit): the git may be set to another path while the
+      command runs, and its credential command must still keep no
+      output. One that is git by the paths when it ends counts too. }
+    procedure Add(const AExe, ADir: string; const AArgs: array of string; AGit: boolean;
+      AMs: integer; AStarted: boolean; AStatus: integer; const AOutput, AError: string);
     {** The commands with a number over ASeq, the oldest first. }
     function Since(ASeq: QWord): TGittanCmdEntries;
     {** The same, with the number the log was last emptied at (0 when
@@ -406,29 +412,68 @@ end;
   --password or --token, and for security the word after -w
   (add-generic-password -w SECRET; a -w with no word after it asks for
   the password to be printed and stays). }
+{ Whether the word of env's arguments at AIndex is a NAME=value setting
+  before the command env runs: options come first (with the word an
+  option such as -u NAME, -C DIR or -S STRING takes after it, which is
+  not the command), then the settings, then the command and its own
+  arguments. }
+function EnvAssignment(const AArgs: array of string; AIndex: integer): boolean;
+const
+  { The short options of GNU and BSD env that take a word, and the long
+    ones. }
+  ShortOperand = ['u', 'C', 'S', 'P', 'L', 'a'];
+var
+  Arg: string;
+  i, j: integer;
+  Options, Operand: boolean;
+begin
+  Arg := AArgs[AIndex];
+  if (Pos('=', Arg) <= 1) or (Arg[1] = '-') then
+    Exit(False);
+  Options := True;
+  Operand := False;
+  for i := 0 to AIndex - 1 do
+  begin
+    Arg := AArgs[i];
+    if Operand then
+    begin
+      Operand := False;
+      Continue;
+    end;
+    if Options and (Arg = '--') then
+      Options := False
+    else if Options and (Copy(Arg, 1, 2) = '--') then
+      Operand := (Pos('=', Arg) = 0) and ((Arg = '--unset') or
+        (Arg = '--chdir') or (Arg = '--split-string') or (Arg = '--argv0'))
+    else if Options and (Length(Arg) > 1) and (Arg[1] = '-') then
+    begin
+      { -iu NAME takes the next word, -uNAME has it in itself. }
+      for j := 2 to Length(Arg) do
+        if Arg[j] in ShortOperand then
+        begin
+          Operand := j = Length(Arg);
+          Break;
+        end;
+    end
+    else if Pos('=', Arg) > 1 then
+      Options := False
+    else if not (Options and (Arg = '-')) then
+      { The command: what follows is its own. }
+      Exit(False);
+  end;
+  { The word an option takes is no setting either. }
+  Result := not Operand;
+end;
+
 function LoggedArg(const ATool: string; const AArgs: array of string;
   AIndex: integer): string;
 var
   Prev: string;
-  i, Eq: integer;
-  Assignment: boolean;
 begin
   Result := AArgs[AIndex];
-  { env's NAME=value settings, before the command it runs: options and
-    other settings come first, the command's own arguments after. }
-  Eq := Pos('=', Result);
-  if (ATool = 'env') and (Eq > 1) and (Result[1] <> '-') then
-  begin
-    Assignment := True;
-    for i := 0 to AIndex - 1 do
-      if (Copy(AArgs[i], 1, 1) <> '-') and (Pos('=', AArgs[i]) = 0) then
-      begin
-        Assignment := False;
-        Break;
-      end;
-    if Assignment then
-      Exit(Copy(Result, 1, Eq) + '***');
-  end;
+  { env's NAME=value settings, before the command it runs. }
+  if (ATool = 'env') and EnvAssignment(AArgs, AIndex) then
+    Exit(Copy(Result, 1, Pos('=', Result)) + '***');
   if AIndex > 0 then
   begin
     Prev := AArgs[AIndex - 1];
@@ -485,6 +530,13 @@ end;
 
 procedure TGittanCmdLog.Add(const AExe, ADir: string; const AArgs: array of string;
   AMs: integer; AStarted: boolean; AStatus: integer; const AOutput, AError: string);
+begin
+  Add(AExe, ADir, AArgs, False, AMs, AStarted, AStatus, AOutput, AError);
+end;
+
+procedure TGittanCmdLog.Add(const AExe, ADir: string; const AArgs: array of string;
+  AGit: boolean; AMs: integer; AStarted: boolean; AStatus: integer;
+  const AOutput, AError: string);
 var
   E: TGittanCmdEntry;
   i: integer;
@@ -493,7 +545,7 @@ begin
   E := Default(TGittanCmdEntry);
   E.Time := Now;
   E.Exe := AExe;
-  IsGit := IsGitExe(AExe);
+  IsGit := AGit or IsGitExe(AExe);
   if IsGit then
     E.Tool := 'git'
   else

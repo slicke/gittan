@@ -1062,8 +1062,11 @@ begin
     FOwnBar.OpenMenu;
     Key := 0;
   end;
+  { Alt+letter opens the menu it underlines; not in the terminal either,
+    where it is ESC and the letter (Alt+F a word forward). }
   if (Key <> 0) and (Shift * [ssAlt, ssCtrl, ssShift, ssMeta] = [ssAlt]) and
-    (Key >= VK_A) and (Key <= VK_Z) and FOwnBar.OpenMenuByKey(Chr(Key)) then
+    (Key >= VK_A) and (Key <= VK_Z) and
+    not (Screen.ActiveControl is TGittanTermView) and FOwnBar.OpenMenuByKey(Chr(Key)) then
     Key := 0;
   {$ENDIF}
 end;

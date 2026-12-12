@@ -205,6 +205,14 @@ function posix_openpt(AFlags: cint): cint; cdecl; external 'c';
 function grantpt(AFd: cint): cint; cdecl; external 'c';
 function unlockpt(AFd: cint): cint; cdecl; external 'c';
 function ptsname(AFd: cint): PChar; cdecl; external 'c';
+{$if defined(FREEBSD) or defined(DRAGONFLY) or defined(OPENBSD) or defined(NETBSD)}
+{ Closes every descriptor from ALowFd up, whatever the limit and
+  whether /dev/fd lists them (FreeBSD's lists 0 to 2 without fdescfs);
+  a system call, safe in the child after the fork. Some return an int,
+  which is not looked at. }
+procedure closefrom(ALowFd: cint); cdecl; external 'c';
+{$define HAVE_CLOSEFROM}
+{$endif}
 
 type
   TPCharArray = array of PChar;
@@ -853,6 +861,10 @@ begin
     Fd := HighestOpenFd;
     if Fd > LastFd then
       LastFd := Fd;
+    { The report pipe is kept by the loop, not by where closefrom
+      starts. }
+    if Report[1] > LastFd then
+      LastFd := Report[1];
     Child := FpFork;
     if Child = 0 then
     begin
@@ -879,6 +891,10 @@ begin
           for Fd := 3 to LastFd do
             if Fd <> Report[1] then
               FpClose(Fd);
+          {$ifdef HAVE_CLOSEFROM}
+          { And all above, which /dev/fd may not have shown. }
+          closefrom(LastFd + 1);
+          {$endif}
           { A folder that is gone fails the start rather than starting
             the shell in Gittan's own. }
           Failed[0] := 2;
@@ -1437,7 +1453,10 @@ destructor TGittanPtyReader.Destroy;
 begin
   { Execute looks at Terminated at least every 100 ms. }
   Terminate;
-  WaitFor;
+  { Handle is 0 when the thread could not be made (Create raised), and
+    WaitFor would then wait for ever for a thread that never runs. }
+  if Handle <> TThreadID(0) then
+    WaitFor;
   FLock.Free;
   inherited Destroy;
 end;
