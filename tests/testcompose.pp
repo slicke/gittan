@@ -395,6 +395,15 @@ begin
   AssertEquals(0, Length(Merged));
   AssertEquals('only the commit without a message', 1, Length(Plan));
   AssertEquals('', Plan[0].Message);
+
+  { The same lines, but the b added now ends in a CR: an edit too. }
+  Plan := Kept;
+  Lines(['-a', '-a', '-a', '+b', ' a', ' b', ' b', ' a']);
+  FLines.Objects[3] := CrMark;
+  SyncPlan(Plan, FileChangesOf('f', FLines, True, 1, 3), Follow, Merged);
+  AssertEquals('a CR is no redraw', 0, Length(Merged));
+  AssertEquals(1, Length(Plan));
+  AssertEquals('', Plan[0].Message);
 end;
 
 { A file planned in blocks over two commits that is one whole change
@@ -736,6 +745,14 @@ begin
   { Examples after the answer do not use up the brackets tried. }
   AssertEquals('twenty [0] after', '1',
     Found('[{"a":1}]' + DupeString(' e.g. [0]', 20)));
+  { An example "[]" is not the answer when the brackets tried run out
+    before the answer's. }
+  AssertEquals('[] and nineteen [0] before', 'nil',
+    Found('Use [] ' + DupeString(' e.g. [0]', 19) + ' [{"a":1}]'));
+  AssertEquals('[] and eighteen [0] before', '1',
+    Found('Use [] ' + DupeString(' e.g. [0]', 18) + ' [{"a":1}]'));
+  AssertEquals('[] after the answer, nested past the tries', '2',
+    Found('[{"a":[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]},{"b":2}] or []'));
   { A brace in bracketed prose is no item that opens an object. }
   AssertEquals('bracketed prose before', '1', Found('[See {details}] [{"a":1}]'));
   AssertEquals('bracketed prose, strict', '1',

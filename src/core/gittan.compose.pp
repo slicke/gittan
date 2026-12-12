@@ -179,7 +179,8 @@ function MoveCommit(var APlan: TGittanComposePlan; AIndex, ADelta: integer): int
   parse up to its own ']': the answer was broken, and a later "[]" or
   an array nested in its items is not it. Only the first 20 '['s are
   tried, each with its own ']', so examples after the answer do not
-  crowd it out. The caller frees it. }
+  crowd it out; an empty array is no answer when a '[' past those, and
+  outside the arrays they close, was not tried. The caller frees it. }
 function FindJSONArray(const AText: string; AAnyObject: boolean = False): TJSONArray;
 
 {** The first line of a message. }
@@ -781,7 +782,12 @@ begin
   SyncPlan(APlan, ANow, AFollow, Merged);
 end;
 
-{ The lines of AChange's pairs, each its side's letter and text. }
+{ The lines of AChange's pairs, each its side's letter and text, and
+  its lines' ends, each '~' and its Ends character: a block redrawn
+  holds the same lines with the same ends, a CR or a newline at the end
+  that came or went is an edit. The ends are counted, not tied to their
+  lines (Ends has no sides), which tells every edit but two lines that
+  traded their ends. }
 procedure AddPairLines(const AChange: TGittanChange; ALines: TStrings);
 var
   k: integer;
@@ -793,6 +799,8 @@ begin
     if AChange.Pairs[k].HasNew then
       ALines.Add('+' + AChange.Pairs[k].New);
   end;
+  for k := 1 to Length(AChange.Ends) do
+    ALines.Add('~' + AChange.Ends[k]);
 end;
 
 { The order of AKeys' indexes by key, those of one key in the order
@@ -1410,8 +1418,8 @@ const
 var
   Opens, Matches, Order: array of integer;
   Data: TJSONData;
-  i, o, n, k, First, Last: integer;
-  Empty: boolean;
+  i, o, n, k, First, Last, LastOpen, Reach: integer;
+  Empty, Hidden: boolean;
 
   { The '[' Opens[AOpen] is inside an array that parses: an item of it,
     or deeper, and no answer of its own, as in [[{...}]]. }
@@ -1452,13 +1460,26 @@ var
 begin
   Result := nil;
   Opens := nil;
+  LastOpen := 0;
   for i := 1 to Length(AText) do
-    if (AText[i] = '[') and (Length(Opens) < MaxTries) then
-      Insert(i, Opens, Length(Opens));
+    if AText[i] = '[' then
+    begin
+      LastOpen := i;
+      if Length(Opens) < MaxTries then
+        Insert(i, Opens, Length(Opens));
+    end;
   Matches := nil;
   SetLength(Matches, Length(Opens));
+  Reach := 0;
   for o := 0 to High(Opens) do
+  begin
     Matches[o] := MatchClose(Opens[o]);
+    if Matches[o] > Reach then
+      Reach := Matches[o];
+  end;
+  { A '[' past those tried and past every array they close: the answer
+    may be there, so an example "[]" before it is not taken for it. }
+  Hidden := (Length(Opens) > 0) and (LastOpen > Opens[High(Opens)]) and (LastOpen > Reach);
   { The '['s with a ']' of their own, the last ']' first: the budget
     goes on whole arrays, so a run of "[0]" examples after the answer
     does not use up the ']'s to try before its own is reached. }
@@ -1472,8 +1493,9 @@ begin
       Insert(o, Order, n);
     end;
   { An array with objects first, an empty one ("[]" in the prose after
-    or before the answer) only when there is none. }
-  for Empty := False to True do
+    or before the answer) only when there is none and no '[' was left
+    untried. }
+  for Empty := False to not Hidden do
     for i := 0 to High(Order) do
     begin
       o := Order[i];
