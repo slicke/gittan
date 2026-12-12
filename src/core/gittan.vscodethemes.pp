@@ -431,10 +431,15 @@ begin
   try
     try
       { Elements nested without end would use up the stack, in the
-        parser and again when the document is freed. }
-      if XmlTooDeep(Bytes) or XmlDeclaresEntities(Bytes) then
+        parser and again when the document is freed. The depth is
+        measured in what the parser gets, past the DOCTYPE blanked out:
+        XmlTooDeep ends a <! at its first >, though one in the DOCTYPE's
+        quoted name does not end it. }
+      if XmlDeclaresEntities(Bytes) then
         Exit;
       BlankDocType(Bytes);
+      if XmlTooDeep(Bytes) then
+        Exit;
       Source := TStringStream.Create(Bytes);
       ReadXMLFile(Doc, Source);
       if (Doc = nil) or (Doc.DocumentElement = nil) then
@@ -849,11 +854,28 @@ var
   end;
 
   {$IFDEF WINDOWS}
+  { The program's folder, and each folder in it: an install that updates
+    in versions (VS Code's win32VersionedUpdate) keeps the app under a
+    folder per version. }
   procedure AddWin(const ABase, AProgram: string);
+  var
+    Dir: string;
+    SR: TSearchRec;
   begin
-    if ABase <> '' then
-      Add(IncludeTrailingPathDelimiter(ABase) + AProgram +
-        '\resources\app\extensions');
+    if ABase = '' then
+      Exit;
+    Dir := IncludeTrailingPathDelimiter(ABase) + AProgram + '\';
+    Add(Dir + 'resources\app\extensions');
+    if FindFirst(Dir + AllFilesMask, faDirectory, SR) = 0 then
+    try
+      repeat
+        if (SR.Attr and faDirectory <> 0) and (SR.Name <> '.') and
+          (SR.Name <> '..') and not SameText(SR.Name, 'resources') then
+          Add(Dir + SR.Name + '\resources\app\extensions');
+      until FindNext(SR) <> 0;
+    finally
+      FindClose(SR);
+    end;
   end;
   {$ENDIF}
 
@@ -929,7 +951,7 @@ var
   Refs: TVSCodeThemeRefs;
   Names: TStringList;
   T: TSyntaxTheme;
-  i: integer;
+  i, First: integer;
 begin
   Result := 0;
   SyntaxThemeLoader := @LoadAddedTheme;
@@ -937,23 +959,35 @@ begin
     Refs := FindVSCodeThemes(VSCodeExtensionDirs)
   else
     Refs := FindVSCodeThemes(ADirs);
+  { The names taken, sorted: those of the themes there already (-1),
+    then the first ref under each new name, the order the pickers show.
+    A sorted list finds a name in a few steps, where thousands of labels
+    in one manifest would each scan the whole list. }
   Names := TStringList.Create;
   try
     Names.CaseSensitive := False;
+    Names.Sorted := True;
+    Names.Duplicates := dupIgnore;
+    for i := 0 to High(SyntaxThemes) do
+      Names.AddObject(SyntaxThemes[i].Name, TObject(PtrInt(-1)));
     for i := 0 to High(Refs) do
-      if (Refs[i].Name <> '') and (FindSyntaxTheme(Refs[i].Name) < 0) and
-        (Names.IndexOf(Refs[i].Name) < 0) then
+      if Refs[i].Name <> '' then
         Names.AddObject(Refs[i].Name, TObject(PtrInt(i)));
-    Names.Sort;
+    { Each name is new, so AddSyntaxTheme's own check (another scan) is
+      not needed: the list grows once. }
+    First := Length(SyntaxThemes);
+    SetLength(SyntaxThemes, First + Names.Count);
     for i := 0 to Names.Count - 1 do
-    begin
-      T := Default(TSyntaxTheme);
-      T.Name := Refs[PtrInt(Names.Objects[i])].Name;
-      T.Side := Refs[PtrInt(Names.Objects[i])].Side;
-      T.Source := Refs[PtrInt(Names.Objects[i])].FileName;
-      if AddSyntaxTheme(T) >= 0 then
+      if PtrInt(Names.Objects[i]) >= 0 then
+      begin
+        T := Default(TSyntaxTheme);
+        T.Name := Refs[PtrInt(Names.Objects[i])].Name;
+        T.Side := Refs[PtrInt(Names.Objects[i])].Side;
+        T.Source := Refs[PtrInt(Names.Objects[i])].FileName;
+        SyntaxThemes[First + Result] := T;
         Inc(Result);
-    end;
+      end;
+    SetLength(SyntaxThemes, First + Result);
   finally
     Names.Free;
   end;

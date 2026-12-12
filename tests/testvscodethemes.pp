@@ -256,6 +256,13 @@ begin
   WriteText(ExtDir + 'a.t-1.0.0' + PathDelim + 'themes' + PathDelim + 'old.tmTheme',
     '<plist>' + DupeString('<dict>', 300000) + DupeString('</dict>', 300000) + '</plist>');
   AssertFalse(LoadVSCodeTheme(Ref, T));
+  { The same behind a DOCTYPE whose quoted name holds a > and a
+    comment's start, which would hide the nesting from a check made
+    before the DOCTYPE is blanked out. }
+  WriteText(ExtDir + 'a.t-1.0.0' + PathDelim + 'themes' + PathDelim + 'old.tmTheme',
+    '<!DOCTYPE plist SYSTEM "x><!--">' + '<plist>' + DupeString('<dict>', 300000) +
+    '-->' + DupeString('</dict>', 300000) + '</plist>');
+  AssertFalse(LoadVSCodeTheme(Ref, T));
   { Entities declared in the file, which the parser would expand (ten
     that each name the one before ten times make gigabytes): no theme,
     though this one would make a good one. }
@@ -376,9 +383,11 @@ begin
   MakeExtension('a.a-1.0.0', 'Alpha', 'vs-dark', DarkTheme);
   MakeExtension('a.c-1.0.0', 'github', 'vs-dark', DarkTheme);
   MakeExtension('a.d-1.0.0', 'Empty', 'vs-dark', '{}');
+  { A name taken twice, in another case, is added once. }
+  MakeExtension('a.e-1.0.0', 'ALPHA', 'vs-dark', DarkTheme);
   AssertEquals(3, AddVSCodeThemes([ExtDir]));
   AssertEquals(FThemeCount + 3, Length(SyntaxThemes));
-  AssertEquals('sorted by name', 'Alpha', SyntaxThemes[FThemeCount].Name);
+  AssertTrue('sorted by name', SameText('Alpha', SyntaxThemes[FThemeCount].Name));
   AssertEquals('Empty', SyntaxThemes[FThemeCount + 1].Name);
   AssertEquals('Zed', SyntaxThemes[FThemeCount + 2].Name);
   for i := 0 to BuiltinThemeCount - 1 do
