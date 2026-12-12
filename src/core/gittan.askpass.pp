@@ -387,7 +387,13 @@ begin
 end;
 
 { Whether the process APid still runs; True when that cannot be told (no
-  number, or another user's process). }
+  number, or another user's process). Best effort: kill(pid, 0) still
+  finds a process that ended until its parent waits for it, and POSIX
+  has no portable way to tell that state without waiting for it. The
+  parents that end an asker wait for it at once (TProcess.Terminate in
+  RunTool, the shell in the terminal, init for an orphaned ssh), so a
+  question is taken for a live one only in that moment, and at worst
+  asks once for nothing. }
 function Alive(APid: integer): boolean;
 begin
   {$IFDEF UNIX}

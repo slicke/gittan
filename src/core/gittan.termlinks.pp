@@ -303,6 +303,23 @@ var
     Add(AStart, P - AStart, tlFile, S, Line, Col);
   end;
 
+  { The end of a name that starts at AStart: the first character that
+    is not a name's, a drive's colon after the first letter allowed. }
+  function NameEnd(AStart: integer): integer;
+  begin
+    Result := AStart;
+    while Result <= Length(AText) do
+      if AText[Result] in NameChars then
+        Inc(Result)
+      { C:\ and C:/ of a path on Windows. }
+      else if (AText[Result] = ':') and (Result = AStart + 1) and
+        (AText[AStart] in ['A'..'Z', 'a'..'z']) and (Result < Length(AText)) and
+        (AText[Result + 1] in ['\', '/']) then
+        Inc(Result)
+      else
+        Break;
+  end;
+
 var
   i, Start, Quote: integer;
 begin
@@ -311,6 +328,24 @@ begin
   i := 1;
   while i <= Length(AText) do
   begin
+    { Python's `File "name", line 12`, taken from its opening quote: the
+      name is the link when it is all a name's characters, and nothing
+      in the quotes is one when it is not (a space or a bracket in it),
+      so neither a word of it nor what follows a bracket is taken for
+      another file. }
+    if (AText[i] = '"') and (i > 5) and StartsAt(AText, 'File "', i - 5) then
+    begin
+      Quote := i + 1;
+      while (Quote <= Length(AText)) and (AText[Quote] <> '"') do
+        Inc(Quote);
+      if StartsAt(AText, '", line ', Quote) then
+      begin
+        if (Quote > i + 1) and (NameEnd(i + 1) = Quote) then
+          Name(i + 1, Quote);
+        i := Quote + 1;
+        Continue;
+      end;
+    end;
     if not (AText[i] in NameChars) then
     begin
       Inc(i);
@@ -323,28 +358,8 @@ begin
       i := Url(i);
       Continue;
     end;
-    { Python's `File "name", line 12` with a space in the name: none of
-      its words is the file, so the whole field is passed over. }
-    if (i > 6) and StartsAt(AText, 'File "', i - 6) then
-    begin
-      Quote := Pos('"', Copy(AText, i, MaxInt));
-      if (Quote > 0) and StartsAt(AText, '", line ', i + Quote - 1) and
-        (Pos(' ', Copy(AText, i, Quote - 1)) > 0) then
-      begin
-        i := i + Quote;
-        Continue;
-      end;
-    end;
     Start := i;
-    while i <= Length(AText) do
-      if AText[i] in NameChars then
-        Inc(i)
-      { C:\ and C:/ of a path on Windows. }
-      else if (AText[i] = ':') and (i = Start + 1) and (AText[Start] in ['A'..'Z', 'a'..'z']) and
-        (i < Length(AText)) and (AText[i + 1] in ['\', '/']) then
-        Inc(i)
-      else
-        Break;
+    i := NameEnd(Start);
     Name(Start, i);
     { Past the place written after the name, so `name:12:5` does not
       give the name `12` too. }

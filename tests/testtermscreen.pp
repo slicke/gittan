@@ -232,6 +232,27 @@ begin
   finally
     S.Free;
   end;
+  { EL that takes the first row's first cell: the history's last row
+    no longer goes on into it, so a copy does not join them; one that
+    leaves its start keeps the wrap. }
+  S := TGittanTermScreen.Create(8, 1, 4);
+  try
+    S.Write('xxxxxxxxf.c:1');
+    AssertTrue(S[-1]^.Wrapped);
+    S.Write(Esc + '[3G' + Esc + '[K');
+    AssertTrue('EL 0 after its start', S[-1]^.Wrapped);
+    S.Write(#13 + Esc + '[2Ka.c:1');
+    AssertFalse('EL 2', S[-1]^.Wrapped);
+    AssertEquals('xxxxxxxx' + LineEnding + 'a.c:1', S.TextRange(-1, 0, 0, 8));
+    S.Write(#13#10'yyyyyyyyb.c:1');
+    AssertTrue(S[-1]^.Wrapped);
+    S.Write(#13 + Esc + '[K');
+    AssertFalse('EL 0 from the start', S[-1]^.Wrapped);
+    S.Write(#13#10'zzzzzzzzc.c:1' + Esc + '[1K');
+    AssertFalse('EL 1', S[-1]^.Wrapped);
+  finally
+    S.Free;
+  end;
 end;
 
 procedure TTermScreenTest.TestScrollRegion;
@@ -532,8 +553,6 @@ begin
 end;
 
 procedure TTermScreenTest.TestTabsAtTheEdge;
-var
-  Start: QWord;
 begin
   { A tab with a wrap due keeps it: X starts the next line. }
   FScreen.Write('0123456789'#9'X');
@@ -541,12 +560,11 @@ begin
   AssertEquals('X', FScreen.RowText(1));
   FScreen.Write(Esc + '[H0123456789' + Esc + '[IY');
   AssertEquals('Y', FScreen.RowText(1));
-  { A huge count stops at the edge. }
-  Start := GetTickCount64;
+  { A huge count stops at the edge (Param cuts it at 65535, so the
+    count bounds the work without a clock to measure it). }
   FScreen.Write(Esc + '[999999999I');
   CheckCursor(9, 1);
   FScreen.Write(Esc + '[999999999Z');
-  AssertTrue('at once', GetTickCount64 - Start < 100);
   CheckCursor(0, 1);
   { A wrap due that was saved is not due on a wider screen since: the
     next character goes on the row, not under it. }
@@ -627,14 +645,22 @@ begin
   FScreen.Reset;
   FScreen.Write('a' + Esc + '[65535b' + Esc + '[65535b');
   CheckRows(['aaaaaaaaaa', 'aaaaaaaaaa', 'aaaaaaaaaa', 'a']);
-  { Four screens in all for one write: 161 characters, 13 lines up. }
+  { Four screens to start with and four characters a byte after that:
+    3329 characters, 329 lines up, not the 4001 the counts ask for. }
   FScreen.Reset;
   Pushed := FScreen.LinesPushed;
   S := 'a';
   for i := 1 to 100 do
     S := S + Esc + '[65535b';
   FScreen.Write(S);
-  AssertEquals(13, FScreen.LinesPushed - Pushed);
+  AssertEquals(329, FScreen.LinesPushed - Pushed);
+  { The same bytes a byte at a time: the same, however the reads cut
+    them. }
+  FScreen.Reset;
+  Pushed := FScreen.LinesPushed;
+  for i := 1 to Length(S) do
+    FScreen.Write(S[i]);
+  AssertEquals(329, FScreen.LinesPushed - Pushed);
   FScreen.Reset;
   FScreen.Write(Esc + '[?7la' + Esc + '[50b');
   CheckRows(['aaaaaaaaaa', '', '', '']);

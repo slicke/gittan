@@ -105,6 +105,21 @@ begin
   AssertEquals('', Links('  File "my tool.py", line 12, in main'));
   { Nor its first word, though that looks like a file's name. }
   AssertEquals('', Links('  File "tool.py helper.py", line 12, in main'));
+  { Nor a word after a bracket or a quote in it: the whole field is
+    passed over, from its opening quote. }
+  AssertEquals('', Links('  File "[my tool.py", line 12, in main'));
+  AssertEquals('no word', 0, Pos('[my]', Links('  File "[my", line 12, in main', True)));
+  AssertEquals('', Links('  File "<stdin>", line 1, in <module>'));
+  AssertEquals('', Links('  File "a''b.py", line 3'));
+  AssertEquals('', Links('  File "", line 3'));
+  { Two fields in a row, and a Windows path in one. }
+  AssertEquals('file a.py 1 0 [a.py]|file b.py 2 0 [b.py]',
+    Links('File "a.py", line 1 File "b.py", line 2'));
+  AssertEquals('file C:\x\t.py 7 0 [C:\x\t.py]', Links('  File "C:\x\t.py", line 7'));
+  { A quote with no `, line` after it is no field: the words in it are
+    found as anywhere else. }
+  AssertEquals('file a.py [a.py]', Links('File "a.py" is missing'));
+  AssertEquals('file b.py [b.py]', Links('File "my b.py" is missing'));
   { A colon or a bracket with no number after it ends the name. }
   AssertEquals('file a.pp [a.pp]', Links('a.pp: no such file'));
   AssertEquals('file main [main]', Links('main()', True));

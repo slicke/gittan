@@ -300,7 +300,9 @@ begin
   AssertTrue('read to end', ReadToEnd);
   AssertTrue('exit', WaitExit);
   {$ifdef windows}
-  AssertTrue('not a clean exit', FPty.ExitCode <> 0);
+  { TerminateProcess's code, not -1, which Running keeps when it cannot
+    read one. }
+  AssertEquals('ended by TerminateProcess', 1, FPty.ExitCode);
   {$else}
   AssertEquals('ended by SIGHUP', 129, FPty.ExitCode);
   {$endif}

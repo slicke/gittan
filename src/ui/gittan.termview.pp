@@ -839,11 +839,9 @@ procedure TGittanTermView.Send(const AData: string);
 begin
   if (AData = '') or (FPty = nil) or not FRunning then
     Exit;
-  if FScroll <> 0 then
-  begin
-    FScroll := 0;
-    Invalidate;
-  end;
+  { Back to the bottom as a scroll does, the link under the mouse
+    forgotten with the rows it was on. }
+  ScrollLines(-FScroll);
   FPty.Write(AData);
 end;
 
@@ -1299,9 +1297,13 @@ end;
 
 { ---- mouse ---- }
 
+{ Not while the history is in view: the rows under the mouse are not
+  the program's, so a click selects and the wheel scrolls back down,
+  as with Shift held. }
 function TGittanTermView.MouseTaken(AShift: TShiftState): boolean;
 begin
-  Result := FRunning and (FScreen.Mouse <> tmNone) and not (ssShift in AShift);
+  Result := FRunning and (FScreen.Mouse <> tmNone) and not (ssShift in AShift) and
+    (FScroll = 0);
 end;
 
 { Whether the report went out: the old encoding cannot tell a press

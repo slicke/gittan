@@ -140,7 +140,8 @@ type
     FResponse: string;
     FTitle, FWorkDir: string;
     FWorkRemote, FWorkUnknown: boolean;
-    { The characters REP may still write in this Write. }
+    { The characters REP may still write: RepPerByte more for each byte
+      read, up to four screens' worth (RepCredit). }
     FRepLeft: integer;
     FBells: integer;
     FVersion: QWord;
@@ -162,6 +163,8 @@ type
     procedure FixWide(AY, AX: integer);
     procedure EraseDisplay(AMode: integer);
     procedure TopReplaced;
+    { The most FRepLeft holds. }
+    function RepCredit: integer;
     procedure EraseLine(AMode: integer);
     procedure InsertChars(ACount: integer);
     procedure DeleteChars(ACount: integer);
@@ -301,6 +304,9 @@ uses
 
 const
   MaxCols = 2000;
+  { The characters REP may write for each byte read, past RepCredit's
+    start: a long run of REPs costs at most this many a byte. }
+  RepPerByte = 4;
   MaxRows = 1000;
   { The highest number a sequence gives, as in xterm. }
   MaxParam = 65535;
@@ -490,6 +496,7 @@ begin
   FCharsets[1] := 'B';
   FShift := 0;
   FLastChar := 0;
+  FRepLeft := RepCredit;
   FJoinNext := False;
   FAutoWrap := True;
   FOrigin := False;
@@ -924,6 +931,10 @@ begin
     it to blank the head. }
   if AMode in [0, 1] then
     FixWide(FY, FX);
+  { The first row's first cell erased: what is written there next is
+    not the end of the history's last line. }
+  if (FY = 0) and ((AMode in [1, 2]) or (FX = 0)) then
+    TopReplaced;
   case AMode of
     0: ClearRow(FLines[FY], FX, FCols - 1);
     1: ClearRow(FLines[FY], 0, FX);
@@ -1335,9 +1346,11 @@ begin
     'b':
       if FLastChar <> 0 then
       begin
-        { A screen's worth at most, and FRepLeft for all of one Write,
-          so many REPs in a row cannot hold up the window; with autowrap
-          off the rest of the row is all that changes. }
+        { A screen's worth at most, and FRepLeft for all of them, which
+          the bytes read fill again, so many REPs in a row cannot hold
+          up the window, and the same bytes write the same however the
+          reads cut them; with autowrap off the rest of the row is all
+          that changes. }
         N := Min(N, Min(FCols * FRows, FRepLeft));
         if not FAutoWrap then
           N := Min(N, FCols - FX);
@@ -1621,16 +1634,23 @@ begin
   Inc(FVersion);
 end;
 
+function TGittanTermScreen.RepCredit: integer;
+begin
+  Result := 4 * FCols * FRows;
+end;
+
 procedure TGittanTermScreen.Write(const AData: string);
 var
-  i: integer;
+  i, Cap: integer;
   B: byte;
   C: char;
   U: string;
 begin
-  FRepLeft := 4 * FCols * FRows;
+  Cap := RepCredit;
   for i := 1 to Length(AData) do
   begin
+    if FRepLeft < Cap then
+      FRepLeft := Min(FRepLeft + RepPerByte, Cap);
     C := AData[i];
     B := Ord(C);
     { The rest of a UTF-8 character. }
