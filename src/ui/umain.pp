@@ -2999,7 +2999,7 @@ implementation
 
 uses
   Clipbrd, LCLIntf, Process, FileUtil, LazFileUtils, DateUtils, StrUtils, LazUTF8, LCLProc,
-  LConvEncoding, InkMarkdown, ATStrings, gittan.textfit
+  LConvEncoding, InkMarkdown, ATStrings, EncConv, gittan.textfit
   {$IFDEF LCLCocoa}, CocoaConfig, gittan.titlebar{$ENDIF};
 
 resourcestring

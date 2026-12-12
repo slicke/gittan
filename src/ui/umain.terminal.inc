@@ -366,6 +366,7 @@ procedure TRepoFrame.SearchOpen(Sender: TObject; const APath: string; ARow, ACol
 var
   Y: integer;
   Row: string;
+  Ansi: boolean;
 begin
   { A file that cannot be opened (the summary instead, the banner says
     why) leaves the focus as a shown one would. }
@@ -385,6 +386,12 @@ begin
       if Edit.Strings.IsIndexValid(Y) and (FileLineOfRow(Y) = ARow) then
       begin
         Row := UTF8Encode(Edit.Strings.Lines[Y]);
+        { git counts the bytes of the file as it is saved: a file the
+          editor read in a code page (an XML file that declares
+          windows-1252, say) has other bytes than the UTF-8 shown. }
+        Ansi := (FView = gvFile) and (Edit.Strings.Encoding = TATFileEncoding.ANSI);
+        if Ansi then
+          Row := EncConvertFromUTF8(Row, Edit.Strings.EncodingCodepage);
         { git counts the UTF-8 BOM in the first line's bytes; the editor
           takes it off as it loads the file (and keeps it to save with).
           Only the file loaded (gvFile): the change view's text is set,
@@ -401,7 +408,10 @@ begin
           ACol := Length(Row) + 1;
         if ACol <= Length(Row) + 1 then
         begin
-          Edit.DoCaretSingle(Length(UTF8Decode(Copy(Row, 1, ACol - 1))), Y);
+          Row := Copy(Row, 1, ACol - 1);
+          if Ansi then
+            Row := EncConvertToUTF8(Row, Edit.Strings.EncodingCodepage);
+          Edit.DoCaretSingle(Length(UTF8Decode(Row)), Y);
           Edit.Update;
           EditChangeCaretPos(Edit);
         end;
