@@ -738,11 +738,9 @@ begin
         (Kept[j].Line <> FComposeKept[i][j].Line) then
         Exit(False);
   end;
-  Now := ComposeChanges(APaths);
-  if FComposeUnread <> '' then
-    Exit(False);
   { APaths is in the order of the selection, compared above; a sorted
-    copy answers which files it takes without a scan of it per change. }
+    copy answers which files it takes without a scan of it per change,
+    here and in ComposeChanges, which reads them anew. }
   Taken := TStringList.Create;
   try
     Taken.UseLocale := False;
@@ -750,6 +748,9 @@ begin
     Taken.Sorted := True;
     Taken.Duplicates := dupIgnore;
     Taken.AddStrings(APaths);
+    Now := ComposeChanges(Taken);
+    if FComposeUnread <> '' then
+      Exit(False);
     j := 0;
     for i := 0 to High(Now) do
     begin
@@ -788,7 +789,8 @@ end;
   FComposeUnread, and what asked leaves the plan as it is. A file whose
   key (ComposeKey) is what it was the last time is taken from then
   (FComposeMemos), unless it is one of AFresh, the files to read anew
-  whatever was kept. }
+  whatever was kept: a sorted list, so IndexOf finds a file without a
+  scan of it per changed file. }
 function TRepoFrame.ComposeChanges(AFresh: TStrings): TGittanChanges;
 const
   ComposeMaxDiffs = 400;
