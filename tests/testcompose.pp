@@ -404,6 +404,15 @@ begin
   AssertEquals('a CR is no redraw', 0, Length(Merged));
   AssertEquals(1, Length(Plan));
   AssertEquals('', Plan[0].Message);
+
+  { Two of the three a's deleted now: the block that deleted three does
+    not fit them, each line counts as often as it is there. }
+  Plan := Kept;
+  Lines(['-a', '-a', '+b', ' a', ' a', ' b', ' b', ' a']);
+  SyncPlan(Plan, FileChangesOf('f', FLines, True, 1, 2), Follow, Merged);
+  AssertEquals('too few lines is no redraw', 0, Length(Merged));
+  AssertEquals(1, Length(Plan));
+  AssertEquals('', Plan[0].Message);
 end;
 
 { A file planned in blocks over two commits that is one whole change
@@ -771,6 +780,21 @@ begin
   AssertEquals('null in a fence', '1', Found('```json'#10'[null]'#10'```'));
   AssertEquals('null with prose', 'nil', Found('None: [null]'));
   AssertEquals('null alone, strict', 'nil', Count(FindJSONArray('[null]')));
+  { An array of other objects after the answer is not it, when the
+    answer's keys are given. }
+  AssertEquals('metadata after, keyed', '2', Count(FindJSONArray(
+    '[{"path":"a","body":"x"},{"path":"b","body":"y"}] Example metadata: [{"count":1}]',
+    True, ['path'])));
+  AssertEquals('metadata after, no keys', '1', Found(
+    '[{"path":"a","body":"x"},{"path":"b","body":"y"}] Example metadata: [{"count":1}]'));
+  AssertEquals('after null, keyed', '2',
+    Count(FindJSONArray('[null,{"path":"a"}]', True, ['path'])));
+  AssertEquals('empty, keyed', '0', Count(FindJSONArray('[]', True, ['path'])));
+  { An example "[]" before an answer cut off is no answer. }
+  AssertEquals('[] before a cut answer', 'nil',
+    Count(FindJSONArray('Example: [] then [{"changes":["a"],"message":"A"')));
+  AssertEquals('[] before a cut answer, any object', 'nil',
+    Found('Example: [] then [{"changes":["a"],"message":"A"'));
 end;
 
 procedure TComposeTest.TestSync;
@@ -1165,6 +1189,12 @@ begin
   AssertEquals('draft ', Plan[0].Changes[1].Path);
   AssertEquals('tidied when it names nothing as given', 2, Length(Plan[1].Changes));
   AssertEquals('draft', Plan[1].Changes[0].Path);
+  { "./" alone off before the blank is: "./draft " is "draft ". }
+  AssertTrue(ParseComposePlan('[{"changes": ["./draft "], "message": "blank"}]', C, 10, Plan));
+  AssertEquals(2, Length(Plan));
+  AssertEquals(2, Length(Plan[0].Changes));
+  AssertEquals('draft ', Plan[0].Changes[0].Path);
+  AssertEquals('draft ', Plan[0].Changes[1].Path);
 end;
 
 initialization

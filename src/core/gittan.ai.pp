@@ -1620,7 +1620,7 @@ var
 begin
   AThreads := nil;
   { The array, whatever is around it, a stray item in it passed over. }
-  Data := FindJSONArray(AText, True);
+  Data := FindJSONArray(AText, True, ['path', 'body']);
   if Data = nil then
     Exit(False);
   try
@@ -1672,7 +1672,7 @@ var
 begin
   AFiles := nil;
   { The array, whatever is around it, a stray item in it passed over. }
-  Data := FindJSONArray(AText, True);
+  Data := FindJSONArray(AText, True, ['path']);
   if Data = nil then
     Exit(False);
   try

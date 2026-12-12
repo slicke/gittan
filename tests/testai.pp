@@ -383,6 +383,10 @@ begin
     '[null,{"path":"a","line":3,"body":"x"}]', 'Claude Code', T));
   AssertEquals(1, Length(T));
   AssertEquals(3, T[0].Line);
+  AssertTrue('an array of other objects after it', ParseReviewFindings(
+    '[{"path":"a","line":2,"body":"x"}]'#10'Example metadata: [{"count":1}]', 'Claude Code', T));
+  AssertEquals(1, Length(T));
+  AssertEquals(2, T[0].Line);
   { An answer that is an array alone gives what it has, nothing for a
     stray item, and a finding nested in an item is no finding. }
   AssertTrue('a stray item alone', ParseReviewFindings('[null]', 'Claude Code', T));

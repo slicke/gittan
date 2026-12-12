@@ -180,8 +180,15 @@ function MoveCommit(var APlan: TGittanComposePlan; AIndex, ADelta: integer): int
   an array nested in its items is not it. Only the first 20 '['s are
   tried, each with its own ']', so examples after the answer do not
   crowd it out; an empty array is no answer when a '[' past those, and
-  outside the arrays they close, was not tried. The caller frees it. }
+  outside the arrays they close, was not tried, nor when any other '['
+  opens objects and does not parse (an answer cut off after an example
+  "[]"). With AKeys an array of objects counts only when one of its
+  objects (the first, without AAnyObject) has one of those keys, so an
+  array of other objects after the answer (an example of metadata)
+  is not taken for it. The caller frees it. }
 function FindJSONArray(const AText: string; AAnyObject: boolean = False): TJSONArray;
+function FindJSONArray(const AText: string; AAnyObject: boolean;
+  const AKeys: array of string): TJSONArray;
 
 {** The first line of a message. }
 function MessageSubject(const AMessage: string): string;
@@ -866,7 +873,7 @@ var
   NowPaths, Left, Own, WholePaths: TStringList;
   NowOf, GoneOf: array of TIntegerDynArray;
   Whole: TIntegerDynArray;
-  t, Target: integer;
+  t, Target, Remaining: integer;
   Fits: boolean;
   FlatKey, NowKey: array of cardinal;
   FlatHead, FlatNext, NowHead, NowNext: TIntegerDynArray;
@@ -1132,46 +1139,63 @@ begin
           Insert(f, GoneOf[t], Length(GoneOf[t]));
       end;
     end;
+    { What is left as each line once and its count (Objects): a sorted
+      list a line was added to and deleted from, one at a time, moved
+      its tail at every step, billions of moves for a generated file of
+      40,000 blocks that all changed. }
     Left.UseLocale := False;
     Left.CaseSensitive := True;
-    Left.Sorted := True;
-    Left.Duplicates := dupAccept;
     Own.UseLocale := False;
     Own.CaseSensitive := True;
     for t := 0 to NowPaths.Count - 1 do
     begin
-      Left.Clear;
+      Own.Clear;
       for k := 0 to High(NowOf[t]) do
-        AddPairLines(ANow[NowOf[t][k]], Left);
+        AddPairLines(ANow[NowOf[t][k]], Own);
+      Own.Sort;
+      Left.Sorted := False;
+      Left.Clear;
+      for k := 0 to Own.Count - 1 do
+        if (Left.Count > 0) and (Left[Left.Count - 1] = Own[k]) then
+          Left.Objects[Left.Count - 1] := TObject(PtrInt(Left.Objects[Left.Count - 1]) + 1)
+        else
+          Left.AddObject(Own[k], TObject(PtrInt(1)));
+      Left.Sorted := True;
+      Remaining := Own.Count;
       Target := -1;
       Gave := nil;
       for g := 0 to High(GoneOf[t]) do
       begin
-        if Left.Count = 0 then
+        if Remaining = 0 then
           Break;
         i := Flat[GoneOf[t][g]].Commit;
         j := Flat[GoneOf[t][g]].Change;
-        { Taken out of what is left when all its lines are there. }
+        { Taken out of what is left when all its lines are there, each
+          as many times as it has it. }
         Own.Clear;
         AddPairLines(APlan[i].Changes[j], Own);
+        Own.Sort;
         Fits := Own.Count > 0;
-        for k := 0 to Own.Count - 1 do
-          if Left.Find(Own[k], p) then
-            Left.Delete(p)
-          else
-          begin
-            Fits := False;
-            for q := 0 to k - 1 do
-              Left.Add(Own[q]);
-            Break;
-          end;
+        k := 0;
+        while Fits and (k < Own.Count) do
+        begin
+          n := k + 1;
+          while (n < Own.Count) and (Own[n] = Own[k]) do
+            Inc(n);
+          Fits := Left.Find(Own[k], p) and (PtrInt(Left.Objects[p]) >= n - k);
+          k := n;
+        end;
         if Fits then
         begin
+          for k := 0 to Own.Count - 1 do
+            if Left.Find(Own[k], p) then
+              Left.Objects[p] := TObject(PtrInt(Left.Objects[p]) - 1);
+          Dec(Remaining, Own.Count);
           Insert(i, Gave, Length(Gave));
           Target := i;
         end;
       end;
-      if (Target < 0) or (Left.Count > 0) then
+      if (Target < 0) or (Remaining > 0) then
         Continue;
       for k := 0 to High(Gave) do
         GaveTo(Gave[k], Target);
@@ -1297,16 +1321,40 @@ begin
 end;
 
 function FindJSONArray(const AText: string; AAnyObject: boolean): TJSONArray;
+begin
+  Result := FindJSONArray(AText, AAnyObject, []);
+end;
+
+function FindJSONArray(const AText: string; AAnyObject: boolean;
+  const AKeys: array of string): TJSONArray;
+
+  { An object of the answer's shape: with one of AKeys, when given. }
+  function Shaped(AData: TJSONData): boolean;
+  var
+    k: integer;
+  begin
+    if not (AData is TJSONObject) then
+      Exit(False);
+    if Length(AKeys) = 0 then
+      Exit(True);
+    for k := 0 to High(AKeys) do
+      if TJSONObject(AData).Find(AKeys[k]) <> nil then
+        Exit(True);
+    Result := False;
+  end;
 
   function HasObject(AData: TJSONData): boolean;
   var
     k: integer;
   begin
-    Result := (AData.Count = 0) or (AData.Items[0] is TJSONObject);
-    if AAnyObject then
-      for k := 1 to AData.Count - 1 do
-        if AData.Items[k] is TJSONObject then
-          Exit(True);
+    if AData.Count = 0 then
+      Exit(True);
+    if not AAnyObject then
+      Exit(Shaped(AData.Items[0]));
+    for k := 0 to AData.Count - 1 do
+      if Shaped(AData.Items[k]) then
+        Exit(True);
+    Result := False;
   end;
 
   { The '[' at AText[AAt] opens an array of objects: an opening brace
@@ -1511,9 +1559,12 @@ begin
         { An array of objects before it that is broken (an item that
           is no JSON, a comma too many) was the answer: what comes
           later, a "[]" in the prose or an array inside one of its
-          items, is not taken in its place. }
-        for k := 0 to o - 1 do
-          if OpensObjects(Opens[k]) and not ParsesFrom(Opens[k]) then
+          items, is not taken in its place. An empty one is no answer
+          beside a broken one after it either: an example "[]" before
+          an answer cut off. }
+        for k := 0 to High(Opens) do
+          if ((k < o) or (Empty and (k <> o))) and OpensObjects(Opens[k]) and
+            not ParsesFrom(Opens[k]) then
           begin
             Data.Free;
             Exit(nil);
@@ -1720,7 +1771,7 @@ var
 
 begin
   APlan := nil;
-  Data := FindJSONArray(AText);
+  Data := FindJSONArray(AText, False, ['changes', 'files']);
   if Data = nil then
     Exit(False);
   Index := TStringList.Create;
@@ -1764,12 +1815,20 @@ begin
           Name := Index[t];
         { A name as it was given is that change and no other, whatever
           else it could be read as (a block notes#1 beside a file of
-          that name). It is tried as it was given before it is tidied:
-          "draft " and "draft" may be two files. }
+          that name). It is tried as it was given before it is tidied,
+          then with no more than a "./" off it: "draft " and "draft" may
+          be two files, and "./draft " names the second. }
         Named := -1;
-        for k := 0 to 1 do
+        Found := False;
+        for k := 0 to 2 do
         begin
           if k = 1 then
+          begin
+            if Copy(Name, 1, 2) <> './' then
+              Continue;
+            Delete(Name, 1, 2);
+          end
+          else if k = 2 then
           begin
             if TidyName(Name) = Name then
               Break;
