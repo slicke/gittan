@@ -16,8 +16,11 @@ unit gittan.reposearch;
   be taken for its match's when folding the case changes it, `straße`
   found as `STRAẞE`), and TGittanSearchJob does both on a thread. A text
   that is on most rows would print the whole repository: the job ends
-  git once it has written MaxSearchBytes and says there was more (More),
-  as it does when there are more hits than asked for. }
+  git once it has written MaxSearchBytes: it says there was more (More)
+  when a row was cut off there, and else that it stopped (Halted), since
+  whether git had more to write is not known; More too when there are
+  more hits than asked for. What git says of the files it could not read
+  while it found hits in the others is kept apart (Warning). }
 
 {$mode objfpc}{$H+}
 
@@ -57,19 +60,23 @@ type
 
   {** Searches the repository at ARoot on a thread and raises OnDone in
     the main thread with Hits, More when there were more than AMax or
-    than git was let write, and Error git's reason when it failed (a
-    regular expression it cannot read). Options is what it was asked
-    for. Stop ends git. }
+    git was ended in a row past what it was let write, Halted when it
+    was ended there between two rows (more may have followed or not),
+    Error git's reason when it failed (a regular expression it cannot
+    read) and Warning what it said while it found hits (files it could
+    not read, SearchWarning). Options is what it was asked for. Stop
+    ends git. }
   TGittanSearchJob = class(TGittanJob)
   private
     FRoot: string;
     FOptions: TGittanSearchOptions;
     FMax: integer;
     FHits: TGittanSearchHits;
-    FMore, FTooMuch: boolean;
+    FMore, FHalted, FTooMuch: boolean;
+    FWarning: string;
     FBytes: SizeInt;
     function Cancelled: boolean;
-    function Stopped: boolean;
+    function GivenUp: boolean;
     procedure Wrote(const AText: string);
   protected
     procedure Execute; override;
@@ -79,7 +86,9 @@ type
     property Options: TGittanSearchOptions read FOptions;
     property Hits: TGittanSearchHits read FHits;
     property More: boolean read FMore;
+    property Halted: boolean read FHalted;
     property Error: string read FError;
+    property Warning: string read FWarning;
   end;
 
 {** The arguments of the `git grep` that searches for AOptions, run in
@@ -99,13 +108,26 @@ function SearchArgs(const AOptions: TGittanSearchOptions): TStringArray;
 function ParseSearch(const AOutput: string; const AOptions: TGittanSearchOptions;
   AMax: integer; out AMore: boolean; ACancel: TGittanCancelEvent = nil): TGittanSearchHits;
 
+{** Whether AOutput, what git printed before it was ended, ends inside
+  a row: a hit there was left out (ParseSearch), so there are more. }
+function SearchRowCut(const AOutput: string): boolean;
+
+{** What git wrote on its error stream while it found hits and ended
+  well (a file it could not read, "failed to stat 'a.txt': Permission
+  denied"), as lines without "error: " or "warning: " before them, each
+  once, at most MaxWarnings of them; '' for nothing. }
+function SearchWarning(const AError: string): string;
+
 {** How many files AHits are in (the hits of a file come together). }
 function SearchFileCount(const AHits: TGittanSearchHits): integer;
 
 {** "No results", "1 result in 1 file", "42 results in 7 files"; when
   AMore "More than 500 results; those shown are in 7 files", since the
-  files of the hits left out are not known. }
-function SearchSummary(AHits, AFiles: integer; AMore: boolean): string;
+  files of the hits left out are not known; when AHalted (and not
+  AMore) "42 results in 7 files before the search stopped", since
+  whether there were more is not known. }
+function SearchSummary(AHits, AFiles: integer; AMore: boolean;
+  AHalted: boolean = False): string;
 
 implementation
 
@@ -129,8 +151,11 @@ resourcestring
   rsSearchMany = '%d results in %d files';
   rsSearchMoreOneFile = 'More than %d results; those shown are in 1 file';
   rsSearchMoreMany = 'More than %d results; those shown are in %d files';
+  rsSearchHalted = '%s before the search stopped';
 
 const
+  { The lines of git's error stream a warning keeps. }
+  MaxWarnings = 10;
   { What git colors a regular expression's matches with, and the slots
     of color.grep it gives no color at all. }
   MatchColor = 'bold red';
@@ -415,8 +440,10 @@ begin
       Inc(Result);
 end;
 
-function SearchSummary(AHits, AFiles: integer; AMore: boolean): string;
+function SearchSummary(AHits, AFiles: integer; AMore, AHalted: boolean): string;
 begin
+  if AHalted and not AMore then
+    Exit(Format(rsSearchHalted, [SearchSummary(AHits, AFiles, False)]));
   { Cut off before one whole result (a row longer than the limit): not
     "No results", as there is at least that one. }
   if (AHits = 0) and AMore then
@@ -436,6 +463,48 @@ begin
     Result := Format(rsSearchOneFile, [AHits])
   else
     Result := Format(rsSearchMany, [AHits, AFiles]);
+end;
+
+function SearchRowCut(const AOutput: string): boolean;
+begin
+  Result := (AOutput <> '') and (AOutput[Length(AOutput)] <> #10);
+end;
+
+function SearchWarning(const AError: string): string;
+var
+  Lines: TStringArray;
+  Seen: TStringList;
+  Line: string;
+  i: integer;
+begin
+  Result := '';
+  Lines := AError.Split([#10]);
+  Seen := TStringList.Create;
+  try
+    Seen.Sorted := True;
+    Seen.CaseSensitive := True;
+    for i := 0 to High(Lines) do
+    begin
+      Line := Trim(Lines[i]);
+      if Pos('error: ', Line) = 1 then
+        Delete(Line, 1, Length('error: '))
+      else if Pos('warning: ', Line) = 1 then
+        Delete(Line, 1, Length('warning: '));
+      if (Line = '') or (Seen.IndexOf(Line) >= 0) then
+        Continue;
+      if Seen.Count = MaxWarnings then
+      begin
+        Result := Result + #10'...';
+        Break;
+      end;
+      Seen.Add(Line);
+      if Result <> '' then
+        Result := Result + #10;
+      Result := Result + Line;
+    end;
+  finally
+    Seen.Free;
+  end;
 end;
 
 { git's message as one line: the first that says something, without the
@@ -478,7 +547,7 @@ end;
 
 { The job was given up: what git wrote is read no further. Past
   MaxSearchBytes it still is (Cancelled). }
-function TGittanSearchJob.Stopped: boolean;
+function TGittanSearchJob.GivenUp: boolean;
 begin
   Result := Terminated;
 end;
@@ -511,12 +580,18 @@ var
   Output, Err: string;
   Cut: boolean;
 begin
-  { git grep ends with 1 and says nothing when no row matched. }
+  { git grep ends with 1 and says nothing when no row matched. With
+    hits it ends with 0, also when it could not read some files, which
+    it says on its error stream. }
   if RunGitEnv(FRoot, SearchArgs(FOptions), SearchEnv, Output, Err, '', @Wrote, @Cancelled) or
     FTooMuch then
   begin
-    FHits := ParseSearch(Output, FOptions, FMax, Cut, @Stopped);
-    FMore := Cut or FTooMuch;
+    FHits := ParseSearch(Output, FOptions, FMax, Cut, @GivenUp);
+    { Ended past MaxSearchBytes: a row cut off is a hit left out; ended
+      between two rows, git may have had more to write or none. }
+    FMore := Cut or (FTooMuch and SearchRowCut(Output));
+    FHalted := FTooMuch and not FMore;
+    FWarning := SearchWarning(Err);
   end
   else if not Terminated then
     FError := GitReason(Err);

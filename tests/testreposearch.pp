@@ -5,20 +5,23 @@ unit testreposearch;
   a cut off last row left out, the limit), the words of the summary, and
   the job in a repository made for the test (tracked and untracked files
   searched, ignored ones not, the case, whole words, a regular
-  expression and git's reason for one it cannot read). }
+  expression and git's reason for one it cannot read, and what it says of
+  a file it cannot read beside the hits in the others). }
 
 {$mode objfpc}{$H+}
 
 interface
 
 uses
-  Classes, SysUtils, StrUtils, fpcunit, testregistry, gittan.git, gittan.reposearch, gittan.pty, testhelpers;
+  Classes, SysUtils, StrUtils, {$ifdef unix}BaseUnix,{$endif} fpcunit, testregistry, gittan.git, gittan.reposearch, gittan.pty, testhelpers;
 
 type
   TRepoSearchTest = class(TTestCase)
   private
     FDir: string;
     FDone: boolean;
+    { The last job's Warning. }
+    FWarning: string;
     procedure JobDone(Sender: TObject);
     procedure Save(const AName, AText: string);
     function Yes: boolean;
@@ -35,6 +38,7 @@ type
     procedure TestRegexLongRow;
     procedure TestLiteralCaseLength;
     procedure TestSummary;
+    procedure TestEnd;
     procedure TestJob;
   end;
 
@@ -110,6 +114,7 @@ begin
     AssertTrue('the job ended', FDone);
     Result := Copy(Job.Hits, 0, Length(Job.Hits));
     AError := Job.Error;
+    FWarning := Job.Warning;
   finally
     Job.Free;
   end;
@@ -342,12 +347,36 @@ begin
   AssertEquals('42 results in 7 files', SearchSummary(42, 7, False));
   AssertEquals('More than 500 results; those shown are in 7 files', SearchSummary(500, 7, True));
   AssertEquals('More than 500 results; those shown are in 1 file', SearchSummary(500, 1, True));
+  { Stopped between two rows: as many as were read, not "More than". }
+  AssertEquals('2 results in 1 file before the search stopped',
+    SearchSummary(2, 1, False, True));
+  AssertEquals('No results before the search stopped', SearchSummary(0, 0, False, True));
+  AssertEquals('More than 500 results; those shown are in 7 files',
+    SearchSummary(500, 7, True, True));
+end;
+
+{ Where git was ended (the byte limit) and what it said beside hits. }
+procedure TRepoSearchTest.TestEnd;
+var
+  Output: string;
+begin
+  Output := Rec('a', 1, 1, 'needle') + Rec('b', 2, 1, 'needle');
+  AssertFalse('ended at a row''s end', SearchRowCut(Output));
+  AssertFalse('nothing written', SearchRowCut(''));
+  AssertTrue('ended inside a row', SearchRowCut(Output + 'c'#0'3'));
+  AssertEquals('', SearchWarning(''));
+  AssertEquals('failed to stat ''b.txt'': Permission denied'#10 +
+    'failed to stat ''c.txt'': Permission denied',
+    SearchWarning('error: failed to stat ''b.txt'': Permission denied'#10 +
+    'error: failed to stat ''c.txt'': Permission denied'#10 +
+    'error: failed to stat ''b.txt'': Permission denied'#10));
 end;
 
 procedure TRepoSearchTest.TestJob;
 var
   H: TGittanSearchHits;
   Output, Err, CErr: string;
+  Handle: THandle;
 begin
   if not RunGitIn(FDir, ['init', '-q'], Output, Err) then
     Fail('git init failed: ' + Err);
@@ -399,6 +428,28 @@ begin
   AssertEquals(0, Pos('fatal', Err));
   H := Search('needle', False, False, False, Err, 2);
   AssertEquals(2, Length(H));
+  AssertEquals('', FWarning);
+  {$ifdef unix}
+  { A file git cannot read: the hits in the others, and why not all
+    files were searched (not as root, who reads it all the same). }
+  Save('locked.txt', 'needle');
+  if FpChmod(IncludeTrailingPathDelimiter(FDir) + 'locked.txt', 0) = 0 then
+    try
+      Handle := FileOpen(IncludeTrailingPathDelimiter(FDir) + 'locked.txt', fmOpenRead);
+      if Handle >= 0 then
+        FileClose(Handle)
+      else
+      begin
+        H := Search('needle', True, False, False, Err);
+        AssertEquals('', Err);
+        AssertEquals(2, Length(H));
+        AssertTrue('a warning: ' + FWarning, Pos('locked.txt', FWarning) > 0);
+      end;
+    finally
+      FpChmod(IncludeTrailingPathDelimiter(FDir) + 'locked.txt', &644);
+      DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'locked.txt');
+    end;
+  {$endif}
   {$if not defined(windows) and not defined(haiku)}
   { The case of more than ASCII is folded: git runs in a UTF-8 locale,
     when the machine has one. }

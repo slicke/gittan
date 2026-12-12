@@ -278,7 +278,7 @@ begin
     Exit;
   if FRepo.Root = '' then
   begin
-    FSearchView.SetResults(nil, False, '');
+    FSearchView.SetResults(nil, False, False, '');
     Exit;
   end;
   FSearchRoot := FRepo.Root;
@@ -302,7 +302,7 @@ begin
     Exit;
   FSearchJob := nil;
   if FSearchView <> nil then
-    FSearchView.SetResults(Job.Hits, Job.More, Job.Error);
+    FSearchView.SetResults(Job.Hits, Job.More, Job.Halted, Job.Error, Job.Warning);
   FBlameZombies.Add(Job);
   Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
 end;
@@ -334,7 +334,9 @@ end;
   the inode too, as a tool may keep the modification time), as the line
   named is the disk's;
   not while it has edits not saved, which the header says changed
-  behind them (RefreshRepository). }
+  behind them (RefreshRepository). Its changes are read again so too,
+  before the watcher does: a line a tool just wrote has no row in them
+  yet, or another line has its number. }
 function TRepoFrame.ShowWorkFile(const APath: string): boolean;
 var
   Shown: boolean;
@@ -354,6 +356,11 @@ begin
     (ShownFileStamp(FullName) <> FFileStamp) then
   begin
     OpenFile(FullName, True);
+    Result := (FView <> gvSummary) and (ShownRelPath = APath);
+  end
+  else if Shown and (FView = gvChanges) and (ShownFileStamp(FullName) <> FFileStamp) then
+  begin
+    ShowChanges(APath);
     Result := (FView <> gvSummary) and (ShownRelPath = APath);
   end;
 end;
@@ -397,10 +404,12 @@ begin
           Only the file loaded (gvFile): the change view's text is set,
           which keeps a BOM in the line and leaves the flags as the file
           loaded before had them. }
+        { A match that starts inside the BOM (a regular expression's
+          "." takes its last byte) starts at the line's start. }
         if (ARow = 1) and (FView = gvFile) and
           (Edit.Strings.Encoding = TATFileEncoding.UTF8) and
-          Edit.Strings.SaveSignUtf8 and (ACol > 3) then
-          Dec(ACol, 3);
+          Edit.Strings.SaveSignUtf8 then
+          ACol := Max(1, ACol - 3);
         { A match at the line's end ($) is past its CR for git, which the
           editor keeps out of the line. }
         if (ACol = Length(Row) + 2) and

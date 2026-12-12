@@ -835,9 +835,10 @@ type
     FRepoConfig: TGittanRepoConfig;
     FEditStamp: LongInt;
     { The stat of the file OpenFile showed (ShownFileStamp), as it was
-      before it was read or after it was last saved: a jump to a line of
-      it (ShowWorkFile) reads it again when it changed since, edited or
-      not, its modification time kept or not. }
+      before it was read or after it was last saved, or of the work
+      tree's file whose changes ShowChanges showed, before they were
+      read: a jump to a line of it (ShowWorkFile) reads it again when it
+      changed since, edited or not, its modification time kept or not. }
     FFileStamp: string;
     FSaveItem: TMenuItem;
     { Discarding a block of changes (umain.discard.inc): the block the
@@ -9405,6 +9406,10 @@ begin
   { A binary file has no lines to diff; a new one would be read as
     text. }
   Binary := (i >= 0) and FStats[i].Binary;
+  { Before the diff is read: a write meanwhile makes the stamp an older
+    one's, and a jump to a line reads the changes again. }
+  FFileStamp := ShownFileStamp(IncludeTrailingPathDelimiter(FRepo.Root) +
+    SetDirSeparators(APath));
   Lines := TStringList.Create;
   try
     if not Binary and not FRepo.FileChanges(APath, Lines) then

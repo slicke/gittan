@@ -61,8 +61,10 @@ type
     FHot: integer;
     { The switch the keys go to, -1 while they go to the rows. }
     FKeySwitch: integer;
-    FBusy, FMore, FSearched: boolean;
-    FError: string;
+    FBusy, FMore, FHalted, FSearched: boolean;
+    { Why the search failed; what git said of files it could not read
+      beside the hits. }
+    FError, FWarning: string;
     FRowH, FNumW: integer;
     FBack, FText, FDim, FSelBack, FMark, FErrorColor, FBar, FLine, FAccent: TColor;
     FOnSearch, FOnLeave, FOnEdited: TNotifyEvent;
@@ -71,11 +73,14 @@ type
     procedure BoxKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
     procedure Tick(Sender: TObject);
     procedure Ask;
+    procedure ClearReason;
     procedure BuildRows;
     procedure Measure;
     procedure PlaceBox;
     function BarHeight: integer;
     function Narrow: boolean;
+    function Stacked: boolean;
+    function SecondRowTop: integer;
     function HeadHeight: integer;
     function SwitchRect(ASwitch: TGittanSearchSwitch): TRect;
     function SummaryRect: TRect;
@@ -121,10 +126,14 @@ type
     procedure Activate(const AText: string = '');
     {** What to search for: the field's text and the switches. }
     function Options: TGittanSearchOptions;
-    {** The answer to OnSearch: the hits, whether there were more, and
-      why the search failed. }
-    procedure SetResults(const AHits: TGittanSearchHits; AMore: boolean; const AError: string);
-    {** Forgets the hits (another repository). }
+    {** The answer to OnSearch: the hits, whether there were more,
+      whether the search stopped where more may have followed, why it
+      failed, and what git said of files it could not read beside the
+      hits. }
+    procedure SetResults(const AHits: TGittanSearchHits; AMore, AHalted: boolean;
+      const AError: string; const AWarning: string = '');
+    {** Forgets the hits (another repository) and a search that waits
+      for the pause after typing; the text stays for Return. }
     procedure Clear;
     {** Whether the field or the rows have the focus. }
     function HasFocus: boolean;
@@ -153,6 +162,7 @@ resourcestring
   rsSearchWord = 'Whole words';
   rsSearchRegex = 'Regular expression';
   rsSearching = 'Searching...';
+  rsSearchWarned = '%s; %s';
   rsSearchCopy = 'Copy';
   rsSearchCopyPath = 'Copy Path';
 
@@ -171,6 +181,8 @@ const
   TypingPause = 300;
   { A shorter text waits for Return. }
   MinTyped = 2;
+  { The least width of the field beside the switches. }
+  FieldMin = 120;
   { The least width for what was found beside the switches. }
   SummaryMin = 120;
   { FHot over what was found: git's reason is its hint. }
@@ -300,10 +312,20 @@ begin
   Ask;
 end;
 
+{ The reason shown goes, and its hint with it, which a pointer resting
+  on the summary would keep otherwise. }
+procedure TGittanSearchView.ClearReason;
+begin
+  FError := '';
+  FWarning := '';
+  if FHot = SummaryHot then
+    SetHot(-1);
+end;
+
 procedure TGittanSearchView.Ask;
 begin
   FTimer.Enabled := False;
-  FError := '';
+  ClearReason;
   if FBox.Edit.Text = '' then
   begin
     FBusy := False;
@@ -377,8 +399,8 @@ begin
     Ask;
 end;
 
-procedure TGittanSearchView.SetResults(const AHits: TGittanSearchHits; AMore: boolean;
-  const AError: string);
+procedure TGittanSearchView.SetResults(const AHits: TGittanSearchHits; AMore,
+  AHalted: boolean; const AError, AWarning: string);
 var
   i, n: integer;
 begin
@@ -386,10 +408,11 @@ begin
   FSearched := True;
   FHits := Copy(AHits, 0, Length(AHits));
   FMore := AMore;
-  FError := AError;
+  FHalted := AHalted;
   { The hint of an earlier reason goes with it. }
-  if FHot = SummaryHot then
-    SetHot(-1);
+  ClearReason;
+  FError := AError;
+  FWarning := AWarning;
   FFiles := nil;
   SetLength(FFiles, SearchFileCount(FHits));
   n := -1;
@@ -412,12 +435,16 @@ end;
 
 procedure TGittanSearchView.Clear;
 begin
+  { A search the pause would still ask for is for the hits before (the
+    repository before); Return asks for it here. }
+  FTimer.Enabled := False;
   FHits := nil;
   FFiles := nil;
   FRows := nil;
   FMore := False;
+  FHalted := False;
   FSearched := False;
-  FError := '';
+  ClearReason;
   { Emptied while a search ran (another repository): no answer comes. }
   FBusy := False;
   FSel := -1;
@@ -467,7 +494,13 @@ begin
   else if FError <> '' then
     Result := FError
   else if FSearched then
-    Result := SearchSummary(Length(FHits), Length(FFiles), FMore)
+  begin
+    Result := SearchSummary(Length(FHits), Length(FFiles), FMore, FHalted);
+    { Its first line; the hint has all of it. }
+    if FWarning <> '' then
+      Result := Format(rsSearchWarned, [Result, Copy(FWarning, 1,
+        Pos(#10, FWarning + #10) - 1)]);
+  end
   else
     Result := '';
 end;
@@ -494,21 +527,43 @@ end;
   word on an expression it cannot read): that has a row under them. }
 function TGittanSearchView.Narrow: boolean;
 begin
-  Result := SwitchRect(High(TGittanSearchSwitch)).Right + Px(Pad) + Px(4) + Px(SummaryMin) >
-    ClientWidth - Px(Pad) - Px(ScrollBarWidth);
+  Result := Stacked or (SwitchRect(High(TGittanSearchSwitch)).Right + Px(Pad) + Px(4) +
+    Px(SummaryMin) > ClientWidth - Px(Pad) - Px(ScrollBarWidth));
+end;
+
+{ Too little room beside the field for the switches: they start the row
+  under it, what was found after them, and the field has the width. }
+function TGittanSearchView.Stacked: boolean;
+begin
+  Result := ClientWidth - 3 * (Px(SwitchWidth) + Px(4)) - 3 * Px(Pad) < Px(FieldMin);
+end;
+
+{ The top of the row under the field (Narrow). }
+function TGittanSearchView.SecondRowTop: integer;
+begin
+  if Stacked then
+    Result := BarHeight - Px(2)
+  else
+    Result := BarHeight - Px(4);
 end;
 
 function TGittanSearchView.HeadHeight: integer;
 begin
   Result := BarHeight;
-  if Narrow then
+  if Stacked then
+    Result := SecondRowTop + Max(FRowH, Px(SwitchHeight)) + Px(6)
+  else if Narrow then
     Inc(Result, FRowH);
 end;
 
 procedure TGittanSearchView.PlaceBox;
 begin
-  FBox.SetBounds(Px(Pad), Px(6), Min(Px(FieldWidth), Max(Px(120),
-    ClientWidth - 3 * (Px(SwitchWidth) + Px(4)) - 3 * Px(Pad))), FBox.Height);
+  if Stacked then
+    FBox.SetBounds(Px(Pad), Px(6), Max(Px(SwitchWidth), ClientWidth - 2 * Px(Pad)),
+      FBox.Height)
+  else
+    FBox.SetBounds(Px(Pad), Px(6), Min(Px(FieldWidth), ClientWidth - 3 * (Px(SwitchWidth) +
+      Px(4)) - 3 * Px(Pad)), FBox.Height);
 end;
 
 { Where what was found is written: beside the switches, or on its own
@@ -518,8 +573,11 @@ var
   Right: integer;
 begin
   Right := ClientWidth - Px(Pad) - Px(ScrollBarWidth);
-  if Narrow then
-    Result := Rect(Px(Pad), BarHeight - Px(4), Right, HeadHeight - 1)
+  if Stacked then
+    Result := Rect(SwitchRect(High(TGittanSearchSwitch)).Right + Px(Pad) + Px(4),
+      SecondRowTop, Right, HeadHeight - 1)
+  else if Narrow then
+    Result := Rect(Px(Pad), SecondRowTop, Right, HeadHeight - 1)
   else
     Result := Rect(SwitchRect(High(TGittanSearchSwitch)).Right + Px(Pad) + Px(4), 0, Right,
       HeadHeight - 1);
@@ -529,8 +587,16 @@ function TGittanSearchView.SwitchRect(ASwitch: TGittanSearchSwitch): TRect;
 var
   X, Y: integer;
 begin
-  X := FBox.Left + FBox.Width + Px(Pad) + Ord(ASwitch) * (Px(SwitchWidth) + Px(4));
-  Y := (BarHeight - Px(SwitchHeight)) div 2;
+  if Stacked then
+  begin
+    X := Px(Pad) + Ord(ASwitch) * (Px(SwitchWidth) + Px(4));
+    Y := SecondRowTop + (HeadHeight - SecondRowTop - Px(SwitchHeight)) div 2;
+  end
+  else
+  begin
+    X := FBox.Left + FBox.Width + Px(Pad) + Ord(ASwitch) * (Px(SwitchWidth) + Px(4));
+    Y := (BarHeight - Px(SwitchHeight)) div 2;
+  end;
   Result := Rect(X, Y, X + Px(SwitchWidth), Y + Px(SwitchHeight));
 end;
 
@@ -554,7 +620,11 @@ begin
     Ord(swCase): Hint := rsSearchCase;
     Ord(swWord): Hint := rsSearchWord;
     Ord(swRegex): Hint := rsSearchRegex;
-    SummaryHot: Hint := FError;
+    SummaryHot:
+      if FError <> '' then
+        Hint := FError
+      else
+        Hint := FWarning;
     else
       Hint := '';
   end;
@@ -861,13 +931,15 @@ begin
         Px(8), Px(8));
     end;
   end;
-  if (FError <> '') and not FBusy then
+  if ((FError <> '') or (FWarning <> '')) and not FBusy then
     Canvas.Font.Color := FErrorColor
   else
     Canvas.Font.Color := FDim;
   Canvas.Brush.Style := bsClear;
   R := SummaryRect;
-  if Narrow then
+  if Stacked then
+    Canvas.TextRect(R, R.Left, (R.Top + R.Bottom - TextH) div 2, Summary)
+  else if Narrow then
     Canvas.TextRect(R, R.Left, Head - 1 - FRowH + (FRowH - TextH) div 2, Summary)
   else if R.Left < R.Right then
     Canvas.TextRect(R, R.Left, (Head - TextH) div 2, Summary);
@@ -996,7 +1068,8 @@ begin
   Hot := SwitchAt(X, Y);
   { git's reason may come after the whole expression, which the row
     cuts: the hint has all of it. }
-  if (Hot < 0) and (FError <> '') and not FBusy and PtInRect(SummaryRect, Point(X, Y)) then
+  if (Hot < 0) and ((FError <> '') or (FWarning <> '')) and not FBusy and
+    PtInRect(SummaryRect, Point(X, Y)) then
     Hot := SummaryHot;
   SetHot(Hot);
 end;

@@ -180,10 +180,11 @@ begin
     FileTree.Selected := nil;
     OpenFile(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath));
   end;
-  { The translation view shows a .po file's entries, not its lines: the
+  { The translation view shows a .po file's entries, not its lines, and
+    the image comparison a text image's pictures (an XPM, an SVG): the
     file is opened as text for one of those, View > Translations left
-    on. }
-  if (ALine > 0) and (FView = gvTranslation) and (ShownRelPath = APath) then
+    on, as a pick among the files still shows them. }
+  if (ALine > 0) and (FView in [gvTranslation, gvImage]) and (ShownRelPath = APath) then
   begin
     { A file picked in the tree later must fire the selection event. }
     FileTree.Selected := nil;
