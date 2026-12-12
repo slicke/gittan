@@ -44,6 +44,12 @@ type
     Pairs: TGittanKeepArray;
     Line, Added, Deleted: integer;
     Text: string;
+    {** How a block's added and deleted lines end, a character each in
+      their order: '0', '1' with a CR (CrMark), '2' without a newline
+      at the end, '3' both. The pairs hold the lines alone, so an edit
+      of a line's ending, LF to CRLF or of the last line's newline, is
+      seen here alone. }
+    Ends: string;
   end;
   TGittanChanges = array of TGittanChange;
 
@@ -65,8 +71,8 @@ function FileChangesOf(const APath: string; ALines: TStrings; ASplit: boolean;
   AAdded, ADeleted: integer): TGittanChanges;
 
 {** Whether A and B are the same change: the same file whole, or blocks
-  of it with the same pairs (where they are aside) and the same lines
-  without a newline at the end (NoNewlineNote in their text). }
+  of it with the same pairs (where they are aside) and the same Ends:
+  a CR or none, and a newline or none at the end. }
 function SameChange(const A, B: TGittanChange): boolean;
 
 {** Whether A and B show the same: the same line counts and text, which
@@ -161,10 +167,13 @@ function MoveCommit(var APlan: TGittanComposePlan; AIndex, ADelta: integer): int
   each one before it, to each '[' in turn whose own ']' it is (the
   brackets counted, JSON strings passed over, so a "[]" in the prose
   before it is not read as the whole), the first that parses as an
-  array whose first item is an object; failing that the first empty
-  one; nil when none does. With AAnyObject an array with an object
-  anywhere in it does too, for the answers whose items are read one by
-  one and a stray one is passed over. Nil too when a '[' before the one
+  array whose first item is an object and is not inside another array
+  that parses ([[{...}]] has no such array); failing that the first
+  empty one; nil when none does. With AAnyObject an array with an
+  object anywhere in it does too, for the answers whose items are read
+  one by one and a stray one is passed over, and failing all that an
+  answer that is a valid array alone, in a code fence at most, whatever
+  its items ("[null]", no findings). Nil too when a '[' before the one
   found opens objects (a brace next, or with AAnyObject a brace that
   starts a later item of its own, after one of its commas) and does not
   parse up to its own ']': the answer was broken, and a later "[]" or
@@ -262,7 +271,7 @@ function FileChangesOf(const APath: string; ALines: TStrings; ASplit: boolean;
 var
   Text, Whole: TStringList;
   Change: TGittanChange;
-  i, First, NewLine, Seen, n: integer;
+  i, k, First, NewLine, Seen, n: integer;
   Skipped: boolean;
 begin
   Result := nil;
@@ -295,6 +304,10 @@ begin
           Inc(Change.Added);
         Inc(i);
       end;
+      SetLength(Change.Ends, i - First);
+      for k := First to i - 1 do
+        Change.Ends[k - First + 1] := Chr(Ord('0') + Ord(HasCr(ALines, k)) +
+          2 * Ord(HasNoNewline(ALines, k)));
       Inc(n);
       Text.Clear;
       AddBlockText(ALines, First, i - 1, NewLine, Text);
@@ -330,29 +343,6 @@ begin
   end;
 end;
 
-{ The added and deleted lines of a block's text that have no newline
-  (a NoNewlineNote after them), one per line: the pairs hold the lines
-  alone, so an edit of the last line's ending is only seen here. The
-  unchanged lines around the block are passed over. }
-function NoNewlineMarks(const AText: string): string;
-var
-  Note: string;
-  At, LineStart: integer;
-begin
-  Result := '';
-  Note := #10 + NoNewlineNote + #10;
-  At := Pos(Note, AText);
-  while At > 0 do
-  begin
-    LineStart := At;
-    while (LineStart > 1) and (AText[LineStart - 1] <> #10) do
-      Dec(LineStart);
-    if (LineStart < At) and (AText[LineStart] in ['+', '-']) then
-      Result := Result + Copy(AText, LineStart, At - LineStart) + #10;
-    At := Pos(Note, AText, At + 1);
-  end;
-end;
-
 function SameChange(const A, B: TGittanChange): boolean;
 var
   i: integer;
@@ -364,7 +354,7 @@ begin
       if not SameKeep(A.Pairs[i], B.Pairs[i]) then
         Exit(False);
   if Result and (A.Block <> 0) then
-    Result := NoNewlineMarks(A.Text) = NoNewlineMarks(B.Text);
+    Result := A.Ends = B.Ends;
 end;
 
 function SameShown(const A, B: TGittanChange): boolean;
@@ -1420,8 +1410,45 @@ const
 var
   Opens, Matches, Order: array of integer;
   Data: TJSONData;
-  i, o, n, k: integer;
+  i, o, n, k, First, Last: integer;
   Empty: boolean;
+
+  { The '[' Opens[AOpen] is inside an array that parses: an item of it,
+    or deeper, and no answer of its own, as in [[{...}]]. }
+  function InsideArray(AOpen: integer): boolean;
+  var
+    j: integer;
+  begin
+    for j := 0 to AOpen - 1 do
+      if (Matches[j] > Matches[AOpen]) and ParsesFrom(Opens[j]) then
+        Exit(True);
+    Result := False;
+  end;
+
+  { AText[AFirst..ALast] without the blanks around it and, when it is
+    in a code fence, the fence's lines. }
+  procedure Fenced(var AFirst, ALast: integer);
+
+    procedure TrimEnds;
+    begin
+      while (AFirst <= ALast) and (AText[AFirst] in [' ', #9, #10, #13]) do
+        Inc(AFirst);
+      while (ALast >= AFirst) and (AText[ALast] in [' ', #9, #10, #13]) do
+        Dec(ALast);
+    end;
+
+  begin
+    TrimEnds;
+    if (ALast - AFirst >= 5) and (Copy(AText, AFirst, 3) = '```') and
+      (Copy(AText, ALast - 2, 3) = '```') then
+    begin
+      while (AFirst <= ALast) and (AText[AFirst] <> #10) do
+        Inc(AFirst);
+      Dec(ALast, 3);
+      TrimEnds;
+    end;
+  end;
+
 begin
   Result := nil;
   Opens := nil;
@@ -1450,6 +1477,8 @@ begin
     for i := 0 to High(Order) do
     begin
       o := Order[i];
+      if InsideArray(o) then
+        Continue;
       try
         Data := GetJSON(Copy(AText, Opens[o], Matches[o] - Opens[o] + 1));
       except
@@ -1471,6 +1500,26 @@ begin
       end;
       Data.Free;
     end;
+  { An answer that is an array and nothing else, a code fence around it
+    at most, is the answer whatever its items are, for the answers read
+    item by item: "[null]" is no finding, not a broken answer. }
+  if AAnyObject then
+  begin
+    First := 1;
+    Last := Length(AText);
+    Fenced(First, Last);
+    if (First <= Last) and (AText[First] = '[') and (MatchClose(First) = Last) then
+    begin
+      try
+        Data := GetJSON(Copy(AText, First, Last - First + 1));
+      except
+        Exit;
+      end;
+      if Data is TJSONArray then
+        Exit(TJSONArray(Data));
+      Data.Free;
+    end;
+  end;
 end;
 
 function MessageSubject(const AMessage: string): string;

@@ -49,6 +49,7 @@ type
     procedure TestWholeCut;
     procedure TestNoNewline;
     procedure TestNoNewlineLost;
+    procedure TestCrLost;
     procedure TestFindJSONArray;
     procedure TestInput;
     procedure TestParse;
@@ -669,6 +670,34 @@ begin
   AssertEquals('none lost', '', ChangeLost(Now, Copy(Now)));
 end;
 
+{ A line whose end went from LF to CRLF is another change, though its
+  text is the same; the same lines further down are the same change. }
+procedure TComposeTest.TestCrLost;
+var
+  C, Now: TGittanChanges;
+begin
+  Lines([' one', '-two', '+TWO']);
+  C := FileChangesOf('a.txt', FLines, True, 1, 1);
+  Lines([' one', '-two', '+TWO']);
+  FLines.Objects[2] := CrMark;
+  Now := FileChangesOf('a.txt', FLines, True, 1, 1);
+  AssertEquals('01', Now[0].Ends);
+  AssertFalse('a CR added', SameChange(C[0], Now[0]));
+  AssertEquals('lost, a CR added', 'a.txt', ChangeLost(C, Now));
+  Lines([' zero', ' one', '-two', '+TWO']);
+  FLines.Objects[3] := CrMark;
+  C := FileChangesOf('a.txt', FLines, True, 1, 1);
+  AssertTrue('moved down a line', SameChange(Now[0], C[0]));
+  { A CR before no newline is another end than either alone. }
+  Lines([' one', '-two', '+TWO']);
+  FLines.Objects[2] := NoNewlineCrMark;
+  C := FileChangesOf('a.txt', FLines, True, 1, 1);
+  AssertFalse('no newline after the CR', SameChange(Now[0], C[0]));
+  FLines.Objects[2] := NoNewlineMark;
+  AssertFalse('no CR before no newline',
+    SameChange(FileChangesOf('a.txt', FLines, True, 1, 1)[0], C[0]));
+end;
+
 procedure TComposeTest.TestFindJSONArray;
 
   function Count(AData: TJSONArray): string;
@@ -713,6 +742,18 @@ begin
     Count(FindJSONArray('[See {details}] [{"a":1}]')));
   AssertEquals('broken, an object after a string', 'nil',
     Found('["x, {y}", {"a":1,}] and []'));
+  { An array inside an answer is no answer of its own, though the
+    answer's items are no objects; read item by item, the answer is
+    the outer array, whose items are passed over. }
+  AssertEquals('nested, strict', 'nil',
+    Count(FindJSONArray('[[{"path":"a","line":1,"body":"x"}]]')));
+  AssertEquals('nested', '1', Found('[[{"path":"a","line":1,"body":"x"}]]'));
+  { An answer that is an array alone is one, whatever its items; with
+    prose around it an array of objects is still wanted. }
+  AssertEquals('null alone', '1', Found('[null]'));
+  AssertEquals('null in a fence', '1', Found('```json'#10'[null]'#10'```'));
+  AssertEquals('null with prose', 'nil', Found('None: [null]'));
+  AssertEquals('null alone, strict', 'nil', Count(FindJSONArray('[null]')));
 end;
 
 procedure TComposeTest.TestSync;

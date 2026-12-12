@@ -383,6 +383,13 @@ begin
     '[null,{"path":"a","line":3,"body":"x"}]', 'Claude Code', T));
   AssertEquals(1, Length(T));
   AssertEquals(3, T[0].Line);
+  { An answer that is an array alone gives what it has, nothing for a
+    stray item, and a finding nested in an item is no finding. }
+  AssertTrue('a stray item alone', ParseReviewFindings('[null]', 'Claude Code', T));
+  AssertEquals(0, Length(T));
+  AssertTrue('a finding nested', ParseReviewFindings(
+    '[[{"path":"a","line":1,"body":"x"}]]', 'Claude Code', T));
+  AssertEquals(0, Length(T));
   AssertFalse('no array', ParseReviewFindings('Nothing to point out.', 'Claude Code', T));
   AssertFalse('not JSON', ParseReviewFindings('[oops', 'Claude Code', T));
   { A broken answer is no answer: not the "[]" of the prose after it,
@@ -541,6 +548,8 @@ begin
     '[null,{"path":"src/a.pp","line":5}]', F));
   AssertEquals(1, Length(F));
   AssertEquals('src/a.pp', F[0].Path);
+  AssertTrue('a stray item alone', ParseFoundFiles('[null]', F));
+  AssertEquals(0, Length(F));
   AssertFalse('no array', ParseFoundFiles('It is in the parser.', F));
   Many := '[';
   for i := 1 to 15 do
