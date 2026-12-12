@@ -52,6 +52,8 @@ resourcestring
   rsAbsorbNoBase = 'Could not find where the branch leaves %s.';
   rsAbsorbMoved = 'The branch has moved since the changes were read; try again.';
   rsAbsorbNotUndone = 'The fixup commits made could not be taken back: %s';
+  rsAbsorbLeft = 'Fixup commit %s was made all the same; it is left on the branch with ' +
+    'any made before it, since Gittan could not make sure nothing else is among them.';
   rsAbsorbSpecFile = 'Could not write %s.';
   rsAbsorbStashConflicts = 'The changes went into their commits, but putting back what ' +
     'was left in the work tree gave conflicts; git keeps it in the stash too.';
@@ -631,6 +633,24 @@ var
     end;
   end;
 
+  { Whether HEAD is AId, a commit with one parent, the fixup made last
+    by this run or the plan's HEAD before the first one. }
+  function OwnFixup(const AId: string): boolean;
+  var
+    Line: string;
+    Ids: TStringArray;
+  begin
+    Result := False;
+    if not RunGitIn(ARepo.Root, ['rev-list', '--parents', '-n', '1', 'HEAD'], Line, Err) then
+      Exit;
+    Ids := Trim(Line).Split([' ']);
+    if ACommits > 0 then
+      Line := LastFixup
+    else
+      Line := APlan.Head;
+    Result := (Length(Ids) = 2) and (Ids[0] = AId) and (Ids[1] = Line);
+  end;
+
 begin
   ACommits := 0;
   AConflicts := False;
@@ -681,6 +701,21 @@ begin
         if not ARepo.Commit(FixupSubject(Steps, t), Paths, False, Id, Parts, AOptions) then
         begin
           AError := ARepo.Error;
+          { Written all the same (Id set: it could not be checked, or
+            another commit or a merge got in): taken back with the
+            others when HEAD is this fixup on the one before it, else
+            all of them are left, as a reset would take what got in
+            with them. }
+          if (Id <> '') and OwnFixup(Id) then
+          begin
+            Committed.AddStrings(Paths);
+            Inc(ACommits);
+          end
+          else if Id <> '' then
+          begin
+            Rebasing := True;
+            AError := AError + LineEnding + Format(rsAbsorbLeft, [Copy(Id, 1, 7)]);
+          end;
           Exit;
         end;
         Committed.AddStrings(Paths);

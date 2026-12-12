@@ -49,6 +49,7 @@ type
     procedure TestBuildMerges;
     procedure TestRunUndone;
     procedure TestRunRebaseRefused;
+    procedure TestRunRaced;
   end;
 
 implementation
@@ -714,6 +715,48 @@ begin
       ReadLines('a.txt'));
     AssertEquals('alpha|beta!!|gamma', ReadLines('b.txt'));
     AssertEquals('no stash left', '', GitOut(['stash', 'list']));
+  finally
+    Plan.Free;
+  end;
+end;
+
+{ A fixup commit written with another made on top of it (a post-commit
+  hook): Commit fails with its id, and the run leaves both on the branch
+  and says so, since taking the fixup back would take the other too. }
+procedure TAbsorbTest.TestRunRaced;
+var
+  Plan: TGittanAbsorbPlan;
+  Commits: integer;
+  Conflicts, Stopped: boolean;
+  Err, Hook: string;
+begin
+  MakeBranch;
+  ChangeWorkTree;
+  Hook := IncludeTrailingPathDelimiter(FDir) + '.git' + PathDelim + 'hooks' + PathDelim +
+    'post-commit';
+  ForceDirectories(ExtractFileDir(Hook));
+  with TStringList.Create do
+  try
+    Add('#!/bin/sh');
+    Add('[ -f .git/once ] && exit 0');
+    Add('touch .git/once');
+    Add('git commit -q --allow-empty -m Other');
+    TextLineBreakStyle := tlbsLF;
+    SaveToFile(Hook);
+  finally
+    Free;
+  end;
+  {$ifdef unix}
+  FpChmod(Hook, &755);
+  {$endif}
+  Plan := TGittanAbsorbPlan.Create;
+  try
+    AssertEquals('', Build(Plan, ['a.txt', 'b.txt', 'c.txt']));
+    AssertFalse('raced', AbsorbRun(FRepo, Plan, [True, True, True, True, True], [],
+      Commits, Conflicts, Stopped, Err));
+    AssertEquals('none counted', 0, Commits);
+    AssertTrue(Err, Pos('is left on the branch', Err) > 0);
+    AssertEquals('Other|fixup! Change two|Change beta|Change five|Change two|Base', Subjects);
   finally
     Plan.Free;
   end;

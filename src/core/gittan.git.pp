@@ -638,7 +638,10 @@ type
       branch could not be made, nothing was committed, or a file of
       ARest is not in the commit to go back to (a new file, a rename),
       which is refused before anything is done; the branch is then gone
-      again and HEAD where it was. ARest holds, for each file
+      again and HEAD where it was. A commit that failed but was written
+      all the same (AId set: it could not be checked, or a merge begun
+      meanwhile went into it) stays, with HEAD on AName and Error
+      saying so. ARest holds, for each file
       of AParts, the work tree's text without what went into the commit
       (LeaveOutText with AOthers), written to the file once HEAD is
       back. ABack tells whether HEAD is back; when it is not (the switch
@@ -5679,21 +5682,29 @@ var
     j: integer;
 
     { update-index --force-remove of the Gone paths, in AIndex ('' for
-      the repository's): that name alone, not what is under it. }
+      the repository's): that name alone, not what is under it. The
+      names go on its standard input, NUL separated, so many of them do
+      not grow the command line past what Windows takes; the real
+      index again for a second or two while another git holds
+      index.lock, as RunUnlocked does. }
     function RemoveGone(const AIndex: string): boolean;
     var
-      k: integer;
+      Tries: integer;
+      Why: string;
     begin
-      Args := nil;
-      AddArg(Args, 'update-index');
-      AddArg(Args, '--force-remove');
-      AddArg(Args, '--');
-      for k := 0 to Gone.Count - 1 do
-        AddArg(Args, Gone[k]);
-      if AIndex = '' then
-        Result := RunUnlocked(Args)
-      else
-        Result := RunGit(FRoot, Args, Output, AIndex);
+      Tries := 0;
+      repeat
+        Result := RunGitEnv(FRoot, ['update-index', '--force-remove', '-z', '--stdin'], [],
+          Output, Why, AIndex, nil, nil, NulList(Gone));
+        if Result then
+          Exit;
+        FError := Why;
+        if (AIndex <> '') or (Pos('index.lock', Why) = 0) then
+          Exit;
+        Inc(Tries);
+        if Tries < 10 then
+          Sleep(150);
+      until Tries = 10;
     end;
 
     { HEAD is a branch with no commit yet: its name read and no ref of
@@ -5827,7 +5838,10 @@ var
       merge commit: said, so that nothing goes on from it, with its id,
       which tells a commit made from one that was refused. The index is
       the merge's to finish now, and left alone. A look that fails is
-      no answer either: the commit is made, unchecked, and said so. }
+      no answer either: the commit is made, unchecked, and said so,
+      and the real index is left as it was, since what HEAD is now is
+      not known to reset it against: the files committed may show as
+      staged still, which is said too. }
     if not RunGit(FRoot, ['rev-list', '--parents', '-n', '1', 'HEAD'], Output) then
     begin
       Err := FError;
@@ -5835,7 +5849,8 @@ var
         AId := Trim(Output);
       if AId = '' then
         AId := '?';
-      FError := 'The commit was made but could not be checked: ' + Err;
+      FError := 'The commit was made but could not be checked: ' + Err + LineEnding +
+        'The index was left as it was, so the committed files may show as staged.';
       Exit(False);
     end;
     Parents := Trim(Output).Split([' ']);
@@ -7015,6 +7030,16 @@ begin
   if not Commit(AMessage, APaths, False, AId, AParts, AOptions) then
   begin
     Err := FError;
+    { A commit written all the same (one that could not be checked, or
+      that a merge begun meanwhile took) is kept: HEAD stays on the new
+      branch with it, which a switch back and a forced delete would
+      leave reachable from nothing. }
+    if AId <> '' then
+    begin
+      FError := Err + LineEnding + Format('The commit is kept on %s, which you are on now.',
+        [AName]);
+      Exit(False);
+    end;
     if Switch(From, False, Detached) then
       DeleteBranch(AName, True, NotMerged)
     else

@@ -104,6 +104,7 @@ type
     procedure TestCommitPartOfDeletedScript;
     procedure TestCommitDeletedNowFolder;
     procedure TestCommitThroughIndexRaced;
+    procedure TestCommitUnchecked;
     procedure TestCommitMerge;
     procedure TestCommitRenameBack;
     procedure TestCommitRenameBackLink;
@@ -2726,6 +2727,44 @@ begin
   {$ENDIF}
 end;
 
+{ A commit made whose HEAD cannot be read after it (a post-commit hook
+  points HEAD at no branch): said as made but not checked, with the
+  index left as it was, which the error says too. }
+procedure TGitRepoTest.TestCommitUnchecked;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, Text: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  WriteFile('.git/hooks/post-commit',
+    '#!/bin/sh'#10'git symbolic-ref HEAD refs/heads/nowhere'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/hooks/post-commit'], Text, Code, []);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    AssertFalse(FRepo.Commit('part', Paths, False, Id, Parts));
+    AssertEquals('?', Id);
+    AssertTrue(FRepo.Error, Pos('could not be checked', FRepo.Error) > 0);
+    AssertTrue(FRepo.Error, Pos('The index was left as it was', FRepo.Error) > 0);
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
+end;
+
 procedure TGitRepoTest.TestCommitParts;
 var
   Paths: TStringList;
@@ -4905,6 +4944,30 @@ begin
     AssertEquals(' M a.txt'#0'M  staged.txt'#0'?? other.txt'#0,
       Git(['status', '--porcelain', '-z']));
     DeleteFile(Hook);
+
+    {$ifdef UNIX}
+    { A commit written but not as asked (another made on top of it by a
+      post-commit hook): kept, with HEAD on the new branch. }
+    WriteFile('.git/hooks/post-commit',
+      '#!/bin/sh'#10'[ -f .git/once ] && exit 0'#10'touch .git/once'#10 +
+      'git commit -q --allow-empty -m other'#10);
+    Hook := IncludeTrailingPathDelimiter(FDir) + SetDirSeparators('.git/hooks/post-commit');
+    RunCommandIndir(FDir, 'chmod', ['+x', Hook], Text, Code, []);
+    Git(['stash', '-u']);
+    WriteFile('a.txt', 'kept'#10);
+    { Through the temporary index, which a part takes. }
+    Parts[0].Path := 'a.txt';
+    Parts[0].Text := 'kept'#10;
+    AssertFalse('kept fails', FRepo.MoveToBranch('kept', 'kept', Paths, Id, Back, Parts));
+    AssertTrue(FRepo.Error, Pos('The commit is kept on kept', FRepo.Error) > 0);
+    AssertFalse('not back', Back);
+    AssertEquals('kept', Trim(Git(['branch', '--show-current'])));
+    AssertEquals('kept'#10, Git(['show', 'kept~1:a.txt']));
+    AssertEquals('kept', Trim(Git(['log', '-1', '--format=%s', 'kept~1'])));
+    DeleteFile(Hook);
+    Git(['switch', '-q', 'work']);
+    Git(['stash', 'pop', '-q']);
+    {$endif}
 
     { From a detached HEAD it goes back to the commit. }
     Git(['stash', '-u']);
