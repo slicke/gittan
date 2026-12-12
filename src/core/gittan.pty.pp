@@ -363,9 +363,23 @@ begin
   Result := Result + StringOfChar('\', Slashes) + '"';
 end;
 
+{ The name of a NAME=value line. A leading = belongs to the name, as
+  in the =C:=C:\dir lines cmd.exe keeps. }
+function EnvName(const ALine: string): string;
+var
+  i: integer;
+begin
+  i := Pos('=', Copy(ALine, 2, MaxInt));
+  if i = 0 then
+    Result := ALine
+  else
+    Result := Copy(ALine, 1, i);
+end;
+
+{ By name alone, so A comes before A0 whatever their values. }
 function CompareEnvNames(AList: TStringList; A, B: integer): integer;
 begin
-  Result := CompareText(AList[A], AList[B]);
+  Result := CompareText(EnvName(AList[A]), EnvName(AList[B]));
 end;
 
 { The NAME=value lines as CreateProcess wants them: UTF-16, sorted by

@@ -310,10 +310,8 @@ begin
   { A shell started again starts on a clean screen. }
   if FUsed then
   begin
-    FScreen.Reset;
-    FScreen.ForgetWorkDir;
+    FScreen.Restart;
     FAltSwitches := FScreen.AltSwitches;
-    FScreen.ClearHistory;
     FScroll := 0;
     FHasSel := False;
   end;
@@ -565,8 +563,8 @@ begin
   FScroll := Min(FScroll, FScreen.HistoryCount);
   { The alternate screen's rows stay where they are while the hidden
     main one's go to the history or come back: a selection on them
-    keeps its rows. }
-  if FHasSel and FScreen.AltScreen then
+    keeps its rows, as does a press that has not moved yet. }
+  if (FHasSel or FSelecting) and FScreen.AltScreen then
   begin
     Inc(FSelA.Line, FScreen.LinesPushed - Before);
     Inc(FSelB.Line, FScreen.LinesPushed - Before);
@@ -574,7 +572,8 @@ begin
   { A selection that reaches rows the screen no longer has would name
     what is written there once it grows again. Rows that went into the
     history are still theirs. }
-  if FHasSel and (Max(FSelA.Line, FSelB.Line) >= FScreen.LinesPushed + FScreen.Rows) then
+  if (FHasSel or FSelecting) and
+    (Max(FSelA.Line, FSelB.Line) >= FScreen.LinesPushed + FScreen.Rows) then
   begin
     FHasSel := False;
     FSelecting := False;
@@ -583,7 +582,7 @@ begin
     (a program redraws them for the new width), so a selection that
     reaches them would name other text; one wholly in the history keeps
     the cells it had. }
-  if FHasSel and (FScreen.Cols < OldCols) and
+  if (FHasSel or FSelecting) and (FScreen.Cols < OldCols) and
     (Max(FSelA.Line, FSelB.Line) >= FScreen.LinesPushed) then
   begin
     FHasSel := False;

@@ -139,6 +139,8 @@ const
   MatchSlots: array[0..2] of string = ('match', 'matchSelected', 'matchContext');
   { The end of a color, as git writes it. }
   ColorReset = #27'[m';
+  { MatchColor as git writes it. }
+  MatchMark = #27'[1;31m';
   { What is kept of a long row before its match. }
   LeadBytes = 40;
   Dots = '...';
@@ -212,11 +214,12 @@ end;
 
 { ALine, a row as git printed it with its matches colored, becomes the
   row as the file has it, and the result is how many bytes its first
-  match has, the one at ACol; 0, with the row left as it came, when no
-  color starts there (an empty match). Nothing comes before the first
-  match but the file's own bytes, so the color at ACol is git's, and
-  what it is there is what is taken out further on, each with the
-  reset after it. A row with that very sequence in it loses it from
+  match has, the one at ACol; 0, with the row left as it came, when
+  git's MatchMark does not start there (an empty match, even on a row
+  whose own bytes have another color there). Nothing comes before the
+  first match but the file's own bytes, so the mark at ACol is git's,
+  and it is taken out further on, each with the reset after it. A row
+  with that very sequence in it loses it from
   the list's text; the file is opened by its row and column all the
   same. FitLine keeps no more than MaxSearchLine bytes from ACol on and
   ends them where a character starts, so once such a byte is there past
@@ -239,16 +242,8 @@ var
 
 begin
   Result := 0;
-  if (ACol < 1) or (ACol + 2 > Length(ALine)) or (ALine[ACol] <> #27) or
-    (ALine[ACol + 1] <> '[') then
-    Exit;
-  E := ACol + 2;
-  while (E <= Length(ALine)) and (ALine[E] in ['0'..'9', ';']) do
-    Inc(E);
-  if (E > Length(ALine)) or (ALine[E] <> 'm') then
-    Exit;
-  Mark := Copy(ALine, ACol, E - ACol + 1);
-  if Mark = ColorReset then
+  Mark := MatchMark;
+  if (ACol < 1) or (Copy(ALine, ACol, Length(Mark)) <> Mark) then
     Exit;
   { The marks only take bytes away. }
   SetLength(Plain, Length(ALine));

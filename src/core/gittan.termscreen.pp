@@ -197,6 +197,10 @@ type
     procedure ForgetWorkDir;
     {** Forgets the history. }
     procedure ClearHistory;
+    {** A clean screen for the next shell: Reset, ForgetWorkDir and
+      ClearHistory, and the hyperlinks and clusters forgotten too, which
+      no cell names any more. }
+    procedure Restart;
     {** What the terminal answers the program (to write to the pty)
       since the last call. }
     function TakeResponse: string;
@@ -559,6 +563,17 @@ begin
   FHistStart := 0;
   FHistCount := 0;
   Inc(FVersion);
+end;
+
+procedure TGittanTermScreen.Restart;
+begin
+  Reset;
+  ForgetWorkDir;
+  ClearHistory;
+  FClusters.Clear;
+  FClusterText := nil;
+  FLinks.Clear;
+  FLinkText := nil;
 end;
 
 function TGittanTermScreen.TakeUnmoved: int64;

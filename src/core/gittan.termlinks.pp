@@ -140,6 +140,7 @@ var
   function Url(APos: integer): integer;
   var
     Stop, Parens, Squares, TailParens, TailSquares: integer;
+    Angled: boolean;
   begin
     { In one pass, counted once: counted again for every bracket taken
       off its end, a row of thousands of them was millions of bytes read
@@ -180,8 +181,11 @@ var
     end;
     { The sentence's own punctuation after it, and a bracket that
       closes one opened before the address: one of its own kind, so the
-      "]" of "[https://host/a(b]" is not taken for the "(" 's. }
-    while Stop > APos do
+      "]" of "[https://host/a(b]" is not taken for the "(" 's. Between
+      "<" and ">" the whole of it is the address's. }
+    Angled := (APos > 1) and (AText[APos - 1] = '<') and (Stop <= Length(AText)) and
+      (AText[Stop] = '>');
+    while (Stop > APos) and not Angled do
       case AText[Stop - 1] of
         '.', ',', ';', ':', '!', '?':
           Dec(Stop);

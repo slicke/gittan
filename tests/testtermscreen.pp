@@ -787,6 +787,16 @@ begin
   AssertTrue(FScreen[0]^.Cells[8].Link = 0);
   FScreen.Resize(10, 4);
   AssertEquals('', FScreen.LinkText(99));
+  { A reset keeps the links the history may still name; a new shell
+    (Restart) starts with none, so the first address is the first
+    link again. }
+  FScreen.Write(Esc + ']8;;http://v' + #7 + 'g' + Esc + ']8;;' + #7 + Esc + 'c');
+  AssertEquals('http://w', FScreen.LinkText(4));
+  FScreen.Restart;
+  AssertEquals('', FScreen.LinkText(4));
+  FScreen.Write(Esc + ']8;;http://u' + #7 + 'h' + Esc + ']8;;' + #7);
+  AssertEquals(1, integer(FScreen[0]^.Cells[0].Link));
+  AssertEquals('http://u', FScreen.LinkText(1));
   AssertEquals('/tmp/a b', DecodeFileUrl('file:///tmp/a%20b'));
   AssertEquals('', DecodeFileUrl('http://x'));
   { The scheme in any case; the path kept as it is. }

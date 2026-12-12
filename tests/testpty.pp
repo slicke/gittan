@@ -487,12 +487,14 @@ var
   {$endif}
 
   { A line for sh that prints still-open or was-closed for descriptor
-    High of the process APid. }
+    High of the process APid; on FreeBSD procstat-failed when procstat
+    does, whose empty answer would look closed. }
   function OpenCheck(const APid: string): string;
   begin
     {$ifdef freebsd}
-    Result := 'procstat -f ' + APid + ' | awk ''$3 == "' + IntToStr(High) +
-      '" { f = 1 } END { if (f) print "still-open"; else print "was-closed" }''';
+    Result := 'if out=$(procstat -f ' + APid + '); then echo "$out" | awk ''$3 == "' +
+      IntToStr(High) + '" { f = 1 } END { if (f) print "still-open"; else print "was-closed" }''; ' +
+      'else echo procstat-failed; fi';
     {$else}
     Result := 'if [ -e /dev/fd/' + IntToStr(High) + ' ]; then echo still-open; ' +
       'else echo was-closed; fi';

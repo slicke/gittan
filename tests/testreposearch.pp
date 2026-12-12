@@ -249,6 +249,13 @@ begin
   AssertEquals(5, H[0].Start);
   AssertEquals(0, H[0].Len);
   AssertEquals('x = foo123;', H[0].Line);
+  { An empty match where the file has a color of its own: the file's
+    sequence is no mark, and nothing is measured. }
+  H := ParseSearch(Rec('a', 1, 1, #27'[32mgreen'#27'[m tail'), Opt('^', False, False, True),
+    10, More);
+  AssertEquals(1, H[0].Start);
+  AssertEquals(0, H[0].Len);
+  AssertEquals(' [32mgreen [m tail', H[0].Line);
   { An escape sequence of the file's own before the match stays, as a
     blank each control character. }
   H := ParseSearch(Rec('a', 1, 6, 'a'#27'[m ' + On + 'b' + Off), Opt('b', False, False, True),
