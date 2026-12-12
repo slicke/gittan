@@ -2910,6 +2910,22 @@ begin
     AssertTrue(FRepo.Error, FRepo.Commit('renamed script', Paths, False, Id, nil,
       [coNoOperation]));
     AssertEquals('the mode it had', '100755', Copy(Git(['ls-tree', 'HEAD', 'tool.sh']), 1, 6));
+    {$IFDEF UNIX}
+    { A hard link elsewhere gives the file two links: the old spelling
+      is still no name of its own. }
+    if FpLink(IncludeTrailingPathDelimiter(FDir) + 'tool.sh',
+      IncludeTrailingPathDelimiter(FDir) + 'backup.sh') = 0 then
+    begin
+      Git(['mv', 'tool.sh', 'TOOL.sh']);
+      Paths.Clear;
+      Paths.Add('TOOL.sh');
+      AssertTrue(FRepo.Error, FRepo.Commit('renamed linked script', Paths, False, Id, nil,
+        [coNoOperation]));
+      Tree := Git(['ls-tree', '-z', '--name-only', 'HEAD']);
+      AssertTrue(Tree, Pos('TOOL.sh'#0, Tree) > 0);
+      AssertFalse(Tree, Pos('tool.sh'#0, Tree) > 0);
+    end;
+    {$ENDIF}
   finally
     Paths.Free;
   end;

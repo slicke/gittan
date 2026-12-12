@@ -4856,11 +4856,45 @@ begin
 end;
 {$ENDIF}
 
+{ Whether the folder of AFull lists its name as written, byte for byte:
+  a name of its own, not another spelling of one there. }
+function NameListed(const AFull: string): boolean;
+var
+  Rec: TSearchRec;
+  Name: string;
+begin
+  Result := False;
+  Name := ExtractFileName(AFull);
+  if FindFirst(ExtractFilePath(AFull) + AllFilesMask, faAnyFile, Rec) = 0 then
+    try
+      repeat
+        if Rec.Name = Name then
+          Exit(True);
+      until FindNext(Rec) <> 0;
+    finally
+      FindClose(Rec);
+    end;
+end;
+
+function SameDiskEntry(const A, B: string): boolean; forward;
+
+{ Whether A, a file with more than one link that is the same file as B,
+  is B's own name under another spelling, not a hard link of its own:
+  their folders are one, and the name is the same or not listed as A
+  writes it (a volume that ignores case lists the name it keeps). }
+function SpellingOf(const A, B: string): boolean;
+begin
+  Result := SameDiskEntry(ExcludeTrailingPathDelimiter(ExtractFilePath(A)),
+    ExcludeTrailingPathDelimiter(ExtractFilePath(B))) and
+    ((ExtractFileName(A) = ExtractFileName(B)) or not NameListed(A));
+end;
+
 { True when both paths are the same entry on disk: one file under two
   spellings on a volume that ignores case (or composes names), its
   device and inode, or volume and file index, the same. A file with
-  more than one link is not: two hard links are two names of their own,
-  and the old one is a file on disk again. }
+  more than one link is so only when A is no name its folder lists
+  (SpellingOf): two hard links are two names of their own, and the old
+  one is a file on disk again. }
 function SameDiskEntry(const A, B: string): boolean;
 {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
 var
@@ -4868,7 +4902,7 @@ var
 begin
   Result := (FpLStat(A, StA) = 0) and (FpLStat(B, StB) = 0) and
     (StA.st_dev = StB.st_dev) and (StA.st_ino = StB.st_ino) and
-    (fpS_ISDIR(StA.st_mode) or (StA.st_nlink = 1));
+    (fpS_ISDIR(StA.st_mode) or (StA.st_nlink = 1) or SpellingOf(A, B));
 end;
 {$ELSEIF DEFINED(WINDOWS)}
   function Identity(const AName: string; out AInfo: TByHandleInfo): boolean;
@@ -4892,7 +4926,7 @@ begin
     (InfoA.Volume = InfoB.Volume) and (InfoA.IndexHigh = InfoB.IndexHigh) and
     (InfoA.IndexLow = InfoB.IndexLow) and
     { FILE_ATTRIBUTE_DIRECTORY }
-    ((InfoA.Attributes and $10 <> 0) or (InfoA.Links = 1));
+    ((InfoA.Attributes and $10 <> 0) or (InfoA.Links = 1) or SpellingOf(A, B));
 end;
 {$ELSE}
 begin
