@@ -601,14 +601,29 @@ var
     the work tree again, as before, and no stray fixup! commit is left
     on the branch. The paths go to git in a file, as a commit's do, so
     many of them do not grow the command line past what the system
-    takes. False, with git's error after AError, when a reset failed. }
+    takes. The branch goes back only when it is still checked out and
+    its tip still the run's last fixup, the tip checked and moved in one
+    step (update-ref with the old value), so a commit another process
+    made on top meanwhile is not taken off the branch: then nothing is
+    taken back and rsAbsorbLeft says so. False, with git's error after
+    AError, when a reset failed. }
   function UndoCommits: boolean;
   var
-    SpecFile, Spec: string;
+    SpecFile, Spec, Ref: string;
     i: integer;
   begin
-    Result := RunGitIn(ARepo.Root, ['reset', '-q', '--soft', APlan.Head], Output, Err);
-    if Result and (Committed.Count > 0) then
+    if not RunGitIn(ARepo.Root, ['symbolic-ref', '-q', 'HEAD'], Ref, Err) or
+      (Trim(Ref) <> 'refs/heads/' + APlan.Branch) or
+      not RunGitIn(ARepo.Root, ['update-ref', '-m', 'reset: moving to ' + APlan.Head,
+      'refs/heads/' + APlan.Branch, APlan.Head, LastFixup], Output, Err) then
+    begin
+      if AError <> '' then
+        AError := AError + LineEnding;
+      AError := AError + Format(rsAbsorbLeft, [Copy(LastFixup, 1, 7)]);
+      Exit(False);
+    end;
+    Result := True;
+    if Committed.Count > 0 then
     begin
       Spec := '';
       for i := 0 to Committed.Count - 1 do
@@ -709,6 +724,7 @@ begin
           if (Id <> '') and OwnFixup(Id) then
           begin
             Committed.AddStrings(Paths);
+            LastFixup := Id;
             Inc(ACommits);
           end
           else if Id <> '' then
