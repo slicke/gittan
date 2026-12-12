@@ -192,7 +192,8 @@ type
     {** Makes the screen ACols by ARows (at least 2 by 1). }
     procedure Resize(ACols, ARows: integer);
     {** Back to the state a new screen has, the history kept (RIS).
-      The folder OSC 7 named stays: the shell is still in it. }
+      The folder OSC 7 named stays: the shell is still in it, and so
+      does what REP may still write, which only the bytes read fill. }
     procedure Reset;
     {** Forgets the folder OSC 7 named (WorkDir, WorkRemote,
       WorkUnknown), for the next shell, which has not said where it is
@@ -422,6 +423,7 @@ begin
   FCols := EnsureRange(ACols, 2, MaxCols);
   FRows := EnsureRange(ARows, 1, MaxRows);
   Reset;
+  FRepLeft := RepCredit;
   { A new screen has moved nothing, though Reset marks its rows. }
   FMovedFirst := High(int64);
   FMovedLast := Low(int64);
@@ -496,7 +498,9 @@ begin
   FCharsets[1] := 'B';
   FShift := 0;
   FLastChar := 0;
-  FRepLeft := RepCredit;
+  { FRepLeft stays: RIS in the bytes read must not fill it again, or
+    RIS and REP in turn would write without end. A new screen and the
+    next shell get it whole (Create, Restart). }
   FJoinNext := False;
   FAutoWrap := True;
   FOrigin := False;
@@ -575,6 +579,7 @@ end;
 procedure TGittanTermScreen.Restart;
 begin
   Reset;
+  FRepLeft := RepCredit;
   ForgetWorkDir;
   ClearHistory;
   FClusters.Clear;
@@ -675,6 +680,10 @@ begin
   ACount := Min(ACount, ABottom - ATop + 1);
   if ACount <= 0 then
     Exit;
+  { A blank first row now (IL, RI, SD at the top): the history's last
+    line goes on into none. }
+  if ATop = 0 then
+    TopReplaced;
   Moved(ATop, ABottom);
   for i := ABottom downto ATop + ACount do
     FLines[i] := FLines[i - ACount];
@@ -933,7 +942,7 @@ begin
     FixWide(FY, FX);
   { The first row's first cell erased: what is written there next is
     not the end of the history's last line. }
-  if (FY = 0) and ((AMode in [1, 2]) or (FX = 0)) then
+  if (FY = 0) and ((AMode in [1, 2]) or ((AMode = 0) and (FX = 0))) then
     TopReplaced;
   case AMode of
     0: ClearRow(FLines[FY], FX, FCols - 1);
@@ -999,6 +1008,9 @@ var
   Cut: boolean;
 begin
   ACount := Min(ACount, FCols - FX);
+  { Blanks before the first row's text: it is no end of a word above. }
+  if (FY = 0) and (FX = 0) and (ACount > 0) then
+    TopReplaced;
   with FLines[FY] do
   begin
     { Inserting inside a wide character splits it: both halves go.
@@ -1026,6 +1038,10 @@ var
   i: integer;
 begin
   ACount := Min(ACount, FCols - FX);
+  { The first row's first characters gone: what follows them is no end
+    of a word above. }
+  if (FY = 0) and (FX = 0) and (ACount > 0) then
+    TopReplaced;
   with FLines[FY] do
   begin
     if Cells[FX].Ch = TermWideTail then
@@ -1059,6 +1075,10 @@ begin
   ACount := Min(ACount, FBottom - FY + 1);
   if ACount > 0 then
     Moved(FY, FBottom);
+  { Another row is the first now, which the history's last line did
+    not go on into. }
+  if (FY = 0) and (ACount > 0) then
+    TopReplaced;
   for i := FY to FBottom - ACount do
     FLines[i] := FLines[i + ACount];
   for i := FBottom - ACount + 1 to FBottom do
@@ -1326,6 +1346,9 @@ begin
         { A wide character half in the range goes whole: its head left of
           it is seen before the clearing, its tail right of it after. }
         FixWide(FY, FX);
+        { The first row's first cell erased, as EL does it. }
+        if (FY = 0) and (FX = 0) then
+          TopReplaced;
         ClearRow(FLines[FY], FX, FX + N - 1);
         FixWide(FY, Min(FX + N, FCols) - 1);
         { What is under the cursor went: no wrap waits, as in xterm. }

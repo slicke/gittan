@@ -321,7 +321,7 @@ var
   end;
 
 var
-  i, Start, Quote: integer;
+  i, Start, Quote, Next: integer;
 begin
   Result := nil;
   Count := 0;
@@ -332,13 +332,17 @@ begin
       name is the link when it is all a name's characters, and nothing
       in the quotes is one when it is not (a space or a bracket in it),
       so neither a word of it nor what follows a bracket is taken for
-      another file. }
+      another file. The name ends at the quote before `, line `, not at
+      the first quote: a name with a quote in it (`File "a"b.py", line
+      12`) is none, and the part after its quote is no other file. }
     if (AText[i] = '"') and (i > 5) and StartsAt(AText, 'File "', i - 5) then
     begin
-      Quote := i + 1;
-      while (Quote <= Length(AText)) and (AText[Quote] <> '"') do
-        Inc(Quote);
-      if StartsAt(AText, '", line ', Quote) then
+      Quote := Pos('", line ', AText, i + 1);
+      { Not past the next such field: this quote opened none. }
+      Next := Pos('File "', AText, i + 1);
+      if (Next > 0) and (Next < Quote) then
+        Quote := 0;
+      if Quote > 0 then
       begin
         if (Quote > i + 1) and (NameEnd(i + 1) = Quote) then
           Name(i + 1, Quote);

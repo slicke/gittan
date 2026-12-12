@@ -192,6 +192,8 @@ end;
 procedure TTermScreenTest.TestLostWrapped;
 var
   S: TGittanTermScreen;
+  i: integer;
+  Ops: TStringArray;
 begin
   S := TGittanTermScreen.Create(10, 2, 2);
   try
@@ -250,8 +252,44 @@ begin
     AssertFalse('EL 0 from the start', S[-1]^.Wrapped);
     S.Write(#13#10'zzzzzzzzc.c:1' + Esc + '[1K');
     AssertFalse('EL 1', S[-1]^.Wrapped);
+    { An EL mode there is none of erases nothing: the wrap stays. }
+    S.Write(#13#10'wwwwwwwwd.c:1' + #13 + Esc + '[9K');
+    AssertTrue('EL 9', S[-1]^.Wrapped);
   finally
     S.Free;
+  end;
+  { ED 3 with no history: the marker stays until the first row is
+    replaced or its first cells erased, by ECH, ICH, DCH, IL, DL, RI
+    or SD; one farther right leaves it. }
+  S := TGittanTermScreen.Create(10, 2, 2);
+  try
+    S.Write('aaaaaaaaaabbbbbbbbbbcc');
+    AssertEquals('bbbbbbbbbb', S.RowText(0));
+    S.Write(Esc + '[3J');
+    AssertEquals(0, S.HistoryCount);
+    AssertTrue(S.LostWrapped);
+    S.Write(Esc + '[1;3H' + Esc + '[3X' + Esc + '[1;3H' + Esc + '[P' + Esc + '[1;3H' +
+      Esc + '[@');
+    AssertTrue('right of the start', S.LostWrapped);
+    S.Write(Esc + '[2;1H' + Esc + '[X');
+    AssertTrue('another row', S.LostWrapped);
+    S.Write(Esc + '[1;1H' + Esc + '[10X');
+    AssertFalse('ECH', S.LostWrapped);
+  finally
+    S.Free;
+  end;
+  Ops := TStringArray.Create('[@', '[P', '[L', '[M', 'M', '[T');
+  for i := 0 to High(Ops) do
+  begin
+    S := TGittanTermScreen.Create(10, 2, 2);
+    try
+      S.Write('aaaaaaaaaabbbbbbbbbbcc' + Esc + '[3J' + Esc + '[1;1H');
+      AssertTrue(S.LostWrapped);
+      S.Write(Esc + Ops[i]);
+      AssertFalse(IntToStr(i), S.LostWrapped);
+    finally
+      S.Free;
+    end;
   end;
 end;
 
@@ -597,6 +635,9 @@ begin
 end;
 
 procedure TTermScreenTest.TestLimits;
+const
+  { 500 when RIS filled the credit again, every REP its screen. }
+  RisPushed = 429;
 var
   S: string;
   i: integer;
@@ -641,13 +682,14 @@ begin
   FScreen.Write(Esc + '[2;3r' + Esc + '[?6h' + Esc + '[2147483647;1H');
   CheckCursor(0, 2);
   { Many REPs in one write end soon and fill the screen; without
-    autowrap one row's worth is all they write. }
-  FScreen.Reset;
+    autowrap one row's worth is all they write. Restart, not Reset:
+    RIS leaves what REP may write as it was. }
+  FScreen.Restart;
   FScreen.Write('a' + Esc + '[65535b' + Esc + '[65535b');
   CheckRows(['aaaaaaaaaa', 'aaaaaaaaaa', 'aaaaaaaaaa', 'a']);
   { Four screens to start with and four characters a byte after that:
     3329 characters, 329 lines up, not the 4001 the counts ask for. }
-  FScreen.Reset;
+  FScreen.Restart;
   Pushed := FScreen.LinesPushed;
   S := 'a';
   for i := 1 to 100 do
@@ -656,12 +698,22 @@ begin
   AssertEquals(329, FScreen.LinesPushed - Pushed);
   { The same bytes a byte at a time: the same, however the reads cut
     them. }
-  FScreen.Reset;
+  FScreen.Restart;
   Pushed := FScreen.LinesPushed;
   for i := 1 to Length(S) do
     FScreen.Write(S[i]);
   AssertEquals(329, FScreen.LinesPushed - Pushed);
-  FScreen.Reset;
+  { RIS between the REPs fills nothing again: the credit spent stays
+    spent, so RIS and REP in turn write what the bytes allow, not four
+    screens each time. }
+  FScreen.Restart;
+  Pushed := FScreen.LinesPushed;
+  S := '';
+  for i := 1 to 100 do
+    S := S + Esc + 'c' + 'a' + Esc + '[65535b' + Esc + '[65535b';
+  FScreen.Write(S);
+  AssertEquals(RisPushed, FScreen.LinesPushed - Pushed);
+  FScreen.Restart;
   FScreen.Write(Esc + '[?7la' + Esc + '[50b');
   CheckRows(['aaaaaaaaaa', '', '', '']);
   CheckCursor(9, 0);

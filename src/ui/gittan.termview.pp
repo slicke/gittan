@@ -319,6 +319,9 @@ begin
     is gone) must not leave the old one's timer and state behind. }
   FTimer.Enabled := False;
   FRunning := False;
+  { A button held as the last shell ended had its release go nowhere
+    (the panel hid): the next shell's program never saw it pressed. }
+  FMouseHeld := [];
   FreeAndNil(FReader);
   FreeAndNil(FPty);
   FDir := ADir;
@@ -366,6 +369,10 @@ begin
 end;
 
 procedure TGittanTermView.Tick(Sender: TObject);
+const
+  { How long after the shell went the view finishes though the output
+    has not ended, in milliseconds: on Windows past the reader's 2 s. }
+  GoneWait = {$ifdef windows}3000{$else}300{$endif};
 var
   S, R: string;
   Before, Unmoved, MovedFirst, MovedLast: int64;
@@ -471,7 +478,12 @@ begin
   end;
   { The shell is gone and the terminal closed, or a moment has passed
     since it went (a child it left in the background may hold the
-    terminal open); a shell that only closed its terminal still runs. }
+    terminal open); a shell that only closed its terminal still runs.
+    On Windows the reader closes the console itself, once its pipe was
+    quiet for a while after the exit or at most 2 s after it (TGittanPty
+    .WaitReadable), and that ends the output: finishing before it would
+    close the pipe under conhost's last frame. The moment there is
+    longer than that, only for a close that never ends the reader. }
   if FPty.Running then
     FGone := False
   else
@@ -482,7 +494,7 @@ begin
       FGoneAt := GetTickCount64;
     end;
     { Finish frees the reader and the pty: nothing may follow it here. }
-    if not Took and (WasEnded or (GetTickCount64 >= FGoneAt + 300)) then
+    if not Took and (WasEnded or (GetTickCount64 >= FGoneAt + GoneWait)) then
       Finish;
   end;
 end;

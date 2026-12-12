@@ -23,6 +23,7 @@ type
     procedure TestSecretCommand;
     procedure TestGitByAnotherName;
     procedure TestSecretArgs;
+    procedure TestManyEnvSettings;
     procedure TestRunToolLogs;
   end;
 
@@ -338,6 +339,8 @@ begin
     Log.Add('/usr/bin/env', '', ['-S', 'GH_TOKEN=secret sh -c true'], 0, True, 0, '', '');
     Log.Add('/usr/bin/env', '', ['-iSGH_TOKEN=secret sh', '--split-string=T=s x',
       '--split-string', 'U=v y', '-S', 'cmd arg', 'A=b', 'cmd', '-S', 'X=y'], 0, True, 0, '', '');
+    Log.Add('/usr/bin/env', '', ['-S', '-u X TOKEN=secret SOME=1 /usr/bin/true',
+      '--split-string', '-i T=s x'], 0, True, 0, '', '');
     E := Log.Since(0);
     AssertEquals('SECRET', Args[6]);
     AssertEquals('***', E[0].Args[6]);
@@ -359,6 +362,43 @@ begin
     AssertEquals('-S ***', string.Join(' ', E[7].Args));
     AssertEquals('-iS*** --split-string=*** --split-string *** -S cmd arg A=*** cmd -S X=y',
       string.Join(' ', E[8].Args));
+    { A string after -S that starts with a dash is still the string, not
+      an option holding it: starred whole. }
+    AssertEquals('-S *** --split-string ***', string.Join(' ', E[9].Args));
+  finally
+    Log.Free;
+  end;
+end;
+
+{ env's words are told apart in one pass: fifty thousand settings
+  before the command take as long as their number, not its square (the
+  old scan from the first word for each word took over a billion steps
+  here), and the boundary between settings and command stays. }
+procedure TCmdLogTest.TestManyEnvSettings;
+const
+  Count = 50000;
+var
+  Log: TGittanCmdLog;
+  E: TGittanCmdEntries;
+  Args: TStringArray;
+  i: integer;
+begin
+  Args := nil;
+  SetLength(Args, Count + 2);
+  for i := 0 to Count - 1 do
+    Args[i] := Format('K%d=x', [i]);
+  Args[Count] := '/bin/true';
+  Args[Count + 1] := 'A=b';
+  Log := TGittanCmdLog.Create(4);
+  try
+    { No clock: a paused worker would fail it. A pass per word would
+      make the suite take minutes here, which is noticed. }
+    Log.Add('/usr/bin/env', '', Args, 0, True, 0, '', '');
+    E := Log.Since(0);
+    AssertEquals('K0=***', E[0].Args[0]);
+    AssertEquals(Format('K%d=***', [Count - 1]), E[0].Args[Count - 1]);
+    AssertEquals('/bin/true', E[0].Args[Count]);
+    AssertEquals('A=b', E[0].Args[Count + 1]);
   finally
     Log.Free;
   end;

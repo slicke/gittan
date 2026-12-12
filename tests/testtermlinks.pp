@@ -111,6 +111,9 @@ begin
   AssertEquals('no word', 0, Pos('[my]', Links('  File "[my", line 12, in main', True)));
   AssertEquals('', Links('  File "<stdin>", line 1, in <module>'));
   AssertEquals('', Links('  File "a''b.py", line 3'));
+  { A quote in the name: nothing, not the part after it. }
+  AssertEquals('', Links('  File "a"b.py", line 12, in main'));
+  AssertEquals('file b.py 2 0 [b.py]', Links('  File "x and File "b.py", line 2'));
   AssertEquals('', Links('  File "", line 3'));
   { Two fields in a row, and a Windows path in one. }
   AssertEquals('file a.py 1 0 [a.py]|file b.py 2 0 [b.py]',

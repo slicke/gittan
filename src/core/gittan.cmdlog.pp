@@ -428,22 +428,19 @@ begin
   Result := False;
 end;
 
-{ The word of AArgs at AIndex as the log keeps it: an address's password
-  and an Authorization header starred, and a secret given as an argument:
-  the value of --password=, --token= and of the word after a lone
-  --password or --token, and for security the word after -w
-  (add-generic-password -w SECRET; a -w with no word after it asks for
-  the password to be printed and stays). }
-{ What the word of env's arguments at AIndex is: options come first
-  (with the word an option such as -u NAME, -C DIR or -S STRING takes
-  after it, which is not the command), then the NAME=value settings,
-  then the command and its own arguments. ewSplit is -S's string, given
-  after it or in the same word (-S'A=b cmd', --split-string=...), whose
-  settings env makes as it makes its own. }
+{ What each word of env's arguments is: options come first (with the
+  word an option such as -u NAME, -C DIR or -S STRING takes after it,
+  which is not the command), then the NAME=value settings, then the
+  command and its own arguments. -S's string, given after it
+  (ewSplit) or in the same word (ewSplitOption: -S'A=b cmd',
+  --split-string=...), has settings env makes as it makes its own. One
+  pass over the words: a long list of settings costs no more than its
+  length. }
 type
-  TEnvWord = (ewOther, ewSetting, ewSplit);
+  TEnvWord = (ewOther, ewSetting, ewSplit, ewSplitOption);
+  TEnvWords = array of TEnvWord;
 
-function EnvWord(const AArgs: array of string; AIndex: integer): TEnvWord;
+function EnvWords(const AArgs: array of string): TEnvWords;
 const
   { The short options of GNU and BSD env that take a word, and the long
     ones. }
@@ -453,19 +450,20 @@ var
   i, j: integer;
   Options, Operand, Split: boolean;
 begin
+  Result := nil;
+  SetLength(Result, Length(AArgs));
+  for i := 0 to High(Result) do
+    Result[i] := ewOther;
   Options := True;
   Operand := False;
   Split := False;
-  for i := 0 to AIndex do
+  for i := 0 to High(AArgs) do
   begin
     Arg := AArgs[i];
     if Operand then
     begin
-      if i = AIndex then
-        if Split then
-          Exit(ewSplit)
-        else
-          Exit(ewOther);
+      if Split then
+        Result[i] := ewSplit;
       Operand := False;
       Continue;
     end;
@@ -474,15 +472,13 @@ begin
     else if Options and (Copy(Arg, 1, 2) = '--') then
     begin
       if Copy(Arg, 1, 15) = '--split-string=' then
-        Split := True
+        Result[i] := ewSplitOption
       else
       begin
         Operand := (Pos('=', Arg) = 0) and ((Arg = '--unset') or
           (Arg = '--chdir') or (Arg = '--split-string') or (Arg = '--argv0'));
         Split := Arg = '--split-string';
       end;
-      if (i = AIndex) and Split and not Operand then
-        Exit(ewSplit);
     end
     else if Options and (Length(Arg) > 1) and (Arg[1] = '-') then
     begin
@@ -492,46 +488,53 @@ begin
         begin
           Operand := j = Length(Arg);
           Split := Arg[j] = 'S';
-          if (i = AIndex) and Split and not Operand then
-            Exit(ewSplit);
+          if Split and not Operand then
+            Result[i] := ewSplitOption;
           Break;
         end;
     end
     else if Pos('=', Arg) > 1 then
     begin
       Options := False;
-      if i = AIndex then
-        Exit(ewSetting);
+      Result[i] := ewSetting;
     end
     else if not (Options and (Arg = '-')) then
       { The command: what follows is its own. }
-      Exit(ewOther);
+      Exit;
   end;
-  Result := ewOther;
 end;
 
+{ The word of AArgs at AIndex as the log keeps it: an address's password
+  and an Authorization header starred, and a secret given as an argument:
+  the value of --password=, --token= and of the word after a lone
+  --password or --token, and for security the word after -w
+  (add-generic-password -w SECRET; a -w with no word after it asks for
+  the password to be printed and stays). AEnv is what the word is to
+  env, ewOther for any other tool. }
 function LoggedArg(const ATool: string; const AArgs: array of string;
-  AIndex: integer): string;
+  AIndex: integer; AEnv: TEnvWord): string;
 var
   Prev: string;
 begin
   Result := AArgs[AIndex];
-  { env's NAME=value settings, before the command it runs. }
-  if ATool = 'env' then
-    case EnvWord(AArgs, AIndex) of
-      ewSetting:
-        Exit(Copy(Result, 1, Pos('=', Result)) + '***');
-      { -S's string may set variables of its own: kept only without an =,
-        the option of a word that holds it too. }
-      ewSplit:
-        if Pos('=', Result) > 0 then
-          if Copy(Result, 1, 1) <> '-' then
-            Exit('***')
-          else if Copy(Result, 1, 2) = '--' then
-            Exit('--split-string=***')
-          else
-            Exit(Copy(Result, 1, Pos('S', Result)) + '***');
-    end;
+  { env's NAME=value settings, before the command it runs, and -S's
+    string, which may set variables of its own: kept only without an
+    =, the option of a word that holds it too. A separate string is
+    starred whole, whatever it starts with. }
+  case AEnv of
+    ewSetting:
+      Exit(Copy(Result, 1, Pos('=', Result)) + '***');
+    ewSplit:
+      if Pos('=', Result) > 0 then
+        Exit('***');
+    ewSplitOption:
+      if Pos('=', Result) > 0 then
+        if Copy(Result, 1, 2) = '--' then
+          Exit('--split-string=***')
+        else
+          { The letters before -S's take no word, so the first S is it. }
+          Exit(Copy(Result, 1, Pos('S', Result)) + '***');
+  end;
   if AIndex > 0 then
   begin
     Prev := AArgs[AIndex - 1];
@@ -599,6 +602,7 @@ var
   E: TGittanCmdEntry;
   i: integer;
   IsGit, Secret: boolean;
+  Env: TEnvWords;
 begin
   E := Default(TGittanCmdEntry);
   E.Time := Now;
@@ -613,8 +617,14 @@ begin
   E.Dir := ADir;
   { A copy: the caller runs its own AArgs as they are. }
   SetLength(E.Args, Length(AArgs));
+  Env := nil;
+  if LowerCase(E.Tool) = 'env' then
+    Env := EnvWords(AArgs);
   for i := 0 to High(AArgs) do
-    E.Args[i] := LoggedArg(LowerCase(E.Tool), AArgs, i);
+    if Env <> nil then
+      E.Args[i] := LoggedArg(LowerCase(E.Tool), AArgs, i, Env[i])
+    else
+      E.Args[i] := LoggedArg(LowerCase(E.Tool), AArgs, i, ewOther);
   E.Ms := AMs;
   E.Started := AStarted;
   E.Status := AStatus;
