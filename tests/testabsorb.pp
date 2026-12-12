@@ -49,6 +49,7 @@ type
     procedure TestBuildMerges;
     procedure TestRunUndone;
     procedure TestRunUndoMoved;
+    procedure TestRunUndoMerging;
     procedure TestRunRebaseRefused;
     procedure TestRunRaced;
   end;
@@ -713,6 +714,55 @@ begin
     AssertEquals('fixup left', 1, Commits);
     AssertTrue(Err, Pos('is left on the branch', Err) > 0);
     AssertEquals('Other|fixup! Change two|Change beta|Change five|Change two|Base', Subjects);
+  finally
+    Plan.Free;
+  end;
+end;
+
+{ A fixup refused after one was made, with a merge begun meanwhile (the
+  commit-msg hook leaves MERGE_HEAD, then refuses): the first fixup is
+  not taken back, as git reset --soft would refuse too, and the merge's
+  state is left as it is; rsAbsorbLeft says so. }
+procedure TAbsorbTest.TestRunUndoMerging;
+var
+  Plan: TGittanAbsorbPlan;
+  Commits: integer;
+  Conflicts, Stopped: boolean;
+  Err, Hook: string;
+begin
+  MakeBranch;
+  ChangeWorkTree;
+  Hook := IncludeTrailingPathDelimiter(FDir) + '.git' + PathDelim + 'hooks' + PathDelim +
+    'commit-msg';
+  ForceDirectories(ExtractFileDir(Hook));
+  with TStringList.Create do
+  try
+    Add('#!/bin/sh');
+    Add('if grep -q "Change five" "$1"; then');
+    Add('  git rev-parse HEAD~1 > .git/MERGE_HEAD');
+    Add('  exit 1');
+    Add('fi');
+    Add('exit 0');
+    TextLineBreakStyle := tlbsLF;
+    SaveToFile(Hook);
+  finally
+    Free;
+  end;
+  {$ifdef unix}
+  FpChmod(Hook, &755);
+  {$endif}
+  Plan := TGittanAbsorbPlan.Create;
+  try
+    AssertEquals('', Build(Plan, ['a.txt', 'b.txt', 'c.txt']));
+    AssertFalse('refused', AbsorbRun(FRepo, Plan, [True, True, True, True, True], [],
+      Commits, Conflicts, Stopped, Err));
+    AssertEquals('fixup left', 1, Commits);
+    AssertTrue(Err, Pos('merging', Err) > 0);
+    AssertTrue(Err, Pos('is left on the branch', Err) > 0);
+    AssertEquals('fixup! Change two|Change beta|Change five|Change two|Base', Subjects);
+    AssertEquals('merging', FRepo.Operation);
+    AssertFalse('no index.lock left', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git' + PathDelim + 'index.lock'));
   finally
     Plan.Free;
   end;

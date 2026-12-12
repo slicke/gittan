@@ -104,6 +104,8 @@ type
     procedure TestCommitPartOfDeletedScript;
     procedure TestCommitDeletedNowFolder;
     procedure TestCommitThroughIndexRaced;
+    procedure TestCommitCherryPickRaced;
+    procedure TestCommitCheckoutRaced;
     procedure TestCommitAgreedHead;
     procedure TestChangedPathsSources;
     procedure TestCommitUnchecked;
@@ -2745,6 +2747,112 @@ begin
   {$ENDIF}
 end;
 
+{ A cherry-pick begun while a commit laid out as its files alone is
+  made (by the pre-commit hook, inside git commit, after the last look),
+  which git commit would end as its own: it cannot write the index,
+  whose lock the commit holds, so it does not begin, and the commit is
+  an ordinary one with its files alone. }
+procedure TGitRepoTest.TestCommitCherryPickRaced;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, Text, Branch: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Branch := Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD']));
+  Git(['checkout', '-q', '-b', 'topic']);
+  WriteFile('staged.txt', 'topic'#10);
+  Commit('topic');
+  Git(['checkout', '-q', Branch]);
+  WriteFile('staged.txt', 'main'#10);
+  Commit('main');
+  WriteFile('.git/hooks/pre-commit',
+    '#!/bin/sh'#10 +
+    '[ -e .git/pick-tried ] && exit 0'#10 +
+    'touch .git/pick-tried'#10 +
+    'unset GIT_INDEX_FILE'#10 +
+    'git cherry-pick topic >/dev/null 2>&1'#10 +
+    'exit 0'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/hooks/pre-commit'], Text, Code, []);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts, [coNoOperation]));
+  finally
+    Paths.Free;
+  end;
+  AssertTrue('the hook ran', FileExists(IncludeTrailingPathDelimiter(FDir) +
+    '.git/pick-tried'));
+  AssertEquals('', FRepo.Operation);
+  AssertEquals(Trim(Git(['rev-parse', 'HEAD'])), Id);
+  AssertEquals('part', Trim(Git(['log', '-1', '--format=%s', 'HEAD'])));
+  AssertEquals('main', Trim(Git(['log', '-1', '--format=%s', 'HEAD~1'])));
+  AssertEquals('a.txt'#10, Git(['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD']));
+  { The cherry-pick did not begin: no conflict in its file. }
+  AssertEquals(' M a.txt'#0, Git(['status', '--porcelain', '-z']));
+  AssertEquals('main'#10, ReadFileBytes(IncludeTrailingPathDelimiter(FDir) + 'staged.txt'));
+  AssertEquals('no index.lock left', False, FileExists(IncludeTrailingPathDelimiter(FDir) +
+    '.git/index.lock'));
+  {$ENDIF}
+end;
+
+{ Another branch checked out right after a commit through the temporary
+  index (by the post-commit hook): the index is that branch's now, and
+  the commit's files are not staged into it; CommitNote says it was
+  left. }
+procedure TGitRepoTest.TestCommitCheckoutRaced;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, Text, Branch: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Branch := Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD']));
+  Git(['branch', 'topic']);
+  WriteFile('.git/hooks/post-commit',
+    '#!/bin/sh'#10 +
+    'unset GIT_INDEX_FILE'#10 +
+    'git checkout -q topic'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/hooks/post-commit'], Text, Code, []);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts));
+  finally
+    Paths.Free;
+  end;
+  AssertEquals('topic', Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD'])));
+  AssertEquals(Trim(Git(['rev-parse', Branch])), Id);
+  AssertTrue('said', FRepo.CommitNote <> '');
+  AssertEquals('nothing staged on topic', '', Git(['diff', '--cached', '--name-only']));
+  AssertEquals(' M a.txt'#0, Git(['status', '--porcelain', '-z']));
+  {$ENDIF}
+end;
+
 { A commit through the temporary index given the commit HEAD was
   agreed to be at (AHead) reads its tree there and is made on it: with
   HEAD at another commit, or at a commit where an unborn branch was
@@ -2806,9 +2914,9 @@ begin
   end;
 end;
 
-{ A commit made whose HEAD cannot be read after it (a post-commit hook
-  points HEAD at no branch): said as made but not checked, with the
-  index left as it was, which the error says too. }
+{ A commit made whose branch cannot be read after it (a post-commit
+  hook deletes it): said as made but not checked, with the index left
+  as it was, which the error says too. }
 procedure TGitRepoTest.TestCommitUnchecked;
 {$IFDEF UNIX}
 var
@@ -2823,7 +2931,7 @@ begin
   Git(['config', 'user.name', 'Gittan Test']);
   Git(['config', 'user.email', 'test@example.invalid']);
   WriteFile('.git/hooks/post-commit',
-    '#!/bin/sh'#10'git symbolic-ref HEAD refs/heads/nowhere'#10);
+    '#!/bin/sh'#10'git update-ref -d "$(git symbolic-ref HEAD)"'#10);
   RunCommandIndir(FDir, 'chmod', ['+x', '.git/hooks/post-commit'], Text, Code, []);
   WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
   AssertTrue(FRepo.Open(FDir));

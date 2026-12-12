@@ -55,6 +55,8 @@ resourcestring
   rsAbsorbLeft = 'Fixup commit %s was made all the same; it is left on the branch with ' +
     'any made before it, since Gittan could not make sure nothing else is among them.';
   rsAbsorbSpecFile = 'Could not write %s.';
+  rsAbsorbBusy = 'The repository is %s now.';
+  rsAbsorbInConflict = 'The index has files in conflict now.';
   rsAbsorbStashConflicts = 'The changes went into their commits, but putting back what ' +
     'was left in the work tree gave conflicts; git keeps it in the stash too.';
 
@@ -604,41 +606,75 @@ var
     takes. The branch goes back only when it is still checked out and
     its tip still the run's last fixup, the tip checked and moved in one
     step (update-ref with the old value), so a commit another process
-    made on top meanwhile is not taken off the branch: then nothing is
-    taken back and rsAbsorbLeft says so. False, with git's error after
-    AError, when a reset failed. }
+    made on top meanwhile is not taken off the branch, and only while
+    no merge or other operation is in progress and no file is in
+    conflict, which git reset --soft refuses too and update-ref would
+    not: their state and the fixups are left as they are then. All of
+    it is done holding index.lock (TGittanRepo.LockIndex), the index
+    reset in its copy and put in place at the end, so no operation or
+    checkout can begin between the looks and the writes. When anything
+    is in the way nothing is taken back and rsAbsorbLeft says so. False,
+    with git's error after AError, when a reset failed. }
   function UndoCommits: boolean;
   var
-    SpecFile, Spec, Ref: string;
+    SpecFile, Spec, Ref, Op, Why: string;
     i: integer;
   begin
-    if not RunGitIn(ARepo.Root, ['symbolic-ref', '-q', 'HEAD'], Ref, Err) or
-      (Trim(Ref) <> 'refs/heads/' + APlan.Branch) or
-      not RunGitIn(ARepo.Root, ['update-ref', '-m', 'reset: moving to ' + APlan.Head,
-      'refs/heads/' + APlan.Branch, APlan.Head, LastFixup], Output, Err) then
-    begin
-      if AError <> '' then
-        AError := AError + LineEnding;
-      AError := AError + Format(rsAbsorbLeft, [Copy(LastFixup, 1, 7)]);
-      Exit(False);
-    end;
-    Result := True;
-    if Committed.Count > 0 then
-    begin
-      Spec := '';
-      for i := 0 to Committed.Count - 1 do
-        Spec := Spec + Committed[i] + #0;
-      SpecFile := TempFileName('gittan-absorb-');
-      try
-        Result := WriteFileReplacing(SpecFile, Spec);
-        if not Result then
-          Err := Format(rsAbsorbSpecFile, [SpecFile])
-        else
-          Result := RunGitIn(ARepo.Root, ['--literal-pathspecs', 'reset', '-q', APlan.Head,
-            '--pathspec-from-file=' + SpecFile, '--pathspec-file-nul'], Output, Err);
-      finally
-        DeleteFile(SpecFile);
+    Result := False;
+    Why := '';
+    Op := '';
+    try
+      if not ARepo.LockIndex then
+        Why := ARepo.Error
+      else
+      begin
+        Op := ARepo.Operation;
+        if Op <> '' then
+          Why := Format(rsAbsorbBusy, [Op])
+        else if not ARepo.RunLocked(['ls-files', '-u'], Output) then
+          Why := ARepo.Error
+        else if Trim(Output) <> '' then
+          Why := rsAbsorbInConflict;
       end;
+      if (Why <> '') or
+        not RunGitIn(ARepo.Root, ['symbolic-ref', '-q', 'HEAD'], Ref, Err) or
+        (Trim(Ref) <> 'refs/heads/' + APlan.Branch) or
+        not RunGitIn(ARepo.Root, ['update-ref', '-m', 'reset: moving to ' + APlan.Head,
+        'refs/heads/' + APlan.Branch, APlan.Head, LastFixup], Output, Err) then
+      begin
+        if (AError <> '') and (Why <> '') then
+          AError := AError + LineEnding;
+        AError := AError + Why;
+        if AError <> '' then
+          AError := AError + LineEnding;
+        AError := AError + Format(rsAbsorbLeft, [Copy(LastFixup, 1, 7)]);
+        Exit(False);
+      end;
+      Result := True;
+      if Committed.Count > 0 then
+      begin
+        Spec := '';
+        for i := 0 to Committed.Count - 1 do
+          Spec := Spec + Committed[i] + #0;
+        SpecFile := TempFileName('gittan-absorb-');
+        try
+          Result := WriteFileReplacing(SpecFile, Spec);
+          if not Result then
+            Err := Format(rsAbsorbSpecFile, [SpecFile])
+          else
+          begin
+            Result := ARepo.RunLocked(['--literal-pathspecs', 'reset', '-q', APlan.Head,
+              '--pathspec-from-file=' + SpecFile, '--pathspec-file-nul'], Output) and
+              ARepo.UnlockIndex(True);
+            if not Result then
+              Err := ARepo.Error;
+          end;
+        finally
+          DeleteFile(SpecFile);
+        end;
+      end;
+    finally
+      ARepo.UnlockIndex(False);
     end;
     if not Result then
     begin

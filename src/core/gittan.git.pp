@@ -303,6 +303,11 @@ type
       (LastFetch), '' until they are asked for. }
     FLfsStore, FFetchHead: string;
     FError, FCommitNote: string;
+    { The index.lock LockIndex holds (FIndexLocked), and the copy of the
+      index git makes the new one in meanwhile. }
+    FIndexLocked: boolean;
+    FIndexLock: THandle;
+    FLockedIndex: string;
     FBase: string;
     FWholeTree: boolean;
     FTempIndex: string;
@@ -1089,6 +1094,25 @@ type
       "cherry-picking", "reverting" or "bisecting", from the files it
       leaves in the git directory meanwhile; empty when nothing. }
     function Operation: string;
+    {** Takes the repository's index.lock, as every git that writes the
+      index does, again for a second or two while another git holds it:
+      until UnlockIndex no other git writes the index, so none checks
+      out another branch or begins a merge, cherry-pick, revert or
+      rebase, each of which writes it first. The index is copied to
+      LockedIndex, where RunLocked has git make the new one. False,
+      with Error, when it could not be taken. }
+    function LockIndex: boolean;
+    {** Runs git with LockedIndex for its index, while LockIndex holds
+      the real one's lock. }
+    function RunLocked(const AArgs: array of string; out AOutput: string): boolean;
+    {** Gives index.lock back: with AWrite LockedIndex becomes the
+      index, put in its place in one rename, else the index stays as it
+      was. False, with Error, when the new one could not be put there
+      (the old one is left then). Nothing when no lock is held. }
+    function UnlockIndex(AWrite: boolean): boolean;
+    {** The copy of the index git works on while LockIndex holds the
+      lock; '' when none is held. }
+    property LockedIndex: string read FLockedIndex;
     {** The branch a rebase in progress is rebasing, which HEAD, detached
       meanwhile, no longer names; empty when there is no rebase. }
     function RebaseBranch: string;
@@ -1257,7 +1281,9 @@ type
     property Error: string read FError;
     {** After a Commit that returned true: why the index could not be
       brought up to the new commit (index.lock held by another git), so
-      the files committed show as changed; '' when it was. }
+      the files committed show as changed, or was left as it was since
+      another branch or commit was checked out meanwhile; '' when it
+      was brought up. }
     property CommitNote: string read FCommitNote;
     {** The commit the work tree is compared against: a branch, tag or
       commit id, or empty for HEAD. A range "A..B" compares the commits A
@@ -3426,6 +3452,7 @@ end;
 
 destructor TGittanRepo.Destroy;
 begin
+  UnlockIndex(False);
   FHashKeys.Free;
   DropTempIndex;
   inherited Destroy;
@@ -3597,6 +3624,106 @@ begin
     Result := 'reverting'
   else if FileExists(Dir + 'BISECT_LOG') then
     Result := 'bisecting';
+end;
+
+{ index.lock is made as git makes it, only when there is none (O_EXCL,
+  CREATE_NEW), so it is held by one process at a time. The new index
+  goes in through WriteFileReplacing, a rename over the old one as git
+  does it, before the lock is taken away. }
+function TGittanRepo.LockIndex: boolean;
+const
+  GenericWrite = $40000000;
+  CreateNew = 1;
+var
+  Lock: string;
+  Tries: integer;
+begin
+  Result := False;
+  if FIndexLocked then
+  begin
+    FError := 'The index is locked already.';
+    Exit;
+  end;
+  if IndexPath = '' then
+  begin
+    FError := 'No repository is open.';
+    Exit;
+  end;
+  Lock := IndexPath + '.lock';
+  Tries := 0;
+  repeat
+    {$IFDEF WINDOWS}
+    FIndexLock := CreateFileW(PWideChar(UTF8Decode(Lock)), GenericWrite, 0, nil, CreateNew,
+      0, 0);
+    {$ELSE}
+    FIndexLock := THandle(FpOpen(Lock, O_WRONLY or O_CREAT or O_EXCL, &666));
+    {$ENDIF}
+    FIndexLocked := FIndexLock <> THandle(-1);
+    if FIndexLocked then
+      Break;
+    Inc(Tries);
+    if Tries < 10 then
+      Sleep(150);
+  until Tries = 10;
+  if not FIndexLocked then
+  begin
+    FError := 'Unable to create ''' + Lock + ''': another git process seems to be running ' +
+      'in this repository.';
+    Exit;
+  end;
+  FLockedIndex := TempFileName('gittan-locked-index-');
+  try
+    { No index yet is an empty one to git, as a missing file is. }
+    if FileExists(IndexPath) then
+      WriteBytes(FLockedIndex, ReadFileBytes(IndexPath));
+    Result := True;
+  except
+    on E: Exception do
+    begin
+      FError := 'The index could not be read: ' + E.Message;
+      UnlockIndex(False);
+    end;
+  end;
+end;
+
+function TGittanRepo.RunLocked(const AArgs: array of string; out AOutput: string): boolean;
+begin
+  AOutput := '';
+  if not FIndexLocked then
+  begin
+    FError := 'The index is not locked.';
+    Exit(False);
+  end;
+  Result := RunGit(FRoot, AArgs, AOutput, FLockedIndex);
+end;
+
+function TGittanRepo.UnlockIndex(AWrite: boolean): boolean;
+var
+  Lock: string;
+begin
+  Result := True;
+  if not FIndexLocked then
+    Exit;
+  Lock := IndexPath + '.lock';
+  if AWrite then
+    try
+      Result := FileExists(FLockedIndex) and
+        WriteFileReplacing(IndexPath, ReadFileBytes(FLockedIndex), &666);
+      if not Result then
+        FError := 'The new index could not be written.';
+    except
+      on E: Exception do
+      begin
+        FError := 'The new index could not be written: ' + E.Message;
+        Result := False;
+      end;
+    end;
+  FileClose(FIndexLock);
+  DeleteFile(Lock);
+  FIndexLocked := False;
+  DeleteFile(FLockedIndex);
+  DeleteFile(FLockedIndex + '.lock');
+  FLockedIndex := '';
 end;
 
 function TGittanRepo.RebaseBranch: string;
@@ -5690,10 +5817,61 @@ var
     With AHead, HEAD read anywhere else commits nothing. }
   function CommitThroughIndex: boolean;
   var
-    HeadId, Expected: string;
+    HeadId, HeadRef, Tip, Expected: string;
     Parents: TStringArray;
     Raced, Parted: boolean;
     j, k: integer;
+
+    { The branch HEAD names, '' for a detached HEAD. }
+    function HeadBranch: string;
+    begin
+      if RunGit(FRoot, ['symbolic-ref', '-q', 'HEAD'], Result) then
+        Result := Trim(Result)
+      else
+        Result := '';
+    end;
+
+    { Whether HEAD is still the checkout the commit was made in: the
+      branch it named then (or still detached), at the commit or a
+      commit made on top of it since. }
+    function SameCheckout: boolean;
+    var
+      Now, Answer: string;
+    begin
+      Result := (HeadBranch = HeadRef) and
+        RunGit(FRoot, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'], Now);
+      Now := Trim(Now);
+      Result := Result and ((Now = AId) or
+        RunGit(FRoot, ['merge-base', '--is-ancestor', AId, Now], Answer));
+    end;
+
+    { Whether git made the commit ACommit the end of an operation that
+      began meanwhile, as its entry in the reflog of Tip (the branch, or
+      HEAD) says ("commit (cherry-pick): ..."), with the operation's
+      name in AWhat. }
+    function TookOperation(const ACommit: string; out AWhat: string): boolean;
+    var
+      Log, Line, Entry: string;
+      Lines: TStringArray;
+    begin
+      Result := False;
+      AWhat := '';
+      if not RunGit(FRoot, ['log', '-g', '-n', '20', '--format=%H%x09%gs', Tip], Log) then
+        Exit;
+      Lines := Log.Split([#10]);
+      for Line in Lines do
+        if Pos(ACommit + #9, Line) = 1 then
+        begin
+          Entry := Copy(Line, Length(ACommit) + 2, MaxInt);
+          if Pos('commit (cherry-pick)', Entry) = 1 then
+            AWhat := 'cherry-pick'
+          else if Pos('commit (rebase)', Entry) = 1 then
+            AWhat := 'rebase'
+          else if Pos('commit (merge)', Entry) = 1 then
+            AWhat := 'merge';
+          Exit(AWhat <> '');
+        end;
+    end;
 
     { update-index --force-remove of the Gone paths, in AIndex ('' for
       the repository's): that name alone, not what is under it. The
@@ -5783,6 +5961,7 @@ var
     DeleteFile(Index);
     HeadId := '';
     Expected := '';
+    HeadRef := HeadBranch;
     if RunGit(FRoot, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'], HeadId) then
     begin
       HeadId := Trim(HeadId);
@@ -5853,90 +6032,150 @@ var
     WriteBytes(MsgFile, AMessage);
     Args := nil;
     AddCommitArgs;
-    { Asked again, the index made: git commits whatever index it is
-      given as the merge's own while one is in progress, and has no
-      word to say no with. What is left for a merge to begin in is the
-      time git takes to start. }
-    if StoppedByOperation(Operation) then
+    { A commit that is not to be made during an operation holds
+      index.lock from here until the real index is set below: a merge,
+      cherry-pick, revert or rebase writes the index before it writes
+      the file that says it is in progress, and fails at the lock now,
+      so none can begin while the commit is made, and git cannot make
+      the commit that operation's own; nor can a checkout come between
+      the commit and the index set to it. Hooks get the temporary index
+      from git (GIT_INDEX_FILE) and need not the real one's lock. }
+    if (coNoOperation in AOptions) and not LockIndex then
       Exit(False);
-    Result := RunGit(FRoot, Args, Output, Index);
-    if not Result then
-      Exit;
-    { And should one have begun in just that time, the commit is its
-      merge commit: said, so that nothing goes on from it, with its id,
-      which tells a commit made from one that was refused. The index is
-      the merge's to finish now, and left alone. A look that fails is
-      no answer either: the commit is made, unchecked, and said so,
-      and the real index is left as it was, since what HEAD is now is
-      not known to reset it against: the files committed may show as
-      staged still, which is said too. }
-    if not RunGit(FRoot, ['rev-list', '--parents', '-n', '1', 'HEAD'], Output) then
-    begin
-      Err := FError;
-      if RunGit(FRoot, ['rev-parse', 'HEAD'], Output) then
-        AId := Trim(Output);
-      if AId = '' then
-        AId := '?';
-      FError := 'The commit was made but could not be checked: ' + Err + LineEnding +
-        'The index was left as it was, so the committed files may show as staged.';
-      Exit(False);
-    end;
-    Parents := Trim(Output).Split([' ']);
-    if (coNoOperation in AOptions) and (Length(Parents) > 2) then
-    begin
-      AId := Parents[0];
-      FError := 'A merge begun while the commit was made went into it: the last commit ' +
-        'is that merge''s, with these files alone.';
-      Exit(False);
-    end;
-    { The commit just made, as the look found it: HEAD read again after
-      the reset below could be another's by then. }
-    if Parents[0] <> '' then
-      AId := Parents[0];
-    { Made on another commit than the tree was read from: the real
-      index is still set right below, and then it is said. }
-    if Length(Parents) > 1 then
-      Raced := Parents[1] <> Expected
-    else
-      Raced := Expected <> '';
-    Err := FError;
-    { A path deleted with a folder in its place whose lines were partly
-      taken (AParts): the commit has the file, which the real index gets
-      from it as the others do, not a removal. }
-    Parted := False;
-    for j := Gone.Count - 1 downto 0 do
-      for k := 0 to High(AParts) do
-        if AParts[k].Path = Gone[j] then
+    try
+      { Asked again, the lock held: what was in progress before it is
+        seen here. }
+      if StoppedByOperation(Operation) then
+        Exit(False);
+      { Files in conflict are an operation's whose index was written
+        just before the lock was taken, and its file not yet. }
+      if coNoOperation in AOptions then
+      begin
+        if not RunLocked(['ls-files', '-u'], Output) then
+          Exit(False);
+        if Trim(Output) <> '' then
         begin
-          Spec.Add(Gone[j]);
-          Gone.Delete(j);
-          Parted := True;
-          Break;
+          FError := 'Not committed: the index has files in conflict now.';
+          Exit(False);
         end;
-    if Aliased.Count > 0 then
-      Spec.AddStrings(Aliased);
-    if (Aliased.Count > 0) or Parted then
-      WriteBytes(SpecFile, NulList(Spec));
-    { Against the commit just made, not HEAD, which another checkout
-      may have moved while index.lock was waited for. }
-    if (Spec.Count > 0) and not RunUnlocked(['--literal-pathspecs', 'reset', '-q', AId,
-      '--pathspec-from-file=' + SpecFile, '--pathspec-file-nul']) then
-      FCommitNote := FError;
-    if (Gone.Count > 0) and not RemoveGone('') then
-      FCommitNote := FError;
-    FError := Err;
-    if (AId = '') and RunGit(FRoot, ['rev-parse', 'HEAD'], Output) then
-      AId := Trim(Output);
-    if Raced then
-    begin
-      FError := 'Another commit was made on the branch while this one was prepared: ' +
-        'the last commit is on top of it, and may undo its changes to other files.';
-      { Nor could the index be set to it: the files committed may
-        show as staged still. }
-      if FCommitNote <> '' then
-        FError := FError + LineEnding + 'The index could not be updated, so the ' +
-          'committed files may still show as staged: ' + FCommitNote;
-      Exit(False);
+      end;
+      Result := RunGit(FRoot, Args, Output, Index);
+      if not Result then
+        Exit;
+      { And should a merge have begun all the same (in the moment
+        between its index and its MERGE_HEAD, or with the lock
+        stale-removed by hand), the commit is its merge commit: said,
+        so that nothing goes on from it, with its id, which tells a
+        commit made from one that was refused. The index is the
+        merge's to finish now, and left alone. A look that fails is no
+        answer either: the commit is made, unchecked, and said so, and
+        the real index is left as it was, since what HEAD is now is
+        not known to reset it against: the files committed may show
+        as staged still, which is said too. All of it looked at on the
+        branch the commit was made on, not HEAD, which a checkout may
+        have taken elsewhere since. }
+      if HeadRef = '' then
+        Tip := 'HEAD'
+      else
+        Tip := HeadRef;
+      if not RunGit(FRoot, ['rev-list', '--parents', '-n', '1', Tip], Output) then
+      begin
+        Err := FError;
+        if RunGit(FRoot, ['rev-parse', Tip], Output) then
+          AId := Trim(Output);
+        if AId = '' then
+          AId := '?';
+        FError := 'The commit was made but could not be checked: ' + Err + LineEnding +
+          'The index was left as it was, so the committed files may show as staged.';
+        Exit(False);
+      end;
+      Parents := Trim(Output).Split([' ']);
+      if (coNoOperation in AOptions) and (Length(Parents) > 2) then
+      begin
+        AId := Parents[0];
+        FError := 'A merge begun while the commit was made went into it: the last commit ' +
+          'is that merge''s, with these files alone.';
+        Exit(False);
+      end;
+      { The commit just made, as the look found it: HEAD read again after
+        the reset below could be another's by then. }
+      if Parents[0] <> '' then
+        AId := Parents[0];
+      { A cherry-pick has no parent of its own to tell it by: git took
+        it in when its reflog says so, and has ended it. The same as for
+        a merge, said with the id, and the index, with what the
+        cherry-pick staged, left alone. }
+      if (coNoOperation in AOptions) and TookOperation(AId, Output) then
+      begin
+        FError := 'A ' + Output + ' begun while the commit was made went into it: the ' +
+          'last commit is in its place, with these files alone, and git has ended the ' +
+          Output + '; what it staged is still in the index.';
+        Exit(False);
+      end;
+      { Made on another commit than the tree was read from: the real
+        index is still set right below, and then it is said. }
+      if Length(Parents) > 1 then
+        Raced := Parents[1] <> Expected
+      else
+        Raced := Expected <> '';
+      Err := FError;
+      { A path deleted with a folder in its place whose lines were partly
+        taken (AParts): the commit has the file, which the real index
+        gets from it as the others do, not a removal. }
+      Parted := False;
+      for j := Gone.Count - 1 downto 0 do
+        for k := 0 to High(AParts) do
+          if AParts[k].Path = Gone[j] then
+          begin
+            Spec.Add(Gone[j]);
+            Gone.Delete(j);
+            Parted := True;
+            Break;
+          end;
+      if Aliased.Count > 0 then
+        Spec.AddStrings(Aliased);
+      if (Aliased.Count > 0) or Parted then
+        WriteBytes(SpecFile, NulList(Spec));
+      { The real index set against the commit just made, under
+        index.lock (taken now for a commit that did not hold it, again
+        for a second or two while another git has it), and only while
+        HEAD is still the checkout the commit was made in: another
+        branch or commit checked out meanwhile has an index of its own,
+        which the commit's files are not to be staged into. }
+      if (Spec.Count > 0) or (Gone.Count > 0) then
+      begin
+        if not FIndexLocked and not LockIndex then
+          FCommitNote := FError
+        else if not SameCheckout then
+          FCommitNote := 'Another branch or commit was checked out while the commit was ' +
+            'made: its index was left as it was.'
+        else
+        begin
+          if (Spec.Count > 0) and not RunLocked(['--literal-pathspecs', 'reset', '-q', AId,
+            '--pathspec-from-file=' + SpecFile, '--pathspec-file-nul'], Output) then
+            FCommitNote := FError
+          else if (Gone.Count > 0) and not RemoveGone(FLockedIndex) then
+            FCommitNote := FError
+          else if not UnlockIndex(True) then
+            FCommitNote := FError;
+        end;
+      end;
+      FError := Err;
+      if (AId = '') and RunGit(FRoot, ['rev-parse', Tip], Output) then
+        AId := Trim(Output);
+      if Raced then
+      begin
+        FError := 'Another commit was made on the branch while this one was prepared: ' +
+          'the last commit is on top of it, and may undo its changes to other files.';
+        { Nor could the index be set to it: the files committed may
+          show as staged still. }
+        if FCommitNote <> '' then
+          FError := FError + LineEnding + 'The index could not be updated, so the ' +
+            'committed files may still show as staged: ' + FCommitNote;
+        Exit(False);
+      end;
+    finally
+      UnlockIndex(False);
     end;
   end;
 
