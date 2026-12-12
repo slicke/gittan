@@ -1050,6 +1050,7 @@ begin
   { The plan held, one the user made by hand too, stays until the agent
     has given another (SplitJobDone): a failed or stopped job loses
     nothing. }
+  FSplitBranch := ComposeBranch;
   FSplitJob := TGittanSplitJob.Create(FRepo.Root, FAI, Changes);
   FSplitJob.OnDone := @SplitJobDone;
   FSplitJob.Start;
@@ -1093,6 +1094,10 @@ begin
   end
   else if not Job.Ok then
     BannerError(Format(rsSplitFailed, [Job.AgentName]), Job.Error)
+  { Another branch's changes are what the dialog would show it with, and
+    Commit All would commit it there: the plan held stays. }
+  else if (Job.Plan <> nil) and (ComposeBranch <> FSplitBranch) then
+    StatusNote(rsPlanAnswerBranch, True)
   else if Job.Plan <> nil then
   begin
     FCommitPlan := Job.Plan;
@@ -1573,24 +1578,48 @@ begin
 end;
 
 { What stat tells of the file APath of the work tree (FileStatStamp)
-  after an "x", so a file not there has one too: '' is none taken. A
+  after an "x", so a file not there has one too: '' is none taken.
+  Before it the file's kinds in git status (AKinds, StatKinds): a file
+  taken out of the index but kept on disk (git rm --cached) holds the
+  same bytes and stat, but would be committed as deleted. A
   submodule's folder keeps its stat through a checkout inside it: after
   a "#" its checked out commit (FileFingerprint), and a #0 that no
   later look matches (WholeStampChanged) when that could not be
   asked: no path holds one, while a link's target, which a link to a
   folder has there, may end in any other character. }
-function TRepoFrame.WholeStamp(const APath: string): string;
+function TRepoFrame.WholeStamp(const APath: string; AKinds: TStringList): string;
 var
   Full: string;
   Ok: boolean;
+  At: integer;
 begin
   Full := IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath);
   Result := 'x' + FileStatStamp(Full);
+  if AKinds.Find(APath, At) then
+    Result := IntToStr(PtrInt(AKinds.Objects[At])) + Result;
   if (SubmoduleAt(APath) >= 0) or DirectoryExists(Full) then
   begin
     Result := Result + '#' + FileFingerprint(Full, Ok);
     if not Ok then
       Result := Result + #0;
+  end;
+end;
+
+{ Each changed file of FStats, sorted for WholeStamp, with the kinds of
+  its entries as a set's bits in its object; the caller frees it. }
+function TRepoFrame.StatKinds: TStringList;
+var
+  i, At: integer;
+begin
+  Result := TStringList.Create;
+  Result.UseLocale := False;
+  Result.CaseSensitive := True;
+  Result.Sorted := True;
+  for i := 0 to High(FStats) do
+  begin
+    if not Result.Find(FStats[i].Path, At) then
+      At := Result.AddObject(FStats[i].Path, nil);
+    Result.Objects[At] := TObject(PtrInt(Result.Objects[At]) or (PtrInt(1) shl Ord(FStats[i].Kind)));
   end;
 end;
 
@@ -1624,13 +1653,14 @@ end;
 function TRepoFrame.WholeStampChanged(const AShown: TGittanChanges;
   const AStamps: TStringArray; const AChanges: TGittanChanges): string;
 var
-  Stamped, Planned: TStringList;
+  Stamped, Planned, Kinds: TStringList;
   i, At: integer;
   Stamp: string;
 begin
   Result := '';
   Stamped := TStringList.Create;
   Planned := TStringList.Create;
+  Kinds := StatKinds;
   try
     Stamped.UseLocale := False;
     Stamped.CaseSensitive := True;
@@ -1653,17 +1683,18 @@ begin
       if Stamped.Find(AChanges[i].Path, At) then
       begin
         Stamp := AStamps[PtrInt(Stamped.Objects[At])];
-        if (Stamp[Length(Stamp)] = #0) or (WholeStamp(AChanges[i].Path) <> Stamp) then
+        if (Stamp[Length(Stamp)] = #0) or (WholeStamp(AChanges[i].Path, Kinds) <> Stamp) then
           Exit(AChanges[i].Path);
       end
       else if (AChanges[i].Block <> 0) and Planned.Find(AChanges[i].Path, At) then
       begin
         Stamp := FPlanStamps.Stamps[PtrInt(Planned.Objects[At])];
-        if StampMode(WholeStamp(AChanges[i].Path)) <> StampMode(Stamp) then
+        if StampMode(WholeStamp(AChanges[i].Path, Kinds)) <> StampMode(Stamp) then
           Exit(AChanges[i].Path);
       end;
     end;
   finally
+    Kinds.Free;
     Planned.Free;
     Stamped.Free;
   end;
@@ -1674,18 +1705,24 @@ end;
 function TRepoFrame.TakeWholeStamps: TComposeWholeStamps;
 var
   i, n: integer;
+  Kinds: TStringList;
 begin
   Result := Default(TComposeWholeStamps);
   SetLength(Result.Paths, Length(FStats));
   SetLength(Result.Stamps, Length(FStats));
   n := 0;
-  for i := 0 to High(FStats) do
-    if FStats[i].Kind <> ckConflict then
-    begin
-      Result.Paths[n] := FStats[i].Path;
-      Result.Stamps[n] := WholeStamp(FStats[i].Path);
-      Inc(n);
-    end;
+  Kinds := StatKinds;
+  try
+    for i := 0 to High(FStats) do
+      if FStats[i].Kind <> ckConflict then
+      begin
+        Result.Paths[n] := FStats[i].Path;
+        Result.Stamps[n] := WholeStamp(FStats[i].Path, Kinds);
+        Inc(n);
+      end;
+  finally
+    Kinds.Free;
+  end;
   SetLength(Result.Paths, n);
   SetLength(Result.Stamps, n);
 end;

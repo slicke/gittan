@@ -464,6 +464,9 @@ type
     { Commit > Put Changes into Their Commits... (umain.absorb.inc). }
     FAbsorbItem: TMenuItem;
     FSplitJob: TGittanSplitJob;
+    { The branch FSplitJob was asked on (ComposeBranch): an answer that
+      comes on another one is not that branch's plan. }
+    FSplitBranch: string;
     FPlanDone: TGittanComposePlanned;
     FCommitPlan: TGittanComposePlan;
     { Each file's changes as ComposeChanges last made them, so a file
@@ -2083,7 +2086,8 @@ type
     procedure SaveComposeChoice;
     function ComposeChanges(AFresh: TStrings = nil): TGittanChanges;
     function ComposeStamp(const APath: string; out AOk: boolean): string;
-    function WholeStamp(const APath: string): string;
+    function WholeStamp(const APath: string; AKinds: TStringList): string;
+    function StatKinds: TStringList;
     function WholeStampChanged(const AShown: TGittanChanges; const AStamps: TStringArray;
       const AChanges: TGittanChanges): string;
     function TakeWholeStamps: TComposeWholeStamps;
