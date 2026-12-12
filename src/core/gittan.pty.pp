@@ -62,6 +62,9 @@ type
     FInFlight: integer;
     { When WaitReadable first saw that the program had ended, 0 before. }
     FExitSeen: QWord;
+    { When WaitReadable last found the pipe empty after the exit, 0 while
+      bytes come. }
+    FQuietSince: QWord;
     procedure StopWriter;
     {** Takes the console and closes it, on a thread of its own when
       AWait is false; nothing when it is closed already. }
@@ -1150,6 +1153,10 @@ const
   { How long output still coming is read after the program ended before
     the console is closed over it, in milliseconds. }
   ExitGrace = 2000;
+  { How long the pipe must stay empty after the program ended before the
+    console is closed: conhost draws the last frame a little after the
+    exit, and closing first loses it (before Windows 11 24H2). }
+  ExitQuiet = 150;
 var
   Stop: QWord;
   Avail: DWORD;
@@ -1163,8 +1170,9 @@ begin
     if not PeekNamedPipe(FOutput, nil, 0, nil, @Avail, nil) then
       Exit(True);
     { The program ended: closing its console flushes its last bytes and
-      then breaks the pipe. Only once the pipe is empty, as closing over
-      bytes not yet read loses what the program wrote last; but
+      then breaks the pipe. Only once the pipe has been empty for
+      ExitQuiet, as closing over bytes not yet read, or before conhost
+      drew its last frame, loses what the program wrote last; but
       something else on the console that goes on writing would keep the
       pipe from ever being empty and the console open, so after
       ExitGrace it is closed all the same. CloseConsole closes it once. }
@@ -1172,7 +1180,12 @@ begin
     begin
       if FExitSeen = 0 then
         FExitSeen := GetTickCount64;
-      if (Avail = 0) or (GetTickCount64 - FExitSeen >= ExitGrace) then
+      if Avail > 0 then
+        FQuietSince := 0
+      else if FQuietSince = 0 then
+        FQuietSince := GetTickCount64;
+      if ((FQuietSince <> 0) and (GetTickCount64 - FQuietSince >= ExitQuiet)) or
+        (GetTickCount64 - FExitSeen >= ExitGrace) then
         CloseConsole(False);
     end;
     if Avail > 0 then
