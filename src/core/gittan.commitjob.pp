@@ -64,14 +64,18 @@ type
       a history nobody looked at. The commit is made on that commit
       (TGittanRepo.Commit's AHead), and one git made on another, a
       commit from outside in the time git takes to start, is said as
-      not made (Ok false, Id set). }
+      not made (Ok false, Id set); so is one whose id or parent git
+      cannot read after it is written (Id '?' when the id is not
+      known). }
     property OnHead: string read FOnHead write FOnHead;
     {** Whether the commit was made. }
     property Ok: boolean read FOk;
     {** After MoveTo, when Ok: whether HEAD is back where it was; Error
       says why when it is not. }
     property Back: boolean read FBack;
-    {** The new commit, when Ok. }
+    {** The new commit, when Ok; when not Ok, the one written though
+      not as agreed to ('?' when git could not tell its id), '' when
+      none was written. }
     property Id: string read FId;
     { The commit the one made follows ('' for none, or after a move to
       another branch). }
@@ -140,8 +144,9 @@ end;
 procedure TGittanCommitJob.Execute;
 var
   Repo: TGittanRepo;
-  Now: string;
-  Detached, Made: boolean;
+  Now, Listed, Err: string;
+  Parents: TStringArray;
+  Detached, Made, Checked: boolean;
 begin
   { FOk, what Done reports, is set once the commit has returned: a
     commit that raises is not reported as made, and one made is not
@@ -179,9 +184,35 @@ begin
         { Made it is, whatever the lookups after it do. }
         FOk := True;
         FNote := Repo.CommitNote;
+        Checked := True;
+        if (FBranch = '') and not FAmend and (FOnHead <> '') then
+        begin
+          { A commit agreed to on a HEAD is checked against it: one
+            whose id or parents git cannot read now is made, but
+            unchecked, and nothing goes on from it either (Ok false,
+            Id set, '?' for an id not known), as TGittanRepo.Commit
+            says one made through an index of its own. }
+          Checked := (FId <> '') and RunGitIn(FRoot, ['rev-list', '--parents', '-n', '1', FId],
+            Listed, Err);
+          if Checked then
+          begin
+            Parents := Trim(Listed).Split([' ']);
+            if Length(Parents) > 1 then
+              FParent := Parents[1];
+          end
+          else
+          begin
+            if FId = '' then
+              FId := '?';
+            FOk := False;
+            Made := False;
+            FError := 'The commit was made but could not be checked: git could not read ' +
+              'it or its parent.';
+          end;
+        end
         { The parent is only for the cache (Parent): a lookup that fails
           leaves it empty, which carries nothing over. }
-        if (FBranch = '') and (FId <> '') then
+        else if (FBranch = '') and (FId <> '') then
           try
             FParent := Repo.CommitId(FId + '^');
           except
@@ -190,11 +221,10 @@ begin
         { git commit --only reads HEAD itself: a commit made on the
           branch from outside after the look above is the parent of
           this one, which may then undo its changes. Made, but not as
-          agreed to, which nothing goes on from. A parent that could
-          not be read tells nothing. }
-        if (FBranch = '') and not FAmend and (FOnHead <> '') and (FId <> '') and
+          agreed to, which nothing goes on from. }
+        if Checked and (FBranch = '') and not FAmend and (FOnHead <> '') and
           (((FOnHead = #0) and (FParent <> '')) or
-          ((FOnHead <> #0) and (FParent <> '') and (FParent <> FOnHead))) then
+          ((FOnHead <> #0) and (FParent <> FOnHead))) then
         begin
           FOk := False;
           Made := False;

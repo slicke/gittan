@@ -262,9 +262,28 @@ begin
     Job := Commit('c.txt', Second, True);
     try
       AssertTrue(Job.Error, Job.Ok);
+      Second := Job.Id;
     finally
       Job.Free;
     end;
+    { Written, but HEAD unreadable after it (a post-commit hook moves
+      it to a branch without commits): made but unchecked, which is no
+      commit to go on from, nor a refusal (Id set). }
+    {$ifdef unix}
+    ForceDirectories(IncludeTrailingPathDelimiter(FDir) + '.git' + PathDelim + 'hooks');
+    WriteFile('.git/hooks/post-commit', '#!/bin/sh' + LineEnding +
+      'git symbolic-ref HEAD refs/heads/nowhere');
+    FpChmod(IncludeTrailingPathDelimiter(FDir) + '.git/hooks/post-commit', &755);
+    Job := Commit('d.txt', Second, True);
+    try
+      AssertFalse('written but unchecked', Job.Ok);
+      AssertEquals('?', Job.Id);
+      AssertTrue(Job.Error, Pos('could not be checked', Job.Error) > 0);
+    finally
+      Job.Free;
+    end;
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + '.git/hooks/post-commit');
+    {$endif}
   finally
     Paths.Free;
   end;

@@ -1529,6 +1529,11 @@ begin
     if Job.Ok then
       ExtEmit('commit.after', TJSONObject.Create(['ok', True, 'error', '',
         'id', Job.Id, 'amend', Amended]))
+    { One written but not as asked keeps its id; '?' is one git could
+      not name, said as none. }
+    else if Job.Id <> '?' then
+      ExtEmit('commit.after', TJSONObject.Create(['ok', False, 'error', Job.Error,
+        'id', Job.Id, 'amend', Amended]))
     else
       ExtEmit('commit.after', TJSONObject.Create(['ok', False, 'error', Job.Error, 'id', '',
         'amend', Amended]));
