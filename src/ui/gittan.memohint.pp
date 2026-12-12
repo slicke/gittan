@@ -111,6 +111,7 @@ type
   TGittanCornerLabel = objcclass(NSTextField)
     function hitTest(aPoint: NSPoint): NSView; override;
     function tag: NSInteger; override;
+    procedure drawRect(dirtyRect: NSRect); override;
   end;
 
 { Clicks go through to the text, but for one on a label with a tooltip,
@@ -126,6 +127,24 @@ end;
 function TGittanCornerLabel.tag: NSInteger;
 begin
   Result := CornerTag;
+end;
+
+{ On the text's own background, read as it draws so it follows the
+  theme: the inset keeps the last line clear of the label, but a line
+  scrolled to the middle passes under it. }
+procedure TGittanCornerLabel.drawRect(dirtyRect: NSRect);
+var
+  V: NSView;
+begin
+  V := superview;
+  if (V <> nil) and V.isKindOfClass(NSScrollView) and
+    (NSScrollView(V).documentView <> nil) and
+    NSScrollView(V).documentView.isKindOfClass(NSTextView) then
+  begin
+    NSTextView(NSScrollView(V).documentView).backgroundColor.setFill;
+    NSRectFill(dirtyRect);
+  end;
+  inherited drawRect(dirtyRect);
 end;
 
 procedure SetMemoPlaceholder(AScrollView: PtrUInt; const AText: string);
@@ -314,7 +333,7 @@ end;
 
 { A label over the scroll view, not in the text, so it stays in the
   corner as the text scrolls; the scroll view's bottom inset keeps the
-  last line over it. }
+  last line over it, and the label hides what scrolls under it. }
 procedure SetMemoCorner(AScrollView: PtrUInt; const AText: string;
   ARed, AGreen, ABlue: byte; const AHint: string);
 var
