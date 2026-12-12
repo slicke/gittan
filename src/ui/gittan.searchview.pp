@@ -78,6 +78,7 @@ type
     function Narrow: boolean;
     function HeadHeight: integer;
     function SwitchRect(ASwitch: TGittanSearchSwitch): TRect;
+    function SummaryRect: TRect;
     function SwitchAt(X, Y: integer): integer;
     procedure SetHot(AValue: integer);
     procedure SetKeySwitch(AValue: integer);
@@ -172,6 +173,8 @@ const
   MinTyped = 2;
   { The least width for what was found beside the switches. }
   SummaryMin = 120;
+  { FHot over what was found: git's reason is its hint. }
+  SummaryHot = -2;
   SwitchText: array[TGittanSearchSwitch] of string = ('Aa', 'ab', '.*');
 
 { TGittanSearchView }
@@ -384,6 +387,9 @@ begin
   FHits := Copy(AHits, 0, Length(AHits));
   FMore := AMore;
   FError := AError;
+  { The hint of an earlier reason goes with it. }
+  if FHot = SummaryHot then
+    SetHot(-1);
   FFiles := nil;
   SetLength(FFiles, SearchFileCount(FHits));
   n := -1;
@@ -505,6 +511,20 @@ begin
     ClientWidth - 3 * (Px(SwitchWidth) + Px(4)) - 3 * Px(Pad))), FBox.Height);
 end;
 
+{ Where what was found is written: beside the switches, or on its own
+  row under them (Narrow). }
+function TGittanSearchView.SummaryRect: TRect;
+var
+  Right: integer;
+begin
+  Right := ClientWidth - Px(Pad) - Px(ScrollBarWidth);
+  if Narrow then
+    Result := Rect(Px(Pad), BarHeight - Px(4), Right, HeadHeight - 1)
+  else
+    Result := Rect(SwitchRect(High(TGittanSearchSwitch)).Right + Px(Pad) + Px(4), 0, Right,
+      HeadHeight - 1);
+end;
+
 function TGittanSearchView.SwitchRect(ASwitch: TGittanSearchSwitch): TRect;
 var
   X, Y: integer;
@@ -534,6 +554,7 @@ begin
     Ord(swCase): Hint := rsSearchCase;
     Ord(swWord): Hint := rsSearchWord;
     Ord(swRegex): Hint := rsSearchRegex;
+    SummaryHot: Hint := FError;
     else
       Hint := '';
   end;
@@ -840,17 +861,16 @@ begin
         Px(8), Px(8));
     end;
   end;
-  X := SwitchRect(High(TGittanSearchSwitch)).Right + Px(Pad) + Px(4);
   if (FError <> '') and not FBusy then
     Canvas.Font.Color := FErrorColor
   else
     Canvas.Font.Color := FDim;
   Canvas.Brush.Style := bsClear;
+  R := SummaryRect;
   if Narrow then
-    Canvas.TextRect(Rect(Px(Pad), BarHeight - Px(4), Right, Head - 1), Px(Pad),
-      Head - 1 - FRowH + (FRowH - TextH) div 2, Summary)
-  else if X < Right then
-    Canvas.TextRect(Rect(X, 0, Right, Head - 1), X, (Head - TextH) div 2, Summary);
+    Canvas.TextRect(R, R.Left, Head - 1 - FRowH + (FRowH - TextH) div 2, Summary)
+  else if R.Left < R.Right then
+    Canvas.TextRect(R, R.Left, (Head - TextH) div 2, Summary);
 end;
 
 { ---- keys and mouse ---- }
@@ -969,9 +989,16 @@ begin
 end;
 
 procedure TGittanSearchView.MouseMove(Shift: TShiftState; X, Y: integer);
+var
+  Hot: integer;
 begin
   inherited MouseMove(Shift, X, Y);
-  SetHot(SwitchAt(X, Y));
+  Hot := SwitchAt(X, Y);
+  { git's reason may come after the whole expression, which the row
+    cuts: the hint has all of it. }
+  if (Hot < 0) and (FError <> '') and not FBusy and PtInRect(SummaryRect, Point(X, Y)) then
+    Hot := SummaryHot;
+  SetHot(Hot);
 end;
 
 procedure TGittanSearchView.MouseLeave;
