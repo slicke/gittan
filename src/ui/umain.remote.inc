@@ -937,7 +937,9 @@ var
   Last: TDateTime;
   Wait: integer;
 begin
-  if (FRepo.Root = '') or (FAutoFetchJob <> nil) or (FRemoteJob <> nil) then
+  { Not between two commits of Commit All either, as no fetch of the
+    user's starts then: the timer tries again after it. }
+  if (FRepo.Root = '') or (FAutoFetchJob <> nil) or (FRemoteJob <> nil) or FComposing then
     Exit;
   if not AForce then
   begin
