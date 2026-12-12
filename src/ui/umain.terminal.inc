@@ -329,18 +329,29 @@ end;
   entries: the file is opened as text then, even with View >
   Translations on. Another path is ShowFileLine's to show. False when
   the file could not be opened (gone, or not readable), and the summary
-  shows instead. }
+  shows instead. The file shown already is read again when it changed
+  on disk since it was (FFileStamp), as the line named is the disk's;
+  not while it has edits not saved, which the header says changed
+  behind them (RefreshRepository). }
 function TRepoFrame.ShowWorkFile(const APath: string): boolean;
 var
   Shown: boolean;
+  FullName: string;
 begin
   Result := True;
   Shown := ShownRelPath = APath;
+  FullName := IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath);
   if (FRepo.IsRange and not ((FView = gvFile) and Shown)) or
     (Shown and not (FView in [gvFile, gvChanges, gvMerge])) then
   begin
     FileTree.Selected := nil;
-    OpenFile(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath), True);
+    OpenFile(FullName, True);
+    Result := (FView <> gvSummary) and (ShownRelPath = APath);
+  end
+  else if Shown and (FView = gvFile) and not ((FEditPath <> '') and Edit.Modified) and
+    (FileAge(FullName) <> FFileStamp) then
+  begin
+    OpenFile(FullName, True);
     Result := (FView <> gvSummary) and (ShownRelPath = APath);
   end;
 end;

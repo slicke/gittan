@@ -812,6 +812,10 @@ type
       on every snapshot, LoadRepoConfig. }
     FRepoConfig: TGittanRepoConfig;
     FEditStamp: LongInt;
+    { The age of the file OpenFile showed, as it was read or last
+      saved: a jump to a line of it (ShowWorkFile) reads it again when
+      it changed since, edited or not. }
+    FFileStamp: LongInt;
     FSaveItem: TMenuItem;
     { Discarding a block of changes (umain.discard.inc): the block the
       mouse is on and the row it is on (-1 for none; for a conflicted
@@ -7254,6 +7258,7 @@ begin
   end;
   SetLineStatesBand(Edit, False);
   Edit.FileName := AFileName;
+  FFileStamp := FileAge(AFileName);
   FHeader.SetFile(AFileName, -1);
   FSummary.Selected := '';
   FCurrentPath := '';

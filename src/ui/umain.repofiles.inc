@@ -773,6 +773,7 @@ begin
     end;
   end;
   FEditStamp := FileAge(FEditPath);
+  FFileStamp := FEditStamp;
   FHeader.SetNote('');
   { A .gitattributes may make files lockable or put them in Git LFS,
     which the check reads again, as after Track with Git LFS. }
