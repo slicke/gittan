@@ -46,6 +46,7 @@ type
     procedure TestSyncManyDistinct;
     procedure TestSyncManyAlike;
     procedure TestChangeLostManyAlike;
+    procedure TestParseManyDescending;
     procedure TestWholeCut;
     procedure TestNoNewline;
     procedure TestNoNewlineLost;
@@ -1036,6 +1037,50 @@ begin
   AssertEquals('each there', '', ChangeLost(Now, Now));
   AssertTrue('fast', GetTickCount64 - Start < 10000);
   AssertEquals('one undone', 'big.sql', ChangeLost(Now, Copy(Now, 1, Count - 1)));
+end;
+
+{ An agent that names 40,000 blocks of one file from the last up, in
+  one commit: sorted once, in time, by path and line. }
+procedure TComposeTest.TestParseManyDescending;
+const
+  Count = 40000;
+var
+  C: TGittanChanges;
+  Plan: TGittanComposePlan;
+  Names: TStringBuilder;
+  Start: QWord;
+  i: integer;
+begin
+  FLines.Clear;
+  for i := 1 to Count do
+  begin
+    FLines.Add('-old' + IntToStr(i));
+    FLines.Add('+new' + IntToStr(i));
+    FLines.Add(' same');
+  end;
+  C := FileChangesOf('big.sql', FLines, True, Count, Count);
+  AssertEquals(Count, Length(C));
+  Names := TStringBuilder.Create;
+  try
+    Names.Append('[{"changes": [');
+    for i := Count downto 1 do
+    begin
+      Names.Append('"big.sql#' + IntToStr(i) + '"');
+      if i > 1 then
+        Names.Append(',');
+    end;
+    Names.Append('], "message": "All"}]');
+    Start := GetTickCount64;
+    AssertTrue(ParseComposePlan(Names.ToString, C, 10, Plan));
+  finally
+    Names.Free;
+  end;
+  AssertTrue('fast', GetTickCount64 - Start < 10000);
+  AssertEquals(1, Length(Plan));
+  AssertEquals(Count, Length(Plan[0].Changes));
+  for i := 1 to Count - 1 do
+    if Plan[0].Changes[i].Line <= Plan[0].Changes[i - 1].Line then
+      Fail('out of order at ' + IntToStr(i));
 end;
 
 { A name with a line break: shown as a JSON string, on its line, and

@@ -529,22 +529,55 @@ begin
   Insert(AChange, AChanges, i);
 end;
 
-{ AChanges in order by path and line, those alike left as they were. }
+{ AChanges in order by path and line, those alike left as they were (a
+  merge sort: an agent may name 40,000 blocks of a generated file from
+  the last up, which an insertion sort took as many squared steps for). }
 procedure SortChanges(var AChanges: TGittanChanges);
 var
-  i, j: integer;
-  Change: TGittanChange;
+  Other, Swap: TGittanChanges;
+  Width, Lo, Mid, Hi, a, b, k, n: integer;
+  Sorted: boolean;
 begin
-  for i := 1 to High(AChanges) do
-  begin
-    Change := AChanges[i];
-    j := i;
-    while (j > 0) and ChangeBefore(Change, AChanges[j - 1]) do
+  n := Length(AChanges);
+  { Mostly in order already (SyncPlan's): no copy then. }
+  Sorted := True;
+  for k := 1 to n - 1 do
+    if ChangeBefore(AChanges[k], AChanges[k - 1]) then
     begin
-      AChanges[j] := AChanges[j - 1];
-      Dec(j);
+      Sorted := False;
+      Break;
     end;
-    AChanges[j] := Change;
+  if Sorted then
+    Exit;
+  Other := nil;
+  SetLength(Other, n);
+  Width := 1;
+  while Width < n do
+  begin
+    Lo := 0;
+    while Lo < n do
+    begin
+      Mid := Min(Lo + Width, n);
+      Hi := Min(Lo + 2 * Width, n);
+      a := Lo;
+      b := Mid;
+      for k := Lo to Hi - 1 do
+        if (a < Mid) and ((b >= Hi) or not ChangeBefore(AChanges[b], AChanges[a])) then
+        begin
+          Other[k] := AChanges[a];
+          Inc(a);
+        end
+        else
+        begin
+          Other[k] := AChanges[b];
+          Inc(b);
+        end;
+      Lo := Hi;
+    end;
+    Swap := AChanges;
+    AChanges := Other;
+    Other := Swap;
+    Width := Width * 2;
   end;
 end;
 
@@ -1825,9 +1858,26 @@ var
   Commit: TGittanComposedCommit;
   Given: TStringArray;
   Index: TStringList;
-  i, j, k, t, Block, Named: integer;
+  i, j, k, t, Block, Named, Count: integer;
   Path, Name: string;
   Found: boolean;
+
+  { AChanges[AIndex] into the commit, at its end: sorted once it has
+    all (SortChanges), not placed one at a time. }
+  procedure Take(AIndex: integer);
+  begin
+    Taken[AIndex] := True;
+    if Count = Length(Commit.Changes) then
+      SetLength(Commit.Changes, 2 * Count + 16);
+    Commit.Changes[Count] := AChanges[AIndex];
+    Inc(Count);
+  end;
+
+  procedure Close;
+  begin
+    SetLength(Commit.Changes, Count);
+    SortChanges(Commit.Changes);
+  end;
 
   { The change of the one name given that is AName in another case
     (NOTES#1~ for notes#1~), -1 for none or two. }
@@ -1878,6 +1928,7 @@ begin
       if not (Names is TJSONArray) then
         Continue;
       Commit := Default(TGittanComposedCommit);
+      Count := 0;
       for j := 0 to Names.Count - 1 do
       begin
         if not (Names.Items[j] is TJSONString) then
@@ -1940,20 +1991,15 @@ begin
         if Named >= 0 then
         begin
           if not Taken[Named] then
-          begin
-            Taken[Named] := True;
-            PlaceChange(Commit.Changes, AChanges[Named]);
-          end;
+            Take(Named);
           Continue;
         end;
         for k := 0 to High(AChanges) do
           if not Taken[k] and (AChanges[k].Path = Path) and
             ((Block = 0) or (AChanges[k].Block = Block)) then
-          begin
-            Taken[k] := True;
-            PlaceChange(Commit.Changes, AChanges[k]);
-          end;
+            Take(k);
       end;
+      Close;
       if Commit.Changes = nil then
         Continue;
       Commit.Message := Trim(Item.Get('message', ''));
@@ -1967,9 +2013,11 @@ begin
     { What the agent left out, or what came after the most it may plan,
       is one more commit for the user to describe. }
     Commit := Default(TGittanComposedCommit);
+    Count := 0;
     for k := 0 to High(AChanges) do
       if not Taken[k] then
-        PlaceChange(Commit.Changes, AChanges[k]);
+        Take(k);
+    Close;
     if Commit.Changes <> nil then
       Insert(Commit, APlan, Length(APlan));
   finally
