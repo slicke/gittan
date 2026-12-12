@@ -818,10 +818,11 @@ type
       on every snapshot, LoadRepoConfig. }
     FRepoConfig: TGittanRepoConfig;
     FEditStamp: LongInt;
-    { The age of the file OpenFile showed, as it was read or last
-      saved: a jump to a line of it (ShowWorkFile) reads it again when
-      it changed since, edited or not. }
-    FFileStamp: LongInt;
+    { The stat of the file OpenFile showed (ShownFileStamp), as it was
+      before it was read or after it was last saved: a jump to a line of
+      it (ShowWorkFile) reads it again when it changed since, edited or
+      not, its modification time kept or not. }
+    FFileStamp: string;
     FSaveItem: TMenuItem;
     { Discarding a block of changes (umain.discard.inc): the block the
       mouse is on and the row it is on (-1 for none; for a conflicted
@@ -7204,6 +7205,14 @@ begin
   SetEditorLexer(AEd, ALexer);
 end;
 
+{ What FFileStamp keeps of a file shown: FileStatStamp, which a tool
+  that keeps the modification time does not fool, but which looks at a
+  symbolic link itself, so the age of the file it leads to too. }
+function ShownFileStamp(const AFileName: string): string;
+begin
+  Result := FileStatStamp(AFileName) + '/' + IntToStr(FileAge(AFileName));
+end;
+
 { AFileName is not a const: callers pass FEditPath, which LeaveEdit
   clears, and a const would then name freed memory. }
 procedure TRepoFrame.OpenFile(AFileName: string; ARaw: boolean);
@@ -7243,6 +7252,9 @@ begin
     may be closed (InNestedLoop) or the watcher's refresh come. }
   HoldRefresh;
   Failure := '';
+  { Before the read: a write while it reads makes the stamp an older
+    one's, and the next jump reads the file again. }
+  FFileStamp := ShownFileStamp(AFileName);
   try
     try
       Edit.LoadFromFile(AFileName, []);
@@ -7270,7 +7282,6 @@ begin
   end;
   SetLineStatesBand(Edit, False);
   Edit.FileName := AFileName;
-  FFileStamp := FileAge(AFileName);
   FHeader.SetFile(AFileName, -1);
   FSummary.Selected := '';
   FCurrentPath := '';

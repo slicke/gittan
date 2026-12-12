@@ -330,7 +330,9 @@ end;
   Translations on. Another path is ShowFileLine's to show. False when
   the file could not be opened (gone, or not readable), and the summary
   shows instead. The file shown already is read again when it changed
-  on disk since it was (FFileStamp), as the line named is the disk's;
+  on disk since it was (FFileStamp, ShownFileStamp: the change time and
+  the inode too, as a tool may keep the modification time), as the line
+  named is the disk's;
   not while it has edits not saved, which the header says changed
   behind them (RefreshRepository). }
 function TRepoFrame.ShowWorkFile(const APath: string): boolean;
@@ -349,7 +351,7 @@ begin
     Result := (FView <> gvSummary) and (ShownRelPath = APath);
   end
   else if Shown and (FView = gvFile) and not ((FEditPath <> '') and Edit.Modified) and
-    (FileAge(FullName) <> FFileStamp) then
+    (ShownFileStamp(FullName) <> FFileStamp) then
   begin
     OpenFile(FullName, True);
     Result := (FView <> gvSummary) and (ShownRelPath = APath);
