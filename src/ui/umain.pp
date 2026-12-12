@@ -437,11 +437,26 @@ type
       and its old path would be committed in its place (ComposeAsSeen).
       #0 alone when git could not tell, which matches no look after. }
     FComposeSources: TStringArray;
+    { Of every file of the plan that git had as a rename's new path when
+      the dialog read the plan, that path, #0 and the old one, sorted
+      (ComposeReviewedSources); #0 alone when git could not tell. Each
+      commit of Commit All, and Show in Commit Section, holds its files
+      to these: a rename git pairs with another source since would
+      commit that file's deletion under the message written for the
+      one reviewed. }
+    FComposeReviewed: TStringArray;
     { The files the commit being started takes, in order, and of each
       what it leaves out, as the plan laid them out (SaveComposeChoice):
       Commit Again of it takes those or nothing. }
     FComposePaths: TStringArray;
     FComposeKept: array of TGittanKeepArray;
+    { The files Show in Commit Section ticked with changes left out, and
+      of each those changes, as the plan laid them out (SaveShownChoice):
+      a commit that still has them left out leaves out every one of them
+      or is not made (ShownHeld, CommitParts), since one edited on disk
+      since would otherwise go in with the file. }
+    FShownPaths: TStringArray;
+    FShownKept: array of TGittanKeepArray;
     { A file the plan has in blocks whose diff ComposeChanges could not
       read the last time, '' for none: the plan is left as it is then. }
     FComposeUnread: string;
@@ -1895,7 +1910,8 @@ type
     procedure LeftOutChanged;
     procedure DropLeftOut(const APath: string);
     function CommitParts(APaths: TStrings; out AParts: TGittanCommitParts;
-      out AError: string; AOthers: boolean = False): boolean;
+      out AError: string; AOthers: boolean = False; AHeld: TStrings = nil;
+      AStale: PString = nil): boolean;
     procedure MenuLeaveOutClick(Sender: TObject);
     procedure UpdateLeaveOutItem;
     { umain.absorb.inc }
@@ -2094,8 +2110,14 @@ type
     function ComposeKindsOf(APaths: TStringList; AStatus: TStrings): TStringArray;
     function ComposeSourcesOf(APaths: TStringList; ASources: TStrings): TStringArray;
     function ComposeLiveSources(APaths: TStringList): TStringArray;
+    function ComposeReviewedSources(APaths: TStringList): TStringArray;
+    function SameSources(const A, B: TStringArray): string;
+    function ShownRenamed(AIndex: integer): boolean;
     function KindsLive(const AChanges: TGittanChanges): boolean;
     procedure SaveComposeChoice;
+    procedure SaveShownChoice;
+    function ShownHeld(APaths: TStrings): TStringList;
+    procedure DropShown(const APath: string);
     function ComposeChanges(AFresh: TStrings = nil): TGittanChanges;
     function ComposeStamp(const APath: string; out AOk: boolean): string;
     function WholeStamp(const APath: string; AKinds: TStringList): string;
@@ -3358,6 +3380,9 @@ resourcestring
   rsPlanUnread = 'The changes of %s could not be read, so the plan was left as it is';
   rsComposeUnread = 'Commit All stopped after %d of the plan''s commits, since the ' +
     'changes of a file in the plan could not be read';
+  rsComposeRenamed = 'Commit All stopped after %d of the plan''s commits, since git now ' +
+    'has %s renamed from another file than when it was reviewed: look at it in Commit > ' +
+    'Compose Commits';
   rsComposeStatusUnread = 'Commit All stopped after %d of the plan''s commits, since ' +
     'git status could not be read: Commit > Compose Commits has the rest';
   rsPlanStatusUnread = 'Git status could not be read, so the plan was left as it is';
@@ -3376,6 +3401,9 @@ resourcestring
     'middle of are not as the plan had them. Look at Commit > Compose Commits again';
   rsSearchUnsaved = 'The file has changes that are not saved: the hit is where the saved ' +
     'file has it';
+  rsShownStale = 'Not committed: a change the plan left out of %s is not as it was. ' +
+    'The change view shows what the commit takes now; Commit again to take it so, or look ' +
+    'at Commit > Compose Commits again';
   rsPlanStale = 'The changes are not as the plan had them, so nothing was included: ' +
     'look at Commit > Compose Commits again';
   rsPlanOne = '%s sees the changes as one commit';
@@ -8203,6 +8231,7 @@ begin
   FComposeStamps := nil;
   FComposeKinds := nil;
   FComposeSources := nil;
+  FComposeReviewed := nil;
   FComposeShown := nil;
   FComposeWholeStamps := nil;
   FComposeAgreed := nil;

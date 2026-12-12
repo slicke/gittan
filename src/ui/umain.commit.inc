@@ -1243,9 +1243,10 @@ var
   Paths: TStringList;
   Parts: TGittanCommitParts;
   Options: TGittanCommitOptions;
-  Err, Msg: string;
+  Err, Msg, Stale: string;
   Planned, Skip, Retried: boolean;
   Co: TStringArray;
+  Held: TStringList;
 begin
   { Commit Again of a planned commit that failed is held to the plan
     as the commit was: Commit All itself is over by then. It is made
@@ -1272,6 +1273,7 @@ begin
     Message that ends while one is open would put another in the memo,
     and the commit would go with a text the user did not see. }
   Msg := FCommitMemo.Text;
+  Held := nil;
   Paths := TStringList.Create;
   try
     { A.txt is not a.txt to what looks a path up in the list. }
@@ -1290,10 +1292,19 @@ begin
       Exit;
     end;
     { The files with changes left out go in as their text without them
-      (see umain.leaveout.inc). }
-    if not CommitParts(Paths, Parts, Err) then
+      (see umain.leaveout.inc). Those Show in Commit Section left out
+      are all still there, or the commit is not made: one edited since
+      would go in with its file under the plan's message. Said once, so
+      Commit again takes the file as the change view now shows it. }
+    if not Planned then
+      Held := ShownHeld(Paths);
+    Stale := '';
+    if not CommitParts(Paths, Parts, Err, False, Held, @Stale) then
     begin
-      BannerError(rsCommitFailed, Err);
+      if Stale <> '' then
+        DropShown(Stale)
+      else
+        BannerError(rsCommitFailed, Err);
       Exit;
     end;
     { An extension may stop the commit (commit.before). }
@@ -1314,9 +1325,12 @@ begin
       end;
       { So does one with changes left out: its text is read again, as
         the check above found it, not as it was before the alert. }
-      if not CommitParts(Paths, Parts, Err) then
+      if not CommitParts(Paths, Parts, Err, False, Held, @Stale) then
       begin
-        BannerError(rsCommitFailed, Err);
+        if Stale <> '' then
+          DropShown(Stale)
+        else
+          BannerError(rsCommitFailed, Err);
         Exit;
       end;
     end;
@@ -1348,6 +1362,7 @@ begin
       FCommitJob.OnHead := FComposeHead;
     end;
   finally
+    Held.Free;
     Paths.Free;
   end;
   FCommitJob.OnDone := @CommitJobDone;
@@ -1520,6 +1535,8 @@ begin
       FCommitOn.Clear;
       FCommitOff.Clear;
       FLeftOut.ClearAll;
+      FShownPaths := nil;
+      FShownKept := nil;
     end;
   end
   else

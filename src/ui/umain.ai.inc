@@ -711,6 +711,83 @@ begin
   end;
 end;
 
+{ The files Show in Commit Section ticked with changes left out, and
+  those changes, as ApplyPlannedCommit chose them (FShownPaths). }
+procedure TRepoFrame.SaveShownChoice;
+var
+  Paths: TStringList;
+  i: integer;
+begin
+  FShownPaths := nil;
+  FShownKept := nil;
+  Paths := TStringList.Create;
+  try
+    Paths.UseLocale := False;
+    Paths.CaseSensitive := True;
+    ChosenCommitPaths(Paths);
+    for i := 0 to Paths.Count - 1 do
+      if FLeftOut.Count(Paths[i]) > 0 then
+      begin
+        Insert(Paths[i], FShownPaths, Length(FShownPaths));
+        SetLength(FShownKept, Length(FShownKept) + 1);
+        FShownKept[High(FShownKept)] := FLeftOut.Items(Paths[i]);
+      end;
+  finally
+    Paths.Free;
+  end;
+end;
+
+{ Of APaths, those that still have left out what Show in Commit Section
+  left out of them (FShownPaths), no more and no less: the commit leaves
+  out all of it or is not made. A file whose changes left out were
+  changed since in the change view is the user's own choice. Sorted;
+  the caller frees it. }
+function TRepoFrame.ShownHeld(APaths: TStrings): TStringList;
+var
+  Kept: TGittanKeepArray;
+  i, k: integer;
+  Same: boolean;
+begin
+  Result := TStringList.Create;
+  Result.UseLocale := False;
+  Result.CaseSensitive := True;
+  Result.Sorted := True;
+  Result.Duplicates := dupIgnore;
+  for i := 0 to High(FShownPaths) do
+  begin
+    if APaths.IndexOf(FShownPaths[i]) < 0 then
+      Continue;
+    Kept := FLeftOut.Items(FShownPaths[i]);
+    Same := Length(Kept) = Length(FShownKept[i]);
+    k := 0;
+    while Same and (k <= High(Kept)) do
+    begin
+      Same := SameKeep(Kept[k], FShownKept[i][k]) and (Kept[k].Line = FShownKept[i][k].Line);
+      Inc(k);
+    end;
+    if Same then
+      Result.Add(FShownPaths[i]);
+  end;
+end;
+
+{ A commit not made since a change Show in Commit Section left out of
+  APath is not as it was: said, and the file is no longer held to the
+  plan, so the next Commit takes it as the change view shows it. }
+procedure TRepoFrame.DropShown(const APath: string);
+var
+  i: integer;
+begin
+  for i := High(FShownPaths) downto 0 do
+    if FShownPaths[i] = APath then
+    begin
+      Delete(FShownPaths, i, 1);
+      Delete(FShownKept, i, 1);
+    end;
+  if (FView = gvChanges) and (FCurrentPath = APath) then
+    RebuildKeeps;
+  StatusNote(Format(rsShownStale, [APath]), True);
+end;
+
 function TRepoFrame.ComposeAsSeen(APaths: TStrings): boolean;
 var
   Now: TGittanChanges;
@@ -889,6 +966,45 @@ begin
     Sources.Free;
     Fresh.Free;
   end;
+end;
+
+{ Of APaths, the rename sources the dialog was shown with
+  (FComposeReviewed), as ComposeSourcesOf gives them; #0 alone when git
+  could not tell then. }
+function TRepoFrame.ComposeReviewedSources(APaths: TStringList): TStringArray;
+var
+  List: TStringList;
+begin
+  if (Length(FComposeReviewed) = 1) and (FComposeReviewed[0] = #0) then
+    Exit(TStringArray.Create(#0));
+  List := TStringList.Create;
+  try
+    List.AddStrings(FComposeReviewed);
+    Result := ComposeSourcesOf(APaths, List);
+  finally
+    List.Free;
+  end;
+end;
+
+{ '' when A and B, ComposeSourcesOf lists, are the same; else the new
+  path of the first rename that differs, #0 when either could not be
+  told. }
+function TRepoFrame.SameSources(const A, B: TStringArray): string;
+var
+  i: integer;
+begin
+  Result := '';
+  if ((Length(A) = 1) and (A[0] = #0)) or ((Length(B) = 1) and (B[0] = #0)) then
+    Exit(#0);
+  for i := 0 to Max(High(A), High(B)) do
+    if (i > High(A)) or (i > High(B)) or (A[i] <> B[i]) then
+    begin
+      if (i <= High(A)) and ((i > High(B)) or (A[i] < B[i])) then
+        Result := A[i]
+      else
+        Result := B[i];
+      Exit(Copy(Result, 1, Pos(#0, Result) - 1));
+    end;
 end;
 
 { Whether each file of AChanges is of the kinds in git status now that
@@ -1252,6 +1368,28 @@ begin
   FSplitJob := nil;
 end;
 
+{ Whether git pairs a file of the plan's commit AIndex with another
+  rename source now than when the dialog read the plan
+  (FComposeReviewed), or cannot tell. }
+function TRepoFrame.ShownRenamed(AIndex: integer): boolean;
+var
+  Paths: TStringList;
+  i: integer;
+begin
+  Paths := TStringList.Create;
+  try
+    Paths.UseLocale := False;
+    Paths.CaseSensitive := True;
+    Paths.Sorted := True;
+    Paths.Duplicates := dupIgnore;
+    for i := 0 to High(FCommitPlan[AIndex].Changes) do
+      Paths.Add(FCommitPlan[AIndex].Changes[i].Path);
+    Result := SameSources(ComposeReviewedSources(Paths), ComposeLiveSources(Paths)) <> '';
+  finally
+    Paths.Free;
+  end;
+end;
+
 procedure TRepoFrame.ShowPlan;
 var
   Changes: TGittanChanges;
@@ -1260,7 +1398,8 @@ var
   Answer: TGittanComposeAction;
   Merged: TStringArray;
   Shown: TGittanChanges;
-  Index, Had, i: integer;
+  Index, Had, i, k: integer;
+  Reviewed: TStringList;
 begin
   { One dialog at a time, and none while the agent plans for the menu:
     its answer shows the dialog (SplitJobDone), and the plan of a dialog
@@ -1360,6 +1499,21 @@ begin
   FComposeOpen := True;
   FComposeBranch := ComposeBranch;
   FComposeHead := ComposeHead;
+  { The renames as the dialog shows them: what git pairs each new path
+    with is held to this until it is committed. }
+  Reviewed := TStringList.Create;
+  try
+    Reviewed.UseLocale := False;
+    Reviewed.CaseSensitive := True;
+    Reviewed.Sorted := True;
+    Reviewed.Duplicates := dupIgnore;
+    for i := 0 to High(FCommitPlan) do
+      for k := 0 to High(FCommitPlan[i].Changes) do
+        Reviewed.Add(FCommitPlan[i].Changes[k].Path);
+    FComposeReviewed := ComposeLiveSources(Reviewed);
+  finally
+    Reviewed.Free;
+  end;
   try
     Answer := ComposeCommits(FCommitPlan, Setup, Look, Index);
   finally
@@ -1368,6 +1522,8 @@ begin
   case Answer of
     cdCommitAll:
     begin
+      FShownPaths := nil;
+      FShownKept := nil;
       KeepComposeShown;
       FComposing := True;
       FComposeLeft := Length(FCommitPlan);
@@ -1407,7 +1563,7 @@ begin
               a file shown whole that stat tells was edited since, and a
               block edited into one that took its place, the count the same. }
             if (Index < 0) or (Length(FCommitPlan[Index].Changes) <> Had) or
-              (Merged <> nil) or (ChangeLost(Shown, FCommitPlan[Index].Changes) <> '') or (WholeNotShown(Shown, FCommitPlan[Index].Changes) <> '') or
+              (Merged <> nil) or ShownRenamed(Index) or (ChangeLost(Shown, FCommitPlan[Index].Changes) <> '') or (WholeNotShown(Shown, FCommitPlan[Index].Changes) <> '') or
               (WholeStampChanged(Shown, PlanStampsOf(Shown), FCommitPlan[Index].Changes) <> '') or
               { The kinds stat and the stamps were read with may be
                 older than the index: git is asked again. }
@@ -1416,6 +1572,7 @@ begin
             else
             begin
               ApplyPlannedCommit(Index);
+              SaveShownChoice;
               if Length(FCommitPlan) > 1 then
                 StatusNote(Format(rsPlanTicked, [Index + 1, Length(FCommitPlan)]));
             end;
@@ -1616,9 +1773,25 @@ begin
             FComposeStamps[i] := #0;
         end;
       FComposeKinds := ComposeKindsOf(Next, nil);
-      FComposeSources := ComposeLiveSources(Next);
+      { The renames as they were reviewed, not as git pairs them now:
+        a deletion staged meanwhile of another file of the same bytes
+        has git take that for the source, and the commit would delete
+        it under this message. One that is still so goes on as it is. }
+      FComposeSources := ComposeReviewedSources(Next);
+      Edited := SameSources(FComposeSources, ComposeLiveSources(Next));
     finally
       Next.Free;
+    end;
+    if Edited = #0 then
+    begin
+      ComposeEnd(rsComposeStatusUnread);
+      Exit;
+    end
+    else if Edited <> '' then
+    begin
+      ComposeEnd(StringReplace(Format(rsComposeRenamed, [FComposeMade, Edited]),
+        '%', '%%', [rfReplaceAll]));
+      Exit;
     end;
   end;
   if FCommitPlan = nil then

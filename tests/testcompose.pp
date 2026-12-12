@@ -353,6 +353,31 @@ begin
   AssertTrue('alike', SameChange(C[0], C[1]));
   AssertEquals('both there', '', ChangeLost(C, Copy(C)));
   AssertEquals('one undone', 'twice.txt', ChangeLost(C, Copy(C, 1, 1)));
+  { The same edit at three places: the first undone and made at a
+    third, which SyncPlan, going by order, gives the first's commit.
+    The lines around it tell the occurrences apart. }
+  Lines([' a', ' b', '-x', '+y', ' c', ' d', ' e', ' f', ' g', ' h', '-x', '+y', ' i',
+    ' j', ' k', ' l', ' m', ' n', ' x', ' o', ' p']);
+  C := FileChangesOf('rep.txt', FLines, True, 2, 2);
+  AssertEquals(2, Length(C));
+  Lines([' a', ' b', ' x', ' c', ' d', ' e', ' f', ' g', ' h', '-x', '+y', ' i',
+    ' j', ' k', ' l', ' m', ' n', '-x', '+y', ' o', ' p']);
+  Now := FileChangesOf('rep.txt', FLines, True, 2, 2);
+  AssertEquals(2, Length(Now));
+  AssertTrue('alike', SameChange(C[0], Now[0]));
+  AssertEquals('another occurrence', 'rep.txt', ChangeLost(Copy(C, 0, 1), Copy(Now, 0, 1)));
+  AssertEquals('the second kept', '', ChangeLost(Copy(C, 1, 1), Copy(Now, 0, 1)));
+  { Lines added above one leave it where it was among its lines; and a
+    block beside it committed (its added line now unchanged) too. }
+  Lines([' a', ' b', '-x', '+y', ' c', ' d', ' e', ' new', ' f', ' g', ' h', '-x', '+y',
+    ' i', ' j', ' k', ' l', ' m', ' n', ' x', ' o', ' p']);
+  Now := FileChangesOf('rep.txt', FLines, True, 2, 2);
+  AssertEquals('lines came above', '', ChangeLost(C, Now));
+  Lines([' a', '+q', ' b', '-x', '+y', ' c']);
+  C := FileChangesOf('near.txt', FLines, True, 2, 1);
+  Lines([' a', ' q', ' b', '-x', '+y', ' c']);
+  Now := FileChangesOf('near.txt', FLines, True, 1, 1);
+  AssertEquals('a block beside it committed', '', ChangeLost(Copy(C, 1, 1), Now));
 end;
 
 { HEAD a a a a b, the work tree b a b b a: git's three blocks, and once

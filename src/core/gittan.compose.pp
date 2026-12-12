@@ -50,6 +50,12 @@ type
       of a line's ending, LF to CRLF or of the last line's newline, is
       seen here alone. }
     Ends: string;
+    {** Of a block, the lines of the new file around it, up to
+      ComposeContext before and after (the work tree's, whichever block
+      they are in, so a commit of another block leaves them as they
+      are): which of the same edit made in two places it is, which
+      ChangeLost holds an agreed block to. }
+    Around: string;
   end;
   TGittanChanges = array of TGittanChange;
 
@@ -93,10 +99,12 @@ function ShownInPart(const AChange: TGittanChange): boolean;
 function WholeNotShown(const AShown, ANow: TGittanChanges): string;
 
 {** The path of a change of AAgreed that ANow does not have (SameChange,
-  where they are aside), '' when ANow has each: a block edited or undone
-  since it was agreed to is gone from the plan once it is synced. A
-  block of ANow stands for one agreed block alone, so the same edit
-  agreed to twice needs it twice. A file agreed to whole may be in blocks now, as SyncPlan puts them in its
+  where they are aside, and a block with the same lines around it,
+  Around), '' when ANow has each: a block edited or undone since it was
+  agreed to is gone from the plan once it is synced, and so is one whose
+  place the same edit made elsewhere took, which SyncPlan, going by
+  order, may have given its commit. A block of ANow stands for one
+  agreed block alone, so the same edit agreed to twice needs it twice. A file agreed to whole may be in blocks now, as SyncPlan puts them in its
   place (WholeNotShown looks at it while it is whole). }
 function ChangeLost(const AAgreed, ANow: TGittanChanges): string;
 
@@ -256,6 +264,40 @@ begin
   end;
 end;
 
+{ The new file's lines before AFirst and after ALast, ComposeContext
+  each way, the deleted lines passed over and without their markers
+  (an added line of another block is unchanged once that is
+  committed), as one text: each line ended by #1, #2 between them. }
+function AroundOf(ALines: TStrings; AFirst, ALast: integer): string;
+var
+  i, n: integer;
+begin
+  Result := '';
+  i := AFirst - 1;
+  n := 0;
+  while (i >= 0) and (n < ComposeContext) do
+  begin
+    if ALines[i][1] <> '-' then
+    begin
+      Result := Copy(ALines[i], 2, MaxInt) + #1 + Result;
+      Inc(n);
+    end;
+    Dec(i);
+  end;
+  Result := Result + #2;
+  i := ALast + 1;
+  n := 0;
+  while (i < ALines.Count) and (n < ComposeContext) do
+  begin
+    if ALines[i][1] <> '-' then
+    begin
+      Result := Result + Copy(ALines[i], 2, MaxInt) + #1;
+      Inc(n);
+    end;
+    Inc(i);
+  end;
+end;
+
 function JoinLines(AText: TStrings): string;
 var
   Builder: TStringBuilder;
@@ -312,6 +354,7 @@ begin
           Inc(Change.Added);
         Inc(i);
       end;
+      Change.Around := AroundOf(ALines, First, i - 1);
       SetLength(Change.Ends, i - First);
       for k := First to i - 1 do
         Change.Ends[k - First + 1] := Chr(Ord('0') + Ord(HasCr(ALines, k)) +
@@ -731,7 +774,8 @@ begin
     Have.Duplicates := dupAccept;
     for i := 0 to High(ANow) do
     begin
-      Have.AddObject('#' + IntToHex(ChangeHash(ANow[i]), 8), TObject(PtrInt(i)));
+      Have.AddObject('#' + IntToHex(ChangeHash(ANow[i]), 8) + #0 + ANow[i].Around,
+        TObject(PtrInt(i)));
       Have.AddObject('/' + ANow[i].Path, TObject(PtrInt(i)));
     end;
     SetLength(Skip, Have.Count);
@@ -744,7 +788,9 @@ begin
       else
       begin
         Kept := False;
-        Key := '#' + IntToHex(ChangeHash(AAgreed[i]), 8);
+        { With the lines around it: the same edit made elsewhere, in
+          place of one undone, is another block. }
+        Key := '#' + IntToHex(ChangeHash(AAgreed[i]), 8) + #0 + AAgreed[i].Around;
         if Have.Find(Key, At) then
         begin
           { From the first of those alike not taken yet. A hash shared

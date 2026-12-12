@@ -230,9 +230,11 @@ end;
   when a file's diff cannot be taken or does not fit it. With AOthers
   the text is the other way round, the work tree's with the changes
   that go into the commit as HEAD has them: what a move to a new branch
-  leaves behind (umain.tobranch.inc). }
+  leaves behind (umain.tobranch.inc). A file of AHeld (sorted) has every
+  change left out found in its diff, or nothing is committed: False,
+  with the file in AStale. }
 function TRepoFrame.CommitParts(APaths: TStrings; out AParts: TGittanCommitParts;
-  out AError: string; AOthers: boolean): boolean;
+  out AError: string; AOthers: boolean; AHeld: TStrings; AStale: PString): boolean;
 var
   Lines: TStringList;
   Stream: TFileStream;
@@ -271,6 +273,14 @@ begin
         AOthers) then
       begin
         AError := APaths[i] + ': ' + AError;
+        Exit(False);
+      end;
+      if (AHeld <> nil) and (AHeld.IndexOf(APaths[i]) >= 0) and
+        (Found < FLeftOut.Count(APaths[i])) then
+      begin
+        AError := Format(rsShownStale, [APaths[i]]);
+        if AStale <> nil then
+          AStale^ := APaths[i];
         Exit(False);
       end;
       if Found = 0 then
