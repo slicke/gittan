@@ -696,6 +696,10 @@ begin
     if AChange.Pairs[i].HasNew then
       MixText(AChange.Pairs[i].New);
   end;
+  { Blocks that differ in their line ends alone are not one group: a
+    match would go past every one of the other kind first. }
+  if AChange.Block <> 0 then
+    MixText(AChange.Ends);
 end;
 {$POP}
 
@@ -1460,6 +1464,18 @@ function FindJSONArray(const AText: string; AAnyObject: boolean;
     Result := True;
   end;
 
+  { The '[' at AAt and its own ']' are quoted in the prose, a quote or
+    backtick right before and the same right after: "[{example}]" is
+    notation, not an answer that broke. One cut off has no ']'. }
+  function Quoted(AAt: integer): boolean;
+  var
+    m: integer;
+  begin
+    m := MatchClose(AAt);
+    Result := (m > 0) and (AAt > 1) and (m < Length(AText)) and
+      (AText[AAt - 1] in ['"', '''', '`']) and (AText[m + 1] = AText[AAt - 1]);
+  end;
+
 const
   { The first '['s tried, so prose full of them costs little. }
   MaxTries = 20;
@@ -1561,10 +1577,10 @@ begin
           later, a "[]" in the prose or an array inside one of its
           items, is not taken in its place. An empty one is no answer
           beside a broken one after it either: an example "[]" before
-          an answer cut off. }
+          an answer cut off. One quoted in the prose is no answer. }
         for k := 0 to High(Opens) do
           if ((k < o) or (Empty and (k <> o))) and OpensObjects(Opens[k]) and
-            not ParsesFrom(Opens[k]) then
+            not ParsesFrom(Opens[k]) and not Quoted(Opens[k]) then
           begin
             Data.Free;
             Exit(nil);
@@ -1659,9 +1675,10 @@ begin
 end;
 
 { Whether AChanges has the path APath, as spelled; in ASpelled the one
-  path it is in another case, '' for none or for two. }
+  path it is in another case, '' for none or for two, when ACase lets
+  another case do. }
 function HasPath(const AChanges: TGittanChanges; const APath: string;
-  out ASpelled: string): boolean;
+  out ASpelled: string; ACase: boolean = True): boolean;
 var
   i: integer;
   Two: boolean;
@@ -1674,7 +1691,7 @@ begin
       ASpelled := APath;
       Exit(True);
     end
-    else if SameText(AChanges[i].Path, APath) then
+    else if ACase and SameText(AChanges[i].Path, APath) then
     begin
       if (ASpelled <> '') and (ASpelled <> AChanges[i].Path) then
         Two := True;
@@ -1698,9 +1715,10 @@ begin
 end;
 
 { The file a name is of, in the list's spelling, and the block it names
-  (0 for the file: every change of it); False for a name of nothing. }
+  (0 for the file: every change of it); False for a name of nothing.
+  A path in another case does only with ACase. }
 function ResolveName(const AChanges: TGittanChanges; AName: string; out APath: string;
-  out ABlock: integer): boolean;
+  out ABlock: integer; ACase: boolean): boolean;
 var
   i, Hash: integer;
   Path: string;
@@ -1715,7 +1733,7 @@ begin
         Delete(AName, 1, 2)
       else
         Break;
-    if HasPath(AChanges, AName, APath) then
+    if HasPath(AChanges, AName, APath, ACase) then
       Exit(True);
     Hash := LastDelimiter('#', AName);
     if Hash > 1 then
@@ -1724,7 +1742,7 @@ begin
       ABlock := StrToIntDef(Copy(AName, Hash + 1, MaxInt), 0);
       { Only a block there is: a/notes#2 is block 2 of notes when
         a/notes is a file taken whole. }
-      if (ABlock > 0) and HasPath(AChanges, Path, APath) and
+      if (ABlock > 0) and HasPath(AChanges, Path, APath, ACase) and
         HasBlock(AChanges, APath, ABlock) then
         Exit(True);
       ABlock := 0;
@@ -1836,15 +1854,18 @@ begin
           end;
           if Index.Find(Name, t) then
             Named := PtrInt(Index.Objects[t]);
-          Found := (Named >= 0) or ResolveName(AChanges, Name, Path, Block);
+          Found := (Named >= 0) or ResolveName(AChanges, Name, Path, Block, False);
           { A given name with a diff's prefix put to it (a/notes#1~),
-            which ResolveName cannot read as a path and a number. }
+            which ResolveName cannot read as a path and a number; before
+            a path in another case, so a/notes#1 is not a file NOTES#1. }
           if not Found and ((Copy(Name, 1, 2) = 'a/') or (Copy(Name, 1, 2) = 'b/')) and
             Index.Find(Copy(Name, 3, MaxInt), t) then
           begin
             Named := PtrInt(Index.Objects[t]);
             Found := True;
           end;
+          if not Found then
+            Found := ResolveName(AChanges, Name, Path, Block, True);
           { A given name in another case, when it is one name alone;
             ResolveName tries a path so, but cannot read notes#1~. }
           if not Found then

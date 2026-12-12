@@ -766,6 +766,13 @@ begin
   AssertEquals('bracketed prose before', '1', Found('[See {details}] [{"a":1}]'));
   AssertEquals('bracketed prose, strict', '1',
     Count(FindJSONArray('[See {details}] [{"a":1}]')));
+  { Nor is notation quoted in the prose a broken answer. }
+  AssertEquals('quoted notation before', '1',
+    Found('The notation "[{example}]" is illustrative: [{"a":1}]'));
+  AssertEquals('notation in backticks, strict', '1',
+    Count(FindJSONArray('Like `[{...}]`: [{"changes":["a"],"message":"m"}]')));
+  AssertEquals('broken, quoted on one side only', 'nil',
+    Found('"[{"a":1,}] and [{"a":1}]'));
   AssertEquals('broken, an object after a string', 'nil',
     Found('["x, {y}", {"a":1,}] and []'));
   { An array inside an answer is no answer of its own, though the
@@ -1165,6 +1172,17 @@ begin
   AssertEquals('notes', Plan[0].Changes[0].Path);
   AssertEquals(1, Plan[0].Changes[0].Block);
   AssertEquals('notes#1', Plan[1].Changes[0].Path);
+  { A given name with the prefix before a file of it in another case:
+    a/notes#1 is the block, not a file NOTES#1. }
+  C := FileChangesOf('notes', FLines, True, 2, 1);
+  More := FileChangesOf('NOTES#1', nil, False, 1, 0);
+  Insert(More[0], C, Length(C));
+  AssertEquals('notes#1|notes#2|NOTES#1', string.Join('|', ChangeNames(C)));
+  AssertTrue(ParseComposePlan('[{"changes": ["a/notes#1"], "message": "block"}]', C, 10, Plan));
+  AssertEquals(2, Length(Plan));
+  AssertEquals(1, Length(Plan[0].Changes));
+  AssertEquals('notes', Plan[0].Changes[0].Path);
+  AssertEquals(1, Plan[0].Changes[0].Block);
   { a/notes taken whole beside notes in two blocks: a/notes#2 is no
     block of a/notes, so it is notes#2 with the prefix. }
   C := FileChangesOf('notes', FLines, True, 2, 1);
