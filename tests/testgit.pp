@@ -102,6 +102,8 @@ type
     procedure TestCommitPartsKeepBareCr;
     procedure TestPathsBetweenGitlink;
     procedure TestCommitPartOfDeletedScript;
+    procedure TestCommitDeletedNowFolder;
+    procedure TestCommitThroughIndexRaced;
     procedure TestCommitMerge;
     procedure TestCommitRenameBack;
     procedure TestCommitRenameBackLink;
@@ -2616,6 +2618,112 @@ begin
   finally
     Paths.Free;
   end;
+end;
+
+{ A chosen deletion with a folder in its place takes the deletion
+  alone, with a part of another file and without: the file in the
+  folder is not chosen, and stays untracked. }
+procedure TGitRepoTest.TestCommitDeletedNowFolder;
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id: string;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'del.txt');
+  AssertTrue(ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'del.txt'));
+  WriteFile('del.txt' + PathDelim + 'child', 'child'#10);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    Paths.Add('del.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts, [coNoOperation]));
+    AssertEquals('M'#9'a.txt'#10'D'#9'del.txt'#10,
+      Git(['diff', '--name-status', 'HEAD~1', 'HEAD']));
+    AssertEquals(' M a.txt'#0'?? del.txt/child'#0,
+      Git(['status', '--porcelain', '-z', '--untracked-files=all']));
+    { Without a part: git commit --only refuses the path. }
+    Git(['reset', '-q', '--hard', 'HEAD~1']);
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'del.txt');
+    AssertTrue(ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'del.txt'));
+    WriteFile('del.txt' + PathDelim + 'child', 'child'#10);
+    Paths.Clear;
+    Paths.Add('del.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('gone', Paths, False, Id));
+    AssertEquals('D'#9'del.txt'#10, Git(['diff', '--name-status', 'HEAD~1', 'HEAD']));
+    AssertEquals('?? del.txt/child'#0,
+      Git(['status', '--porcelain', '-z', '--untracked-files=all']));
+  finally
+    Paths.Free;
+  end;
+end;
+
+{ A commit made on the branch between the temporary index read from
+  HEAD and the commit from it: the commit is made on top of it, with
+  its id, and said; the real index takes the committed file as the new
+  HEAD has it. The other commit comes from an fsmonitor hook, which git
+  add runs in the temporary index. }
+procedure TGitRepoTest.TestCommitThroughIndexRaced;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, Text: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  WriteFile('.git/outside.sh',
+    '#!/bin/sh'#10 +
+    '[ -n "$GIT_INDEX_FILE" ] || exit 1'#10 +
+    '[ -e .git/outside-done ] && exit 1'#10 +
+    'touch .git/outside-done'#10 +
+    'unset GIT_INDEX_FILE'#10 +
+    'echo outside > staged.txt'#10 +
+    'git -c core.fsmonitor= add staged.txt'#10 +
+    'git -c core.fsmonitor= commit -q --no-verify -m outside'#10 +
+    'exit 1'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/outside.sh'], Text, Code, []);
+  Git(['config', 'core.fsmonitor', '.git/outside.sh']);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    AssertFalse(FRepo.Commit('part', Paths, False, Id, Parts));
+    AssertTrue('the hook ran', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/outside-done'));
+    AssertTrue(FRepo.Error, Pos('Another commit', FRepo.Error) > 0);
+    AssertEquals(Trim(Git(['rev-parse', 'HEAD'])), Id);
+    AssertEquals('outside', Trim(Git(['log', '-1', '--format=%s', 'HEAD~1'])));
+    AssertEquals(' M a.txt'#0'M  staged.txt'#0, Git(['-c', 'core.fsmonitor=', 'status',
+      '--porcelain', '-z']));
+    { Without one, the same commit goes through. }
+    Git(['config', '--unset', 'core.fsmonitor']);
+    Git(['reset', '-q', '--mixed', 'HEAD']);
+    Parts[0].Text := 'one'#10'two'#10'THREE'#10;
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts));
+    AssertEquals('part', Trim(Git(['log', '-1', '--format=%s', 'HEAD'])));
+    AssertEquals('part', Trim(Git(['log', '-1', '--format=%s', 'HEAD~1'])));
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
 end;
 
 procedure TGitRepoTest.TestCommitParts;

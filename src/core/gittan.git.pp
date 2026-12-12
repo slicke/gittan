@@ -5560,7 +5560,7 @@ function TGittanRepo.Commit(const AMessage: string; APaths: TStrings;
 var
   Output, Entry, Path, XY, Op, Err, SpecFile, AddFile, MsgFile, PartFile, Index,
     Source: string;
-  Fields, Chosen, Spec, Added, Untrack, Aliased, AliasedTo: TStringList;
+  Fields, Chosen, Spec, Added, Untrack, Aliased, AliasedTo, Gone: TStringList;
   Args: TStringArray;
   Whole, Same, EmptyOld: boolean;
   i: integer;
@@ -5665,8 +5665,36 @@ var
     index (Untrack) is taken out of this one too, since git commit
     --only would commit it as the work tree has it. The real index then
     takes the committed paths as the new HEAD has them, as git commit
-    --only leaves them. }
+    --only leaves them. A chosen deletion with a folder at its path now
+    (Gone) is taken out by its name alone: add -A would take in the
+    files under it, which are changes of their own. HEAD is read once,
+    for the tree and for the parent the new commit is to have: another
+    commit made on the branch in the meantime would be its parent, and
+    the commit would undo it with the old tree's files, which is said. }
   function CommitThroughIndex: boolean;
+  var
+    HeadId, Expected: string;
+    Parents: TStringArray;
+    Raced: boolean;
+    j: integer;
+
+    { update-index --force-remove of the Gone paths, in AIndex ('' for
+      the repository's): that name alone, not what is under it. }
+    function RemoveGone(const AIndex: string): boolean;
+    var
+      k: integer;
+    begin
+      Args := nil;
+      AddArg(Args, 'update-index');
+      AddArg(Args, '--force-remove');
+      AddArg(Args, '--');
+      for k := 0 to Gone.Count - 1 do
+        AddArg(Args, Gone[k]);
+      if AIndex = '' then
+        Result := RunUnlocked(Args)
+      else
+        Result := RunGit(FRoot, Args, Output, AIndex);
+    end;
 
     { HEAD is a branch with no commit yet: its name read and no ref of
       that name there. A HEAD that could not be read is not, or a
@@ -5722,10 +5750,32 @@ var
 
   begin
     Result := False;
+    Gone.CaseSensitive := True;
+    for j := Spec.Count - 1 downto 0 do
+      if Gone.IndexOf(Spec[j]) >= 0 then
+        Spec.Delete(j);
     Index := TempFileName('gittan-commit-index-');
     DeleteFile(Index);
-    if HasCommit('HEAD') then
-      Result := RunGit(FRoot, ['read-tree', 'HEAD'], Output, Index)
+    HeadId := '';
+    Expected := '';
+    if RunGit(FRoot, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'], HeadId) then
+    begin
+      HeadId := Trim(HeadId);
+      { The new commit's first parent: HEAD, or for an amend HEAD's
+        own, none for a root commit. }
+      if AAmend then
+      begin
+        if not RunGit(FRoot, ['rev-list', '--parents', '-n', '1', HeadId], Expected) then
+          Exit;
+        Parents := Trim(Expected).Split([' ']);
+        Expected := '';
+        if Length(Parents) > 1 then
+          Expected := Parents[1];
+      end
+      else
+        Expected := HeadId;
+      Result := RunGit(FRoot, ['read-tree', HeadId], Output, Index);
+    end
     else if HeadUnborn then
       Result := RunGit(FRoot, ['read-tree', '--empty'], Output, Index)
     else
@@ -5746,9 +5796,12 @@ var
       if not Result then
         Exit;
     end;
+    if (Gone.Count > 0) and not RemoveGone(Index) then
+      Exit(False);
+    { No pathspec at all would be the whole tree to add -A. }
     WriteBytes(SpecFile, NulList(Spec));
-    Result := RunGit(FRoot, ['--literal-pathspecs', 'add', '-A',
-      '--pathspec-from-file=' + SpecFile, '--pathspec-file-nul'], Output, Index) and
+    Result := ((Spec.Count = 0) or RunGit(FRoot, ['--literal-pathspecs', 'add', '-A',
+      '--pathspec-from-file=' + SpecFile, '--pathspec-file-nul'], Output, Index)) and
       KeepAliasModes and WriteParts(Index);
     if Result and (Untrack.Count > 0) then
     begin
@@ -5775,8 +5828,7 @@ var
       which tells a commit made from one that was refused. The index is
       the merge's to finish now, and left alone. A look that fails is
       no answer either: the commit is made, unchecked, and said so. }
-    if (coNoOperation in AOptions) and not RunGit(FRoot, ['rev-list', '--parents', '-n',
-      '1', 'HEAD'], Output) then
+    if not RunGit(FRoot, ['rev-list', '--parents', '-n', '1', 'HEAD'], Output) then
     begin
       Err := FError;
       if RunGit(FRoot, ['rev-parse', 'HEAD'], Output) then
@@ -5786,29 +5838,44 @@ var
       FError := 'The commit was made but could not be checked: ' + Err;
       Exit(False);
     end;
-    if (coNoOperation in AOptions) and (Length(Trim(Output).Split([' '])) > 2) then
+    Parents := Trim(Output).Split([' ']);
+    if (coNoOperation in AOptions) and (Length(Parents) > 2) then
     begin
-      AId := Trim(Output).Split([' '])[0];
+      AId := Parents[0];
       FError := 'A merge begun while the commit was made went into it: the last commit ' +
         'is that merge''s, with these files alone.';
       Exit(False);
     end;
     { The commit just made, as the look found it: HEAD read again after
       the reset below could be another's by then. }
-    if (coNoOperation in AOptions) and (Trim(Output) <> '') then
-      AId := Trim(Output).Split([' '])[0];
+    if Parents[0] <> '' then
+      AId := Parents[0];
+    { Made on another commit than the tree was read from: the real
+      index is still set right below, and then it is said. }
+    if Length(Parents) > 1 then
+      Raced := Parents[1] <> Expected
+    else
+      Raced := Expected <> '';
     Err := FError;
     if Aliased.Count > 0 then
     begin
       Spec.AddStrings(Aliased);
       WriteBytes(SpecFile, NulList(Spec));
     end;
-    if not RunUnlocked(['--literal-pathspecs', 'reset', '-q', '--pathspec-from-file=' +
-      SpecFile, '--pathspec-file-nul']) then
+    if (Spec.Count > 0) and not RunUnlocked(['--literal-pathspecs', 'reset', '-q',
+      '--pathspec-from-file=' + SpecFile, '--pathspec-file-nul']) then
+      FCommitNote := FError;
+    if (Gone.Count > 0) and not RemoveGone('') then
       FCommitNote := FError;
     FError := Err;
     if (AId = '') and RunGit(FRoot, ['rev-parse', 'HEAD'], Output) then
       AId := Trim(Output);
+    if Raced then
+    begin
+      FError := 'Another commit was made on the branch while this one was prepared: ' +
+        'the last commit is on top of it, and may undo its changes to other files.';
+      Exit(False);
+    end;
   end;
 
 begin
@@ -5837,6 +5904,7 @@ begin
   Untrack := TStringList.Create;
   Aliased := TStringList.Create;
   AliasedTo := TStringList.Create;
+  Gone := TStringList.Create;
   SpecFile := TempFileName('gittan-paths-');
   AddFile := TempFileName('gittan-add-');
   MsgFile := TempFileName('gittan-message-');
@@ -5910,7 +5978,12 @@ begin
       else if Whole and (XY[1] <> 'D') then
         Added.Add(Path)
       else if (XY[1] = 'D') and FileExists(FullPath(Path)) then
-        Untrack.Add(Path);
+        Untrack.Add(Path)
+      { A deleted file with a folder in its place: the folder's files
+        are changes of their own (??), not chosen with it. }
+      else if not Whole and (Pos('D', XY) > 0) and DirectoryExists(FullPath(Path)) and
+        not LinkTargetAt(FullPath(Path), Source) then
+        Gone.Add(Path);
     end;
     { A file taken out of the index but kept (git rm --cached) is
       untracked too, and is not to go back in. }
@@ -5919,8 +5992,8 @@ begin
       if Added.IndexOf(Path) >= 0 then
         Added.Delete(Added.IndexOf(Path));
 
-    if ((Length(AParts) > 0) or (Untrack.Count > 0) or (Aliased.Count > 0) or EmptyOld) and
-      not Whole then
+    if ((Length(AParts) > 0) or (Untrack.Count > 0) or (Aliased.Count > 0) or EmptyOld or
+      (Gone.Count > 0)) and not Whole then
       Exit(CommitThroughIndex);
     if Added.Count > 0 then
     begin
@@ -5970,6 +6043,7 @@ begin
     Untrack.Free;
     Aliased.Free;
     AliasedTo.Free;
+    Gone.Free;
     DeleteFile(SpecFile);
     DeleteFile(AddFile);
     DeleteFile(MsgFile);
