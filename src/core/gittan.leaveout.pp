@@ -15,7 +15,9 @@ unit gittan.leaveout;
   ends (LF or CRLF) and whether it ends with a newline are kept: a line
   put back ends as HEAD's did (CrMark) when HEAD's side of the diff has
   a CR anywhere, else as the file's first line does, since a file
-  that git turns from CRLF to LF (core.autocrlf) has none there. No LCL;
+  that git turns from CRLF to LF (core.autocrlf) has none there; but
+  with LF when an added line has a CR, as git then sees the file's
+  CRs and HEAD's lines had none. No LCL;
   tested in tests/testleaveout.pp. }
 
 {$mode objfpc}{$H+}
@@ -124,13 +126,19 @@ begin
     Cr := '';
     if (FileLines.Count > 0) and (FileLines[0] <> BareLine(FileLines[0])) then
       Cr := #13;
+    { A CR on an added line: git sees the file's CRs (no autocrlf turns
+      them to LF), so HEAD's side without one has LF lines, and a line
+      put back is not given the file's CR. }
     OwnCr := False;
     for i := 0 to ALines.Count - 1 do
-      if (ALines[i][1] <> '+') and HasCr(ALines, i) then
-      begin
-        OwnCr := True;
-        Break;
-      end;
+      if HasCr(ALines, i) then
+        if ALines[i][1] <> '+' then
+        begin
+          OwnCr := True;
+          Break;
+        end
+        else
+          Cr := '';
     Next := 0;
     Emitted := 0;
     BareCr := False;
