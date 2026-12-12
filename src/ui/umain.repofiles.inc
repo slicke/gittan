@@ -140,7 +140,8 @@ end;
   did (the page rows, the filter field and a tall tip left the tree
   nothing and hid the Changes and Commit headings): first the tick tip
   goes, it can be read again with more room, then the message box
-  shrinks down to CommitMemoMin. The tip goes sooner than that: as soon
+  shrinks down to CommitMemoMin, also so that the open sections keep
+  their rows (SectionKeep). The tip goes sooner than that: as soon
   as it would hide a row of the tree, since nine changed files in a
   window 900 high had the last one out of sight under it. A note that
   says something of this commit stays. The message box asks for the
@@ -176,7 +177,7 @@ end;
 
 procedure TRepoFrame.FitCommitPanel;
 var
-  Avail, Full, Over, MemoFull, MemoLeast, TreeRows: integer;
+  Avail, Full, Over, MemoFull, MemoLeast, TreeRows, Keep, TreeFloor: integer;
   TipWanted, TipShown, NoRoom: boolean;
   Node: TTreeNode;
 begin
@@ -209,22 +210,30 @@ begin
   if TipWanted and not TipShown then
     Inc(Full, FTipHeight);
   Over := Full - Avail;
-  NoRoom := TipWanted and (Over > 0);
-  if TipWanted and not NoRoom then
+  TreeRows := 0;
+  Node := FileTree.Items.GetFirstVisibleNode;
+  while Node <> nil do
   begin
-    { What the tree's rows take past MinFileTree, which Avail left it. }
-    TreeRows := 0;
-    Node := FileTree.Items.GetFirstVisibleNode;
-    while Node <> nil do
-    begin
-      Inc(TreeRows);
-      Node := Node.GetNextVisible;
-    end;
-    { And what the open sections keep below it (LayoutRepoFiles). }
-    NoRoom := Over + TreeRows * Max(FileTree.DefaultItemHeight, 8) + 4 - Px(MinFileTree) +
-      SectionKeep(FRepoPanel, FRepoHeader, FRepoTree) +
-      SectionKeep(FSubPanel, FSubHeader, FSubTree) > 0;
+    Inc(TreeRows);
+    Node := Node.GetNextVisible;
   end;
+  { What the open sections keep below the tree (LayoutRepoFiles), and
+    the least the tree keeps there: MinFileTree, or its rows when they
+    take less. }
+  Keep := SectionKeep(FRepoPanel, FRepoHeader, FRepoTree) +
+    SectionKeep(FSubPanel, FSubHeader, FSubTree);
+  TreeFloor := Px(MinFileTree);
+  if TreeRows > 0 then
+    TreeFloor := Min(TreeFloor, TreeRows * Max(FileTree.DefaultItemHeight, 8) + 4);
+  NoRoom := TipWanted and (Over > 0);
+  { What the tree's rows take past MinFileTree, which Avail left it, and
+    the sections' rows. }
+  if TipWanted and not NoRoom then
+    NoRoom := Over + TreeRows * Max(FileTree.DefaultItemHeight, 8) + 4 - Px(MinFileTree) +
+      Keep > 0;
+  { The message box gives way to the sections' rows too, once the tip
+    has: the tree would else keep its own and leave them none. }
+  Over := Max(Over, Over + Keep - (Px(MinFileTree) - TreeFloor));
   if NoRoom then
     Dec(Over, FTipHeight);
   FFittingCommit := True;
