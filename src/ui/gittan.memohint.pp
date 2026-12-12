@@ -224,7 +224,7 @@ var
   Base, Bold: NSFont;
   Ink: NSColor;
   Para: NSMutableParagraphStyle;
-  Len, LineStart, LineEnd, TextEnd, HardAt: NSUInteger;
+  Len, LineStart, LineEnd, TextEnd, SubjectEnd, HardAt: NSUInteger;
   Left: integer;
   Code: unichar;
 begin
@@ -273,10 +273,16 @@ begin
   if TextEnd > 0 then
     Store.addAttribute_value_range(NSFontAttributeName, Bold, NSMakeRange(0, TextEnd));
   { AHard counts characters as the counter does, the range UTF-16
-    units: an emoji is one of the first and two of the second. }
+    units: an emoji is one of the first and two of the second. The
+    counter leaves out the blanks at the subject's end (TrimRight), and
+    so does the warning color, or a space typed after 72 characters
+    would be marked over a count of 72/72. }
+  SubjectEnd := TextEnd;
+  while (SubjectEnd > 0) and (Store.string_.characterAtIndex(SubjectEnd - 1) <= 32) do
+    Dec(SubjectEnd);
   HardAt := 0;
   Left := AHard;
-  while (Left > 0) and (HardAt < TextEnd) do
+  while (Left > 0) and (HardAt < SubjectEnd) do
   begin
     Code := Store.string_.characterAtIndex(HardAt);
     if (Code >= $D800) and (Code <= $DBFF) and (HardAt + 1 < TextEnd) then
@@ -285,12 +291,13 @@ begin
       Inc(HardAt);
     Dec(Left);
   end;
-  if (AHard >= 0) and (Left <= 0) and (TextEnd > HardAt) then
+  if (AHard >= 0) and (Left <= 0) and (SubjectEnd > HardAt) then
   begin
     Store.addAttribute_value_range(NSForegroundColorAttributeName,
       ColorOf(AOverRed, AOverGreen, AOverBlue),
-      NSMakeRange(HardAt, TextEnd - HardAt));
-    Store.addAttribute_value_range(OverMark, OverMark, NSMakeRange(HardAt, TextEnd - HardAt));
+      NSMakeRange(HardAt, SubjectEnd - HardAt));
+    Store.addAttribute_value_range(OverMark, OverMark,
+      NSMakeRange(HardAt, SubjectEnd - HardAt));
   end;
   { The gap only under a subject with something after it, so a message
     of one line is no taller than it was. }
