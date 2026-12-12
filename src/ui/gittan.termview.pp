@@ -1045,6 +1045,11 @@ begin
           VK_2: S := #0;
           VK_6: S := #30;
         end;
+    { In application keypad mode (DECKPAM) the keypad's digits send
+      ESC O p to ESC O y, as xterm; otherwise they type the digit. }
+    VK_NUMPAD0..VK_NUMPAD9:
+      if FScreen.AppKeypad and not Ctrl and not Alt then
+        S := #27'O' + Chr(Ord('p') + Key - VK_NUMPAD0);
     { Not with Alt: Windows reports AltGr as Ctrl+Alt, and AltGr on these
       keys types \, [, ] and the like on many layouts. }
     VK_OEM_4: if Ctrl and not Alt then S := #27;
