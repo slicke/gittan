@@ -344,8 +344,19 @@ begin
   FGone := False;
   FGoneAt := 0;
   { Running only once the reader is up: a reader that cannot start
-    leaves the view not running, so the next ShowBottom starts again. }
-  FReader := TGittanPtyReader.Create(FPty);
+    leaves the view not running, so the next ShowBottom starts again;
+    its shell goes now, not with the next start. }
+  try
+    FReader := TGittanPtyReader.Create(FPty);
+  except
+    on E: Exception do
+    begin
+      FreeAndNil(FPty);
+      FScreen.Write(#27'[31m' + E.Message + #27'[0m'#13#10);
+      Invalidate;
+      Exit(False);
+    end;
+  end;
   FRunning := True;
   FTimer.Enabled := True;
 end;
