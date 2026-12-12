@@ -1422,8 +1422,11 @@ begin
   if Job.Ok and not Moved and not Amended and not FCommitWhole then
     CarryComposeMemos(Job.Id, Job.Parent);
   { A failure's notice still open tells of a commit before this one:
-    its Commit Again would be made as that one was, planned or not. }
-  if Job.Ok and FNoticeCommit then
+    its Commit Again would be made as that one was, planned or not.
+    So does one written but not as asked (Job.Id set, Job.Ok false, as
+    when the check after it fails): only a refusal that made no commit
+    keeps the notice. }
+  if (Job.Ok or (Job.Id <> '')) and FNoticeCommit then
   begin
     if FNotice.Visible and not FNotice.Busy then
       FNotice.Close;
