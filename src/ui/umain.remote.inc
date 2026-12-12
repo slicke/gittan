@@ -29,8 +29,10 @@ procedure TRepoFrame.UpdateRemoteItems;
 var
   Can: boolean;
 begin
+  { Nor between two of Commit All's commits: one waiting for the
+    background fetch goes from ComposeEnd, as from a commit's end. }
   Can := (FRepo <> nil) and (FRepo.Root <> '') and (FRemoteJob = nil) and
-    (FCommitJob = nil);
+    (FCommitJob = nil) and not FComposing;
   HoldWatcher;
   { The status bar's buttons are dimmed while a job runs, from its start,
     which also moves what it says into their row. }
@@ -58,7 +60,7 @@ procedure TRepoFrame.StartRemote(AKind: TGittanRemoteKind; AMode: TGittanPullMod
 var
   Remote, Ref: string;
 begin
-  if (FRepo.Root = '') or (FRemoteJob <> nil) or (FCommitJob <> nil) then
+  if (FRepo.Root = '') or (FRemoteJob <> nil) or (FCommitJob <> nil) or FComposing then
     Exit;
   { Two fetches or a fetch and a pull would fight over the same refs:
     this one waits for the background fetch, which is quick. }

@@ -709,6 +709,8 @@ var
   i, j, At: integer;
   Stamp: string;
   Readable: boolean;
+  Fresh: TStringList;
+  Kinds: TStringArray;
 
   function IsTaken(const APath: string): boolean;
   begin
@@ -772,9 +774,59 @@ begin
     end;
     while (j <= High(FComposeSeen)) and not IsTaken(FComposeSeen[j].Path) do
       Inc(j);
-    Result := j > High(FComposeSeen);
+    if j <= High(FComposeSeen) then
+      Exit(False);
+    { The status the changes above were read from may be older than the
+      index, so git is asked again: each file must be of the kind it was
+      laid out as. One taken out of the index but kept on disk (git rm
+      --cached) holds the same bytes, but is deleted now, not modified.
+      A staged edit keeps its kind and goes in as the work tree has it. }
+    Fresh := TStringList.Create;
+    try
+      Fresh.CaseSensitive := True;
+      if not FRepo.ChangedPaths(Fresh) then
+        Exit(False);
+      Kinds := ComposeKindsOf(Taken, Fresh);
+    finally
+      Fresh.Free;
+    end;
+    if Length(Kinds) <> Length(FComposeKinds) then
+      Exit(False);
+    for i := 0 to High(Kinds) do
+      if Kinds[i] <> FComposeKinds[i] then
+        Exit(False);
+    Result := True;
   finally
     Taken.Free;
+  end;
+end;
+
+{ Of each file of APaths, a sorted list, its path, #0 and its kind for
+  each of its entries in git status: AStatus as ChangedPaths gives it,
+  or FStats when nil. }
+function TRepoFrame.ComposeKindsOf(APaths: TStringList; AStatus: TStrings): TStringArray;
+var
+  List: TStringList;
+  i, At: integer;
+begin
+  List := TStringList.Create;
+  try
+    List.UseLocale := False;
+    List.CaseSensitive := True;
+    if AStatus = nil then
+    begin
+      for i := 0 to High(FStats) do
+        if APaths.Find(FStats[i].Path, At) then
+          List.Add(FStats[i].Path + #0 + IntToStr(Ord(FStats[i].Kind)));
+    end
+    else
+      for i := 0 to AStatus.Count - 1 do
+        if APaths.Find(AStatus[i], At) then
+          List.Add(AStatus[i] + #0 + IntToStr(PtrUInt(AStatus.Objects[i]) and 15));
+    List.Sort;
+    Result := List.ToStringArray;
+  finally
+    List.Free;
   end;
 end;
 
@@ -1015,7 +1067,11 @@ begin
   begin
     Done := FPlanDone;
     FPlanDone := nil;
-    if Job.Ok then
+    { A plan for the branch the dialog was opened on, which a checkout
+      while the agent planned would have the dialog keep for another. }
+    if Job.Ok and (ComposeBranch <> FComposeBranch) then
+      Done(nil, rsPlanAnswerBranch)
+    else if Job.Ok then
     begin
       FPlanAgent := Job.AgentName;
       { The dialog shows the changes the agent planned from now. }
@@ -1046,6 +1102,13 @@ end;
 function TRepoFrame.ComposePlan(ADone: TGittanComposePlanned): boolean;
 begin
   FComposeUnread := '';
+  { Not another branch's changes for the plan of the one the dialog was
+    opened on, which Close keeps. }
+  if ComposeBranch <> FComposeBranch then
+  begin
+    ADone(nil, rsPlanAskBranch);
+    Exit(True);
+  end;
   StartSplitJob;
   Result := FSplitJob <> nil;
   if Result then
@@ -1411,6 +1474,7 @@ begin
     change of each: each is read for it, so not those of the commits
     after. }
   FComposeStamps := nil;
+  FComposeKinds := nil;
   SetLength(FComposeStamps, Length(FComposeSeen));
   if FCommitPlan <> nil then
   begin
@@ -1432,6 +1496,7 @@ begin
           if not Readable then
             FComposeStamps[i] := #0;
         end;
+      FComposeKinds := ComposeKindsOf(Next, nil);
     finally
       Next.Free;
     end;
@@ -1679,6 +1744,7 @@ begin
   else if FComposeMade > 1 then
     StatusNote(Format(rsComposeDone, [FComposeMade]));
   UpdateSplitItem;
+  UpdateRemoteItems;
   { A fetch, pull or push asked for while the plan's commits were made
     waited for all of them (CommitJobDone): it goes once they are made,
     or with the background fetch's end when that still runs; a plan

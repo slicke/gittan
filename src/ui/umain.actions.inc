@@ -3335,7 +3335,7 @@ end;
 procedure TRepoFrame.StartPullFetch(ANumber: integer; const ARemote, ABaseRef: string);
 begin
   if (FRepo.Root = '') or not Assigned(FForge) or (FRemoteJob <> nil) or
-    (FCommitJob <> nil) then
+    (FCommitJob <> nil) or FComposing then
     Exit;
   { It would fight the background fetch over the remote's refs too. }
   if FAutoFetchJob <> nil then

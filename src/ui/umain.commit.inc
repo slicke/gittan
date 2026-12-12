@@ -596,7 +596,9 @@ begin
   { Why no commit can be made, for the button's hint. }
   Why := '';
   Can := not Busy;
-  if Busy and (FCommitJob = nil) then
+  if FCommitJob <> nil then
+    Why := rsCommitRuns
+  else if Busy then
     Why := rsCommitWaits;
   if FRepo.Base <> '' then
   begin
@@ -1278,6 +1280,13 @@ begin
           StatusNote(rsRetryStale, True);
         Exit;
       end;
+      { So does one with changes left out: its text is read again, as
+        the check above found it, not as it was before the alert. }
+      if not CommitParts(Paths, Parts, Err) then
+      begin
+        BannerError(rsCommitFailed, Err);
+        Exit;
+      end;
     end;
     Options := [];
     if FSignOff then
@@ -1442,7 +1451,10 @@ begin
     begin
       { commit.template may have changed since the repository opened. }
       FCommitTemplate := FRepo.CommitTemplate(FRepoConfig.Template);
-      FCommitMemo.Text := FCommitTemplate;
+      { Not a message Write Commit Message put in while a question of
+        StartCommit was open, after the commit had read its own. }
+      if (Job.Draft = '') or (FCommitMemo.Text = Job.Draft) then
+        FCommitMemo.Text := FCommitTemplate;
       FCommitAmend.Checked := False;
       FAmendMessage := '';
       FMergeMessage := '';
@@ -1599,8 +1611,10 @@ begin
         UpdateCommitOptions;
       end;
       { Compose... and the menu items were dimmed for Commit All, and
-        UpdateCommitState ran above while FComposing still held. }
+        UpdateCommitState ran above while FComposing still held; so
+        were Fetch, Pull and Push. }
       UpdateSplitItem;
+      UpdateRemoteItems;
     end;
 end;
 

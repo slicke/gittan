@@ -418,6 +418,12 @@ type
       by, and a block's pairs tell neither a mode nor the newline at the
       file's end. #0 for a file that could not be read. }
     FComposeStamps: array of string;
+    { Of the files of the commit being started, path, #0 and its kind
+      (TGittanChangeKind) for each of its entries in git status as the
+      commit was laid out, sorted: a file taken out of the index meanwhile
+      (git rm --cached) holds the same bytes, but would be committed as
+      deleted (ComposeAsSeen). }
+    FComposeKinds: TStringArray;
     { The files the commit being started takes, in order, and of each
       what it leaves out, as the plan laid them out (SaveComposeChoice):
       Commit Again of it takes those or nothing. }
@@ -2064,6 +2070,7 @@ type
     procedure CarryComposeMemos(const AId, AParent: string);
     function ComposeBranch: string;
     function ComposeAsSeen(APaths: TStrings): boolean;
+    function ComposeKindsOf(APaths: TStringList; AStatus: TStrings): TStringArray;
     procedure SaveComposeChoice;
     function ComposeChanges(AFresh: TStrings = nil): TGittanChanges;
     function ComposeStamp(const APath: string; out AOk: boolean): string;
@@ -3334,6 +3341,10 @@ resourcestring
     'Commits';
   rsPlanBranch = 'Another branch is checked out now, so nothing was included and the plan ' +
     'was left as it is';
+  rsPlanAskBranch = 'Another branch is checked out now, so the agent was not asked and ' +
+    'the plan was left as it is';
+  rsPlanAnswerBranch = 'Another branch was checked out while the agent planned, so its ' +
+    'plan was not taken and the plan was left as it is';
   rsRetryStale = 'Not committed: the changes, the branch or what the repository is in the ' +
     'middle of are not as the plan had them. Look at Commit > Compose Commits again';
   rsSearchUnsaved = 'The file has changes that are not saved: the hit is where the saved ' +
@@ -3398,6 +3409,7 @@ resourcestring
   rsCommitNeedsMessage = 'Write a message to commit.';
   rsCommitNothingToDo = 'There is nothing to commit.';
   rsCommitWaits = 'Waits for the command that is running.';
+  rsCommitRuns = 'Waits for the commit that is running.';
   rsCommitTickHint = 'A file with a tick goes into the commit. Click its box or press ' +
     'Space to leave it out.';
   rsDontShowAgain = 'Don''t Show Again';
@@ -6153,7 +6165,7 @@ var
   Busy: boolean;
   Noun, Tip: string;
 begin
-  Busy := (FRemoteJob <> nil) or (FCommitJob <> nil);
+  Busy := (FRemoteJob <> nil) or (FCommitJob <> nil) or FComposing;
   FStatusSteps[spLeft] := stepNone;
   FStatusSteps[spPrimary] := stepNone;
   FStatusSteps[spRight] := stepNone;
@@ -8150,6 +8162,7 @@ begin
     repository. }
   FComposeSeen := nil;
   FComposeStamps := nil;
+  FComposeKinds := nil;
   FComposeShown := nil;
   FComposeWholeStamps := nil;
   FComposeAgreed := nil;
