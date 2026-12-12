@@ -177,6 +177,11 @@ begin
   { Followed by a line that stays, it ends as the file's lines do. }
   Lines(['-end', '\', '+end', '+more']);
   AssertEquals('end'#13#10'more'#13#10, Text('end'#13#10'more'#13#10, [Pair('end', 'end', 1)]));
+  { With the CRs git shows on the added lines when nothing turns them
+    to LF: still joined with the work tree's CRLF. }
+  FLines.Objects[1] := CrMark;
+  FLines.Objects[2] := CrMark;
+  AssertEquals('end'#13#10'more'#13#10, Text('end'#13#10'more'#13#10, [Pair('end', 'end', 1)]));
 end;
 
 procedure TLeaveOutTest.TestNotFound;

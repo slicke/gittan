@@ -58,7 +58,7 @@ var
   Match: TIntegerDynArray;
   Pairs: TGittanKeepArray;
   Found: array of boolean;
-  Cr: string;
+  Cr, FileCr: string;
   i, k, Old, Next, Left, Emitted, NewLine, Seen: integer;
   FinalNewline, EndNewline, BareCr, OwnCr: boolean;
 
@@ -69,9 +69,10 @@ var
     if Emitted > 0 then
     begin
       { A line put back with no newline of its own is not the last after
-        all: it ends as the file's lines do. }
+        all: it ends as the file's lines do (FileCr, the work tree's,
+        also when an added line's CR keeps it from lines put back). }
       if BareCr then
-        Out.Append(Cr);
+        Out.Append(FileCr);
       Out.Append(#10);
     end;
     BareCr := False;
@@ -126,6 +127,7 @@ begin
     Cr := '';
     if (FileLines.Count > 0) and (FileLines[0] <> BareLine(FileLines[0])) then
       Cr := #13;
+    FileCr := Cr;
     { A CR on an added line: git sees the file's CRs (no autocrlf turns
       them to LF), so HEAD's side without one has LF lines, and a line
       put back is not given the file's CR. }
