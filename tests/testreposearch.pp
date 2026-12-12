@@ -12,7 +12,7 @@ unit testreposearch;
 interface
 
 uses
-  Classes, SysUtils, StrUtils, fpcunit, testregistry, gittan.git, gittan.reposearch, testhelpers;
+  Classes, SysUtils, StrUtils, fpcunit, testregistry, gittan.git, gittan.reposearch, gittan.pty, testhelpers;
 
 type
   TRepoSearchTest = class(TTestCase)
@@ -347,7 +347,7 @@ end;
 procedure TRepoSearchTest.TestJob;
 var
   H: TGittanSearchHits;
-  Output, Err: string;
+  Output, Err, CErr: string;
 begin
   if not RunGitIn(FDir, ['init', '-q'], Output, Err) then
     Fail('git init failed: ' + Err);
@@ -399,6 +399,24 @@ begin
   AssertEquals(0, Pos('fatal', Err));
   H := Search('needle', False, False, False, Err, 2);
   AssertEquals(2, Length(H));
+  {$if not defined(windows) and not defined(haiku)}
+  { The case of more than ASCII is folded: git runs in a UTF-8 locale,
+    when the machine has one. }
+  if FallbackLang = '' then
+    Exit;
+  Save('fr.txt', #$C3#$85'tg'#$C3#$A4'rd'#10#$C3#$89'cole');
+  H := Search(#$C3#$A5'tg'#$C3#$A4'rd', False, False, False, Err);
+  AssertEquals('', Err);
+  AssertEquals(1, Length(H));
+  AssertEquals(1, H[0].Row);
+  H := Search('^'#$C3#$A9'cole$', False, False, True, Err);
+  AssertEquals(1, Length(H));
+  AssertEquals(2, H[0].Row);
+  { Its messages are still the ones git gives under LC_ALL=C (RunGitIn). }
+  H := Search('a(b', False, False, True, Err);
+  RunGitIn(FDir, SearchArgs(Opt('a(b', False, False, True)), Output, CErr);
+  AssertTrue('as under C: ' + Err + ' / ' + CErr, (Err <> '') and (Pos(Err, CErr) > 0));
+  {$ifend}
 end;
 
 initialization

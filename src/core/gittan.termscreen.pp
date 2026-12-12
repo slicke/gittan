@@ -1168,8 +1168,12 @@ begin
           begin
             SaveCursor;
             SetAlt(True, True);
-            { The alternate screen starts from the main one's cursor. }
+            { The alternate screen starts from the main one's cursor, but
+              cleared, with no wrap waiting at its last column (the main
+              one's saved cursor keeps its own for the way back). }
+            LeaveLast;
             FSaved[True] := FSaved[False];
+            FSaved[True].WrapNext := False;
           end
           else
           begin
@@ -1313,6 +1317,8 @@ begin
         FixWide(FY, FX);
         ClearRow(FLines[FY], FX, FX + N - 1);
         FixWide(FY, Min(FX + N, FCols) - 1);
+        { What is under the cursor went: no wrap waits, as in xterm. }
+        LeaveLast;
         Inc(FVersion);
       end;
     'Z':
@@ -1547,7 +1553,9 @@ begin
             end;
             FLines[i].Wrapped := False;
           end;
-          { Every row holds other text under its number now. }
+          { Every row holds other text under its number now, the first
+            too, so the history's last line does not go on into it. }
+          TopReplaced;
           Moved(0, FRows - 1);
           FTop := 0;
           FBottom := FRows - 1;

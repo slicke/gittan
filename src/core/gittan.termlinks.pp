@@ -304,7 +304,7 @@ var
   end;
 
 var
-  i, Start: integer;
+  i, Start, Quote: integer;
 begin
   Result := nil;
   Count := 0;
@@ -322,6 +322,18 @@ begin
     begin
       i := Url(i);
       Continue;
+    end;
+    { Python's `File "name", line 12` with a space in the name: none of
+      its words is the file, so the whole field is passed over. }
+    if (i > 6) and StartsAt(AText, 'File "', i - 6) then
+    begin
+      Quote := Pos('"', Copy(AText, i, MaxInt));
+      if (Quote > 0) and StartsAt(AText, '", line ', i + Quote - 1) and
+        (Pos(' ', Copy(AText, i, Quote - 1)) > 0) then
+      begin
+        i := i + Quote;
+        Continue;
+      end;
     end;
     Start := i;
     while i <= Length(AText) do

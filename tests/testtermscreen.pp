@@ -148,6 +148,12 @@ begin
   { Erasing takes the background in use. }
   FScreen.Write(Esc + '[41m' + Esc + '[2K');
   AssertEquals(1, FScreen[FScreen.CursorY]^.Cells[5].Style.Back);
+  { ECH under a wrap waiting at the last column ends the wait, as xterm:
+    the next character goes in the same cell. }
+  FScreen.Reset;
+  FScreen.Write('0123456789' + Esc + '[X' + 'Z');
+  CheckRows(['012345678Z', '', '', '']);
+  CheckCursor(9, 0);
 end;
 
 procedure TTermScreenTest.TestLineEditorRedraw;
@@ -338,6 +344,14 @@ begin
   AssertFalse(FScreen.AltScreen);
   CheckRows(['main', '', '', '']);
   CheckCursor(4, 0);
+  { A wrap waiting at the last column does not cross into the cleared
+    alternate screen, and waits again back on the main one, as xterm. }
+  FScreen.Reset;
+  FScreen.Write('0123456789' + Esc + '[?1049h' + 'X');
+  CheckRows(['         X', '', '', '']);
+  CheckCursor(9, 0);
+  FScreen.Write(Esc + '[?1049l' + 'Y');
+  CheckRows(['0123456789', 'Y', '', '']);
 end;
 
 procedure TTermScreenTest.TestWideAndCombining;
@@ -1076,6 +1090,13 @@ begin
   FScreen.Write(Esc + '#8');
   AssertFalse('decaln ends the row', FScreen[0]^.Wrapped);
   AssertEquals('EEEEEEEEEE' + LineEnding + 'EEEEEEEEEE', FScreen.TextRange(0, 0, 1, 10));
+  { Nor does the history's last line go on into the first row. }
+  FScreen.Reset;
+  FScreen.Write('0123456789ab'#13#10'c'#13#10'd'#13#10'e');
+  AssertTrue('in the history, wrapped', FScreen[-1]^.Wrapped);
+  FScreen.Write(Esc + '#8');
+  AssertFalse('decaln ends the history''s line', FScreen[-1]^.Wrapped);
+  AssertEquals('0123456789' + LineEnding + 'EEEEEEEEEE', FScreen.TextRange(-1, 0, 0, 10));
 end;
 
 initialization

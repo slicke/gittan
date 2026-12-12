@@ -237,6 +237,13 @@ begin
   AssertFalse(IsSecretCommand('git', ['--config-env', 'credential.x=H', 'log']));
   AssertFalse(IsSecretCommand('git', ['log', 'credential']));
   AssertFalse(IsSecretCommand('/usr/bin/security', ['find-generic-password', '-s', 'x']));
+  AssertTrue(IsSecretCommand('/usr/bin/security', ['find-generic-password', '-s', 'x', '-g']));
+  AssertTrue(IsSecretCommand('/usr/bin/security', ['find-internet-password', '-gs', 'host']));
+  AssertTrue(IsSecretCommand('/usr/bin/security', ['-q', 'find-internet-password', '-a', 'me', '-wl', 'L']));
+  AssertTrue(IsSecretCommand('/usr/bin/security', ['dump-keychain', '-d']));
+  AssertFalse(IsSecretCommand('/usr/bin/security', ['dump-keychain']));
+  AssertFalse(IsSecretCommand('/usr/bin/security', ['find-certificate', '-a', '-g']));
+  AssertFalse(IsSecretCommand('/usr/bin/security', ['find-internet-password', '-s', 'gw']));
   Log := TGittanCmdLog.Create(4);
   try
     Log.Add('/usr/local/bin/gh', '', ['auth', 'token'], 0, True, 0, 'gho_token', 'warning');

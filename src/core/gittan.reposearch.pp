@@ -24,7 +24,7 @@ unit gittan.reposearch;
 interface
 
 uses
-  Classes, SysUtils, gittan.git, gittan.job;
+  Classes, SysUtils, gittan.git, gittan.job, gittan.pty;
 
 const
   {** What git may write before the job ends it. }
@@ -491,13 +491,28 @@ begin
     FTooMuch := True;
 end;
 
+{ A UTF-8 locale rather than git's usual C, so that -i folds the case of
+  more than ASCII (åtgärd finds Åtgärd); the messages stay English, with
+  LANGUAGE emptied, which gettext would otherwise follow under any locale
+  but C. None where there is no such locale, or on Windows. }
+function SearchEnv: TStringArray;
+var
+  Lang: string;
+begin
+  Lang := FallbackLang;
+  if Lang = '' then
+    Result := nil
+  else
+    Result := TStringArray.Create('LC_ALL=' + Lang, 'LANGUAGE=');
+end;
+
 procedure TGittanSearchJob.Execute;
 var
   Output, Err: string;
   Cut: boolean;
 begin
   { git grep ends with 1 and says nothing when no row matched. }
-  if RunGitEnv(FRoot, SearchArgs(FOptions), [], Output, Err, '', @Wrote, @Cancelled) or
+  if RunGitEnv(FRoot, SearchArgs(FOptions), SearchEnv, Output, Err, '', @Wrote, @Cancelled) or
     FTooMuch then
   begin
     FHits := ParseSearch(Output, FOptions, FMax, Cut, @Stopped);

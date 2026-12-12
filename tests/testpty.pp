@@ -99,7 +99,9 @@ begin
     if not FPty.WaitReadable(50) then
       Continue;
     N := FPty.Read(Buf, SizeOf(Buf));
-    if N <= 0 then
+    if N < 0 then
+      Continue;
+    if N = 0 then
       Exit(Pos(AText, FOutput) > 0);
     FOutput := FOutput + Copy(Buf, 1, N);
   end;
@@ -121,7 +123,9 @@ begin
     if not FPty.WaitReadable(50) then
       Continue;
     N := FPty.Read(Buf, SizeOf(Buf));
-    if N > 0 then
+    if N < 0 then
+      N := 1
+    else if N > 0 then
       FOutput := FOutput + Copy(Buf, 1, N);
   until N <= 0;
   Result := True;

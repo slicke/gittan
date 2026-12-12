@@ -83,7 +83,9 @@ type
     function Start(const AProgram: string; const AArgs: array of string;
       const ADir: string; AEnv: TStrings; ACols, ARows: integer): boolean;
     {** Waits for what the program writes and puts up to ACount bytes of
-      it in ABuffer; 0 once the terminal is closed on its side. On
+      it in ABuffer; 0 once the terminal is closed on its side, -1 when
+      there was nothing to read and nothing came within 100 ms (Unix; ask
+      again). On
       Windows only WaitReadable sees that the program ended and closes
       its console, which is what ends the output: call it before each
       Read, as the reader does, or the Read after the last byte waits. }
@@ -177,6 +179,11 @@ function DefaultTermArgs: TStringArray;
   for the console, and Git's own messages follow the system language
   without a LANG. }
 procedure TermEnvironment(AList: TStrings);
+
+{** The UTF-8 locale a shell gets as LANG when none is set, '' for none
+  (always on Windows): en_US.UTF-8 on macOS and other Unix, on Linux and
+  FreeBSD the first of C.UTF-8 and en_US.UTF-8 that loads. }
+function FallbackLang: string;
 
 implementation
 
@@ -608,7 +615,6 @@ begin
 end;
 {$endif}
 
-{ The LANG= the shell gets when no locale is set, '' for none. }
 function FallbackLang: string;
 begin
   {$if defined(windows)}
@@ -1127,9 +1133,15 @@ begin
     if Result >= 0 then
       Break;
     Err := fpgeterrno;
-    { The master is non-blocking: nothing yet, wait for it. }
+    { The master is non-blocking: nothing yet (a flush on the child's
+      side can take back what WaitReadable saw, on macOS), so wait for
+      it, but no more than 100 ms, so that the reader gets to ask for
+      Terminated: -1, nothing yet. }
     if Err = ESysEAGAIN then
-      WaitReadable(-1)
+    begin
+      if not WaitReadable(100) then
+        Exit(-1);
+    end
     else if Err <> ESysEINTR then
       Break;
   until False;
@@ -1517,6 +1529,11 @@ begin
       Continue;
     end;
     N := FPty.Read(Buf, SizeOf(Buf));
+    if N < 0 then
+    begin
+      N := 1;
+      Continue;
+    end;
     if N > 0 then
     begin
       SetString(S, PChar(@Buf[0]), N);

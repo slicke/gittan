@@ -134,7 +134,8 @@ procedure CmdLogSecret(AHold: boolean);
   of what it wrote, as under CmdLogSecret: a forge tool's token (gh auth
   token, glab auth token, auth status --show-token, gcloud auth
   print-access-token), git credential and a credential helper, the
-  macOS keychain's password (security ... -w) and the environment (env,
+  macOS keychain's password (security find-generic-password or
+  find-internet-password with -w or -g, dump-keychain -d) and the environment (env,
   printenv). git is a file named git or a path SetCmdLogGitExes gave. }
 function IsSecretCommand(const AExe: string; const AArgs: array of string): boolean;
 
@@ -356,7 +357,7 @@ end;
 
 function IsSecretCommand(const AExe: string; const AArgs: array of string): boolean;
 var
-  Tool, Arg: string;
+  Tool, Arg, Cmd: string;
   i: integer;
   Auth: boolean;
 begin
@@ -387,9 +388,29 @@ begin
   end;
   if Tool = 'security' then
   begin
+    { find-generic-password and find-internet-password print the
+      password with -w (to stdout) and with -g (to stderr), and
+      dump-keychain prints every one with -d; the options may come in one
+      word (-gs, -wa). A -w elsewhere (add-generic-password -w SECRET)
+      counts too, as it always has. }
+    Cmd := '';
     for i := 0 to High(AArgs) do
-      if AArgs[i] = '-w' then
+    begin
+      Arg := AArgs[i];
+      if Arg = '-w' then
         Exit(True);
+      if (Arg = 'find-generic-password') or (Arg = 'find-internet-password') or
+        (Arg = 'dump-keychain') then
+        Cmd := Arg
+      else if (Cmd <> '') and (Copy(Arg, 1, 1) = '-') and (Copy(Arg, 1, 2) <> '--') then
+        if Cmd = 'dump-keychain' then
+        begin
+          if Pos('d', Arg) > 0 then
+            Exit(True);
+        end
+        else if (Pos('g', Arg) > 0) or (Pos('w', Arg) > 0) then
+          Exit(True);
+    end;
     Exit(False);
   end;
   { gh, glab, gcloud and the like: auth, and after it what prints the

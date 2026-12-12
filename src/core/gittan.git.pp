@@ -2971,13 +2971,18 @@ begin
   for i := 0 to High(AEnv) do
     Env[i] := AEnv[i];
   i := Length(AEnv);
-  Env[i] := 'LC_ALL=C';
+  { A caller's own LC_ALL stands (the search's UTF-8 one, so -i folds
+    the case of more than ASCII). }
+  if HasEnvName(AEnv, 'LC_ALL') then
+    Env[i] := 'GIT_TERMINAL_PROMPT=0'
+  else
+    Env[i] := 'LC_ALL=C';
   Env[i + 1] := 'GIT_TERMINAL_PROMPT=0';
   { git status refreshes the index when it may, under index.lock; the
     watcher's poll would then make a commit started meanwhile fail. A
     caller that wants just that (RefreshIndex) passes its own. }
   if HasEnvName(AEnv, 'GIT_OPTIONAL_LOCKS') then
-    Env[i + 2] := 'LC_ALL=C'
+    Env[i + 2] := 'GIT_TERMINAL_PROMPT=0'
   else
     Env[i + 2] := 'GIT_OPTIONAL_LOCKS=0';
   if AIndexFile <> '' then
