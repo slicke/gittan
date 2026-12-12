@@ -25,6 +25,7 @@ type
     procedure TestErase;
     procedure TestLineEditorRedraw;
     procedure TestScrollAndHistory;
+    procedure TestLostWrapped;
     procedure TestScrollRegion;
     procedure TestAltScreen;
     procedure TestWideAndCombining;
@@ -180,6 +181,35 @@ begin
   AssertEquals('line98', FScreen.RowText(-100));
   FScreen.Write(Esc + '[3J');
   AssertEquals(0, FScreen.HistoryCount);
+end;
+
+procedure TTermScreenTest.TestLostWrapped;
+var
+  S: TGittanTermScreen;
+begin
+  S := TGittanTermScreen.Create(10, 2, 2);
+  try
+    { A line of two rows, the first of them lost: the oldest row kept
+      goes on from it. }
+    S.Write('/abc/defghREADME.md'#13#10'x'#13#10);
+    AssertEquals(2, S.HistoryCount);
+    AssertEquals('/abc/defgh', S.RowText(-2));
+    AssertFalse(S.LostWrapped);
+    S.Write('y'#13#10);
+    AssertEquals('README.md', S.RowText(-2));
+    AssertTrue(S.LostWrapped);
+    { The row lost next ended its line. }
+    S.Write('z'#13#10);
+    AssertEquals('x', S.RowText(-2));
+    AssertFalse(S.LostWrapped);
+    S.Write('0123456789abc'#13#10'w'#13#10'v'#13#10);
+    AssertEquals('abc', S.RowText(-2));
+    AssertTrue(S.LostWrapped);
+    S.Write(Esc + '[3J');
+    AssertFalse(S.LostWrapped);
+  finally
+    S.Free;
+  end;
 end;
 
 procedure TTermScreenTest.TestScrollRegion;

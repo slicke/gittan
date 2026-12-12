@@ -91,6 +91,7 @@ type
     FAltSwitches: integer;
     FHistory: array of TGittanTermRow;
     FHistStart, FHistCount, FScrollback: integer;
+    FLostWrapped: boolean;
     FPushed: int64;
     FUnmoved: int64;
     { The lines whose text moved to other rows under the same numbers
@@ -217,6 +218,11 @@ type
     property Rows: integer read FRows;
     property HistoryCount: integer read FHistCount;
     property Scrollback: integer read FScrollback;
+    {** The line the history lost last (or with no history kept, the
+      last that went up) went on into the oldest row kept, Row[-
+      HistoryCount]: text at that row's start may be the end of a
+      longer word whose start is gone. }
+    property LostWrapped: boolean read FLostWrapped;
     {** Every line that went up into the history, the ones it lost since
       included: row i is line LinesPushed + i for as long as it lasts,
       which a selection holds on to. }
@@ -541,6 +547,10 @@ procedure TGittanTermScreen.ClearHistory;
 var
   i: integer;
 begin
+  { What the screen's first row went on from is gone too, but with the
+    screen most often cleared beside the history (clear sends ED 2 and
+    ED 3) it rarely went on from anything. }
+  FLostWrapped := False;
   for i := 0 to High(FHistory) do
     FHistory[i].Cells := nil;
   FHistStart := 0;
@@ -587,7 +597,10 @@ procedure TGittanTermScreen.PushHistory(const ARow: TGittanTermRow);
 begin
   Inc(FPushed);
   if FScrollback = 0 then
+  begin
+    FLostWrapped := ARow.Wrapped;
     Exit;
+  end;
   if FHistCount < FScrollback then
   begin
     FHistory[(FHistStart + FHistCount) mod FScrollback] := ARow;
@@ -595,6 +608,7 @@ begin
   end
   else
   begin
+    FLostWrapped := FHistory[FHistStart].Wrapped;
     FHistory[FHistStart] := ARow;
     FHistStart := (FHistStart + 1) mod FScrollback;
   end;

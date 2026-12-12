@@ -1686,10 +1686,12 @@ begin
     SetLength(Map, Used);
     if (At < 1) or not TermLinkAt(Line, At, ALink) then
       Exit;
-    { The line goes on past the rows read: a link with no blank between
-      it and such an edge may be the end or the start of a longer one,
-      another file or address than the text shows. }
-    if (First > Lowest) and FScreen[First - 1]^.Wrapped and
+    { The line goes on past the rows read, or came from a row the
+      history lost (LostWrapped): a link with no blank between it and
+      such an edge may be the end or the start of a longer one, another
+      file or address than the text shows. }
+    if (((First > Lowest) and FScreen[First - 1]^.Wrapped) or
+      ((First = Lowest) and not FScreen.AltScreen and FScreen.LostWrapped)) and
       not HasBlank(Copy(Line, 1, ALink.Start - 1)) then
       Exit;
     if (Last < FScreen.Rows - 1) and FScreen[Last]^.Wrapped and
