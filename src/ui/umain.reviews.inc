@@ -50,7 +50,9 @@ const
   rlLabel = 11;
   { The kinds under a comment's header, indented to its name. }
   ReviewBodyKinds = [rlMarkup, rlDetails, rlCode, rlCodeTop, rlCodeEnd, rlLabel];
-  { The room a fence's box has over and under its lines, of which
+  { These lengths, ReviewPadX and ReviewRuleHeight are at 96 DPI and go
+    through Px, as the text comes in the scaled font. The room a fence's box has over and under
+    its lines, of which
     ReviewCodeMargin is outside the box; how far its lines are in it. }
   ReviewCodePad = 9;
   ReviewCodeMargin = 3;
@@ -585,9 +587,9 @@ end;
 function TRepoFrame.ReviewLineHeight(AKind: integer): integer;
 begin
   if AKind = rlRule then
-    Exit(ReviewRuleHeight);
+    Exit(Px(ReviewRuleHeight));
   if AKind in [rlCodeTop, rlCodeEnd] then
-    Exit(ReviewCodePad);
+    Exit(Px(ReviewCodePad));
   { A header has the author's tile, and air around it. }
   if AKind = rlHeader then
     Exit(ReviewAvatarSize + 6);
@@ -671,7 +673,7 @@ function TRepoFrame.ReviewRowIndent(AObject: TObject): integer;
 begin
   Result := RowDepth(AObject) * ReviewIndent;
   if RowKind(AObject) in ReviewBodyKinds then
-    Inc(Result, ReviewAvatarSize + ReviewAvatarGap);
+    Inc(Result, ReviewAvatarSize + Px(ReviewAvatarGap));
 end;
 
 { The key in FThreadFlips of <details> block ADetail of comment AComment
@@ -984,10 +986,10 @@ var
 begin
   Lines := TStringList.Create;
   try
-    ReviewLayout(AThread, ReviewCardWidth(AWidth) - 2 * ReviewPadX, Lines);
+    ReviewLayout(AThread, ReviewCardWidth(AWidth) - 2 * Px(ReviewPadX), Lines);
     Result := 2 * ReviewMargin + 2 * ReviewPadY;
     for i := 0 to Lines.Count - 1 do
-      Inc(Result, ReviewRowHeight(Lines, i, ReviewCardWidth(AWidth) - 2 * ReviewPadX));
+      Inc(Result, ReviewRowHeight(Lines, i, ReviewCardWidth(AWidth) - 2 * Px(ReviewPadX)));
   finally
     Lines.Free;
   end;
@@ -1128,7 +1130,7 @@ var
   function PillWidth(const S: string): integer;
   begin
     ReviewFont(C, rlNote);
-    Result := C.TextWidth(S) + 2 * ReviewPillPad;
+    Result := C.TextWidth(S) + 2 * Px(ReviewPillPad);
   end;
 
   procedure DrawPill(X, Y, AH: integer; const S: string);
@@ -1141,10 +1143,10 @@ var
     C.Pen.Color := Border;
     C.Brush.Style := bsSolid;
     C.Brush.Color := Fill;
-    C.RoundRect(X, Top - 1, X + C.TextWidth(S) + 2 * ReviewPillPad, Top + TH + 1, TH + 2, TH + 2);
+    C.RoundRect(X, Top - 1, X + C.TextWidth(S) + 2 * Px(ReviewPillPad), Top + TH + 1, TH + 2, TH + 2);
     C.Brush.Style := bsClear;
     C.Font.Color := Dim;
-    C.TextOut(X + ReviewPillPad, Top, S);
+    C.TextOut(X + Px(ReviewPillPad), Top, S);
   end;
 
   { The tile of the author AName, D across: a disc in the author's
@@ -1191,7 +1193,7 @@ var
     C.Font.Color := AColor;
     C.Brush.Style := bsClear;
     C.TextOut(x, y + (H - C.TextHeight('Ag')) div 2, T);
-    Inc(x, C.TextWidth(T) + ReviewPartGap);
+    Inc(x, C.TextWidth(T) + Px(ReviewPartGap));
   end;
 
   procedure DrawState(const AState: string);
@@ -1199,7 +1201,7 @@ var
     if (AState = '') or (x + PillWidth(AState) > Right) then
       Exit;
     DrawPill(x, y, H, AState);
-    Inc(x, PillWidth(AState) + ReviewPartGap);
+    Inc(x, PillWidth(AState) + Px(ReviewPartGap));
   end;
 
 begin
@@ -1257,13 +1259,13 @@ begin
     C.RoundRect(Card.Left, Card.Top, Card.Right, Card.Bottom, 10, 10);
     C.Brush.Color := Accent;
     C.FillRect(Rect(Card.Left + 1, Card.Top + 4, Card.Left + 4, Card.Bottom - 4));
-    ReviewLayout(AGap.Tag, W - 2 * ReviewPadX, Lines);
+    ReviewLayout(AGap.Tag, W - 2 * Px(ReviewPadX), Lines);
     y := Card.Top + ReviewPadY;
     First := True;
     for i := 0 to Lines.Count - 1 do
     begin
       Kind := RowKind(Lines.Objects[i]);
-      H := ReviewRowHeight(Lines, i, W - 2 * ReviewPadX);
+      H := ReviewRowHeight(Lines, i, W - 2 * Px(ReviewPadX));
       { A line in a <details> block is indented, a rule down the left of
         each level. }
       Indent := ReviewRowIndent(Lines.Objects[i]);
@@ -1271,12 +1273,12 @@ begin
       C.Pen.Color := Border;
       while k > 0 do
       begin
-        x := Card.Left + ReviewPadX + Indent - (RowDepth(Lines.Objects[i]) - k + 1) * ReviewIndent + 4;
+        x := Card.Left + Px(ReviewPadX) + Indent - (RowDepth(Lines.Objects[i]) - k + 1) * ReviewIndent + 4;
         C.Line(x, y, x, y + H);
         Dec(k);
       end;
-      x := Card.Left + ReviewPadX + Indent;
-      Right := Card.Right - ReviewPadX;
+      x := Card.Left + Px(ReviewPadX) + Indent;
+      Right := Card.Right - Px(ReviewPadX);
       { The link takes the right end of the first header. }
       OnLink := First and HasLink and (Kind in [rlHeader, rlFolded]);
       if OnLink then
@@ -1290,7 +1292,7 @@ begin
         C.Brush.Style := bsClear;
         Right := Right - C.TextWidth(Link);
         C.TextOut(Right, y + (H - C.TextHeight('Ag')) div 2, Link);
-        Dec(Right, ReviewPadX);
+        Dec(Right, Px(ReviewPadX));
       end;
       Parts := Lines[i].Split([#9]);
       case Kind of
@@ -1307,7 +1309,7 @@ begin
         rlRule:
           begin
             C.Pen.Color := Border;
-            C.Line(Card.Left + ReviewPadX, y + H div 2, Right, y + H div 2);
+            C.Line(Card.Left + Px(ReviewPadX), y + H div 2, Right, y + H div 2);
           end;
         rlNote:
           begin
@@ -1326,7 +1328,7 @@ begin
           begin
             k := ReviewAvatarSize;
             DrawAvatar(x, y + (H - k) div 2, k, Part(0));
-            Inc(x, k + ReviewAvatarGap);
+            Inc(x, k + Px(ReviewAvatarGap));
             DrawPart(Part(0), rlHeader, Ed.Colors.TextFont);
             DrawState(Part(2));
             DrawPart(Part(1), rlNote, Dim);
@@ -1334,14 +1336,14 @@ begin
         rlCodeTop:
           begin
             { The box of the fence, down to the room under its lines. }
-            BoxH := H - ReviewCodeMargin;
+            BoxH := H - Px(ReviewCodeMargin);
             j := i + 1;
             while (j < Lines.Count) and (RowKind(Lines.Objects[j]) = rlCode) do
             begin
-              Inc(BoxH, ReviewRowHeight(Lines, j, W - 2 * ReviewPadX));
+              Inc(BoxH, ReviewRowHeight(Lines, j, W - 2 * Px(ReviewPadX)));
               Inc(j);
             end;
-            Inc(BoxH, ReviewCodePad - ReviewCodeMargin);
+            Inc(BoxH, Px(ReviewCodePad) - Px(ReviewCodeMargin));
             C.Brush.Style := bsSolid;
             if RowDetail(Lines.Objects[i]) = 0 then
             begin
@@ -1353,12 +1355,12 @@ begin
               C.Pen.Color := Border;
               C.Brush.Color := CodeFill;
             end;
-            C.RoundRect(x, y + ReviewCodeMargin, Right, y + ReviewCodeMargin + BoxH, 8, 8);
+            C.RoundRect(x, y + Px(ReviewCodeMargin), Right, y + Px(ReviewCodeMargin) + BoxH, 8, 8);
           end;
         rlCode:
           begin
-            Inc(x, ReviewCodeInset);
-            Dec(Right, ReviewCodeInset);
+            Inc(x, Px(ReviewCodeInset));
+            Dec(Right, Px(ReviewCodeInset));
             DrawPart(Lines[i], rlCode, Ed.Colors.TextFont);
           end;
         rlCodeEnd: ;
@@ -1394,13 +1396,13 @@ begin
   W := ReviewCardWidth(ReviewGapWidth(Ed));
   Lines := TStringList.Create;
   try
-    ReviewLayout(AGapItem.Tag, W - 2 * ReviewPadX, Lines);
+    ReviewLayout(AGapItem.Tag, W - 2 * Px(ReviewPadX), Lines);
     y := ReviewMargin + ReviewPadY;
     LinkDone := False;
     for i := 0 to Lines.Count - 1 do
     begin
       Kind := RowKind(Lines.Objects[i]);
-      H := ReviewRowHeight(Lines, i, W - 2 * ReviewPadX);
+      H := ReviewRowHeight(Lines, i, W - 2 * Px(ReviewPadX));
       { The summary of a <details> block opens or closes it, when the
         button is up, as a card folds. }
       if (Kind = rlDetails) and (APos.Y >= y) and (APos.Y < y + H) and
@@ -1417,10 +1419,10 @@ begin
         if Link <> '' then
         begin
           ReviewFont(FReviewMeasure.Canvas, rlNote);
-          LinkLeft := ReviewMargin + W - ReviewPadX -
+          LinkLeft := ReviewMargin + W - Px(ReviewPadX) -
             FReviewMeasure.Canvas.TextWidth(Link);
           if (APos.Y >= y) and (APos.Y < y + H) and (APos.X >= LinkLeft) and
-            (APos.X <= ReviewMargin + W - ReviewPadX) then
+            (APos.X <= ReviewMargin + W - Px(ReviewPadX)) then
           begin
             if FShown[AGapItem.Tag].Comments[0].Url <> '' then
               OpenURL(FShown[AGapItem.Tag].Comments[0].Url)
@@ -1434,9 +1436,9 @@ begin
       if (Kind = rlMarkup) and (APos.Y >= y) and (APos.Y < y + H) then
       begin
         ReviewFont(FReviewMeasure.Canvas, rlBody);
-        Hit := HTMLHitTest(FReviewMeasure.Canvas, Rect(ReviewMargin + ReviewPadX +
+        Hit := HTMLHitTest(FReviewMeasure.Canvas, Rect(ReviewMargin + Px(ReviewPadX) +
           ReviewRowIndent(Lines.Objects[i]), y + 2,
-          ReviewMargin + W - ReviewPadX, y + H), Lines[i], ReviewInkOptions,
+          ReviewMargin + W - Px(ReviewPadX), y + H), Lines[i], ReviewInkOptions,
           APos.X, APos.Y, FReviewInk);
         if Hit.OnLink and (AnsiStartsText('https://', Hit.LinkName) or
           AnsiStartsText('http://', Hit.LinkName) or AnsiStartsText('mailto:', Hit.LinkName) or
