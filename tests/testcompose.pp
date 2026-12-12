@@ -1032,7 +1032,7 @@ procedure TComposeTest.TestChangeLostManyAlike;
 const
   Count = 40000;
 var
-  Now: TGittanChanges;
+  Now, Fewer: TGittanChanges;
   Start: QWord;
   i: integer;
 begin
@@ -1049,6 +1049,11 @@ begin
   AssertEquals('each there', '', ChangeLost(Now, Now));
   AssertTrue('fast', GetTickCount64 - Start < 10000);
   AssertEquals('one undone', 'big.sql', ChangeLost(Now, Copy(Now, 1, Count - 1)));
+  { One in the middle, with the same lines around it as its neighbours:
+    each agreed block takes a block of its own, so one is missing. }
+  Fewer := Copy(Now);
+  Delete(Fewer, Count div 2, 1);
+  AssertEquals('one in the middle undone', 'big.sql', ChangeLost(Now, Fewer));
 end;
 
 { An agent that names 40,000 blocks of one file from the last up, in

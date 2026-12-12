@@ -197,7 +197,8 @@ function MoveCommit(var APlan: TGittanComposePlan; AIndex, ADelta: integer): int
   "[]"). With AKeys an array of objects counts only when one of its
   objects (the first, without AAnyObject) has one of those keys, so an
   array of other objects after the answer (an example of metadata)
-  is not taken for it. The caller frees it. }
+  is not taken for it; a key such as 'path+line' asks for all the keys
+  it joins in one object. The caller frees it. }
 function FindJSONArray(const AText: string; AAnyObject: boolean = False): TJSONArray;
 function FindJSONArray(const AText: string; AAnyObject: boolean;
   const AKeys: array of string): TJSONArray;
@@ -1436,18 +1437,29 @@ end;
 function FindJSONArray(const AText: string; AAnyObject: boolean;
   const AKeys: array of string): TJSONArray;
 
-  { An object of the answer's shape: with one of AKeys, when given. }
+  { An object of the answer's shape: with one of AKeys, when given. A
+    key such as 'path+line' asks for all of the keys it joins. }
   function Shaped(AData: TJSONData): boolean;
   var
     k: integer;
+    Parts: TStringArray;
+    Part: string;
+    All: boolean;
   begin
     if not (AData is TJSONObject) then
       Exit(False);
     if Length(AKeys) = 0 then
       Exit(True);
     for k := 0 to High(AKeys) do
-      if TJSONObject(AData).Find(AKeys[k]) <> nil then
+    begin
+      Parts := AKeys[k].Split(['+']);
+      All := Length(Parts) > 0;
+      for Part in Parts do
+        if TJSONObject(AData).Find(Part) = nil then
+          All := False;
+      if All then
         Exit(True);
+    end;
     Result := False;
   end;
 

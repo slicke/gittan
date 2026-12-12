@@ -737,17 +737,21 @@ begin
   end;
 end;
 
-{ Of APaths, those that still have left out what Show in Commit Section
-  left out of them (FShownPaths), no more and no less: the commit leaves
-  out all of it or is not made. A file whose changes left out were
-  changed since in the change view is the user's own choice. Sorted;
-  the caller frees it. }
-function TRepoFrame.ShownHeld(APaths: TStrings): TStringList;
+{ Of APaths, those Show in Commit Section left changes out of
+  (FShownPaths): the commit leaves out all of them or is not made. A
+  file whose changes left out the user changed since in the change view
+  is the user's own choice and was taken off the list then
+  (ShownTouched); one whose changes left out are not those saved any
+  more lost some to a refresh that found them gone from the diff
+  (ApplyLeftOut), so the commit stops for it, with the first such file
+  in AStale. Sorted; the caller frees it. }
+function TRepoFrame.ShownHeld(APaths: TStrings; out AStale: string): TStringList;
 var
   Kept: TGittanKeepArray;
   i, k: integer;
   Same: boolean;
 begin
+  AStale := '';
   Result := TStringList.Create;
   Result.UseLocale := False;
   Result.CaseSensitive := True;
@@ -757,6 +761,7 @@ begin
   begin
     if APaths.IndexOf(FShownPaths[i]) < 0 then
       Continue;
+    Result.Add(FShownPaths[i]);
     Kept := FLeftOut.Items(FShownPaths[i]);
     Same := Length(Kept) = Length(FShownKept[i]);
     k := 0;
@@ -765,9 +770,24 @@ begin
       Same := SameKeep(Kept[k], FShownKept[i][k]) and (Kept[k].Line = FShownKept[i][k].Line);
       Inc(k);
     end;
-    if Same then
-      Result.Add(FShownPaths[i]);
+    if not Same and (AStale = '') then
+      AStale := FShownPaths[i];
   end;
+end;
+
+{ The user changed what is left out of APath in the change view: that
+  is the user's own choice now, and the file is no longer held to what
+  Show in Commit Section left out of it. }
+procedure TRepoFrame.ShownTouched(const APath: string);
+var
+  i: integer;
+begin
+  for i := High(FShownPaths) downto 0 do
+    if FShownPaths[i] = APath then
+    begin
+      Delete(FShownPaths, i, 1);
+      Delete(FShownKept, i, 1);
+    end;
 end;
 
 { A commit not made since a change Show in Commit Section left out of
@@ -946,6 +966,31 @@ begin
     Result := List.ToStringArray;
   finally
     List.Free;
+  end;
+end;
+
+{ Every rename's new path, #0 and its old one, as git gives them now,
+  sorted; #0 alone when it could not tell. ComposeReviewedSources picks
+  a plan's files from it. }
+function TRepoFrame.ComposeAllSources: TStringArray;
+var
+  Fresh, Sources: TStringList;
+begin
+  Fresh := TStringList.Create;
+  Sources := TStringList.Create;
+  try
+    Sources.UseLocale := False;
+    Sources.CaseSensitive := True;
+    if FRepo.ChangedPaths(Fresh, Sources) then
+    begin
+      Sources.Sort;
+      Result := Sources.ToStringArray;
+    end
+    else
+      Result := TStringArray.Create(#0);
+  finally
+    Sources.Free;
+    Fresh.Free;
   end;
 end;
 
@@ -1242,6 +1287,7 @@ begin
     Exit;
   { Before the changes are read, so an edit while they are is seen. }
   FAskedStamps := TakeWholeStamps;
+  FAskedSources := ComposeAllSources;
   Changes := ComposeChanges;
   if Changes = nil then
     Exit;
@@ -1290,8 +1336,10 @@ begin
     else if Job.Ok then
     begin
       FPlanAgent := Job.AgentName;
-      { The dialog shows the changes the agent planned from now. }
+      { The dialog shows the changes the agent planned from now, and
+        the renames as they were when they were read for it. }
       FPlanStamps := FAskedStamps;
+      FComposeReviewed := FAskedSources;
       Done(Job.Plan, '');
     end
     else

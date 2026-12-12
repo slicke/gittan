@@ -1677,8 +1677,10 @@ begin
   AFiles := nil;
   { The array, whatever is around it, a stray item in it passed over. }
   Data := nil;
+  { A line goes with a path: an example of a line alone after the answer
+    is not taken for it. }
   if ALines then
-    Data := FindJSONArray(AText, True, ['line']);
+    Data := FindJSONArray(AText, True, ['path+line']);
   if Data = nil then
     Data := FindJSONArray(AText, True, ['path']);
   if Data = nil then

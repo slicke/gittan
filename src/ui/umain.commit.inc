@@ -284,6 +284,7 @@ begin
   if FHasUpstream and (FAhead > 0) and (FBehind = 0) and FPushItem.Enabled then
   begin
     FStatus.ShowMessage('', stNormal, 0);
+    FOfferHead := CheckoutId;
     FBanner.AddAction(Format(rsCommittedTitle, [Copy(AId, 1, 7)]), ASubject,
       bkSuccess, BannerActionSeconds, rsPushAction, @CommitPushClick);
     Result := True;
@@ -298,18 +299,38 @@ begin
       Subject := Format(rsCommittedBehindOne, [ASubject, FRepo.Upstream(FBranch)])
     else
       Subject := Format(rsCommittedBehind, [ASubject, FBehind, FRepo.Upstream(FBranch)]);
+    FOfferHead := CheckoutId;
     FBanner.AddAction(Format(rsCommittedTitle, [Copy(AId, 1, 7)]), Subject,
-      bkSuccess, BannerActionSeconds, rsPullAction, @MenuPullClick);
+      bkSuccess, BannerActionSeconds, rsPullAction, @CommitPullClick);
     Result := True;
   end;
 end;
 
+{ Whether what is checked out is still what the banner's push or pull
+  was offered for (FOfferHead): Push and Pull take the branch checked
+  out when they run, and one checked out since the banner came would
+  be published or moved in its place. Said when not. }
+function TRepoFrame.OfferHeld: boolean;
+begin
+  Result := CheckoutId = FOfferHead;
+  if not Result then
+    StatusNote(rsOfferBranchChanged, True);
+end;
+
 { The Push the banner after a commit offers: as Repository > Push, while
-  nothing else runs. }
+  nothing else runs, on the checkout it was offered for. }
 procedure TRepoFrame.CommitPushClick(Sender: TObject);
 begin
-  if FPushItem.Enabled then
+  if FPushItem.Enabled and OfferHeld then
     StartRemote(rkPush);
+end;
+
+{ The Pull the banner after a commit offers: as Repository > Pull, on
+  the checkout it was offered for. }
+procedure TRepoFrame.CommitPullClick(Sender: TObject);
+begin
+  if OfferHeld then
+    MenuPullClick(Sender);
 end;
 
 { The header in the other sections' palette, the note in a box tinted
@@ -1295,10 +1316,16 @@ begin
       (see umain.leaveout.inc). Those Show in Commit Section left out
       are all still there, or the commit is not made: one edited since
       would go in with its file under the plan's message. Said once, so
-      Commit again takes the file as the change view now shows it. }
-    if not Planned then
-      Held := ShownHeld(Paths);
+      Commit again takes the file as the change view now shows it. A
+      refresh that dropped one from FLeftOut stops it the same way. }
     Stale := '';
+    if not Planned then
+      Held := ShownHeld(Paths, Stale);
+    if Stale <> '' then
+    begin
+      DropShown(Stale);
+      Exit;
+    end;
     if not CommitParts(Paths, Parts, Err, False, Held, @Stale) then
     begin
       if Stale <> '' then
@@ -1324,7 +1351,19 @@ begin
         Exit;
       end;
       { So does one with changes left out: its text is read again, as
-        the check above found it, not as it was before the alert. }
+        the check above found it, not as it was before the alert, and
+        what a refresh meanwhile dropped from FLeftOut is looked at
+        again. }
+      if not Planned then
+      begin
+        Held.Free;
+        Held := ShownHeld(Paths, Stale);
+        if Stale <> '' then
+        begin
+          DropShown(Stale);
+          Exit;
+        end;
+      end;
       if not CommitParts(Paths, Parts, Err, False, Held, @Stale) then
       begin
         if Stale <> '' then

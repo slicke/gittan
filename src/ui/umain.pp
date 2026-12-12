@@ -443,8 +443,14 @@ type
       commit of Commit All, and Show in Commit Section, holds its files
       to these: a rename git pairs with another source since would
       commit that file's deletion under the message written for the
-      one reviewed. }
+      one reviewed. A plan the agent gives from the dialog brings its
+      own (FAskedSources). }
     FComposeReviewed: TStringArray;
+    { Every rename git had (ComposeAllSources) as the changes the agent
+      is asked to plan from the dialog were read (StartSplitJob): the
+      FComposeReviewed of its plan when that takes the place of the one
+      shown, as FAskedStamps become FPlanStamps. }
+    FAskedSources: TStringArray;
     { The files the commit being started takes, in order, and of each
       what it leaves out, as the plan laid them out (SaveComposeChoice):
       Commit Again of it takes those or nothing. }
@@ -452,9 +458,11 @@ type
     FComposeKept: array of TGittanKeepArray;
     { The files Show in Commit Section ticked with changes left out, and
       of each those changes, as the plan laid them out (SaveShownChoice):
-      a commit that still has them left out leaves out every one of them
-      or is not made (ShownHeld, CommitParts), since one edited on disk
-      since would otherwise go in with the file. }
+      a commit leaves out every one of them or is not made (ShownHeld,
+      CommitParts), since one edited on disk since would otherwise go in
+      with the file, also when a refresh dropped it from FLeftOut. A
+      change the user makes to them in the change view takes the file
+      off (ShownTouched). }
     FShownPaths: TStringArray;
     FShownKept: array of TGittanKeepArray;
     { A file the plan has in blocks whose diff ComposeChanges could not
@@ -1251,8 +1259,8 @@ type
       that looks once a minute whether one is due, and what StartRemote
       was asked meanwhile, run once it is done (FPendingRemote; for a
       pull request's fetch, rkFetchPull, its number in FPendingArg and
-      its base in FPendingBranch; for a push or a pull, the branch it was
-      asked on in FPendingHead). }
+      its base in FPendingBranch; for a push or a pull, the checkout it
+      was asked on in FPendingHead, as CheckoutId gives it). }
     FAutoFetchJob: TGittanRemoteJob;
     { Where the repository stands with Git LFS: the job reading it, the
       root and HEAD it last read it for (FLfsChecked, so a snapshot of
@@ -1290,6 +1298,10 @@ type
     FPendingMode: TGittanPullMode;
     FPendingArg, FPendingRemoteName, FPendingBranch, FPendingHead: string;
     FPendingNoVerify: boolean;
+    { The checkout (CheckoutId) the push or pull a banner offers after a
+      commit or a pull is for (OfferCommitRemote): one checked out
+      since is not pushed or pulled from it. }
+    FOfferHead: string;
     { The list a click on the status bar's pull request drops down; each
       row's tag is what it does (the pa* constants). }
     FPullPopup: TGittanPopupList;
@@ -1769,6 +1781,7 @@ type
     procedure StartAutoFetch(AForce: boolean);
     procedure AutoFetchDone(Sender: TObject);
     procedure RunPendingRemote;
+    function CheckoutId: string;
     procedure ShowBinaryFile(const AFileName: string);
     function SidesShown: boolean;
     function ShowsChangedFile: boolean;
@@ -2109,6 +2122,7 @@ type
     function ComposeAsSeen(APaths: TStrings): boolean;
     function ComposeKindsOf(APaths: TStringList; AStatus: TStrings): TStringArray;
     function ComposeSourcesOf(APaths: TStringList; ASources: TStrings): TStringArray;
+    function ComposeAllSources: TStringArray;
     function ComposeLiveSources(APaths: TStringList): TStringArray;
     function ComposeReviewedSources(APaths: TStringList): TStringArray;
     function SameSources(const A, B: TStringArray): string;
@@ -2116,7 +2130,8 @@ type
     function KindsLive(const AChanges: TGittanChanges): boolean;
     procedure SaveComposeChoice;
     procedure SaveShownChoice;
-    function ShownHeld(APaths: TStrings): TStringList;
+    function ShownHeld(APaths: TStrings; out AStale: string): TStringList;
+    procedure ShownTouched(const APath: string);
     procedure DropShown(const APath: string);
     function ComposeChanges(AFresh: TStrings = nil): TGittanChanges;
     function ComposeStamp(const APath: string; out AOk: boolean): string;
@@ -2375,6 +2390,8 @@ type
     procedure MenuUntickAllClick(Sender: TObject);
     procedure UpdateSubjectCount;
     procedure CommitPushClick(Sender: TObject);
+    procedure CommitPullClick(Sender: TObject);
+    function OfferHeld: boolean;
     procedure ColorCommit;
     procedure CommitHeaderToggle(Sender: TObject);
     procedure ShowCommitBox;
@@ -4199,6 +4216,8 @@ resourcestring
     'stopped short';
   rsBranchWaitingDropped = 'The waiting pull or push was dropped, as another branch ' +
     'was checked out meanwhile';
+  rsOfferBranchChanged = 'Nothing was pushed or pulled, as another branch was checked ' +
+    'out since it was offered';
   rsWaitingForFetch = 'Waiting for the background fetch...';
   rsAlreadyWaiting = 'Another action is already waiting for the background fetch.';
   rsLfsMissingTitle = 'Git LFS is not installed';

@@ -571,6 +571,11 @@ begin
   AssertTrue(ParseFoundFiles(Many, F, True));
   AssertEquals(1, Length(F));
   AssertEquals('the line kept', 3, F[0].Line);
+  Many := 'Result: [{"path":"a.txt","line":2}]. Example: [{"line":1}]';
+  AssertTrue(ParseFoundFiles(Many, F, True));
+  AssertEquals('an example of a line alone is no answer', 1, Length(F));
+  AssertEquals('a.txt', F[0].Path);
+  AssertEquals('its line kept', 2, F[0].Line);
   AssertTrue(ParseFoundFiles('[{"path":"src/a.pp"}]', F, True));
   AssertEquals('paths alone still read', 1, Length(F));
   AssertTrue(ParseFoundFiles('[{"path":"src/b.pp"}]', F));

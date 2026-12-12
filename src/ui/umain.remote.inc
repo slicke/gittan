@@ -78,7 +78,7 @@ begin
     FPendingArg := AArg;
     FPendingRemoteName := ARemote;
     FPendingNoVerify := ANoVerify;
-    FPendingHead := FRepo.Branch;
+    FPendingHead := CheckoutId;
     FStatus.ShowBusy(rsWaitingForFetch, HintFetch);
     Exit;
   end;
@@ -462,6 +462,7 @@ begin
           if FHasUpstream and (FAhead > 0) and (FBehind = 0) then
           begin
             MarkNews;
+            FOfferHead := CheckoutId;
             FBanner.DetailFont.Assign(Edit.Font);
             if FAhead = 1 then
               FBanner.AddAction(Msg, rsPulledPushOne, bkSuccess, BannerActionSeconds,
@@ -997,16 +998,31 @@ begin
     RunPendingRemote;
 end;
 
+{ What is checked out, asked of git now: the repository's root, #0 and
+  the branch; for a detached HEAD #1 and its short id in place of the
+  branch, so a branch named as that id is another checkout. }
+function TRepoFrame.CheckoutId: string;
+var
+  Detached: boolean;
+  Head: string;
+begin
+  Head := FRepo.Branch(Detached);
+  if Detached then
+    Head := #1 + Head;
+  Result := FRepo.Root + #0 + Head;
+end;
+
 { The fetch, pull or push asked for while the background fetch ran. }
 procedure TRepoFrame.RunPendingRemote;
 begin
   FPendingRemote := False;
   FStatus.ShowMessage('', stNormal, 0);
   { A plain push or pull takes the branch checked out when it runs: one
-    asked on another branch is dropped rather than publish or move a
-    branch the user did not pick. }
+    asked on another branch, or on no branch (a branch named as the
+    detached HEAD's short id is no match for it), is dropped rather than
+    publish or move a branch the user did not pick. }
   if (FPendingKind in [rkPush, rkForcePush, rkPull]) and
-    (FRepo.Branch <> FPendingHead) then
+    (CheckoutId <> FPendingHead) then
   begin
     StatusNote(rsBranchWaitingDropped, True);
     Exit;
