@@ -232,8 +232,11 @@ begin
     NoRoom := Over + TreeRows * Max(FileTree.DefaultItemHeight, 8) + 4 - Px(MinFileTree) +
       Keep > 0;
   { The message box gives way to the sections' rows too, once the tip
-    has: the tree would else keep its own and leave them none. }
-  Over := Max(Over, Over + Keep - (Px(MinFileTree) - TreeFloor));
+    has: the tree would else keep its own and leave them none. It keeps
+    TreeFloor and no more, as LayoutRepoFiles has it, so the box may
+    have what a short tree leaves of MinFileTree; an empty tree keeps
+    MinFileTree for its placeholder. }
+  Over := Over + Keep - (Px(MinFileTree) - TreeFloor);
   if NoRoom then
     Dec(Over, FTipHeight);
   FFittingCommit := True;
