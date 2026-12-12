@@ -628,6 +628,18 @@ begin
       C.Brush.Color := L.ListSelected;
       C.Pen.Color := L.ListSelected;
       C.RoundRect(Px(4), Y + Px(2), ClientWidth - Px(4), Y + RowHeight - Px(2), Px(8), Px(8));
+      { With the keys, a ring in the dots' color, so Tab into the rail
+        shows that Up and Down move here. }
+      if Focused then
+      begin
+        C.Brush.Style := bsClear;
+        C.Pen.Color := L.ListDot;
+        C.Pen.Width := Px(2);
+        C.RoundRect(Px(4) + 1, Y + Px(2) + 1, ClientWidth - Px(4) - 1,
+          Y + RowHeight - Px(2) - 1, Px(8), Px(8));
+        C.Brush.Style := bsSolid;
+        C.Pen.Width := Px(1);
+      end;
     end;
     { The line the steps sit on: from the first dot to the last. }
     C.Pen.Color := L.ListLine;
