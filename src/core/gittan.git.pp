@@ -284,9 +284,12 @@ type
   TGittanCommitParts = array of TGittanCommitPart;
 
   {** How a commit is made besides its message and files: with a
-    Signed-off-by line of the committer (`--signoff`), and without the
-    pre-commit and commit-msg hooks (`--no-verify`). }
-  TGittanCommitOption = (coSignOff, coNoVerify);
+    Signed-off-by line of the committer (`--signoff`), without the
+    pre-commit and commit-msg hooks (`--no-verify`), and not at all
+    while a merge or another operation is in progress (coNoOperation):
+    for a commit laid out as its files alone, which a merge begun
+    meanwhile would turn into a commit of the whole index. }
+  TGittanCommitOption = (coSignOff, coNoVerify, coNoOperation);
   TGittanCommitOptions = set of TGittanCommitOption;
 
   {** One opened repository. Open finds the work tree root for a folder, and
@@ -500,6 +503,10 @@ type
       keeps in the commit beside those it adds; false before the first
       commit. }
     function HeadPaths(AList: TStrings): boolean;
+    {** The paths that differ between the commits AFrom and ATo, a rename
+      as its two paths and a gitlink that moved whatever .gitmodules'
+      ignore says, in AList; false when git cannot tell. }
+    function PathsBetween(const AFrom, ATo: string; AList: TStrings): boolean;
     {** Whether ARef names a commit in the repository. }
     function HasCommit(const ARef: string): boolean;
     {** Whether ARef can be compared with: a commit, or a range a..b or
@@ -1444,6 +1451,13 @@ function RunTool(const AExe, ADir: string; const AArgs, ASkip, AEnv: array of st
   git waited for its end as long as the command lived. }
 procedure SpawnProcess(AProcess: TProcess);
 
+{** Takes (AHold) and gives back the lock SpawnProcess starts a process
+  under, for a descriptor made elsewhere that no process Gittan starts
+  may inherit (gittan.pty's terminal and its report pipe): made and set
+  close-on-exec while it is held, no fork comes in between. Nothing on
+  Windows, where a handle is made not inheritable. }
+procedure HoldSpawn(AHold: boolean);
+
 {** Runs a command line tool (AExe: a forge's, gh) in ADir with AArgs and
   AEnv ("NAME=value") added to the environment, and answers whether it
   exited with 0, with its standard output in AOutput and, on failure,
@@ -1678,6 +1692,43 @@ function ApplyInsteadOf(const AConfig: string): string;
   by nothing, ".git" or a slash. }
 function RemoteUrlsHold(const AUrls, ARepoPath: string): boolean;
 
+{** The bytes of the file at AFull itself, never those of a file it is
+  a link to: False for a symbolic link (on Windows a junction too),
+  also one put in the file's place between a look at it and this read,
+  for what is not a plain file (a FIFO, a device; on Unix) and for a
+  file that cannot be read. }
+function ReadOwnBytes(const AFull: string; out ABytes: RawByteString): boolean;
+
+{** What tells whether the file at AFull is still what it was, for a
+  file of a commit to make: its mode and what it holds (a fast hash of
+  it, not a secret one; past FingerprintMax, 1 GB, its size, its
+  modification and change times to the nanosecond and its inode), a
+  symbolic link's target, "d" and the commit checked out for a
+  submodule's folder, "s" and the mode for a FIFO, socket or device,
+  never opened, "-" for no file. Two edits within a second that
+  keep the size differ by it, and so does a change of the mode alone. }
+function FileFingerprint(const AFull: string): string;
+
+{** FileFingerprint, with AOk False when the file could not be read
+  (or a submodule's commit not asked, or a folder on the way to it not
+  searched, which does not make it gone), which no other look should take
+  for the file as it was: its fingerprint then ends in "?". }
+function FileFingerprint(const AFull: string; out AOk: boolean): string;
+
+{** What stat tells of the file at AFull itself, not following a
+  symbolic link: its size, its modification and change times to the
+  nanosecond, its inode and its mode (on Windows the size, the write
+  and change times, the file's id and its attributes); '' when there is
+  no such file or it cannot be looked at. Cheap, for a file too large
+  or too opaque to compare by what it holds: the change time moves
+  with every write. }
+function FileStatStamp(const AFull: string): string;
+
+{** A symbolic link's target as Windows keeps it in the link's reparse
+  data, with git's slashes: "\??\C:\x" is "C:/x" and "\??\UNC\srv\sh"
+  the share "//srv/sh"; a relative one stays relative. }
+function KernelLinkTarget(const AName: string): string;
+
 {** S quoted as the C runtime of Windows splits a command line: in double
   quotes, with a quote inside escaped and the backslashes before it or
   before the closing quote doubled; S as it is when it holds no space, tab
@@ -1695,7 +1746,7 @@ implementation
 
 uses
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}BaseUnix,{$ENDIF}
-  Pipes, md5, StrUtils, DateUtils, gittan.textfile;
+  Pipes, md5, StrUtils, DateUtils, gittan.textfile, gittan.cmdlog;
 
 constructor TGittanDeadline.Create(ASeconds: integer);
 begin
@@ -1719,6 +1770,34 @@ function GetEnvironmentStringsW: PWideChar; stdcall;
   external 'kernel32' name 'GetEnvironmentStringsW';
 function FreeEnvironmentStringsW(ABlock: PWideChar): LongBool; stdcall;
   external 'kernel32' name 'FreeEnvironmentStringsW';
+function CreateFileW(AName: PWideChar; AAccess, AShare: cardinal; ASecurity: Pointer;
+  ACreation, AFlags: cardinal; ATemplate: THandle): THandle; stdcall;
+  external 'kernel32' name 'CreateFileW';
+function DeviceIoControl(AHandle: THandle; ACode: cardinal; AIn: Pointer; AInSize: cardinal;
+  AOut: Pointer; AOutSize: cardinal; out AGot: cardinal; AOverlapped: Pointer): LongBool; stdcall;
+  external 'kernel32' name 'DeviceIoControl';
+function CloseHandle(AHandle: THandle): LongBool; stdcall;
+  external 'kernel32' name 'CloseHandle';
+type
+  { BY_HANDLE_FILE_INFORMATION. }
+  TByHandleInfo = record
+    Attributes: cardinal;
+    Times: array[0..5] of cardinal;
+    Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow: cardinal;
+  end;
+function GetFileInformationByHandle(AHandle: THandle; out AInfo: TByHandleInfo): LongBool;
+  stdcall; external 'kernel32' name 'GetFileInformationByHandle';
+type
+  { FILE_BASIC_INFO, the class FileBasicInfo (0) of
+    GetFileInformationByHandleEx. }
+  TFileBasicInfo = record
+    Created, Accessed, Written, Changed: int64;
+    Attributes: cardinal;
+  end;
+function GetFileInformationByHandleEx(AHandle: THandle; AClass: integer; AInfo: Pointer;
+  ASize: cardinal): LongBool; stdcall; external 'kernel32' name 'GetFileInformationByHandleEx';
+function GetFileAttributesW(AName: PWideChar): cardinal; stdcall;
+  external 'kernel32' name 'GetFileAttributesW';
 {$endif}
 
 function EnvironmentVariable(const AName: string): string;
@@ -1940,6 +2019,7 @@ const
 var
   Found, Output, Err, Entry, Name: string;
   Status, p: integer;
+  Ran: boolean;
 {$endif}
 begin
   Result := TGitRun.Create;
@@ -1951,8 +2031,15 @@ begin
   Found := Trim(Found);
   if (Found = '') or (Found = Shim) or not FileExists(Found) then
     Exit;
-  if not RunTool(Xcrun, GetTempDir, ['/usr/bin/env', '-0'], [], [], Output, Err,
-    Status, nil) or (Status <> 0) then
+  { The environment is not for the Git Log. }
+  CmdLogSecret(True);
+  try
+    Ran := RunTool(Xcrun, GetTempDir, ['/usr/bin/env', '-0'], [], [], Output, Err,
+      Status, nil);
+  finally
+    CmdLogSecret(False);
+  end;
+  if not Ran or (Status <> 0) then
     Exit;
   for Entry in Output.Split([#0]) do
   begin
@@ -2020,6 +2107,8 @@ begin
     Run := MakeGitRun(Exe);
   GGitRuns.Add(Run);
   GGitRun := Run;
+  { So the Git Log knows this git for one whatever its file is called. }
+  SetCmdLogGitExes(GGitExe, Run.Exe);
 end;
 
 function GitExe: string;
@@ -2633,6 +2722,16 @@ begin
 end;
 {$endif}
 
+procedure HoldSpawn(AHold: boolean);
+begin
+  {$ifdef unix}
+  if AHold then
+    EnterCriticalSection(GSpawnLock)
+  else
+    LeaveCriticalSection(GSpawnLock);
+  {$endif}
+end;
+
 procedure SpawnProcess(AProcess: TProcess);
 begin
   {$ifdef unix}
@@ -2649,6 +2748,22 @@ begin
   {$endif}
 end;
 
+{ The exit code the log shows for RunTool's status, which on Unix is the
+  raw wait status (1 is 256 there): the code, 128 + the signal, or -1
+  for a tool that did not run to its end. }
+function LogStatus(ARan: boolean; AStatus: integer): integer;
+begin
+  Result := AStatus;
+  if not ARan then
+    Exit(-1);
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  if wifexited(AStatus) then
+    Result := wexitstatus(AStatus)
+  else if wifsignaled(AStatus) then
+    Result := 128 + wtermsig(AStatus);
+  {$ENDIF}
+end;
+
 function RunTool(const AExe, ADir: string; const AArgs, ASkip, AEnv: array of string;
   out AOutput, AError: string; out AStatus: integer;
   AOnOutput: TGittanOutputEvent; const AInput: string = '';
@@ -2658,14 +2773,22 @@ var
   Writer: TToolInputWriter;
   Skip: array of string;
   i: integer;
-  Got, OutOpen, ErrOpen: boolean;
+  Got, OutOpen, ErrOpen, Spawned, IsGit: boolean;
   OutLen, ErrLen: SizeInt;
+  Began: QWord;
 begin
   AOutput := '';
   AError := '';
   OutLen := 0;
   ErrLen := 0;
   AStatus := -1;
+  Result := False;
+  Spawned := False;
+  Began := GetTickCount64;
+  { Whether the Git Log takes the tool for git is asked as it starts:
+    SetGitExe may give git another path while it runs, and git's
+    credential command run by the old one must still keep no output. }
+  IsGit := (CmdLog <> nil) and CmdLog.IsGitExe(AExe);
   { An argument is passed as a C string (Windows: in the command line),
     which a NUL ends: the tool would get less than the caller checked
     or meant. }
@@ -2721,6 +2844,7 @@ begin
     except
       Exit(False);
     end;
+    Spawned := True;
     { The input ends once AInput is written (at once without one): a
       hook or an alias that reads it would otherwise wait for ever, and
       the app with it. }
@@ -2760,6 +2884,16 @@ begin
     { The buffers to what was read, on every way out. }
     SetLength(AOutput, OutLen);
     SetLength(AError, ErrLen);
+    { The Git Log panel's line (gittan.cmdlog); the log is gone while
+      the program ends. A log that cannot take the line (no memory)
+      must not keep the tool from being cleaned up below, nor turn a
+      command that worked into one that raised. }
+    try
+      if CmdLog <> nil then
+        CmdLog.Add(AExe, ADir, AArgs, IsGit, integer(GetTickCount64 - Began), Spawned,
+          LogStatus(Result, AStatus), AOutput, AError);
+    except
+    end;
     { The tool has ended (or was ended); the writer is told to stop, as
       the pipe may still be held by what the tool left behind. }
     if Writer <> nil then
@@ -2816,6 +2950,8 @@ begin
   Run := GGitRun;
   SetLength(Args, 6 + Length(AArgs));
   Args[0] := '-c';
+  { The three settings here are the ones the Git Log leaves out of its
+    short line (EveryCallSetting in gittan.cmdlog). }
   Args[1] := 'core.quotepath=false';
   { With it git writes a blank context line as an empty line, not a
     space, and the readers of a hunk would lose the line. }
@@ -4316,6 +4452,545 @@ begin
   Result := ReadLinkAt(AFull, Target);
 end;
 
+function KernelLinkTarget(const AName: string): string;
+begin
+  { A whole path is kept as the kernel's: \??\C:\there, and a share's
+    as \??\UNC\server\share. }
+  if Copy(AName, 1, 8) = '\??\UNC\' then
+    Result := '\\' + Copy(AName, 9, MaxInt)
+  else if Copy(AName, 1, 4) = '\??\' then
+    Result := Copy(AName, 5, MaxInt)
+  else
+    Result := AName;
+  Result := StringReplace(Result, '\', '/', [rfReplaceAll]);
+end;
+
+{ ReadLinkAt for what reads a file's text to show it: on Windows too,
+  where a symbolic link made in the work tree would be read as the
+  file it leads to, with the slashes git keeps a target with. The
+  target is read from the link itself (its reparse data), as it was
+  written: FPC's FileGetSymLinkTarget makes a relative one whole from
+  the link's folder, and has none for a link to nothing. A junction is
+  a folder to git and no link here. }
+function LinkTargetAt(const AFull: string; out ATarget: string): boolean;
+{$IFDEF WINDOWS}
+const
+  GetReparsePoint = $000900A8;
+  TagSymlink = $A000000C;
+  OpenReparsePoint = $00200000;
+  BackupSemantics = $02000000;
+  ShareAll = 7;
+  OpenExisting = 3;
+  { The most reparse data a file has. }
+  MaxData = 16384;
+type
+  { REPARSE_DATA_BUFFER as a symbolic link has it; the names follow,
+    at their offsets from Names. }
+  TLinkData = packed record
+    Tag: cardinal;
+    DataLength, Reserved: word;
+    SubstituteOffset, SubstituteLength, PrintOffset, PrintLength: word;
+    Flags: cardinal;
+    Names: array[0..MaxData div 2 - 1] of WideChar;
+  end;
+var
+  Handle: THandle;
+  Data: TLinkData;
+  Got: cardinal;
+  Name: UnicodeString;
+begin
+  ATarget := '';
+  Result := False;
+  Handle := CreateFileW(PWideChar(UTF8Decode(AFull)), 0, ShareAll, nil, OpenExisting,
+    OpenReparsePoint or BackupSemantics, 0);
+  if Handle = THandle(-1) then
+    Exit;
+  try
+    Got := 0;
+    if not DeviceIoControl(Handle, GetReparsePoint, nil, 0, @Data, MaxData, Got, nil) then
+      Exit;
+    if (Got < 20) or (Data.Tag <> TagSymlink) or
+      (20 + cardinal(Data.SubstituteOffset) + Data.SubstituteLength > Got) then
+      Exit;
+    SetString(Name, PWideChar(@Data.Names[Data.SubstituteOffset div 2]),
+      Data.SubstituteLength div 2);
+    ATarget := KernelLinkTarget(UTF8Encode(Name));
+    Result := ATarget <> '';
+  finally
+    CloseHandle(Handle);
+  end;
+end;
+{$ELSE}
+begin
+  Result := ReadLinkAt(AFull, ATarget);
+end;
+{$ENDIF}
+
+{ The file opened is held against what the name is now, so a link
+  there when it was opened or after is told either way. On Windows the
+  name itself is opened, not what a link leads to, and read through
+  that handle; a reparse point that is no link (a file of a cloud
+  folder) is opened again the usual way, and read when that is the
+  same file. }
+function ReadOwnBytes(const AFull: string; out ABytes: RawByteString): boolean;
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+var
+  Fd: cint;
+  Opened, Named: Stat;
+  Stream: THandleStream;
+begin
+  ABytes := '';
+  Result := False;
+  { Without waiting: a FIFO put there would block the open until a
+    writer came, and is refused below with what is not a plain file. }
+  repeat
+    Fd := FpOpen(AFull, O_RDONLY or O_NONBLOCK);
+  until (Fd >= 0) or (fpgeterrno <> ESysEINTR);
+  if Fd < 0 then
+    Exit;
+  try
+    if (FpFStat(Fd, Opened) <> 0) or not FpS_ISREG(Opened.st_mode) or
+      (FpLStat(AFull, Named) <> 0) or
+      FpS_ISLNK(Named.st_mode) or (Named.st_ino <> Opened.st_ino) or
+      (Named.st_dev <> Opened.st_dev) then
+      Exit;
+    Stream := THandleStream.Create(Fd);
+    try
+      SetLength(ABytes, Stream.Size);
+      if Length(ABytes) > 0 then
+        Stream.ReadBuffer(ABytes[1], Length(ABytes));
+      Result := True;
+    except
+      on Exception do
+        ABytes := '';
+    end;
+    Stream.Free;
+  finally
+    FpClose(Fd);
+  end;
+end;
+{$ELSEIF DEFINED(WINDOWS)}
+const
+  GenericRead = $80000000;
+  ShareAll = 7;
+  OpenExisting = 3;
+  OpenReparsePoint = $00200000;
+  AttrDirectory = $10;
+  AttrReparsePoint = $400;
+  GetReparsePoint = $000900A8;
+  TagSymlink = $A000000C;
+  TagMountPoint = $A0000003;
+var
+  Name: UnicodeString;
+  Own, Through: THandle;
+  OwnInfo, ThroughInfo: TByHandleInfo;
+  Data: array of byte;
+  Got: cardinal;
+
+  function ReadFrom(AHandle: THandle): boolean;
+  var
+    Stream: THandleStream;
+  begin
+    Result := False;
+    Stream := THandleStream.Create(AHandle);
+    try
+      try
+        SetLength(ABytes, Stream.Size);
+        if Length(ABytes) > 0 then
+          Stream.ReadBuffer(ABytes[1], Length(ABytes));
+        Result := True;
+      except
+        on Exception do
+          ABytes := '';
+      end;
+    finally
+      Stream.Free;
+    end;
+  end;
+
+begin
+  ABytes := '';
+  Result := False;
+  Name := UTF8Decode(AFull);
+  Own := CreateFileW(PWideChar(Name), GenericRead, ShareAll, nil, OpenExisting,
+    OpenReparsePoint, 0);
+  if Own = THandle(-1) then
+    Exit;
+  try
+    if not GetFileInformationByHandle(Own, OwnInfo) or
+      (OwnInfo.Attributes and AttrDirectory <> 0) then
+      Exit;
+    if OwnInfo.Attributes and AttrReparsePoint = 0 then
+      Exit(ReadFrom(Own));
+    Data := nil;
+    SetLength(Data, 16384);
+    Got := 0;
+    if not DeviceIoControl(Own, GetReparsePoint, nil, 0, @Data[0], Length(Data), Got, nil) or
+      (Got < 4) or (PCardinal(@Data[0])^ = TagSymlink) or
+      (PCardinal(@Data[0])^ = TagMountPoint) then
+      Exit;
+    Through := CreateFileW(PWideChar(Name), GenericRead, ShareAll, nil, OpenExisting, 0, 0);
+    if Through = THandle(-1) then
+      Exit;
+    try
+      if GetFileInformationByHandle(Through, ThroughInfo) and
+        (ThroughInfo.Volume = OwnInfo.Volume) and
+        (ThroughInfo.IndexHigh = OwnInfo.IndexHigh) and
+        (ThroughInfo.IndexLow = OwnInfo.IndexLow) then
+        Result := ReadFrom(Through);
+    finally
+      CloseHandle(Through);
+    end;
+  finally
+    CloseHandle(Own);
+  end;
+end;
+{$ELSE}
+begin
+  ABytes := '';
+  try
+    ABytes := ReadFileBytes(AFull);
+    Result := True;
+  except
+    on Exception do
+      Result := False;
+  end;
+end;
+{$ENDIF}
+
+type
+  { What FileHash raises for a file larger than it may read. }
+  EFileTooLarge = class(Exception);
+
+{ A hash of the file at AFull for telling an edit, not a secret: four
+  lanes of 64-bit words multiplied in turn, the last words filled with
+  zeros (the size is told apart). 256 MB took 30 ms where MD5 took
+  850. A file of more than AMax bytes, as it opens or grown past that
+  while it is read, raises EFileTooLarge; one that cannot be read to
+  its end raises too. }
+{$PUSH}{$Q-}{$R-}
+function FileHash(const AFull: string; AMax: int64): string;
+const
+  P1 = QWord($9E3779B185EBCA87);
+  P2 = QWord($C2B2AE3D27D4EB4F);
+  BufSize = 1 shl 20;
+var
+  Buf: array of QWord;
+  L: array[0..3] of QWord;
+  Got, Part, Words, i: SizeInt;
+  Total: int64;
+  H: QWord;
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  Fd: cint;
+  St: Stat;
+  {$ELSE}
+  Fd: THandle;
+  {$IFDEF WINDOWS}
+  ById: TByHandleInfo;
+  {$ENDIF}
+  {$ENDIF}
+begin
+  L[0] := QWord($60EA27EEADC0B5D6); // P1 + P2
+  L[1] := P2;
+  L[2] := 0;
+  L[3] := QWord($61C8864E7A143579); // -P1
+  Buf := nil;
+  SetLength(Buf, BufSize div 8);
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  { Opened without waiting and read only when a regular file: a FIFO
+    put in the file's place would hold the window up for a writer. }
+  repeat
+    Fd := FpOpen(AFull, O_RDONLY or O_NONBLOCK);
+  until (Fd >= 0) or (fpgeterrno <> ESysEINTR);
+  if Fd < 0 then
+    raise EFOpenError.CreateFmt('Cannot open %s', [AFull]);
+  if (FpFStat(Fd, St) <> 0) or not FpS_ISREG(St.st_mode) then
+  begin
+    FpClose(Fd);
+    raise EFOpenError.CreateFmt('Not a regular file: %s', [AFull]);
+  end;
+  if St.st_size > AMax then
+  begin
+    FpClose(Fd);
+    raise EFileTooLarge.CreateFmt('Too large: %s', [AFull]);
+  end;
+  {$ELSE}
+  Fd := FileOpen(AFull, fmOpenRead or fmShareDenyNone);
+  if Fd = feInvalidHandle then
+    raise EFOpenError.CreateFmt('Cannot open %s', [AFull]);
+  {$IFDEF WINDOWS}
+  if GetFileInformationByHandle(Fd, ById) and
+    (int64(ById.SizeHigh) shl 32 + ById.SizeLow > AMax) then
+  begin
+    FileClose(Fd);
+    raise EFileTooLarge.CreateFmt('Too large: %s', [AFull]);
+  end;
+  {$ENDIF}
+  {$ENDIF}
+  Total := 0;
+  try
+    repeat
+      { The buffer filled whole but at the end, so the words fall the
+        same whatever pieces a read gives. A read that fails raises:
+        a part of the file hashed would tell an edit as no edit. }
+      Got := 0;
+      repeat
+        {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+        repeat
+          Part := FpRead(Fd, PByte(@Buf[0])[Got], BufSize - Got);
+        until (Part >= 0) or (fpgeterrno <> ESysEINTR);
+        {$ELSE}
+        Part := FileRead(Fd, PByte(@Buf[0])[Got], BufSize - Got);
+        {$ENDIF}
+        if Part < 0 then
+          raise EReadError.CreateFmt('Cannot read %s', [AFull]);
+        Inc(Got, Part);
+      until (Part = 0) or (Got = BufSize);
+      if Got = 0 then
+        Break;
+      { Grown past the most since it was opened. }
+      Inc(Total, Got);
+      if Total > AMax then
+        raise EFileTooLarge.CreateFmt('Too large: %s', [AFull]);
+      Words := (Got + 31) div 32 * 4;
+      FillChar(PByte(@Buf[0])[Got], Words * 8 - Got, 0);
+      i := 0;
+      while i < Words do
+      begin
+        L[0] := RolQWord(L[0] + Buf[i] * P2, 31) * P1;
+        L[1] := RolQWord(L[1] + Buf[i + 1] * P2, 31) * P1;
+        L[2] := RolQWord(L[2] + Buf[i + 2] * P2, 31) * P1;
+        L[3] := RolQWord(L[3] + Buf[i + 3] * P2, 31) * P1;
+        Inc(i, 4);
+      end;
+    until Got < BufSize;
+  finally
+    {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+    FpClose(Fd);
+    {$ELSE}
+    FileClose(Fd);
+    {$ENDIF}
+  end;
+  H := RolQWord(L[0], 1) + RolQWord(L[1], 7) + RolQWord(L[2], 12) + RolQWord(L[3], 18);
+  H := (H xor (H shr 33)) * P2;
+  H := (H xor (H shr 29)) * P1;
+  Result := IntToHex(H xor (H shr 32), 16);
+end;
+{$POP}
+
+function FileStatStamp(const AFull: string): string;
+var
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  St: Stat;
+  {$ELSEIF DEFINED(WINDOWS)}
+  Handle: THandle;
+  Basic: TFileBasicInfo;
+  ById: TByHandleInfo;
+  {$ELSE}
+  Info: TSearchRec;
+  {$ENDIF}
+begin
+  Result := '';
+  { The change time moves with every write and cannot be set back as
+    the modification time can. }
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  if FpLStat(AFull, St) = 0 then
+    Result := IntToStr(St.st_size) + '@' + IntToStr(St.st_mtime) + '.' +
+      {$IFDEF LINUX}IntToStr(St.st_mtime_nsec){$ELSE}IntToStr(St.st_mtimensec){$ENDIF} +
+      '/' + IntToStr(St.st_ctime) + '.' +
+      {$IFDEF LINUX}IntToStr(St.st_ctime_nsec){$ELSE}IntToStr(St.st_ctimensec){$ENDIF} +
+      '/' + IntToStr(St.st_ino) + '/' + OctStr(St.st_mode, 6);
+  {$ELSEIF DEFINED(WINDOWS)}
+  { Backup semantics for a folder, and the link itself, not where it
+    leads. }
+  Handle := CreateFileW(PWideChar(UTF8Decode(AFull)), 0, 7, nil, 3, $02200000, 0);
+  if Handle <> THandle(-1) then
+    try
+      if GetFileInformationByHandleEx(Handle, 0, @Basic, SizeOf(Basic)) and
+        GetFileInformationByHandle(Handle, ById) then
+        Result := IntToStr(int64(ById.SizeHigh) shl 32 + ById.SizeLow) + '@' +
+          IntToStr(Basic.Written) + '/' + IntToStr(Basic.Changed) + '/' +
+          IntToHex(ById.Volume, 8) + IntToHex(ById.IndexHigh, 8) +
+          IntToHex(ById.IndexLow, 8) + '/' + IntToHex(Basic.Attributes, 8);
+    finally
+      CloseHandle(Handle);
+    end;
+  {$ELSE}
+  if StatExact(AFull, Info) then
+  begin
+    Result := IntToStr(Info.Size) + '@' + FloatToStr(Info.TimeStamp) + '/' +
+      IntToStr(Info.Attr);
+    FindClose(Info);
+  end;
+  {$ENDIF}
+end;
+
+{ True only when the path is surely not there: the look itself says so,
+  not a folder on the way that cannot be searched. }
+function PathAbsent(const AFull: string): boolean;
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+var
+  St: Stat;
+begin
+  Result := (FpLStat(AFull, St) <> 0) and
+    ((fpgeterrno = ESysENOENT) or (fpgeterrno = ESysENOTDIR));
+end;
+{$ELSEIF DEFINED(WINDOWS)}
+const
+  InvalidAttributes = cardinal($FFFFFFFF);
+  ErrorFileNotFound = 2;
+  ErrorPathNotFound = 3;
+var
+  Err: integer;
+begin
+  Result := GetFileAttributesW(PWideChar(UTF8Decode(AFull))) = InvalidAttributes;
+  if Result then
+  begin
+    Err := GetLastOSError;
+    Result := (Err = ErrorFileNotFound) or (Err = ErrorPathNotFound);
+  end;
+end;
+{$ELSE}
+begin
+  Result := True;
+end;
+{$ENDIF}
+
+{ True when both paths are the same entry on disk: one file under two
+  spellings on a volume that ignores case (or composes names), its
+  device and inode, or volume and file index, the same. A file with
+  more than one link is not: two hard links are two names of their own,
+  and the old one is a file on disk again. }
+function SameDiskEntry(const A, B: string): boolean;
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+var
+  StA, StB: Stat;
+begin
+  Result := (FpLStat(A, StA) = 0) and (FpLStat(B, StB) = 0) and
+    (StA.st_dev = StB.st_dev) and (StA.st_ino = StB.st_ino) and
+    (fpS_ISDIR(StA.st_mode) or (StA.st_nlink = 1));
+end;
+{$ELSEIF DEFINED(WINDOWS)}
+  function Identity(const AName: string; out AInfo: TByHandleInfo): boolean;
+  var
+    Handle: THandle;
+  begin
+    { Backup semantics for a folder, and the link itself. }
+    Handle := CreateFileW(PWideChar(UTF8Decode(AName)), 0, 7, nil, 3, $02200000, 0);
+    Result := Handle <> THandle(-1);
+    if Result then
+      try
+        Result := GetFileInformationByHandle(Handle, AInfo);
+      finally
+        CloseHandle(Handle);
+      end;
+  end;
+var
+  InfoA, InfoB: TByHandleInfo;
+begin
+  Result := Identity(A, InfoA) and Identity(B, InfoB) and
+    (InfoA.Volume = InfoB.Volume) and (InfoA.IndexHigh = InfoB.IndexHigh) and
+    (InfoA.IndexLow = InfoB.IndexLow) and
+    { FILE_ATTRIBUTE_DIRECTORY }
+    ((InfoA.Attributes and $10 <> 0) or (InfoA.Links = 1));
+end;
+{$ELSE}
+begin
+  Result := False;
+end;
+{$ENDIF}
+
+function FileFingerprint(const AFull: string): string;
+var
+  Ok: boolean;
+begin
+  Result := FileFingerprint(AFull, Ok);
+end;
+
+function FileFingerprint(const AFull: string; out AOk: boolean): string;
+const
+  { A larger file is told by its size, its times to the nanosecond and
+    its inode (FileStatStamp): reading it all would hold the window
+    up. }
+  FingerprintMax = 1024 * 1024 * 1024;
+var
+  Target, Output, Error, Stamp: string;
+  Info: TSearchRec;
+  Hashed: boolean;
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  St: Stat;
+  {$ENDIF}
+begin
+  AOk := True;
+  if LinkTargetAt(AFull, Target) then
+    Exit('l' + Target);
+  { Gone only when the look says so: a folder on the way that cannot be
+    searched hides the file without its being gone. }
+  if not StatExact(AFull, Info) then
+  begin
+    AOk := PathAbsent(AFull);
+    if AOk then
+      Exit('-');
+    Exit('-?');
+  end;
+  { A submodule: the commit checked out in it, which a checkout there
+    moves while the folder's size and mode stay. }
+  if (Info.Attr and faDirectory) <> 0 then
+  begin
+    FindClose(Info);
+    { One not checked out has no .git of its own, and git would answer
+      with the HEAD of the repository around it. }
+    Target := IncludeTrailingPathDelimiter(AFull) + '.git';
+    if not FileExists(Target) and not DirectoryExists(Target) then
+      Exit('d-');
+    if RunGitIn(AFull, ['rev-parse', '--verify', '--quiet', 'HEAD'], Output, Error) then
+      Exit('d' + Trim(Output));
+    AOk := False;
+    Exit('d?');
+  end;
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  { A FIFO, socket or device is told by its mode alone, never opened:
+    a FIFO would wait for a writer. }
+  if (FpLStat(AFull, St) = 0) and not FpS_ISREG(St.st_mode) then
+  begin
+    FindClose(Info);
+    Exit('s' + OctStr(St.st_mode, 6));
+  end;
+  {$ENDIF}
+  Result := IntToStr(Info.Size);
+  FindClose(Info);
+  Hashed := False;
+  if Info.Size <= FingerprintMax then
+    try
+      Result := Result + '/' + FileHash(AFull, FingerprintMax);
+      Hashed := True;
+    except
+      { Grown past the most since: told as a larger file is. }
+      on EFileTooLarge do ;
+      on Exception do
+      begin
+        AOk := False;
+        Exit(Result + '?');
+      end;
+    end;
+  if not Hashed then
+  begin
+    { The change time is not taken for a file hashed, as a mere
+      attribute set on it moves it too. }
+    Stamp := FileStatStamp(AFull);
+    if Stamp = '' then
+    begin
+      AOk := False;
+      Exit(Result + '?');
+    end;
+    Result := Result + '@' + Stamp;
+  end;
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  if FpStat(AFull, St) = 0 then
+    Result := Result + '/' + OctStr(St.st_mode, 6);
+  {$ENDIF}
+end;
+
 function TGittanRepo.RevertFiles(APaths, ASaved: TStrings): boolean;
 var
   Output, Entry, Path, Id, ListFile, Target: string;
@@ -4849,11 +5524,29 @@ function TGittanRepo.Commit(const AMessage: string; APaths: TStrings;
   AAmend: boolean; out AId: string; const AParts: TGittanCommitParts;
   AOptions: TGittanCommitOptions): boolean;
 var
-  Output, Entry, Path, XY, Op, Err, SpecFile, AddFile, MsgFile, PartFile, Index: string;
-  Fields, Chosen, Spec, Added, Untrack: TStringList;
+  Output, Entry, Path, XY, Op, Err, SpecFile, AddFile, MsgFile, PartFile, Index,
+    Source: string;
+  Fields, Chosen, Spec, Added, Untrack, Aliased, AliasedTo: TStringList;
   Args: TStringArray;
-  Whole: boolean;
+  Whole, Same, EmptyOld: boolean;
   i: integer;
+
+  { Whether ADir holds nothing at all, no hidden file either. }
+  function EmptyFolder(const ADir: string): boolean;
+  var
+    Found: TSearchRec;
+  begin
+    Result := True;
+    if FindFirst(IncludeTrailingPathDelimiter(ADir) + AllFilesMask, faAnyFile, Found) = 0 then
+      try
+        repeat
+          if (Found.Name <> '.') and (Found.Name <> '..') then
+            Exit(False);
+        until FindNext(Found) <> 0;
+      finally
+        FindClose(Found);
+      end;
+  end;
 
   { Runs git on the real index, again for a second or two while another
     git holds index.lock. }
@@ -4886,6 +5579,17 @@ var
       AddArg(Args, '--signoff');
     if coNoVerify in AOptions then
       AddArg(Args, '--no-verify');
+  end;
+
+  { Whether a commit that is not to be made during a merge or the like
+    (coNoOperation) finds one in progress now; FError says so then. }
+  { Whether AOp, what the repository is in the middle of as last asked,
+    stops a commit that is to take its files alone. }
+  function StoppedByOperation(const AOp: string): boolean;
+  begin
+    Result := (coNoOperation in AOptions) and (AOp <> '');
+    if Result then
+      FError := 'Not committed: the repository is ' + AOp + ' now.';
   end;
 
   { Writes AParts over their paths in the index AIndex ('' for the
@@ -4929,20 +5633,89 @@ var
     takes the committed paths as the new HEAD has them, as git commit
     --only leaves them. }
   function CommitThroughIndex: boolean;
+
+    { HEAD is a branch with no commit yet: its name read and no ref of
+      that name there. A HEAD that could not be read is not, or a
+      rev-parse that failed for a moment would commit every other file
+      as deleted. }
+    function HeadUnborn: boolean;
+    var
+      Ref, Listed: string;
+    begin
+      Result := RunGit(FRoot, ['symbolic-ref', '-q', 'HEAD'], Ref);
+      Ref := Trim(Ref);
+      Result := Result and (Ref <> '') and
+        RunGit(FRoot, ['for-each-ref', '--format=%(refname)', Ref], Listed) and
+        (Trim(Listed) = '');
+    end;
+
+    { The new name of a rename in case alone keeps the mode the real
+      index has for it (git mv's, the old name's), else HEAD's for the
+      old name: with core.filemode false git add gives a name new to
+      this index 100644, and a script would lose its executable bit. }
+    function KeepAliasModes: boolean;
+    var
+      j: integer;
+      Mode, Now, Blob: string;
+    begin
+      Result := True;
+      if not RunGit(FRoot, ['config', '--type=bool', 'core.filemode'], Mode) or
+        (Trim(Mode) <> 'false') then
+        Exit;
+      for j := 0 to Aliased.Count - 1 do
+      begin
+        if not RunGit(FRoot, ['--literal-pathspecs', 'ls-files', '-s', '--', AliasedTo[j]],
+          Now, Index) then
+          Exit(False);
+        { "<mode> <blob> <stage>\t<path>" }
+        Blob := Copy(Now, Pos(' ', Now) + 1, MaxInt);
+        Blob := Copy(Blob, 1, Pos(' ', Blob) - 1);
+        Now := Copy(Now, 1, Pos(' ', Now) - 1);
+        if (Now <> '100644') and (Now <> '100755') then
+          Continue;
+        Mode := '';
+        if RunGit(FRoot, ['--literal-pathspecs', 'ls-files', '-s', '--', AliasedTo[j]], Mode) then
+          Mode := Copy(Mode, 1, Pos(' ', Mode) - 1);
+        if (Mode = '') and RunGit(FRoot, ['--literal-pathspecs', 'ls-tree', 'HEAD', '--',
+          Aliased[j]], Mode) then
+          Mode := Copy(Mode, 1, Pos(' ', Mode) - 1);
+        if ((Mode = '100644') or (Mode = '100755')) and (Mode <> Now) and
+          not RunGit(FRoot, ['update-index', '--cacheinfo', Mode + ',' + Blob + ',' +
+          AliasedTo[j]], Output, Index) then
+          Exit(False);
+      end;
+    end;
+
   begin
     Result := False;
     Index := TempFileName('gittan-commit-index-');
     DeleteFile(Index);
     if HasCommit('HEAD') then
       Result := RunGit(FRoot, ['read-tree', 'HEAD'], Output, Index)
+    else if HeadUnborn then
+      Result := RunGit(FRoot, ['read-tree', '--empty'], Output, Index)
     else
-      Result := RunGit(FRoot, ['read-tree', '--empty'], Output, Index);
+    begin
+      FError := 'Not committed: HEAD could not be read.';
+      Exit;
+    end;
     if not Result then
       Exit;
+    { The old name of a rename in case alone goes first: git adds no
+      file under a name the index holds in another case. }
+    if Aliased.Count > 0 then
+    begin
+      WriteBytes(AddFile, NulList(Aliased));
+      Result := RunGit(FRoot, ['--literal-pathspecs', 'rm', '--cached', '-q',
+        '--ignore-unmatch', '--pathspec-from-file=' + AddFile, '--pathspec-file-nul'],
+        Output, Index);
+      if not Result then
+        Exit;
+    end;
     WriteBytes(SpecFile, NulList(Spec));
     Result := RunGit(FRoot, ['--literal-pathspecs', 'add', '-A',
       '--pathspec-from-file=' + SpecFile, '--pathspec-file-nul'], Output, Index) and
-      WriteParts(Index);
+      KeepAliasModes and WriteParts(Index);
     if Result and (Untrack.Count > 0) then
     begin
       WriteBytes(AddFile, NulList(Untrack));
@@ -4954,15 +5727,53 @@ var
     WriteBytes(MsgFile, AMessage);
     Args := nil;
     AddCommitArgs;
+    { Asked again, the index made: git commits whatever index it is
+      given as the merge's own while one is in progress, and has no
+      word to say no with. What is left for a merge to begin in is the
+      time git takes to start. }
+    if StoppedByOperation(Operation) then
+      Exit(False);
     Result := RunGit(FRoot, Args, Output, Index);
     if not Result then
       Exit;
+    { And should one have begun in just that time, the commit is its
+      merge commit: said, so that nothing goes on from it, with its id,
+      which tells a commit made from one that was refused. The index is
+      the merge's to finish now, and left alone. A look that fails is
+      no answer either: the commit is made, unchecked, and said so. }
+    if (coNoOperation in AOptions) and not RunGit(FRoot, ['rev-list', '--parents', '-n',
+      '1', 'HEAD'], Output) then
+    begin
+      Err := FError;
+      if RunGit(FRoot, ['rev-parse', 'HEAD'], Output) then
+        AId := Trim(Output);
+      if AId = '' then
+        AId := '?';
+      FError := 'The commit was made but could not be checked: ' + Err;
+      Exit(False);
+    end;
+    if (coNoOperation in AOptions) and (Length(Trim(Output).Split([' '])) > 2) then
+    begin
+      AId := Trim(Output).Split([' '])[0];
+      FError := 'A merge begun while the commit was made went into it: the last commit ' +
+        'is that merge''s, with these files alone.';
+      Exit(False);
+    end;
+    { The commit just made, as the look found it: HEAD read again after
+      the reset below could be another's by then. }
+    if (coNoOperation in AOptions) and (Trim(Output) <> '') then
+      AId := Trim(Output).Split([' '])[0];
     Err := FError;
+    if Aliased.Count > 0 then
+    begin
+      Spec.AddStrings(Aliased);
+      WriteBytes(SpecFile, NulList(Spec));
+    end;
     if not RunUnlocked(['--literal-pathspecs', 'reset', '-q', '--pathspec-from-file=' +
       SpecFile, '--pathspec-file-nul']) then
       FCommitNote := FError;
     FError := Err;
-    if RunGit(FRoot, ['rev-parse', 'HEAD'], Output) then
+    if (AId = '') and RunGit(FRoot, ['rev-parse', 'HEAD'], Output) then
       AId := Trim(Output);
   end;
 
@@ -4971,8 +5782,13 @@ begin
   FCommitNote := '';
   if FRoot = '' then
     Exit(False);
+  { Asked once for both: a merge quit between two looks would let the
+    commit through and still take the whole index. }
   Op := Operation;
-  Whole := (Op = 'merging') or (Op = 'cherry-picking') or (Op = 'reverting');
+  if StoppedByOperation(Op) then
+    Exit(False);
+  Whole := not (coNoOperation in AOptions) and
+    ((Op = 'merging') or (Op = 'cherry-picking') or (Op = 'reverting'));
   if (APaths.Count = 0) and not AAmend and not Whole then
   begin
     FError := 'No files chosen to commit.';
@@ -4985,11 +5801,14 @@ begin
   Spec := TStringList.Create;
   Added := TStringList.Create;
   Untrack := TStringList.Create;
+  Aliased := TStringList.Create;
+  AliasedTo := TStringList.Create;
   SpecFile := TempFileName('gittan-paths-');
   AddFile := TempFileName('gittan-add-');
   MsgFile := TempFileName('gittan-message-');
   PartFile := TempFileName('gittan-part-');
   Index := '';
+  EmptyOld := False;
   try
     Chosen.CaseSensitive := True;
     Chosen.Sorted := True;
@@ -5014,7 +5833,40 @@ begin
       if (Entry[1] in ['R', 'C']) or (Entry[2] in ['R', 'C']) then
       begin
         if (i < Fields.Count) and (Pos('R', XY) > 0) and (Chosen.IndexOf(Path) >= 0) then
-          Spec.Add(Fields[i]);
+        begin
+          { A rename in case alone on a volume that ignores case finds
+            the new file under the old name too: the same entry, which
+            is no source back. git commit --only refuses both names
+            ("will not add file alias"), so the commit goes through an
+            index of its own, the old name taken out of it first. }
+          Same := SameDiskEntry(FullPath(Fields[i]), FullPath(Path));
+          { A planned commit takes the rename as it was laid out: with
+            its source on disk again, the source's path would commit
+            that file back, and the rename would be a copy. }
+          if (coNoOperation in AOptions) and not Same and
+            (FileExists(FullPath(Fields[i])) or LinkTargetAt(FullPath(Fields[i]), Source) or
+            (DirectoryExists(FullPath(Fields[i])) and not EmptyFolder(FullPath(Fields[i])))) then
+          begin
+            FError := Format('Not committed: %s, renamed to %s, is on disk again.',
+              [Fields[i], Path]);
+            Exit(False);
+          end;
+          { An empty folder there holds no file to commit back, but git
+            commit --only cannot index the path ("does not have a commit
+            checked out"); add -A in an index of its own takes the old
+            path out. }
+          if not Same and DirectoryExists(FullPath(Fields[i])) and
+            not LinkTargetAt(FullPath(Fields[i]), Source) and
+            EmptyFolder(FullPath(Fields[i])) then
+            EmptyOld := True;
+          if Same then
+          begin
+            Aliased.Add(Fields[i]);
+            AliasedTo.Add(Path);
+          end
+          else
+            Spec.Add(Fields[i]);
+        end;
         Inc(i);
       end;
       if Chosen.IndexOf(Path) < 0 then
@@ -5033,7 +5885,8 @@ begin
       if Added.IndexOf(Path) >= 0 then
         Added.Delete(Added.IndexOf(Path));
 
-    if ((Length(AParts) > 0) or (Untrack.Count > 0)) and not Whole then
+    if ((Length(AParts) > 0) or (Untrack.Count > 0) or (Aliased.Count > 0) or EmptyOld) and
+      not Whole then
       Exit(CommitThroughIndex);
     if Added.Count > 0 then
     begin
@@ -5081,6 +5934,8 @@ begin
     Spec.Free;
     Added.Free;
     Untrack.Free;
+    Aliased.Free;
+    AliasedTo.Free;
     DeleteFile(SpecFile);
     DeleteFile(AddFile);
     DeleteFile(MsgFile);
@@ -7816,6 +8671,20 @@ begin
     SplitNul(Output, AList);
 end;
 
+function TGittanRepo.PathsBetween(const AFrom, ATo: string; AList: TStrings): boolean;
+var
+  Output: string;
+begin
+  AList.Clear;
+  Result := (FRoot <> '') and (AFrom <> '') and (ATo <> '') and
+    { A gitlink that moved is listed whatever .gitmodules' ignore says:
+      that is how it is shown, not whether the commits differ there. }
+    RunGit(FRoot, ['diff-tree', '-r', '-z', '--name-only', '--no-renames',
+      '--ignore-submodules=none', AFrom, ATo], Output);
+  if Result then
+    SplitNul(Output, AList);
+end;
+
 { Against HEAD the list is git status itself. Against another base it is
   `git diff --name-status` turned into the same "XY path" shape, with the
   letter in the work tree column, plus the untracked files from git
@@ -9475,9 +10344,10 @@ end;
   file under its new path, which is how the file tree lists it. }
 function TGittanRepo.FileChanges(const APath: string; ALines: TStrings): boolean;
 var
-  Output, Line, FileName, Tracked: string;
+  Output, Line, FileName, Tracked, Target: string;
+  Bytes: RawByteString;
   Raw: TStringList;
-  InHunk: boolean;
+  InHunk, IsLink: boolean;
   Marker: char;
 begin
   ALines.Clear;
@@ -9508,7 +10378,8 @@ begin
         Exit;
       end;
       FileName := FullPath(APath);
-      if FileExists(FileName) then
+      IsLink := LinkTargetAt(FileName, Target);
+      if IsLink or FileExists(FileName) then
       begin
         if RunGit(FRoot, ['--literal-pathspecs', 'ls-files', '--', APath], Tracked,
           CompareIndex) and
@@ -9516,9 +10387,35 @@ begin
           Marker := ' '
         else
           Marker := '+';
-        SplitLf(ReadFileBytes(FileName), Raw);
-        for Line in Raw do
-          ALines.Add(Marker + BareLine(Line));
+        { A symbolic link is where it leads, which is what git keeps of
+          it and diffs, never the text of the file there: that file may
+          lie outside the repository, and these lines are shown, and
+          sent to an agent that plans commits. }
+        { A link's line has no line end, as git shows it; nor has a
+          file's last when its bytes end without one. }
+        if IsLink then
+          ALines.AddObject(Marker + Target, NoNewlineMark)
+        else
+        begin
+          { Not through a link put in the file's place since it was
+            looked at: that is its target's line too, and what cannot
+            be read as either is no diff. }
+          if ReadOwnBytes(FileName, Bytes) then
+          begin
+            SplitLf(Bytes, Raw);
+            for Line in Raw do
+              ALines.Add(Marker + BareLine(Line));
+            if (ALines.Count > 0) and (Bytes <> '') and (Bytes[Length(Bytes)] <> #10) then
+              ALines.Objects[ALines.Count - 1] := NoNewlineMark;
+          end
+          else if LinkTargetAt(FileName, Target) then
+            ALines.AddObject(Marker + Target, NoNewlineMark)
+          else
+          begin
+            FError := 'Cannot read ' + APath + '.';
+            Exit(False);
+          end;
+        end;
       end;
       Exit;
     end;
@@ -9532,11 +10429,22 @@ begin
       if not InHunk then
         InHunk := Copy(Line, 1, 2) = '@@'
       else if (Line <> '') and (Line[1] in [' ', '+', '-']) then
-        ALines.Add(BareLine(Line))
+      begin
+        { Leave Out puts HEAD's line back with the CR it had (CrMark). }
+        if BareLine(Line) <> Line then
+          ALines.AddObject(BareLine(Line), CrMark)
+        else
+          ALines.Add(Line);
+      end
       else if (Line <> '') and (Line[1] = '\') and (ALines.Count > 0) then
         { "\ No newline at end of file": the line before ends its side
-          without one, which Discard and Leave Out keep (NoNewlineMark). }
-        ALines.Objects[ALines.Count - 1] := NoNewlineMark
+          without one, which Discard and Leave Out keep (NoNewlineMark);
+          a CR it ended in is its own then, no CRLF's, and Leave Out puts
+          it back too (NoNewlineCrMark). }
+        if HasCr(ALines, ALines.Count - 1) then
+          ALines.Objects[ALines.Count - 1] := NoNewlineCrMark
+        else
+          ALines.Objects[ALines.Count - 1] := NoNewlineMark
       else
         { Any other line ends the hunk: a file whose type changed (a
           file made a link) has a second diff after the first, whose

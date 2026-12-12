@@ -373,6 +373,10 @@ type
     FFontLabel: TLabel;
     FSizeEdit, FTabEdit, FAutoFetchEdit: TSpinEdit;
     FThemeBox: TComboBox;
+    { The appearance the dialog was last themed for, and the timer that
+      asks whether it is another. }
+    FDark: boolean;
+    FDarkTimer: TTimer;
     FEditorEdit, FTerminalEdit, FGitEdit, FAgentEdit, FKeyEdit, FModelEdit: TEdit;
     FGitNote, FAgentLabel, FAgentNote, FKeyLabel, FKeyNote, FModelNote: TLabel;
     FAIBox, FSiblingsBox, FAutoFetchBox, FChangesBox, FChecksBox, FPicturesBox: TCheckBox;
@@ -471,6 +475,13 @@ type
     procedure SizeChange(Sender: TObject);
     procedure TabChange(Sender: TObject);
     procedure ThemeChange(Sender: TObject);
+    {** The index into SyntaxThemes of the theme picked, or -1. }
+    function PickedTheme: integer;
+    {** Picks ATheme, added to the list when it is one of the other
+      appearance (the one chosen before the appearance changed). }
+    procedure PickTheme(ATheme: integer);
+    procedure FillThemes;
+    procedure DarkTimerTimer(Sender: TObject);
     procedure ToolChange(Sender: TObject);
     procedure AIChange(Sender: TObject);
     procedure HostingChange(Sender: TObject);
@@ -622,10 +633,15 @@ begin
   AddLabel(rsSyntaxTheme, 16);
   FThemeBox := TComboBox.Create(Self);
   FThemeBox.Style := csDropDownList;
-  for i := 0 to High(SyntaxThemes) do
-    FThemeBox.Items.Add(SyntaxThemes[i].Name);
+  FillThemes;
   FThemeBox.OnChange := @ThemeChange;
   Place(FThemeBox, 4);
+  { The desktop's appearance may change while the dialog is open; the
+    LCL has no event for it, so a timer asks, as the main window's
+    does. }
+  FDarkTimer := TTimer.Create(Self);
+  FDarkTimer.Interval := 2000;
+  FDarkTimer.OnTimer := @DarkTimerTimer;
 
   { The language buttons, left to right (alLeft orders by Left), then the
     sample. }
@@ -1121,6 +1137,7 @@ var
   Link: TLabel;
 begin
   Dark := IsDarkMode;
+  FDark := Dark;
   { The main window's accent. }
   if Dark then
     FLinkColor := RGBToColor(100, 160, 240)
@@ -1450,7 +1467,7 @@ begin
   if FLoading then
     Exit;
   if Assigned(FPreview) then
-    FPreview(FFont, FThemeBox.ItemIndex, FTabEdit.Value);
+    FPreview(FFont, PickedTheme, FTabEdit.Value);
   StyleSample;
 end;
 
@@ -1482,7 +1499,7 @@ begin
 end;
 
 { Shows the chosen sample, its button down and the others up. The text is
-  set as TRepoFrame.ShowText sets it, with the wrap info rebuilt. }
+  set as TRepoFrame.ShowText sets it. }
 procedure TSettingsForm.ShowSample;
 var
   i: integer;
@@ -1497,8 +1514,6 @@ begin
   FAdapter.Lexer := nil;
   FSampleEdit.ModeReadOnly := False;
   FSampleEdit.Text := UTF8Decode(Samples[FSample].Text);
-  FSampleEdit.WrapInfo.Clear;
-  FSampleEdit.Strings.WrapStructInvalidate;
   FSampleEdit.ModeReadOnly := True;
   if FLexers <> nil then
     FAdapter.Lexer := FLexers.ByName(Samples[FSample].Lexer);
@@ -1552,6 +1567,70 @@ end;
 procedure TSettingsForm.ThemeChange(Sender: TObject);
 begin
   Preview;
+end;
+
+function TSettingsForm.PickedTheme: integer;
+begin
+  if FThemeBox.ItemIndex < 0 then
+    Result := -1
+  else
+    Result := PtrInt(FThemeBox.Items.Objects[FThemeBox.ItemIndex]);
+end;
+
+{ The themes of the other appearance would show the default's colors
+  (a combo box cannot grey out an item, so they are left out); the one
+  picked stays picked, in the list or not. }
+procedure TSettingsForm.FillThemes;
+var
+  i, Picked: integer;
+  Was: boolean;
+begin
+  Picked := PickedTheme;
+  Was := FLoading;
+  FLoading := True;
+  FThemeBox.Items.BeginUpdate;
+  try
+    FThemeBox.Items.Clear;
+    for i := 0 to High(SyntaxThemes) do
+      if SyntaxThemeFits(i, IsDarkMode) then
+        FThemeBox.Items.AddObject(SyntaxThemes[i].Name, TObject(PtrInt(i)));
+  finally
+    FThemeBox.Items.EndUpdate;
+  end;
+  PickTheme(Picked);
+  FLoading := Was;
+end;
+
+{ Light to dark or back while the dialog is open: the themes to pick
+  from are the new appearance's, and the dialog's own shades follow. }
+procedure TSettingsForm.DarkTimerTimer(Sender: TObject);
+begin
+  if IsDarkMode <> FDark then
+  begin
+    FillThemes;
+    ApplyTheme;
+    StyleSample;
+  end
+  { The window's own timer may be the later of the two: the sample and
+    the sidebar's text were then styled from the editor as it still was,
+    and take its colors once they are the new appearance's. }
+  else if (FTemplate <> nil) and ((FSampleEdit.Colors.TextBG <> FTemplate.Colors.TextBG) or
+    (FSampleEdit.Colors.TextFont <> FTemplate.Colors.TextFont)) then
+  begin
+    ApplyTheme;
+    StyleSample;
+  end;
+end;
+
+procedure TSettingsForm.PickTheme(ATheme: integer);
+var
+  i: integer;
+begin
+  i := FThemeBox.Items.IndexOfObject(TObject(PtrInt(ATheme)));
+  if (i < 0) and (ATheme >= 0) and (ATheme <= High(SyntaxThemes)) then
+    i := FThemeBox.Items.AddObject(SyntaxThemes[ATheme].Name,
+      TObject(PtrInt(ATheme)));
+  FThemeBox.ItemIndex := i;
 end;
 
 { The versions on About name the tools as the fields have them. }
@@ -2070,7 +2149,7 @@ begin
     F.FFont.Assign(AFont);
     F.ShowFont;
     F.FLoading := True;
-    F.FThemeBox.ItemIndex := AValues.Theme;
+    F.PickTheme(AValues.Theme);
     F.FTabEdit.Value := AValues.TabSize;
     F.FLoading := False;
     F.FEditorEdit.Text := AValues.EditorCommand;
@@ -2119,7 +2198,8 @@ begin
     if Result then
     begin
       AFont.Assign(F.FFont);
-      AValues.Theme := F.FThemeBox.ItemIndex;
+      if F.PickedTheme >= 0 then
+        AValues.Theme := F.PickedTheme;
       AValues.TabSize := F.FTabEdit.Value;
       AValues.EditorCommand := Trim(F.FEditorEdit.Text);
       AValues.TerminalCommand := Trim(F.FTerminalEdit.Text);

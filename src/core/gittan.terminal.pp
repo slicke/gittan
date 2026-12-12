@@ -71,6 +71,8 @@ type
     FState: TState;
     FParams: string;
     FIntermediate, FReturn: boolean;
+    { The string read (tsString) is an OSC, which BEL ends too. }
+    FOsc: boolean;
     { The characters (not bytes) in the last line, for tabs. }
     FColumn: integer;
     function GetLine(AIndex: integer): TGittanTermLine;
@@ -95,6 +97,9 @@ type
 function DefaultTermStyle: TGittanTermStyle;
 
 function SameTermStyle(const A, B: TGittanTermStyle): boolean;
+
+{** Changes AStyle as an SGR sequence (ESC [ AParams m) asks. }
+procedure ApplyTermSgr(var AStyle: TGittanTermStyle; const AParams: string);
 
 {** AText as a terminal shows it, without its escape sequences. }
 function TerminalPlainText(const AText: string): string;
@@ -258,7 +263,7 @@ begin
   Dec(FColumn);
 end;
 
-procedure TGittanTerminal.ApplySgr(const AParams: string);
+procedure ApplyTermSgr(var AStyle: TGittanTermStyle; const AParams: string);
 var
   Parts, Subs: TStringArray;
   i: integer;
@@ -273,48 +278,70 @@ var
     Result := EnsureRange(Num(S), 0, 255);
   end;
 
-  { 38 and 48 with ";" between the numbers: 5;n or 2;r;g;b after them,
-    which i is moved past; TermDefault when they are not there. }
-  function Extended: longint;
+  { An index or channels all given: an empty one is no 0, and the color
+    then stays, as in xterm. }
+  function Given(const A: array of string): boolean;
+  var
+    k: integer;
   begin
-    Result := TermDefault;
-    if i + 1 > High(Parts) then
-      Exit;
-    case Num(Parts[i + 1]) of
-      5:
-        if i + 2 <= High(Parts) then
-        begin
-          Result := Channel(Parts[i + 2]);
-          Inc(i, 2);
-        end;
-      2:
-        if i + 4 <= High(Parts) then
-        begin
-          Result := TermRGB or (Channel(Parts[i + 2]) shl 16) or
-            (Channel(Parts[i + 3]) shl 8) or Channel(Parts[i + 4]);
-          Inc(i, 4);
-        end;
-    end;
+    for k := 0 to High(A) do
+      if A[k] = '' then
+        Exit(False);
+    Result := True;
   end;
 
-  { The same with ":": 38:5:n, 38:2:r:g:b or 38:2:<color space>:r:g:b. }
-  function ExtendedSubs: longint;
+  { 38 and 48 with ";" between the numbers: 5;n or 2;r;g;b after them,
+    which i is moved past; with one of them empty the color stays. Without
+    them (cut short, or another kind) the color stays and the rest of the
+    parameters are passed over, as in xterm, rather than read as codes of
+    their own. }
+  procedure Extended(var AColor: longint);
+  begin
+    if i + 1 <= High(Parts) then
+      case Num(Parts[i + 1]) of
+        5:
+          if i + 2 <= High(Parts) then
+          begin
+            if Given([Parts[i + 2]]) then
+              AColor := Channel(Parts[i + 2]);
+            Inc(i, 2);
+            Exit;
+          end;
+        2:
+          if i + 4 <= High(Parts) then
+          begin
+            if Given([Parts[i + 2], Parts[i + 3], Parts[i + 4]]) then
+              AColor := TermRGB or (Channel(Parts[i + 2]) shl 16) or
+                (Channel(Parts[i + 3]) shl 8) or Channel(Parts[i + 4]);
+            Inc(i, 4);
+            Exit;
+          end;
+      end;
+    i := High(Parts);
+  end;
+
+  { The same with ":": 38:5:n, 38:2:r:g:b or 38:2:<color space>:r:g:b;
+    the color stays without them or with one of them empty (an empty
+    color space is fine). }
+  procedure ExtendedSubs(var AColor: longint);
   var
     First: integer;
   begin
-    Result := TermDefault;
     if Length(Subs) < 3 then
       Exit;
     case Num(Subs[1]) of
-      5: Result := Channel(Subs[2]);
+      5:
+        if Given([Subs[2]]) then
+          AColor := Channel(Subs[2]);
       2:
         begin
           if Length(Subs) >= 6 then
             First := 3
           else
             First := 2;
-          if First + 2 <= High(Subs) then
-            Result := TermRGB or (Channel(Subs[First]) shl 16) or
+          if (First + 2 <= High(Subs)) and
+            Given([Subs[First], Subs[First + 1], Subs[First + 2]]) then
+            AColor := TermRGB or (Channel(Subs[First]) shl 16) or
               (Channel(Subs[First + 1]) shl 8) or Channel(Subs[First + 2]);
         end;
     end;
@@ -322,13 +349,16 @@ var
 
 var
   Code: integer;
+  Underline: longint;
 begin
   Parts := AParams.Split([';']);
   if Length(Parts) = 0 then
   begin
-    FStyle := DefaultTermStyle;
+    AStyle := DefaultTermStyle;
     Exit;
   end;
+  { The underline's color is read past, not kept. }
+  Underline := TermDefault;
   i := 0;
   while i <= High(Parts) do
   begin
@@ -336,48 +366,53 @@ begin
     begin
       Subs := Parts[i].Split([':']);
       case Num(Subs[0]) of
-        38: FStyle.Fore := ExtendedSubs;
-        48: FStyle.Back := ExtendedSubs;
+        38: ExtendedSubs(AStyle.Fore);
+        48: ExtendedSubs(AStyle.Back);
         4: if (Length(Subs) > 1) and (Num(Subs[1]) = 0) then
-            Exclude(FStyle.Attrs, taUnderline)
+            Exclude(AStyle.Attrs, taUnderline)
           else
-            Include(FStyle.Attrs, taUnderline);
+            Include(AStyle.Attrs, taUnderline);
       end;
       Inc(i);
       Continue;
     end;
     Code := Num(Parts[i]);
     case Code of
-      0: FStyle := DefaultTermStyle;
-      1: Include(FStyle.Attrs, taBold);
-      2: Include(FStyle.Attrs, taDim);
-      3: Include(FStyle.Attrs, taItalic);
-      4: Include(FStyle.Attrs, taUnderline);
-      7: Include(FStyle.Attrs, taInverse);
-      8: Include(FStyle.Attrs, taHidden);
-      9: Include(FStyle.Attrs, taStrike);
-      21: Include(FStyle.Attrs, taUnderline);
-      22: FStyle.Attrs := FStyle.Attrs - [taBold, taDim];
-      23: Exclude(FStyle.Attrs, taItalic);
-      24: Exclude(FStyle.Attrs, taUnderline);
-      27: Exclude(FStyle.Attrs, taInverse);
-      28: Exclude(FStyle.Attrs, taHidden);
-      29: Exclude(FStyle.Attrs, taStrike);
-      30..37: FStyle.Fore := Code - 30;
-      38: FStyle.Fore := Extended;
-      39: FStyle.Fore := TermDefault;
-      40..47: FStyle.Back := Code - 40;
-      48: FStyle.Back := Extended;
-      49: FStyle.Back := TermDefault;
-      53: Include(FStyle.Attrs, taOverline);
-      55: Exclude(FStyle.Attrs, taOverline);
+      0: AStyle := DefaultTermStyle;
+      1: Include(AStyle.Attrs, taBold);
+      2: Include(AStyle.Attrs, taDim);
+      3: Include(AStyle.Attrs, taItalic);
+      4: Include(AStyle.Attrs, taUnderline);
+      7: Include(AStyle.Attrs, taInverse);
+      8: Include(AStyle.Attrs, taHidden);
+      9: Include(AStyle.Attrs, taStrike);
+      21: Include(AStyle.Attrs, taUnderline);
+      22: AStyle.Attrs := AStyle.Attrs - [taBold, taDim];
+      23: Exclude(AStyle.Attrs, taItalic);
+      24: Exclude(AStyle.Attrs, taUnderline);
+      27: Exclude(AStyle.Attrs, taInverse);
+      28: Exclude(AStyle.Attrs, taHidden);
+      29: Exclude(AStyle.Attrs, taStrike);
+      30..37: AStyle.Fore := Code - 30;
+      38: Extended(AStyle.Fore);
+      39: AStyle.Fore := TermDefault;
+      40..47: AStyle.Back := Code - 40;
+      48: Extended(AStyle.Back);
+      49: AStyle.Back := TermDefault;
+      53: Include(AStyle.Attrs, taOverline);
+      55: Exclude(AStyle.Attrs, taOverline);
       { The underline's color: its numbers must not be read as codes. }
-      58: Extended;
-      90..97: FStyle.Fore := Code - 90 + 8;
-      100..107: FStyle.Back := Code - 100 + 8;
+      58: Extended(Underline);
+      90..97: AStyle.Fore := Code - 90 + 8;
+      100..107: AStyle.Back := Code - 100 + 8;
     end;
     Inc(i);
   end;
+end;
+
+procedure TGittanTerminal.ApplySgr(const AParams: string);
+begin
+  ApplyTermSgr(FStyle, AParams);
 end;
 
 procedure TGittanTerminal.Append(const AChunk: string);
@@ -428,7 +463,11 @@ begin
               FParams := '';
               FIntermediate := False;
             end;
-          ']', 'P', 'X', '^', '_': FState := tsString;
+          ']', 'P', 'X', '^', '_':
+            begin
+              FState := tsString;
+              FOsc := C = ']';
+            end;
           '(', ')', '*', '+', '-', '.', '/', '#', '%': FState := tsCharset;
           else
             FState := tsText;
@@ -448,15 +487,26 @@ begin
           else
             FState := tsText;
         end;
-      { An OSC, DCS and the like end at BEL or ESC \. }
+      { An OSC, DCS and the like end at ESC \, an OSC also at BEL (a DCS,
+        SOS, PM or APC runs on past it, as in xterm), and any of them at
+        CAN or SUB. }
       tsString:
         case C of
-          #7: FState := tsText;
+          #7: if FOsc then
+              FState := tsText;
+          #24, #26: FState := tsText;
           #27: FState := tsStringEsc;
         end;
+      { A DCS, SOS, PM or APC is not ended by another ESC pair: what
+        follows the ESC stays in the string, as on the terminal screen;
+        another ESC may start the ST. }
       tsStringEsc:
-        if C = '\' then
+        if C in ['\', #24, #26] then
           FState := tsText
+        else if not FOsc and (C = #27) then
+          FState := tsStringEsc
+        else if not FOsc then
+          FState := tsString
         else if C = '[' then
         begin
           FState := tsCsi;

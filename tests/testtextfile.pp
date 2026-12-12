@@ -15,6 +15,8 @@ type
   TTextFileTest = class(TTestCase)
   published
     procedure TestReadFileBytes;
+    procedure TestIsRegularFile;
+    procedure TestReadPlainFileBytes;
     procedure TestSplitLf;
     procedure TestBareLine;
     procedure TestNextLine;
@@ -32,6 +34,7 @@ implementation
 
 procedure TTextFileTest.TestReadFileBytes;
 var
+  i: integer;
   Path: string;
   F: TFileStream;
   Data: RawByteString;
@@ -46,11 +49,90 @@ begin
   end;
   try
     AssertEquals(Data, ReadFileBytes(Path));
+    { Larger than one read of the stream: every byte back, in order. }
+    SetLength(Data, 3 * 1024 * 1024 + 7);
+    for i := 1 to Length(Data) do
+      Data[i] := Chr((i * 7 + i div 251) and $FF);
+    F := TFileStream.Create(Path, fmCreate);
+    try
+      F.WriteBuffer(Data[1], Length(Data));
+    finally
+      F.Free;
+    end;
+    AssertTrue('large file read back exactly', Data = ReadFileBytes(Path));
     F := TFileStream.Create(Path, fmCreate);
     F.Free;
     AssertEquals('', ReadFileBytes(Path));
   finally
     DeleteFile(Path);
+  end;
+end;
+
+{ A plain file up to the limit, through a link too; nothing larger,
+  no folder, nothing missing, and on Unix a FIFO with no writer passed
+  over without waiting. }
+procedure TTextFileTest.TestReadPlainFileBytes;
+var
+  Dir, Path: string;
+  Bytes: RawByteString;
+begin
+  Dir := IncludeTrailingPathDelimiter(GetTempDir) + 'gittan-plainread-' +
+    IntToStr(GetProcessID) + PathDelim;
+  RemoveTree(Dir);
+  ForceDirectories(Dir);
+  try
+    Path := Dir + 'a.txt';
+    AssertFalse('missing', ReadPlainFileBytes(Path, 100, Bytes));
+    AssertEquals('', Bytes);
+    AssertFalse('a folder', ReadPlainFileBytes(Dir, 100, Bytes));
+    WriteFileReplacing(Path, 'a'#0'b'#13#10);
+    AssertTrue(ReadPlainFileBytes(Path, 100, Bytes));
+    AssertEquals('a'#0'b'#13#10, Bytes);
+    AssertTrue('at the limit', ReadPlainFileBytes(Path, 5, Bytes));
+    AssertFalse('over the limit', ReadPlainFileBytes(Path, 4, Bytes));
+    AssertEquals('', Bytes);
+    WriteFileReplacing(Path, '');
+    AssertTrue('empty', ReadPlainFileBytes(Path, 0, Bytes));
+    AssertEquals('', Bytes);
+    {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+    WriteFileReplacing(Path, 'linked');
+    AssertEquals(0, FpSymlink(PChar(Path), PChar(Dir + 'link')));
+    AssertTrue('through a link', ReadPlainFileBytes(Dir + 'link', 100, Bytes));
+    AssertEquals('linked', Bytes);
+    AssertEquals(0, FpMkFifo(Dir + 'fifo', &600));
+    AssertFalse('a FIFO', ReadPlainFileBytes(Dir + 'fifo', 100, Bytes));
+    AssertEquals(0, FpSymlink(PChar(Dir + 'fifo'), PChar(Dir + 'tofifo')));
+    AssertFalse('a link to a FIFO', ReadPlainFileBytes(Dir + 'tofifo', 100, Bytes));
+    {$ENDIF}
+  finally
+    RemoveTree(Dir);
+  end;
+end;
+
+{ A plain file, through a link too; no folder, nothing missing, and on
+  Unix no FIFO. }
+procedure TTextFileTest.TestIsRegularFile;
+var
+  Path: string;
+begin
+  Path := GetTempFileName;
+  AssertFalse('missing', IsRegularFile(Path));
+  AssertFalse('a folder', IsRegularFile(GetTempDir));
+  WriteFileReplacing(Path, 'x');
+  try
+    AssertTrue(IsRegularFile(Path));
+    {$IFDEF UNIX}
+    AssertEquals(0, fpSymlink(PChar(Path), PChar(Path + '.link')));
+    AssertTrue('through a link', IsRegularFile(Path + '.link'));
+    AssertEquals(0, FpMkFifo(Path + '.fifo', &600));
+    AssertFalse('a FIFO', IsRegularFile(Path + '.fifo'));
+    {$ENDIF}
+  finally
+    DeleteFile(Path);
+    {$IFDEF UNIX}
+    DeleteFile(Path + '.link');
+    DeleteFile(Path + '.fifo');
+    {$ENDIF}
   end;
 end;
 
@@ -170,6 +252,20 @@ begin
     JsonTooDeep('[''' + StringOfChar('[', 500) + ''']'));
   AssertTrue('a single quote in a string',
     JsonTooDeep('["''", ' + StringOfChar('[', 500)));
+  { For a parser that reads comments, a bracket in one is none: a
+    closer there does not take a level back, and openers there are no
+    levels. }
+  AssertFalse('comments are text to a strict parser',
+    JsonTooDeep('{"a":' + DupeString('/*]*/[', 500) + '0', False));
+  AssertTrue('a closer in a comment',
+    JsonTooDeep('{"a":' + DupeString('/*]*/[', 500) + '0', True));
+  AssertTrue('a closer in a line comment',
+    JsonTooDeep('{"a":' + DupeString('//]'#10'[', 500) + '0', True));
+  AssertFalse('openers in comments', JsonTooDeep('[1 /* ' + StringOfChar('[', 500) +
+    ' */, 2 // ' + StringOfChar('{', 500) + #10']', True));
+  AssertTrue('a comment left open hides nothing before it',
+    JsonTooDeep(StringOfChar('[', 500) + '/*', True));
+  AssertFalse('a slash in a string', JsonTooDeep('["//", "/*", [1]]', True));
 end;
 
 procedure TTextFileTest.TestTomlTooDeep;

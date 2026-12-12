@@ -427,8 +427,7 @@ end;
 procedure TRepoFrame.MenuZoomResetClick(Sender: TObject);
 begin
   Edit.OptScaleFont := 0;
-  FEditOld.OptScaleFont := 0;
-  EditorMetricsChanged;
+  EditChangeZoom(Edit);
 end;
 
 procedure TRepoFrame.MenuFontClick(Sender: TObject);
@@ -446,11 +445,29 @@ begin
 end;
 
 procedure TRepoFrame.ApplyEditorFont(AFont: TFont);
+var
+  Zoomed: TFont;
 begin
   Edit.Font.Assign(AFont);
   FEditOld.Font.Assign(AFont);
   if FCommandPage <> nil then
     FCommandPage.Console.Font.Assign(AFont);
+  if FTermView <> nil then
+  begin
+    { At the editor's zoom at once, so EditorMetricsChanged changes
+      nothing: the font at 100% first would fit the terminal to it, and
+      a zoom under 100% would lose the rows that do not fit. }
+    Zoomed := TFont.Create;
+    try
+      Zoomed.Assign(AFont);
+      Zoomed.Size := EditorFontSize(Edit);
+      FTermView.Font.Assign(Zoomed);
+      FCmdLogView.Font.Assign(Zoomed);
+      FSearchView.Font.Assign(Zoomed);
+    finally
+      Zoomed.Free;
+    end;
+  end;
   Edit.Update(True);
   FEditOld.Update(True);
   EditorMetricsChanged;
@@ -709,7 +726,8 @@ begin
     AbandonWhyJob;
     AbandonSummaryJob;
     FAINotice.Close;
-    FCommitPlan := nil;
+    { The plan stays: Compose Commits makes one by hand without an
+      agent, and an agent's is as good with the agent gone. }
   end;
   UpdateFindAction;
   UpdateCommitState;
@@ -740,7 +758,7 @@ procedure TRepoFrame.PreviewSettings(AFont: TFont; ATheme, ATabSize: integer);
 begin
   if not Edit.Font.IsEqual(AFont) then
     ApplyEditorFont(AFont);
-  if ATheme <> FSyntaxTheme then
+  if (ATheme >= 0) and (ATheme <> FSyntaxTheme) then
     SetSyntaxTheme(ATheme);
   ApplyTabSize(ATabSize);
 end;
@@ -1150,8 +1168,9 @@ end;
   comes in with the pull (see EditDrawEditor), and when the pull is
   complete the next file is shown from its top, or the previous one from
   its bottom. The gesture's momentum runs on after the jump, so the pull
-  is disarmed until the wheel has paused, and the editor's own scrolling
-  is off meanwhile (SetWheelScroll). }
+  is disarmed until the wheel has paused, and meanwhile the handler takes
+  every plain wheel step (Handled), so the editor does not scroll the file just
+  pulled in away from its edge; so does the step that completes a pull. }
 procedure TRepoFrame.EditMouseWheel(Sender: TObject; Shift: TShiftState;
   WheelDelta: integer; MousePos: TPoint; var Handled: boolean);
 var
@@ -1160,13 +1179,17 @@ var
 begin
   Now := GetTickCount64;
   if not FOverscrollArmed then
-  begin
     FOverscrollArmed := Now - FOverscrollTick >= OverscrollPause;
-    if FOverscrollArmed then
-      SetWheelScroll(True);
-  end;
   FOverscrollTick := Now;
-  if not FOverscrollArmed or (FView <> gvChanges) or
+  if not FOverscrollArmed then
+  begin
+    { Only a plain step: Cmd (Ctrl) with the wheel zooms and Shift
+      scrolls sideways. }
+    if Shift - [ssLeft] = [] then
+      Handled := True;
+    Exit;
+  end;
+  if (FView <> gvChanges) or
     (Shift - [ssLeft] <> []) then
     Exit;
   Down := WheelDelta < 0;
@@ -1187,21 +1210,10 @@ begin
   if Abs(FOverscroll) < OverscrollNeeded then
     Exit;
   FOverscrollArmed := False;
-  SetWheelScroll(False);
+  Handled := True;
   SetOverscroll(0);
   if StepFile(Down) and not Down then
     ShowFileEnd;
-end;
-
-{ The editor scrolls on every wheel event after this handler, whatever
-  Handled says: the one that completes a pull would scroll the file just
-  pulled in away from its edge, and so would the momentum after it, so
-  the editors' wheel scrolling is off from the jump until the wheel has
-  paused. }
-procedure TRepoFrame.SetWheelScroll(AOn: boolean);
-begin
-  Edit.OptMouseWheelScrollVert := AOn;
-  FEditOld.OptMouseWheelScrollVert := AOn;
 end;
 
 procedure TRepoFrame.SetOverscroll(AValue: integer);
@@ -1218,11 +1230,9 @@ end;
 
 { Shows the end of the file just pulled in: the caret on its last line
   and the last page in view, so scrolling on upwards reads the file
-  backwards and Previous Change finds its last change. The scroll needs
-  the wrap info of the text just loaded, which the first paint would
-  build, and the line top the editor kept from the resize of showing the
-  file would win at that paint. The editor keeps the line top within the
-  last page, so the last line's puts that page in view. }
+  backwards and Previous Change finds its last change. The editor keeps
+  the line top within the last page, so the last line's puts that page
+  in view. }
 procedure TRepoFrame.ShowFileEnd;
 var
   Last: integer;
@@ -1233,8 +1243,6 @@ begin
     Dec(Last);
   if Last < 0 then
     Exit;
-  Edit.UpdateWrapInfo(True);
-  Edit.LineTopTodo := 0;
   Edit.DoCaretSingle(0, Last);
   Edit.LineTop := Last;
   Edit.Update;
@@ -1261,7 +1269,6 @@ var
   Down: boolean;
   R: TRect;
 begin
-  DrawGapGutter(TATSynEdit(Sender), C);
   DrawBlame(TATSynEdit(Sender), C);
   DrawInitials(TATSynEdit(Sender), C);
   DrawDiscard(TATSynEdit(Sender), C);
@@ -2839,7 +2846,8 @@ end;
   pull, push, fetch and the commit graph; the transport buttons take
   their step (UpdateStatusTransport); the cross after the base ends the
   comparison; the pull request drops its list;
-  the name and the file count go back to the summary. }
+  the name and the file count go back to the summary; the terminal's
+  button shows or hides its panel. }
 procedure TRepoFrame.StatusPartClick(Sender: TObject; APart: TGittanStatusPart;
   const AScreenRect: TRect);
 begin
@@ -2860,6 +2868,8 @@ begin
       PullChipClick(AScreenRect);
     spUpdate:
       UpdateDialog;
+    spTerminal:
+      TerminalButtonClick;
     spLeft, spPrimary, spRight:
       StatusStepClick(FStatusSteps[APart], AScreenRect);
   end;

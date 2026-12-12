@@ -39,7 +39,7 @@ unit gittan.ai;
 interface
 
 uses
-  Classes, SysUtils, gittan.job, gittan.reviews, gittan.git, gittan.discard;
+  Classes, SysUtils, gittan.job, gittan.reviews, gittan.git, gittan.discard, gittan.compose;
 
 type
   {** The agents Gittan can ask: two command line tools, and a model at
@@ -101,14 +101,6 @@ type
     Why: string;
   end;
   TGittanFoundFiles = array of TGittanFoundFile;
-
-  {** One commit of a plan to split the changes: the changed files it
-    takes and its message ('' for the files the agent left out). }
-  TGittanPlannedCommit = record
-    Files: TStringArray;
-    Message: string;
-  end;
-  TGittanCommitPlan = array of TGittanPlannedCommit;
 
   {** One edit of a fix: lines of the file to find (once) and the lines
     to put in their place. }
@@ -304,22 +296,14 @@ function CleanCommitMessage(const AText: string): string;
 function ConflictInput(const ARoot, APath, AOperation: string; ARebase: boolean;
   const ABlock: TGittanDiscard): string;
 
-{** What the agent gets to split APaths, the changed files of the
-  repository at ARoot, into commits: CommitChanges of them all, then
-  the paths as they are to be named. False, with git's reason in AError,
-  when git failed; an empty AText when nothing would change. }
-function SplitInput(const ARoot: string; APaths: TStrings; out AText, AError: string): boolean;
-
-{** The commits of a plan in AText, the agent's answer: a JSON array of
-  objects with files and message, which may come inside a code fence or
-  after a sentence. Only the paths of APaths are kept, each in the first
-  commit that names it ("./", "a/" or "b/" taken off), a message cleaned
-  as CleanCommitMessage cleans it, a commit left with no file dropped,
-  at most SplitMaxCommits; the paths no commit took go in one more with
-  no message, so every file is in the plan. False when AText holds no
-  such array. }
-function ParseCommitPlan(const AText: string; APaths: TStrings;
-  out APlan: TGittanCommitPlan): boolean;
+{** What the agent gets to split AChanges, the changes of the
+  repository at ARoot (gittan.compose), into commits: the recent
+  subjects (left out when git cannot give them), the lines added and
+  deleted per file, counted from AChanges themselves, then the changes
+  under their names (ComposeInput). Always True, with AError empty; an
+  empty AText when AChanges is. }
+function SplitInput(const ARoot: string; const AChanges: TGittanChanges;
+  out AText, AError: string): boolean;
 
 {** What the agent gets to fix AFinding (a review's, on the view's lines
   of its Path) in the repository at ARoot compared with ABase (empty for
@@ -525,20 +509,22 @@ type
     property Error: string read FError;
   end;
 
-  {** Asks the agent how to split APaths, the changed files, into
-    commits (see SplitInput, ParseCommitPlan). }
+  {** Asks the agent how to split AChanges, the changes of the work
+    tree, into commits (see SplitInput, and ParseComposePlan in
+    gittan.compose); the plan's messages are cleaned as
+    CleanCommitMessage cleans one, and it has at most SplitMaxCommits
+    commits beside the one for what the agent left out. }
   TGittanSplitJob = class(TGittanAgentJob)
   private
-    FPaths: TStringList;
-    FPlan: TGittanCommitPlan;
+    FChanges: TGittanChanges;
+    FPlan: TGittanComposePlan;
   protected
     procedure Execute; override;
   public
-    constructor Create(const ARoot: string; AAI: TGittanAI; APaths: TStrings);
-    destructor Destroy; override;
+    constructor Create(const ARoot: string; AAI: TGittanAI; const AChanges: TGittanChanges);
     {** Whether the agent answered with a plan. }
     property Ok: boolean read FOk;
-    property Plan: TGittanCommitPlan read FPlan;
+    property Plan: TGittanComposePlan read FPlan;
     {** Why there is none, when not Ok. }
     property Error: string read FError;
   end;
@@ -637,7 +623,7 @@ resourcestring
 implementation
 
 uses
-  Math, fpjson, jsonparser, DateUtils, gittan.textfile;
+  Types, Math, fpjson, jsonparser, DateUtils, gittan.textfile;
 
 const
   { Short, whatever the repository's own messages are like: a model told
@@ -724,18 +710,20 @@ const
   SplitPromptStart = 'The changes given below are to be committed as a few commits, ' +
     'each one thing a reviewer can follow, such as a refactoring, a fix, a feature or ' +
     'a dependency bump, with the tests of that change in the same commit. Group the ' +
-    'changed files into such commits, in the ' +
-    'order they should be made, each building on those before; every file listed at ' +
-    'the end goes in exactly one commit, a file that serves two things in the one it ' +
-    'is most for. One commit for the whole is a fine answer when the change is one ' +
+    'changes into such commits, in the ' +
+    'order they should be made, each building on those before; every name listed at ' +
+    'the end goes in exactly one commit. A file whose changes are named apart ' +
+    '(path#1, path#2) may go into several commits, each change in the one it serves, ' +
+    'as long as every commit still builds; a change that serves two things goes in ' +
+    'the one it is most for. One commit for the whole is a fine answer when the change is one ' +
     'thing. Give each commit a message: a subject line of at most 72 characters and, ' +
     'only when it needs explaining, a blank line and a body of a few lines, the style ' +
     '(language, tense, prefixes) taken from the recent commit subjects given. ';
   SplitReadNote = 'Read the repository''s files only when the diff alone leaves a ' +
     'change unclear. ';
   SplitPromptEnd = 'Answer with a JSON array alone, no code fences, at most 8 commits, ' +
-    'the first to be made first, each {"files": [the paths as listed], "message": the ' +
-    'commit message}.';
+    'the first to be made first, each {"changes": [the names as listed], "message": ' +
+    'the commit message}.';
 
   { Edits by the lines they replace, which a model copies reliably,
     rather than a patch, whose hunk headers and counts it gets wrong. }
@@ -1627,24 +1615,16 @@ var
   Data: TJSONData;
   Item: TJSONObject;
   Thread: TGittanReviewThread;
-  First, Last, i, n: integer;
+  i, n: integer;
   Body: string;
 begin
   AThreads := nil;
-  { The array from its first bracket to its last, whatever is around it. }
-  First := Pos('[', AText);
-  Last := LastDelimiter(']', AText);
-  if (First = 0) or (Last < First) then
+  { The array, whatever is around it, a stray item in it passed over. }
+  Data := FindJSONArray(AText, True);
+  if Data = nil then
     Exit(False);
   try
-    Data := GetJSON(Copy(AText, First, Last - First + 1));
-  except
-    Exit(False);
-  end;
-  try
-    Result := Data is TJSONArray;
-    if not Result then
-      Exit;
+    Result := True;
     n := 0;
     SetLength(AThreads, Min(Data.Count, ReviewMaxFindings));
     for i := 0 to Data.Count - 1 do
@@ -1688,23 +1668,15 @@ var
   Data: TJSONData;
   Item: TJSONObject;
   Found: TGittanFoundFile;
-  First, Last, i, n: integer;
+  i, n: integer;
 begin
   AFiles := nil;
-  { The array from its first bracket to its last, whatever is around it. }
-  First := Pos('[', AText);
-  Last := LastDelimiter(']', AText);
-  if (First = 0) or (Last < First) then
+  { The array, whatever is around it, a stray item in it passed over. }
+  Data := FindJSONArray(AText, True);
+  if Data = nil then
     Exit(False);
   try
-    Data := GetJSON(Copy(AText, First, Last - First + 1));
-  except
-    Exit(False);
-  end;
-  try
-    Result := Data is TJSONArray;
-    if not Result then
-      Exit;
+    Result := True;
     n := 0;
     SetLength(AFiles, Min(Data.Count, FindMaxFiles));
     for i := 0 to Data.Count - 1 do
@@ -1754,114 +1726,88 @@ begin
   end;
 end;
 
-function SplitInput(const ARoot: string; APaths: TStrings; out AText, AError: string): boolean;
-var
-  i: integer;
-begin
-  Result := CommitChanges(ARoot, APaths, False, AText, AError);
-  if not Result or (AText = '') then
-    Exit;
-  { The summary cuts long paths; these are what the plan names. }
-  AText := AText + LineEnding + 'The changed files:' + LineEnding;
-  for i := 0 to APaths.Count - 1 do
-    AText := AText + APaths[i] + LineEnding;
-end;
-
-{ The index of APath in APaths: as it is spelled, else in another case
-  when that names one path alone; -1 for none, or for two paths that
-  differ in case alone. }
-function PlanPathIndex(APaths: TStrings; const APath: string): integer;
-var
-  i: integer;
-begin
-  for i := 0 to APaths.Count - 1 do
-    if APaths[i] = APath then
-      Exit(i);
-  Result := -1;
-  for i := 0 to APaths.Count - 1 do
-    if SameText(APaths[i], APath) then
-    begin
-      if Result >= 0 then
-        Exit(-1);
-      Result := i;
-    end;
-end;
-
-function ParseCommitPlan(const AText: string; APaths: TStrings;
-  out APlan: TGittanCommitPlan): boolean;
-var
-  Data, Files: TJSONData;
-  Item: TJSONObject;
-  Taken: TStringList;
-  Commit: TGittanPlannedCommit;
-  First, Last, i, j, k, n: integer;
-  Path: string;
-begin
-  APlan := nil;
-  First := Pos('[', AText);
-  Last := LastDelimiter(']', AText);
-  if (First = 0) or (Last < First) then
-    Exit(False);
-  try
-    Data := GetJSON(Copy(AText, First, Last - First + 1));
-  except
-    Exit(False);
+function SplitInput(const ARoot: string; const AChanges: TGittanChanges;
+  out AText, AError: string): boolean;
+type
+  TPathSum = record
+    Added, Deleted: integer;
+    HasText: boolean;
   end;
-  Taken := TStringList.Create;
+var
+  Paths: TStringList;
+  Stat: TStringBuilder;
+  Diff, Names, Subjects, Output: string;
+  HasHead, HasParent: boolean;
+  Order: TIntegerDynArray;
+  Sums: array of TPathSum;
+  i, j, n: integer;
+begin
+  AText := '';
+  AError := '';
+  Result := True;
+  if AChanges = nil then
+    Exit;
+  HeadState(ARoot, HasHead, HasParent);
+  Subjects := '';
+  if HasHead then
+    RunGitIn(ARoot, ['log', '-n', IntToStr(MessageSubjects), '--format=%s', 'HEAD'],
+      Subjects, Output);
+  if Trim(Subjects) <> '' then
+    AText := 'Recent commit subjects of the repository, newest first:' + LineEnding +
+      Subjects + LineEnding;
+  { The summary from the changes themselves, not from a diff read again:
+    a file written in between would have the summary of one version and
+    the blocks of another. }
+  Paths := TStringList.Create;
+  Stat := TStringBuilder.Create;
   try
-    Result := Data is TJSONArray;
-    if not Result then
-      Exit;
-    Taken.Sorted := True;
-    Taken.CaseSensitive := True;
+    { A.pas and a.pas are two files where the case counts. Each file's
+      counts are added up in one pass, by its place in Order, the
+      files in the order they first come. }
+    Paths.UseLocale := False;
+    Paths.CaseSensitive := True;
+    Paths.Sorted := True;
+    Order := nil;
+    SetLength(Order, Length(AChanges));
+    Sums := nil;
+    SetLength(Sums, Length(AChanges));
     n := 0;
-    for i := 0 to Data.Count - 1 do
+    for i := 0 to High(AChanges) do
     begin
-      if n >= SplitMaxCommits then
-        Break;
-      if not (Data.Items[i] is TJSONObject) then
-        Continue;
-      Item := TJSONObject(Data.Items[i]);
-      Files := Item.Find('files');
-      if not (Files is TJSONArray) then
-        Continue;
-      Commit := Default(TGittanPlannedCommit);
-      for j := 0 to Files.Count - 1 do
+      if Paths.Find(AChanges[i].Path, j) then
+        j := PtrInt(Paths.Objects[j])
+      else
       begin
-        if not (Files.Items[j] is TJSONString) then
-          Continue;
-        Path := StringReplace(Trim(Files.Items[j].AsString), '\', '/', [rfReplaceAll]);
-        if (Copy(Path, 1, 2) = './') or (((Copy(Path, 1, 2) = 'a/') or
-          (Copy(Path, 1, 2) = 'b/')) and (PlanPathIndex(APaths, Path) < 0)) then
-          Delete(Path, 1, 2);
-        { The list's own spelling: PlanPathIndex finds a path in another
-          case when no other path has it, Taken only in the one it holds. }
-        k := PlanPathIndex(APaths, Path);
-        if k < 0 then
-          Continue;
-        Path := APaths[k];
-        if Taken.IndexOf(Path) >= 0 then
-          Continue;
-        Taken.Add(Path);
-        Insert(Path, Commit.Files, Length(Commit.Files));
+        j := n;
+        Paths.AddObject(AChanges[i].Path, TObject(PtrInt(j)));
+        Order[j] := i;
+        Sums[j] := Default(TPathSum);
+        Inc(n);
       end;
-      if Commit.Files = nil then
-        Continue;
-      Commit.Message := CleanCommitMessage(Item.Get('message', ''));
-      Insert(Commit, APlan, n);
-      Inc(n);
+      Inc(Sums[j].Added, AChanges[i].Added);
+      Inc(Sums[j].Deleted, AChanges[i].Deleted);
+      Sums[j].HasText := Sums[j].HasText or (AChanges[i].Text <> '');
     end;
-    { What the agent left out, or what came after the most it may plan,
-      is one more commit for the user to describe. }
-    Commit := Default(TGittanPlannedCommit);
-    for i := 0 to APaths.Count - 1 do
-      if Taken.IndexOf(APaths[i]) < 0 then
-        Insert(APaths[i], Commit.Files, Length(Commit.Files));
-    if Commit.Files <> nil then
-      Insert(Commit, APlan, Length(APlan));
+    for j := 0 to n - 1 do
+    begin
+      { The name as the list of names has it (ShownName): a line break
+        in it would start a row of its own. }
+      Stat.Append(' ').Append(ShownName(AChanges[Order[j]].Path)).Append(' | ');
+      { No lines and nothing to show: a binary, or a change of the mode
+        alone, which this cannot tell apart. }
+      if not Sums[j].HasText and (Sums[j].Added = 0) and (Sums[j].Deleted = 0) then
+        Stat.Append('no lines')
+      else
+        Stat.Append('+').Append(Sums[j].Added).Append(' -').Append(Sums[j].Deleted);
+      Stat.Append(LineEnding);
+    end;
+    { The names last and whole, whatever of the changes' text is cut. }
+    Diff := ComposeInput(AChanges, Names);
+    AText := AText + 'The changes (lines added and deleted per file):' + LineEnding +
+      Stat.ToString + LineEnding + KeepDiff(Diff + LineEnding) + Names;
   finally
-    Taken.Free;
-    Data.Free;
+    Stat.Free;
+    Paths.Free;
   end;
 end;
 
@@ -2568,24 +2514,19 @@ end;
 
 { TGittanSplitJob }
 
-constructor TGittanSplitJob.Create(const ARoot: string; AAI: TGittanAI; APaths: TStrings);
+constructor TGittanSplitJob.Create(const ARoot: string; AAI: TGittanAI;
+  const AChanges: TGittanChanges);
 begin
   inherited Create(ARoot, AAI);
-  FPaths := TStringList.Create;
-  FPaths.AddStrings(APaths);
-end;
-
-destructor TGittanSplitJob.Destroy;
-begin
-  inherited Destroy;
-  FPaths.Free;
+  FChanges := Copy(AChanges);
 end;
 
 procedure TGittanSplitJob.Execute;
 var
   Changes, Answer: string;
+  i: integer;
 begin
-  if not SplitInput(FRoot, FPaths, Changes, FError) then
+  if not SplitInput(FRoot, FChanges, Changes, FError) then
   begin
     Done;
     Exit;
@@ -2603,9 +2544,11 @@ begin
     Exit;
   if FOk then
   begin
-    FOk := ParseCommitPlan(Answer, FPaths, FPlan);
+    FOk := ParseComposePlan(Answer, FChanges, SplitMaxCommits, FPlan);
     if not FOk then
       FError := Format(rsPlanNotRead, [Copy(Trim(Answer), 1, 300)]);
+    for i := 0 to High(FPlan) do
+      FPlan[i].Message := CleanCommitMessage(FPlan[i].Message);
   end;
   Done;
 end;

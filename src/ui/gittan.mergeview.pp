@@ -378,10 +378,6 @@ begin
   AEd.OptWrapMode := TATEditorWrapMode.ModeOff;
   AEd.OptNumbersStyle := TATEditorNumbersStyle.All;
   AEd.OptGutterShowFoldAlways := False;
-  {$IFDEF LCLGtk3}
-  AEd.DoubleBuffered := True;
-  AEd.OptCaretBlinkEnabled := False;
-  {$ENDIF}
   Band := AEd.Gutter.FindIndexByTag(ATEditorOptions.GutterTagFolding);
   if Band >= 0 then
     AEd.Gutter[Band].Visible := False;
@@ -619,18 +615,15 @@ begin
 end;
 
 { A read-only ATSynEdit ignores Text, so the mode is lifted for the
-  load; the wrap info is rebuilt in full, as ShowText in umain does. }
+  load. }
 procedure TGittanMergeView.SetText(AEd: TATSynEdit; const AText: string);
 var
   RO: boolean;
   i: integer;
 begin
   RO := AEd.ModeReadOnly;
-  AEd.BookmarkDeleteAll_2;
   AEd.ModeReadOnly := False;
   AEd.Text := UTF8Decode(AText);
-  AEd.WrapInfo.Clear;
-  AEd.Strings.WrapStructInvalidate;
   AEd.Update(True);
   AEd.ModeReadOnly := RO;
   AEd.Modified := False;

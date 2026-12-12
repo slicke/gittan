@@ -14,7 +14,7 @@ interface
 
 uses
   Classes, SysUtils, fpcunit, testregistry, gittan.git, gittan.reviews, gittan.ai,
-  gittan.discard, testhelpers{$IFDEF UNIX}, BaseUnix{$ENDIF};
+  gittan.discard, gittan.compose, testhelpers{$IFDEF UNIX}, BaseUnix{$ENDIF};
 
 type
   {** An agent that answers Answers in turn (an empty one is a failure,
@@ -77,8 +77,8 @@ type
     procedure TestParseResolution;
     procedure TestConflictInput;
     procedure TestConflictJob;
-    procedure TestParseCommitPlan;
     procedure TestSplitJob;
+    procedure TestSplitSummary;
     procedure TestParseFixEdits;
     procedure TestApplyFixEdits;
     procedure TestFixBlock;
@@ -376,8 +376,31 @@ begin
     '```json'#10'[{"path":"a","line":1,"body":"x [y]"}]'#10'```', 'GitHub Copilot', T));
   AssertEquals(1, Length(T));
   AssertEquals('x [y]', T[0].Comments[0].Body);
+  AssertTrue('brackets in the prose around it', ParseReviewFindings('See [1].'#10 +
+    '[{"path":"a","line":1,"body":"x"}]'#10'[2] too.', 'Claude Code', T));
+  AssertEquals(1, Length(T));
+  AssertTrue('a stray item before the finding', ParseReviewFindings(
+    '[null,{"path":"a","line":3,"body":"x"}]', 'Claude Code', T));
+  AssertEquals(1, Length(T));
+  AssertEquals(3, T[0].Line);
+  { An answer that is an array alone gives what it has, nothing for a
+    stray item, and a finding nested in an item is no finding. }
+  AssertTrue('a stray item alone', ParseReviewFindings('[null]', 'Claude Code', T));
+  AssertEquals(0, Length(T));
+  AssertTrue('a finding nested', ParseReviewFindings(
+    '[[{"path":"a","line":1,"body":"x"}]]', 'Claude Code', T));
+  AssertEquals(0, Length(T));
   AssertFalse('no array', ParseReviewFindings('Nothing to point out.', 'Claude Code', T));
   AssertFalse('not JSON', ParseReviewFindings('[oops', 'Claude Code', T));
+  { A broken answer is no answer: not the "[]" of the prose after it,
+    nor an array inside one of its items. }
+  AssertFalse('broken, a [] after it', ParseReviewFindings(
+    '[{"path":"a","line":1,"body":"x",}]'#10'Else [].', 'Claude Code', T));
+  AssertFalse('broken, an array in an item', ParseReviewFindings(
+    '[{"a":"x"y"}, {"b":[{"c":1}]}]', 'Claude Code', T));
+  AssertTrue('a [] in the prose after a whole one', ParseReviewFindings(
+    '[{"path":"a","line":1,"body":"x"}]'#10'Else [].', 'Claude Code', T));
+  AssertEquals(1, Length(T));
   Many := '[';
   for i := 1 to 15 do
   begin
@@ -520,6 +543,12 @@ begin
   AssertEquals('no why', '', F[1].Why);
   AssertEquals('a negative line is the file', 0, F[2].Line);
   AssertTrue('none', ParseFoundFiles('[]', F));
+  AssertEquals(0, Length(F));
+  AssertTrue('a stray item before the file', ParseFoundFiles(
+    '[null,{"path":"src/a.pp","line":5}]', F));
+  AssertEquals(1, Length(F));
+  AssertEquals('src/a.pp', F[0].Path);
+  AssertTrue('a stray item alone', ParseFoundFiles('[null]', F));
   AssertEquals(0, Length(F));
   AssertFalse('no array', ParseFoundFiles('It is in the parser.', F));
   Many := '[';
@@ -959,78 +988,90 @@ begin
   end;
 end;
 
-procedure TAiTest.TestParseCommitPlan;
+{ The summary adds a file's blocks up wherever they stand, names a file
+  as the list of names does, and calls a file with no lines none. }
+procedure TAiTest.TestSplitSummary;
 var
-  Paths: TStringList;
-  Plan: TGittanCommitPlan;
+  C: TGittanChanges;
+  Text, Error: string;
 begin
-  Paths := TStringList.Create;
-  try
-    Paths.Add('src/a.pas');
-    Paths.Add('src/b.pas');
-    Paths.Add('tests/ta.pas');
-    Paths.Add('README.md');
-    AssertTrue(ParseCommitPlan('The plan:'#10'```json'#10'[{"files": ["src/a.pas", ' +
-      '"./tests/ta.pas"], "message": "Fix a\n\nBecause."}, {"files": ["b/src/b.pas", ' +
-      '"src/a.pas", "nowhere.pas"], "message": "```\nTidy b\n```"}, {"files": ' +
-      '["gone.pas"], "message": "Nothing"}]'#10'```', Paths, Plan));
-    AssertEquals('the empty one dropped, the left out added', 3, Length(Plan));
-    AssertEquals(2, Length(Plan[0].Files));
-    AssertEquals('src/a.pas', Plan[0].Files[0]);
-    AssertEquals('./ taken off', 'tests/ta.pas', Plan[0].Files[1]);
-    AssertEquals('Fix a'#10#10'Because.', Plan[0].Message);
-    AssertEquals('a file once, b/ taken off', 1, Length(Plan[1].Files));
-    AssertEquals('src/b.pas', Plan[1].Files[0]);
-    AssertEquals('the fence cleaned', 'Tidy b', Plan[1].Message);
-    AssertEquals('README.md', Plan[2].Files[0]);
-    AssertEquals('no message for the left out', '', Plan[2].Message);
-    AssertTrue('nothing planned', ParseCommitPlan('[]', Paths, Plan));
-    AssertEquals('every file still in it', 1, Length(Plan));
-    AssertEquals(4, Length(Plan[0].Files));
-    AssertTrue(ParseCommitPlan('[{"files": ["SRC/A.pas", "src/b.pas", "src/a.pas", ' +
-      '"tests/ta.pas", "readme.md"], "message": "All"}]', Paths, Plan));
-    AssertEquals('a re-cased path once, nothing left out', 1, Length(Plan));
-    AssertEquals(4, Length(Plan[0].Files));
-    AssertEquals('the list''s spelling', 'src/a.pas', Plan[0].Files[0]);
-    AssertEquals('the list''s spelling', 'README.md', Plan[0].Files[3]);
-    { Two paths that differ in case alone: each as spelled, a third
-      spelling neither. }
-    Paths.Add('src/A.pas');
-    AssertTrue(ParseCommitPlan('[{"files": ["src/A.pas"], "message": "Big"}, ' +
-      '{"files": ["SRC/a.PAS", "src/a.pas"], "message": "Small"}]', Paths, Plan));
-    AssertEquals('src/A.pas', Plan[0].Files[0]);
-    AssertEquals('the ambiguous one skipped', 1, Length(Plan[1].Files));
-    AssertEquals('src/a.pas', Plan[1].Files[0]);
-    AssertFalse(ParseCommitPlan('Commit it all at once.', Paths, Plan));
-    AssertFalse(ParseCommitPlan('[not json]', Paths, Plan));
-  finally
-    Paths.Free;
-  end;
+  C := nil;
+  Insert(FileChangesOf('a.txt', nil, False, 2, 1)[0], C, 0);
+  Insert(FileChangesOf('two'#10'lines.txt', nil, False, 1, 0)[0], C, 1);
+  Insert(FileChangesOf('a.txt', nil, False, 3, 0)[0], C, 2);
+  Insert(FileChangesOf('run.sh', nil, False, 0, 0)[0], C, 3);
+  AssertTrue(SplitInput(FDir, C, Text, Error));
+  AssertTrue(Text, Pos(' a.txt | +5 -1' + LineEnding + ' "two\nlines.txt" | +1 -0' +
+    LineEnding + ' run.sh | no lines' + LineEnding, Text) > 0);
 end;
 
 procedure TAiTest.TestSplitJob;
 var
   AI: TGittanAI;
   Job: TGittanSplitJob;
-  Paths: TStringList;
+  Repo: TGittanRepo;
+  Lines: TStringList;
+  Parts: TGittanChanges;
+  {$IFDEF UNIX}
+  Outside: string;
+  {$ENDIF}
 begin
-  WriteFile('a.txt', 'one');
+  WriteFile('a.txt', 'one'#10'2'#10'3'#10'4'#10'5'#10'6'#10'7'#10'8'#10'nine'#10);
   Git(['add', '.']);
   Git(['commit', '-q', '-m', 'Add a']);
-  WriteFile('a.txt', 'one changed');
+  WriteFile('a.txt', 'one changed'#10'2'#10'3'#10'4'#10'5'#10'6'#10'7'#10'8'#10'nine too'#10);
   WriteFile('b.txt', 'new');
+  { A link to a file outside the repository: the agent is shown where
+    it leads, as git keeps it, never what the file there says. }
+  {$IFDEF UNIX}
+  Outside := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'gittan-split-outside-' +
+    IntToStr(GetProcessID) + '.txt';
+  {$ENDIF}
   TFakeAI.Reset;
-  TFakeAI.Answers := ['[{"files": ["b.txt"], "message": "Add b"}, {"files": ["a.txt"], ' +
-    '"message": "Change a"}]'];
+  TFakeAI.Answers := ['[{"changes": ["b.txt", "a.txt#2"], "message": "```\nAdd b\n```"}, ' +
+    '{"changes": ["a.txt#1", "link.txt"], "message": "Change a"}]'];
   AI := TFakeAI.Create('', '', 'fake');
-  Paths := TStringList.Create;
+  Repo := TGittanRepo.Create;
+  Lines := TStringList.Create;
+  Job := nil;
+  { The file outside goes when the setup fails too: TearDown removes
+    only FDir. }
   try
-    Paths.Add('a.txt');
-    Paths.Add('b.txt');
-    Job := TGittanSplitJob.Create(FDir, AI, Paths);
-  finally
-    Paths.Free;
-    AI.Free;
+    try
+      {$IFDEF UNIX}
+      with TStringList.Create do
+        try
+          Text := 'not for the agent';
+          SaveToFile(Outside);
+        finally
+          Free;
+        end;
+      AssertEquals(0, fpSymlink(PChar(Outside), PChar(IncludeTrailingPathDelimiter(FDir) +
+        'link.txt')));
+      {$ENDIF}
+      AssertTrue(Repo.Open(FDir));
+      AssertTrue(Repo.FileChanges('a.txt', Lines));
+      Parts := FileChangesOf('a.txt', Lines, True, 2, 2);
+      AssertEquals(2, Length(Parts));
+      AssertTrue(Repo.FileChanges('b.txt', Lines));
+      Insert(FileChangesOf('b.txt', Lines, False, 1, 0)[0], Parts, 2);
+      {$IFDEF UNIX}
+      AssertTrue(Repo.FileChanges('link.txt', Lines));
+      AssertEquals(1, Lines.Count);
+      AssertEquals('+' + Outside, Lines[0]);
+      Insert(FileChangesOf('link.txt', Lines, False, 1, 0)[0], Parts, 3);
+      {$ENDIF}
+      Job := TGittanSplitJob.Create(FDir, AI, Parts);
+    finally
+      Lines.Free;
+      Repo.Free;
+      AI.Free;
+    end;
+  except
+    {$IFDEF UNIX}
+    DeleteFile(Outside);
+    {$ENDIF}
+    raise;
   end;
   try
     Job.OnDone := @JobDone;
@@ -1041,15 +1082,29 @@ begin
     AssertEquals(1, FDone);
     AssertTrue(Job.Error, Job.Ok);
     AssertTrue(TFakeAI.Tasks[0] = atSplit);
-    AssertTrue('the diff', Pos('+one changed', TFakeAI.Inputs[0]) > 0);
+    AssertTrue('the summary, from the changes', Pos(' a.txt | +2 -2' + LineEnding +
+      ' b.txt | +1 -0' + LineEnding, TFakeAI.Inputs[0]) > 0);
+    AssertTrue('a block under its name', Pos('=== a.txt#1' + LineEnding + '@@ line 1 @@'#10 +
+      '-one'#10'+one changed', TFakeAI.Inputs[0]) > 0);
     AssertTrue('the untracked file', Pos('+new', TFakeAI.Inputs[0]) > 0);
-    AssertTrue('the paths', Pos('The changed files:' + LineEnding + 'a.txt' + LineEnding +
-      'b.txt', TFakeAI.Inputs[0]) > 0);
+    {$IFDEF UNIX}
+    AssertTrue('the link', Pos('=== link.txt' + LineEnding, TFakeAI.Inputs[0]) > 0);
+    AssertEquals('not what it leads to', 0, Pos('not for the agent', TFakeAI.Inputs[0]));
+    {$ENDIF}
+    AssertTrue('the names', Pos('The names:' + LineEnding + 'a.txt#1' + LineEnding +
+      'a.txt#2' + LineEnding + 'b.txt', TFakeAI.Inputs[0]) > 0);
     AssertEquals(2, Length(Job.Plan));
-    AssertEquals('b.txt', Job.Plan[0].Files[0]);
+    AssertEquals(2, Length(Job.Plan[0].Changes));
+    AssertEquals('a block of a.txt with b.txt', 2, Job.Plan[0].Changes[0].Block);
+    AssertEquals('b.txt', Job.Plan[0].Changes[1].Path);
+    AssertEquals('the fence cleaned', 'Add b', Job.Plan[0].Message);
     AssertEquals('Change a', Job.Plan[1].Message);
+    AssertEquals(1, Job.Plan[1].Changes[0].Block);
   finally
     Job.Free;
+    {$IFDEF UNIX}
+    DeleteFile(Outside);
+    {$ENDIF}
   end;
 end;
 

@@ -36,9 +36,11 @@ type
   {** The parts of the bar: the left zone (the tile and name, the
     branch, the base and its cross, the stashes), the transport (the left
     button, the primary one, the right button) over the track (the sync
-    counts, or a message or a progress), and the right zone. }
+    counts, or a message or a progress), and the right zone, which ends
+    with the terminal's button. }
   TGittanStatusPart = (spNone, spRepo, spBranch, spBase, spBaseClose, spStash, spLeft,
-    spPrimary, spRight, spSync, spMessage, spProgress, spUpdate, spPull, spPosition, spFiles);
+    spPrimary, spRight, spSync, spMessage, spProgress, spUpdate, spPull, spPosition, spFiles,
+    spTerminal);
 
   {** How a message or the pull request reads: in the text color, or
     in green, amber or red. }
@@ -89,7 +91,7 @@ type
     FOperation, FMessage, FProgressText, FProgressIcon: string;
     FPullChecks, FPullOpen, FPullThreads, FStashes: integer;
     FAhead, FBehind, FProgressPos, FProgressTotal, FOperationPos, FOperationTotal: integer;
-    FSyncShown, FBaseClosable: boolean;
+    FSyncShown, FBaseClosable, FTerminal: boolean;
     FButtons: array[spLeft..spRight] of TGittanStatusButton;
     FPullTone, FMessageTone: TGittanStatusTone;
     FMessageIcon: string;
@@ -178,6 +180,9 @@ type
     procedure SetPullThreads(AOpen, AAll: integer);
     {** The changed files ("3 changed files"), '' for none. }
     procedure SetFiles(const AText: string);
+    {** Whether the terminal's panel is shown: its button, at the right
+      end, is then in the accent on a tint of it. }
+    procedure SetTerminal(AShown: boolean);
     {** The caret's position ("Ln 12, Col 4"), '' for none. }
     procedure SetPosition(const AText: string);
     {** A newer Gittan ("0.14 available", the release's title) as a green
@@ -240,7 +245,7 @@ function StatusButton(const ACaption, AIcon: string; ATone: TGittanStatusTone = 
   it is enabled, the base while it has actions. }
 const
   StatusClickable = [spRepo, spBranch, spStash, spLeft, spPrimary, spRight, spSync,
-    spUpdate, spPull, spFiles];
+    spUpdate, spPull, spFiles, spTerminal];
 
   {** Markers at the start of a hint line, drawn as icons: a green check,
     a red cross, an amber clock, a globe for a link, two arrows for a
@@ -252,7 +257,8 @@ const
     warning triangle (conflicts); a sparkle for the agent; a magnifying
     glass for the indexing; an arrow
     bending back to the left (undo) and one bending on to the right
-    (redo). Each is followed by a space. }
+    (redo); a prompt in a frame for the terminal. Each is followed by a
+    space. }
   HintPassed = '✓';
   HintFailed = '✕';
   HintPending = '◷';
@@ -274,6 +280,7 @@ const
   HintSearch = '🔍';
   HintUndo = '↶';
   HintRedo = '↷';
+  HintTerminal = '⌨';
 
 {** Draws the icon of the marker AIcon (HintPassed and the others above)
   in AColor, in a square a little smaller than ASize centered on a line
@@ -387,9 +394,9 @@ procedure TGittanStatusHint.SplitLine(const ALine: string; out AIcon, AText: str
 const
   { A typed array, not an array constructor: FPC 3.2.2 gets a for-in
     over a constructor of strings wrong. }
-  Markers: array[0..19] of string = (HintPassed, HintFailed, HintPending, HintLink, HintSwitch,
+  Markers: array[0..20] of string = (HintPassed, HintFailed, HintPending, HintLink, HintSwitch,
     HintFolder, HintBranch, HintPull, HintComment, HintSync, HintStash, HintFetch, HintDown,
-    HintUp, HintPlay, HintSkip, HintWarn, HintSearch, HintUndo, HintRedo);
+    HintUp, HintPlay, HintSkip, HintWarn, HintSearch, HintUndo, HintRedo, HintTerminal);
 var
   M: string;
 begin
@@ -656,6 +663,17 @@ begin
     else
       ACanvas.Polyline([Point(L + S - 4, CY - 1), Point(L + S - 1, CY + 3),
         Point(L + S + 2, CY - 1)]);
+  end
+  else if AIcon = HintTerminal then
+  begin
+    { A frame with a prompt in it: an angle pointing right and a line
+      for the caret after it. }
+    ACanvas.Pen.Color := AColor;
+    ACanvas.Pen.Width := 1;
+    ACanvas.RoundRect(L - 1, T, L + S + 2, T + S, 4, 4);
+    ACanvas.Polyline([Point(L + 2, CY - S div 5), Point(L + 2 + S div 5, CY),
+      Point(L + 2, CY + S div 5)]);
+    ACanvas.Line(CX + 1, CY + S div 5, L + S - 2, CY + S div 5);
   end;
   ACanvas.Pen.Width := 1;
 end;
@@ -814,6 +832,14 @@ begin
   if ACount = FStashes then
     Exit;
   FStashes := ACount;
+  Invalidate;
+end;
+
+procedure TGittanStatusBar.SetTerminal(AShown: boolean);
+begin
+  if AShown = FTerminal then
+    Exit;
+  FTerminal := AShown;
   Invalidate;
 end;
 
@@ -1145,7 +1171,7 @@ var
   TextH, IconW, X, Y, W, Right, LeftW, MidW, RightW, MidX, MidTop, MidH: integer;
   Row1Y, Row2Y, TrackW, NumW, Avail, Step, TrackLeft, Fill, BusyW, BusyY: integer;
   ShowName, ShowBase, ShowStash, ShowPull, ShowPullNote, ShowFiles, ShowPosition,
-    ShowUpdate, ShowTrack, TransportShown, TrackNumbers, TrackLine, TrackBusy,
+    ShowUpdate, ShowTerm, ShowTrack, TransportShown, TrackNumbers, TrackLine, TrackBusy,
     BusyTop: boolean;
   Title, Branch, Base, TrackText, TrackIcon, Behind, Ahead, Checks, Threads: string;
   TrackTone: TGittanStatusTone;
@@ -1396,9 +1422,17 @@ var
     Result := Max(Result, T);
   end;
 
+  { The terminal's button: its icon alone in a chip. }
+  function TermWidth: integer;
+  begin
+    Result := TextH - 2 + 2 * Px(ChipPadX);
+  end;
+
   function RightWidth: integer;
   begin
     Result := 0;
+    if ShowTerm then
+      Inc(Result, TermWidth + Px(Gap));
     if ShowFiles and (FFiles <> '') then
       Inc(Result, Canvas.TextWidth(FFiles) + 2 * Px(ChipPadX) + Px(Gap));
     if ShowPosition and (FPosition <> '') then
@@ -1419,6 +1453,19 @@ var
     Result := LeftW + MidW + RightW;
     if MidW > 0 then
       Inc(Result, 2 * Px(Gap));
+  end;
+
+  { A part the mouse was over that this paint left out (the bar got
+    narrower, or the part went): its hint and hand cursor go with it.
+    Not through SetHot, which would paint again. }
+  procedure DropGoneHot;
+  begin
+    if (FHot <> spNone) and IsRectEmpty(FRects[FHot]) then
+    begin
+      HideHint;
+      FHot := spNone;
+      Cursor := crDefault;
+    end;
   end;
 
 begin
@@ -1513,11 +1560,12 @@ begin
   ShowFiles := True;
   ShowPosition := True;
   ShowUpdate := True;
+  ShowTerm := True;
 
   { Giving way, from the outside in. }
   Avail := Width - 2 * Px(Pad);
   Step := 0;
-  while (Needed > Avail) and (Step < 9) do
+  while (Needed > Avail) and (Step < 10) do
   begin
     Inc(Step);
     case Step of
@@ -1536,6 +1584,7 @@ begin
       8: if not TrackBusy and (TrackNumbers or TrackLine) then
           ShowTrack := False;
       9: ShowUpdate := False;
+      10: ShowTerm := False;
     end;
   end;
   if Needed > Avail then
@@ -1649,10 +1698,30 @@ begin
   end;
   LeftW := X;
 
-  { Right, from the right edge: the files, the position, the pull
-    request, the update. }
+  { Right, from the right edge: the terminal's button, the files, the
+    position, the pull request, the update. }
   Right := Width - Px(Pad);
   Y := (Height - TextH) div 2;
+  if ShowTerm then
+  begin
+    { In the accent on a tint of it while the panel is shown. }
+    W := TermWidth;
+    FRects[spTerminal] := ChipRect(Right - W, Y - Px(ChipPadY), W, TextH + 2 * Px(ChipPadY));
+    if FTerminal then
+    begin
+      if FHot = spTerminal then
+        FillHover(Canvas, FRects[spTerminal], Px(6), MixColor(FBack, FAccent, 0.3))
+      else
+        FillHover(Canvas, FRects[spTerminal], Px(6), MixColor(FBack, FAccent, 0.18));
+      DrawStatusIcon(Canvas, HintTerminal, Right - W + Px(ChipPadX), Y, TextH, FAccent);
+    end
+    else
+    begin
+      DrawHot(spTerminal);
+      DrawStatusIcon(Canvas, HintTerminal, Right - W + Px(ChipPadX), Y, TextH, FDim);
+    end;
+    Dec(Right, W + Px(Gap));
+  end;
   if ShowFiles and (FFiles <> '') then
   begin
     W := Canvas.TextWidth(FFiles);
@@ -1725,7 +1794,10 @@ begin
   { Middle: the transport over the track, centered in the window while
     the zones leave room for that, else between them. }
   if MidW = 0 then
+  begin
+    DropGoneHot;
     Exit;
+  end;
   MidX := (Width - MidW) div 2;
   if MidX < LeftW + Px(Gap) then
     MidX := LeftW + Px(Gap);
@@ -1744,7 +1816,10 @@ begin
     Inc(Y, Px(PrimaryHeight) + Px(TrackGap));
   end;
   if not ShowTrack then
+  begin
+    DropGoneHot;
     Exit;
+  end;
   if TrackNumbers then
   begin
     W := 2 * NumW + 2 * Px(Gap) + TrackW;
@@ -1837,6 +1912,7 @@ begin
     Canvas.Pen.Style := psSolid;
     Canvas.Brush.Style := bsClear;
   end;
+  DropGoneHot;
 end;
 
 { The repository's rectangle grows over its name, which spans both rows

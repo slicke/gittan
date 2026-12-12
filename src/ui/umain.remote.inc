@@ -672,6 +672,10 @@ begin
           a notice of one is closed when another repository opens. }
         if FNoticeCommit then
         begin
+          { A commit of Commit All's is made again with the options it
+            was made with (StartCommit takes them from FRetrySkipHooks
+            and FRetryCoAuthors), not those of the More menu now. }
+          FRetryPlanned := FNoticePlanned;
           StartCommit;
           Exit;
         end;
@@ -712,6 +716,8 @@ end;
   it, as a pull stopped halfway would leave a mess; a push is waited for
   until it has been silent for a minute (TGittanRemoteJob.Leave). }
 procedure TRepoFrame.StopRemoteJob(AWait: boolean);
+var
+  Job: TGittanRemoteJob;
 begin
   FPendingRemote := False;
   StopLfsLocks;
@@ -743,20 +749,26 @@ begin
   end
   else
   begin
-    FRemoteJob.Leave(AWait, FNoticeHook);
+    { The job is let go of before the wait below, whose CheckSynchronize
+      would otherwise run its RemoteJobDone. }
+    Job := FRemoteJob;
+    FRemoteJob := nil;
+    Job.Leave(AWait, FNoticeHook);
+    Job.OnDone := nil;
+    Job.OnOutput := nil;
     { git may wait for a password nobody can give while this waits: the
       questions are given up until it ends. }
     if AWait then
-      while not FRemoteJob.Finished do
+      while not Job.Finished do
       begin
         CancelAskpassQuestions;
         CheckSynchronize(50);
       end;
-    FRemoteJob.Stop(AWait);
+    Job.Stop(AWait);
     if AWait then
-      FRemoteJob.Free
+      Job.Free
     else
-      FBlameZombies.Add(FRemoteJob);
+      FBlameZombies.Add(Job);
   end;
   FRemoteJob := nil;
 end;
@@ -906,27 +918,40 @@ end;
   (FAutoFetchTried): the next waits AutoFetchMinutes, twice that after
   two failures in a row and so on, up to AutoFetchBackoffMax times; a
   repository without a remote waits as after a failure. Nothing runs
-  git before the wait is over. }
+  git before the wait is over.
+
+  View > Refresh asks for one at once (AForce): whatever the setting,
+  the wait and the time since the last fetch, as the user asked to see
+  how things are now. It is as silent as the timer's. }
 procedure TRepoFrame.AutoFetchTimerTimer(Sender: TObject);
+begin
+  StartAutoFetch(False);
+end;
+
+procedure TRepoFrame.StartAutoFetch(AForce: boolean);
 const
   AutoFetchBackoffMax = 8;
 var
   Last: TDateTime;
   Wait: integer;
 begin
-  if not App.Settings.AutoFetch or (FRepo.Root = '') or (FAutoFetchJob <> nil) or
-    (FRemoteJob <> nil) then
+  if (FRepo.Root = '') or (FAutoFetchJob <> nil) or (FRemoteJob <> nil) then
     Exit;
-  if FAutoFetchFails > 0 then
+  if not AForce then
   begin
-    Wait := App.Settings.AutoFetchMinutes * Min(AutoFetchBackoffMax,
-      1 shl Min(FAutoFetchFails - 1, 3));
-    if (Now - FAutoFetchTried) * MinsPerDay < Wait then
+    if not App.Settings.AutoFetch then
+      Exit;
+    if FAutoFetchFails > 0 then
+    begin
+      Wait := App.Settings.AutoFetchMinutes * Min(AutoFetchBackoffMax,
+        1 shl Min(FAutoFetchFails - 1, 3));
+      if (Now - FAutoFetchTried) * MinsPerDay < Wait then
+        Exit;
+    end;
+    Last := FRepo.LastFetch;
+    if (Last > 0) and ((Now - Last) * MinsPerDay < App.Settings.AutoFetchMinutes) then
       Exit;
   end;
-  Last := FRepo.LastFetch;
-  if (Last > 0) and ((Now - Last) * MinsPerDay < App.Settings.AutoFetchMinutes) then
-    Exit;
   FAutoFetchTried := Now;
   if FRepo.RemoteFor('') = '' then
   begin
@@ -961,8 +986,9 @@ begin
     StartLfsLocks;
   end;
   { A commit started while the action waited: it waits for that too,
-    and CommitJobDone runs it, where StartRemote refused it unsaid. }
-  if FPendingRemote and (FCommitJob = nil) then
+    and CommitJobDone runs it, where StartRemote refused it unsaid;
+    Commit All between two commits runs it from ComposeEnd. }
+  if FPendingRemote and (FCommitJob = nil) and not FComposing then
     RunPendingRemote;
 end;
 

@@ -12,7 +12,7 @@ uses
   { gittan.repoinfo first: its ParseTags is not the one tested here. }
   Classes, SysUtils, fpcunit, testregistry, gittan.repoinfo, gittan.git, gittan.history,
   gittan.graph, gittan.rebase, gittan.blame, gittan.conflicts, gittan.discard, gittan.issuelinks,
-  testhelpers;
+  gittan.keep, gittan.leaveout, testhelpers;
 
 type
   TGitRepoTest = class(TTestCase)
@@ -98,8 +98,15 @@ type
     procedure TestHeadPaths;
     procedure TestCommitUnborn;
     procedure TestCommitParts;
+    procedure TestCommitPartsKeepCr;
+    procedure TestCommitPartsKeepBareCr;
+    procedure TestPathsBetweenGitlink;
     procedure TestCommitPartOfDeletedScript;
     procedure TestCommitMerge;
+    procedure TestCommitRenameBack;
+    procedure TestCommitRenameBackLink;
+    procedure TestCommitRenameEmptyFolder;
+    procedure TestCommitRenameCase;
     procedure TestToolSearchPath;
     procedure TestNodeManagerBins;
     procedure TestPushFetchPull;
@@ -129,6 +136,10 @@ type
     procedure TestRevertFiles;
     procedure TestRevertLinks;
     procedure TestFileChangesLoneCR;
+    procedure TestFileFingerprint;
+    procedure TestFileStatStamp;
+    procedure TestKernelLinkTarget;
+    procedure TestReadOwnBytes;
     procedure TestFileChangesLiteral;
     procedure TestBranchBesideTag;
     procedure TestGraphOnOrphanBranch;
@@ -486,6 +497,11 @@ begin
     AssertEquals(' one|-two|+zwei| three|', Joined(Lines));
     AssertTrue(FRepo.FileChanges('new.txt', Lines));
     AssertEquals('an untracked file is all new', '+n1|+n2|', Joined(Lines));
+    AssertTrue('its last line has no line end', Lines.Objects[1] = NoNewlineMark);
+    AssertTrue(Lines.Objects[0] = nil);
+    WriteFile('new.txt', 'n1'#10'n2'#10);
+    AssertTrue(FRepo.FileChanges('new.txt', Lines));
+    AssertTrue('nor when it has', Lines.Objects[1] = nil);
     AssertTrue(FRepo.FileChanges('del.txt', Lines));
     AssertEquals('a deleted file is all gone', '-gone|', Joined(Lines));
     AssertTrue(FRepo.FileChanges('staged.txt', Lines));
@@ -2447,6 +2463,133 @@ end;
   takes parts too. }
 { A deleted file with lines left out of the commit is gone from the
   temporary index after add -A; its part keeps the mode HEAD has. }
+{ A block left out of a commit goes in as HEAD has it, a CRLF line in
+  an LF file with its CR (FileChanges' CrMark, LeaveOutText). }
+procedure TGitRepoTest.TestCommitPartsKeepCr;
+var
+  Paths, Lines: TStringList;
+  Parts: TGittanCommitParts;
+  Left: array of TGittanKeep;
+  Res: RawByteString;
+  Id, Err: string;
+  Found: integer;
+begin
+  Git(['init', '-q']);
+  Git(['config', 'core.autocrlf', 'false']);
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  WriteFile('m.txt', 'one'#10'two'#13#10'three'#10'four'#10);
+  Commit('files');
+  WriteFile('m.txt', 'one'#10'TWO'#10'three'#10'FOUR'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Lines := TStringList.Create;
+  Paths := TStringList.Create;
+  try
+    AssertTrue(FRepo.Error, FRepo.FileChanges('m.txt', Lines));
+    Left := nil;
+    SetLength(Left, 1);
+    Left[0].HasOld := True;
+    Left[0].HasNew := True;
+    Left[0].Old := 'two';
+    Left[0].New := 'TWO';
+    Left[0].Line := 2;
+    AssertTrue(Err, LeaveOutText(ReadFileBytes(IncludeTrailingPathDelimiter(FDir) + 'm.txt'),
+      Lines, Left, Res, Found, Err));
+    AssertEquals(1, Found);
+    Parts := nil;
+    SetLength(Parts, 1);
+    Parts[0].Path := 'm.txt';
+    Parts[0].Text := Res;
+    Paths.Add('m.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts));
+    AssertEquals('the blob as HEAD had the line', 'one'#10'two'#13#10'three'#10'FOUR'#10,
+      HeadFile(FDir, 'm.txt'));
+  finally
+    Paths.Free;
+    Lines.Free;
+  end;
+end;
+
+{ A last line that ends in a CR of its own and no newline is put back
+  with its CR (NoNewlineCrMark). }
+procedure TGitRepoTest.TestCommitPartsKeepBareCr;
+var
+  Paths, Lines: TStringList;
+  Parts: TGittanCommitParts;
+  Left: array of TGittanKeep;
+  Res: RawByteString;
+  Id, Err: string;
+  Found: integer;
+begin
+  Git(['init', '-q']);
+  Git(['config', 'core.autocrlf', 'false']);
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  WriteFile('m.txt', 'one'#10'two'#10'three'#13);
+  Commit('files');
+  WriteFile('m.txt', 'ONE'#10'two'#10'THREE');
+  AssertTrue(FRepo.Open(FDir));
+  Lines := TStringList.Create;
+  Paths := TStringList.Create;
+  try
+    AssertTrue(FRepo.Error, FRepo.FileChanges('m.txt', Lines));
+    AssertEquals('-one|+ONE| two|-three|+THREE|', Joined(Lines));
+    AssertTrue('the old last line', Lines.Objects[3] = NoNewlineCrMark);
+    AssertTrue('the new last line', Lines.Objects[4] = NoNewlineMark);
+    Left := nil;
+    SetLength(Left, 1);
+    Left[0].HasOld := True;
+    Left[0].HasNew := True;
+    Left[0].Old := 'three';
+    Left[0].New := 'THREE';
+    Left[0].Line := 3;
+    AssertTrue(Err, LeaveOutText(ReadFileBytes(IncludeTrailingPathDelimiter(FDir) + 'm.txt'),
+      Lines, Left, Res, Found, Err));
+    AssertEquals(1, Found);
+    AssertEquals('ONE'#10'two'#10'three'#13, Res);
+    Parts := nil;
+    SetLength(Parts, 1);
+    Parts[0].Path := 'm.txt';
+    Parts[0].Text := Res;
+    Paths.Add('m.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts));
+    AssertEquals('the blob as HEAD had its end', 'ONE'#10'two'#10'three'#13,
+      HeadFile(FDir, 'm.txt'));
+  finally
+    Paths.Free;
+    Lines.Free;
+  end;
+end;
+
+{ A gitlink that moved is a path between the commits, also with
+  .gitmodules' ignore = all, which hides it from what is shown. }
+procedure TGitRepoTest.TestPathsBetweenGitlink;
+var
+  List: TStringList;
+  First: string;
+begin
+  Git(['init', '-q']);
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  WriteFile('.gitmodules', '[submodule "sub"]'#10#9'path = sub'#10#9'url = ./sub'#10 +
+    #9'ignore = all'#10);
+  Git(['add', '.gitmodules']);
+  Git(['update-index', '--add', '--cacheinfo',
+    '160000,1111111111111111111111111111111111111111,sub']);
+  Git(['commit', '-q', '-m', 'one']);
+  First := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['update-index', '--cacheinfo', '160000,2222222222222222222222222222222222222222,sub']);
+  Git(['commit', '-q', '-m', 'two']);
+  AssertTrue(FRepo.Open(FDir));
+  List := TStringList.Create;
+  try
+    AssertTrue(FRepo.Error, FRepo.PathsBetween(First, 'HEAD', List));
+    AssertEquals('sub|', Joined(List));
+  finally
+    List.Free;
+  end;
+end;
+
 procedure TGitRepoTest.TestCommitPartOfDeletedScript;
 var
   Paths: TStringList;
@@ -2556,7 +2699,7 @@ procedure TGitRepoTest.TestCommitMerge;
 var
   Paths: TStringList;
   Parts: TGittanCommitParts;
-  Branch, Output, Id: string;
+  Branch, Output, Id, Head, Staged: string;
   Code: integer;
 begin
   MakeHistory;
@@ -2578,9 +2721,21 @@ begin
   try
     Paths.Add('a.txt');
     Paths.Add('extra.txt');
+    { A commit laid out as its files alone is not made of a merge. }
+    AssertFalse(FRepo.Commit('planned', Paths, False, Id, nil, [coNoOperation]));
+    AssertTrue(FRepo.Error, Pos('merging', FRepo.Error) > 0);
+    AssertEquals('merging', FRepo.Operation);
     AssertFalse(FRepo.Commit('merged', Paths, False, Id));
     AssertTrue(FRepo.Error, Pos('a.txt', FRepo.Error) > 0);
     Git(['add', 'a.txt']);
+    { Resolved too, it is not made: the merge is still going on. }
+    Head := Trim(Git(['rev-parse', 'HEAD']));
+    Staged := Git(['status', '--porcelain', '-z']);
+    AssertFalse(FRepo.Commit('planned', Paths, False, Id, nil, [coNoOperation]));
+    AssertTrue(FRepo.Error, Pos('merging', FRepo.Error) > 0);
+    AssertEquals('HEAD stays', Head, Trim(Git(['rev-parse', 'HEAD'])));
+    AssertEquals('the index stays', Staged, Git(['status', '--porcelain', '-z']));
+    AssertEquals('merging', FRepo.Operation);
     { A part goes into the index the merge commits. }
     WriteFile('extra.txt', 'extra'#10'left out'#10);
     SetLength(Parts, 1);
@@ -2595,6 +2750,169 @@ begin
   AssertEquals('both'#10, HeadFile(FDir, 'a.txt'));
   AssertEquals('extra'#10, HeadFile(FDir, 'extra.txt'));
   AssertEquals(' M extra.txt'#0, Git(['status', '--porcelain', '-z']));
+end;
+
+{ A planned commit of a rename whose source is on disk again is not
+  made: the source's path would commit that file back beside the new
+  one. }
+procedure TGitRepoTest.TestCommitRenameBack;
+var
+  Paths: TStringList;
+  Head, Id: string;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Git(['mv', 'a.txt', 'b.txt']);
+  WriteFile('a.txt', 'back'#10);
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Paths := TStringList.Create;
+  try
+    Paths.Add('b.txt');
+    AssertFalse(FRepo.Commit('renamed', Paths, False, Id, nil, [coNoOperation]));
+    AssertTrue(FRepo.Error, Pos('on disk again', FRepo.Error) > 0);
+    AssertTrue(FRepo.Error, Pos('a.txt', FRepo.Error) > 0);
+    AssertEquals('HEAD stays', Head, Trim(Git(['rev-parse', 'HEAD'])));
+    { Without it gone, the rename is made. }
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'a.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('renamed', Paths, False, Id, nil, [coNoOperation]));
+    AssertTrue(Head <> Trim(Git(['rev-parse', 'HEAD'])));
+    AssertEquals('one'#10'two'#10'three'#10, HeadFile(FDir, 'b.txt'));
+  finally
+    Paths.Free;
+  end;
+end;
+
+{ An empty folder at a rename's old path is no file back: the planned
+  commit takes the rename, with a part of another file too; a folder
+  with a file in it is refused, as that file would go in. }
+procedure TGitRepoTest.TestCommitRenameEmptyFolder;
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Head, Id: string;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Git(['mv', 'a.txt', 'b.txt']);
+  AssertTrue(ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'a.txt'));
+  WriteFile('a.txt' + PathDelim + 'f', 'f'#10);
+  WriteFile('staged.txt', 'new'#10'more'#10);
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Paths := TStringList.Create;
+  try
+    Paths.Add('b.txt');
+    Paths.Add('staged.txt');
+    Parts := nil;
+    SetLength(Parts, 1);
+    Parts[0].Path := 'staged.txt';
+    Parts[0].Text := 'new'#10;
+    AssertFalse('a file in the folder',
+      FRepo.Commit('renamed', Paths, False, Id, Parts, [coNoOperation]));
+    AssertTrue(FRepo.Error, Pos('on disk again', FRepo.Error) > 0);
+    AssertEquals('HEAD stays', Head, Trim(Git(['rev-parse', 'HEAD'])));
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'a.txt' + PathDelim + 'f');
+    AssertTrue(FRepo.Error, FRepo.Commit('renamed', Paths, False, Id, Parts, [coNoOperation]));
+    AssertEquals('', HeadFile(FDir, 'a.txt'));
+    AssertEquals('one'#10'two'#10'three'#10, HeadFile(FDir, 'b.txt'));
+    AssertEquals('new'#10, HeadFile(FDir, 'staged.txt'));
+    { Without a part, too. }
+    Git(['mv', 'b.txt', 'c.txt']);
+    AssertTrue(ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'b.txt'));
+    Paths.Clear;
+    Paths.Add('c.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('again', Paths, False, Id, nil, [coNoOperation]));
+    AssertEquals('', HeadFile(FDir, 'b.txt'));
+    AssertEquals('one'#10'two'#10'three'#10, HeadFile(FDir, 'c.txt'));
+  finally
+    Paths.Free;
+  end;
+end;
+
+{ A source on disk again as a hard link to the new file is the same
+  inode, but a name of its own: on disk again, as a copy would be. }
+procedure TGitRepoTest.TestCommitRenameBackLink;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Head, Id: string;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Git(['mv', 'a.txt', 'b.txt']);
+  // Haiku's BFS has no hard links.
+  if FpLink(IncludeTrailingPathDelimiter(FDir) + 'b.txt',
+    IncludeTrailingPathDelimiter(FDir) + 'a.txt') <> 0 then
+  begin
+    Ignore('the file system has no hard links');
+    Exit;
+  end;
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Paths := TStringList.Create;
+  try
+    Paths.Add('b.txt');
+    AssertFalse(FRepo.Commit('renamed', Paths, False, Id, nil, [coNoOperation]));
+    AssertTrue(FRepo.Error, Pos('on disk again', FRepo.Error) > 0);
+    AssertTrue(FRepo.Error, Pos('a.txt', FRepo.Error) > 0);
+    AssertEquals('HEAD stays', Head, Trim(Git(['rev-parse', 'HEAD'])));
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
+  {$IFNDEF UNIX}
+  Ignore('hard links made on Unix alone');
+  {$ENDIF}
+end;
+
+{ A rename in case alone on a volume that ignores case finds the new
+  file under the old name too: the same file, no source back. }
+procedure TGitRepoTest.TestCommitRenameCase;
+var
+  Paths: TStringList;
+  Head, Id, Tree: string;
+begin
+  MakeHistory;
+  WriteFile('x.txt', 'x');
+  if not FileExists(IncludeTrailingPathDelimiter(FDir) + 'X.TXT') then
+    Exit;
+  DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'x.txt');
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Git(['mv', 'a.txt', 'A.txt']);
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Paths := TStringList.Create;
+  try
+    Paths.Add('A.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('renamed', Paths, False, Id, nil, [coNoOperation]));
+    AssertTrue(Head <> Trim(Git(['rev-parse', 'HEAD'])));
+    Tree := Git(['ls-tree', '-z', '--name-only', 'HEAD']);
+    AssertTrue(Tree, Pos('A.txt'#0, Tree) > 0);
+    AssertFalse(Tree, Pos('a.txt'#0, Tree) > 0);
+    AssertEquals('nothing left over', '', Git(['status', '--porcelain', '-z']));
+    { A script keeps its executable bit through the commit's own index,
+      where git add would give it 100644 with core.filemode false. }
+    WriteFile('Tool.sh', '#!/bin/sh'#10);
+    Git(['add', 'Tool.sh']);
+    Git(['update-index', '--chmod=+x', 'Tool.sh']);
+    Git(['commit', '-q', '-m', 'script']);
+    Git(['config', 'core.filemode', 'false']);
+    Git(['mv', 'Tool.sh', 'tool.sh']);
+    Paths.Clear;
+    Paths.Add('tool.sh');
+    AssertTrue(FRepo.Error, FRepo.Commit('renamed script', Paths, False, Id, nil,
+      [coNoOperation]));
+    AssertEquals('the mode it had', '100755', Copy(Git(['ls-tree', 'HEAD', 'tool.sh']), 1, 6));
+  finally
+    Paths.Free;
+  end;
 end;
 
 { Gittan's PATH comes first and no folder twice; git is found on it,
@@ -4880,6 +5198,10 @@ var
   Lines: TStringList;
   Block: TGittanDiscard;
   Err: string;
+  {$ifdef windows}
+  Made: string;
+  Code: integer;
+  {$endif}
 begin
   MakeHistory;
   WriteFile('cr.txt', 'a'#13' b'#10'c'#10'd'#10'e'#10);
@@ -4904,14 +5226,204 @@ begin
     { A tracked file made a link: git gives two diffs, and the second's
       header is no line of the first. }
     {$ifdef unix}
+    { A backslash is part of a file's name, no separator. }
+    WriteFile('back\slash.txt', 'text'#10);
+    AssertTrue(FileExists(IncludeTrailingPathDelimiter(FDir) + SetDirSeparators('back\slash.txt')));
+    AssertEquals('back\slash.txt', ExtractFileName(ExpandFileName(IncludeTrailingPathDelimiter(FDir) + SetDirSeparators('back\slash.txt'))));
+    AssertTrue(FRepo.FileChanges('back\slash.txt', Lines));
+    AssertEquals('+text|', Joined(Lines));
     DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'cr.txt');
     AssertEquals(0, fpSymlink('target', PChar(IncludeTrailingPathDelimiter(FDir) + 'cr.txt')));
     AssertTrue(FRepo.FileChanges('cr.txt', Lines));
     AssertEquals('-a'#13' b|-c|-d|-e|+target|', Joined(Lines));
     {$endif}
+    { On Windows a link new to git is where it was written to lead,
+      not that made whole from its folder, and so is one to nothing.
+      Without the right to make links there is nothing to check. }
+    {$ifdef windows}
+    ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'sub');
+    WriteFile('real.txt', 'not shown'#10);
+    if (RunCommandIndir(FDir, 'cmd', ['/c', 'mklink', 'sub\rel.txt', '..\real.txt'], Made, Code,
+      [poStderrToOutPut]) = 0) and (Code = 0) and
+      (RunCommandIndir(FDir, 'cmd', ['/c', 'mklink', 'gone.txt', 'no\where'], Made, Code,
+      [poStderrToOutPut]) = 0) and (Code = 0) then
+    begin
+      AssertTrue(FRepo.FileChanges('sub/rel.txt', Lines));
+      AssertEquals('+../real.txt|', Joined(Lines));
+      AssertTrue(FRepo.FileChanges('gone.txt', Lines));
+      AssertEquals('+no/where|', Joined(Lines));
+    end;
+    {$endif}
   finally
     Lines.Free;
   end;
+end;
+
+{ A file taken whole is told by what it holds and its mode, not by its
+  size and time. }
+procedure TGitRepoTest.TestFileFingerprint;
+var
+  Name, Was, Out1, Out2: string;
+  Ok: boolean;
+begin
+  Name := IncludeTrailingPathDelimiter(FDir) + 'whole.bin';
+  AssertEquals('-', FileFingerprint(Name));
+  WriteFile('whole.bin', 'abc');
+  Was := FileFingerprint(Name);
+  AssertEquals(Was, FileFingerprint(Name));
+  { The same size, within the same second. }
+  WriteFile('whole.bin', 'abd');
+  AssertTrue(Was <> FileFingerprint(Name));
+  { The last byte past the hash's buffer and its words, and a zero
+    where the end is filled with zeros. }
+  WriteFile('whole.bin', StringOfChar('x', 1 shl 20) + 'a');
+  Was := FileFingerprint(Name);
+  WriteFile('whole.bin', StringOfChar('x', 1 shl 20) + 'b');
+  AssertTrue('the last byte', Was <> FileFingerprint(Name));
+  WriteFile('whole.bin', StringOfChar('x', 33));
+  Was := FileFingerprint(Name);
+  WriteFile('whole.bin', StringOfChar('x', 32) + #0);
+  AssertTrue('a zero at the end', Was <> FileFingerprint(Name));
+  WriteFile('whole.bin', 'abd');
+  FileFingerprint(Name, Ok);
+  AssertTrue('read', Ok);
+  FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'none', Ok);
+  AssertTrue('no file is a fingerprint too', Ok);
+  {$ifdef unix}
+  { A file that cannot be read is no fingerprint to compare, nor one in
+    a folder that cannot be searched, which is not gone. Root reads and
+    searches them all the same. }
+  if FpGeteuid <> 0 then
+  begin
+    AssertEquals(0, FpChmod(Name, &000));
+    try
+      Was := FileFingerprint(Name, Ok);
+      AssertFalse(Was, Ok);
+    finally
+      FpChmod(Name, &644);
+    end;
+    ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'shut');
+    WriteFile('shut' + PathDelim + 'f.txt', 'f');
+    AssertEquals(0, FpChmod(IncludeTrailingPathDelimiter(FDir) + 'shut', &000));
+    try
+      Was := FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'shut' + PathDelim +
+        'f.txt', Ok);
+      AssertFalse('in a folder that cannot be searched: ' + Was, Ok);
+      AssertEquals('not gone', '-?', Was);
+    finally
+      FpChmod(IncludeTrailingPathDelimiter(FDir) + 'shut', &755);
+    end;
+    FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'none', Ok);
+    AssertTrue('no file is still a fingerprint', Ok);
+  end;
+  Was := FileFingerprint(Name);
+  AssertEquals(0, FpChmod(Name, &755));
+  AssertTrue('the mode alone', Was <> FileFingerprint(Name));
+  Was := FileFingerprint(Name);
+  DeleteFile(Name);
+  AssertEquals(0, fpSymlink('abd', PChar(Name)));
+  AssertEquals('labd', FileFingerprint(Name));
+  { A FIFO is told by its mode, never opened: opening it to hash it
+    waited for a writer, and this test hung. }
+  Name := IncludeTrailingPathDelimiter(FDir) + 'pipe';
+  AssertEquals(0, FpMkFifo(Name, &644));
+  Was := FileFingerprint(Name);
+  AssertEquals(Was, 's', Copy(Was, 1, 1));
+  {$endif}
+  { A submodule's folder: the commit checked out in it, which a checkout
+    there moves while the folder stays as it was; one with no .git of
+    its own is not asked, or git would answer for this repository. }
+  Name := IncludeTrailingPathDelimiter(FDir) + 'sub';
+  ForceDirectories(Name);
+  AssertEquals('d-', FileFingerprint(Name));
+  AssertTrue(RunGitIn(Name, ['init', '-q'], Out1, Out2));
+  WriteFile('sub' + PathDelim + 'f', 'one');
+  AssertTrue(RunGitIn(Name, ['add', 'f'], Out1, Out2));
+  AssertTrue(RunGitIn(Name, ['-c', 'user.name=T', '-c', 'user.email=t@x', 'commit', '-q',
+    '-m', 'a'], Out1, Out2));
+  AssertTrue(RunGitIn(Name, ['-c', 'user.name=T', '-c', 'user.email=t@x', 'commit', '-q',
+    '--allow-empty', '-m', 'b'], Out1, Out2));
+  Was := FileFingerprint(Name);
+  AssertEquals('d', Copy(Was, 1, 1));
+  AssertTrue(Length(Was) > 30);
+  AssertTrue(RunGitIn(Name, ['checkout', '-q', 'HEAD^'], Out1, Out2));
+  AssertTrue('another commit checked out', Was <> FileFingerprint(Name));
+end;
+
+{ What stat tells of a file: the same while it is left alone, another
+  after a write of the same size or a change of the mode. }
+procedure TGitRepoTest.TestFileStatStamp;
+var
+  Name, Was: string;
+begin
+  Name := IncludeTrailingPathDelimiter(FDir) + 'stamped.bin';
+  AssertEquals('no file', '', FileStatStamp(Name));
+  WriteFile('stamped.bin', 'abc');
+  Was := FileStatStamp(Name);
+  AssertTrue(Was <> '');
+  AssertEquals('the size first', '3@', Copy(Was, 1, 2));
+  AssertEquals(Was, FileStatStamp(Name));
+  { The clock the file times come from moves in steps (a jiffy on Linux,
+    about 16 ms on Windows): a write in the same step keeps the times. }
+  Sleep(50);
+  WriteFile('stamped.bin', 'abd');
+  AssertTrue('written again', Was <> FileStatStamp(Name));
+  {$ifdef unix}
+  Was := FileStatStamp(Name);
+  AssertEquals(0, FpChmod(Name, &755));
+  AssertTrue('the mode alone', Was <> FileStatStamp(Name));
+  { A link itself, not where it leads. }
+  AssertEquals(0, fpSymlink('stamped.bin', PChar(Name + '.link')));
+  AssertEquals('11@', Copy(FileStatStamp(Name + '.link'), 1, 3));
+  {$endif}
+end;
+
+{ A link's target as Windows keeps it, with git's slashes. }
+procedure TGitRepoTest.TestKernelLinkTarget;
+begin
+  AssertEquals('//srv/sh/f.txt', KernelLinkTarget('\??\UNC\srv\sh\f.txt'));
+  AssertEquals('C:/x/y', KernelLinkTarget('\??\C:\x\y'));
+  AssertEquals('../a.txt', KernelLinkTarget('..\a.txt'));
+  AssertEquals('a.txt', KernelLinkTarget('a.txt'));
+end;
+
+{$ifdef windows}
+function CreateSymbolicLinkW(ALink, ATarget: PWideChar; AFlags: cardinal): boolean; stdcall;
+  external 'kernel32' name 'CreateSymbolicLinkW';
+{$endif}
+
+{ A file's own bytes, never those of what a link in its place leads to:
+  on Windows too, where the name is opened without following it. }
+procedure TGitRepoTest.TestReadOwnBytes;
+const
+  { SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE, with Developer Mode. }
+  Unprivileged = 2;
+var
+  Root: string;
+  Bytes: RawByteString;
+begin
+  Root := IncludeTrailingPathDelimiter(FDir);
+  WriteFile('own.txt', 'mine'#10);
+  AssertTrue(ReadOwnBytes(Root + 'own.txt', Bytes));
+  AssertEquals('mine'#10, string(Bytes));
+  AssertFalse('no file', ReadOwnBytes(Root + 'none.txt', Bytes));
+  {$ifdef unix}
+  { A FIFO is no file to read: refused, without waiting for a writer. }
+  AssertEquals(0, FpMkFifo(Root + 'fifo.txt', &600));
+  AssertFalse('a FIFO', ReadOwnBytes(Root + 'fifo.txt', Bytes));
+  AssertEquals(0, FpUnlink(Root + 'fifo.txt'));
+  AssertEquals(0, fpSymlink('own.txt', PChar(Root + 'link.txt')));
+  {$else}
+  {$ifdef windows}
+  if not CreateSymbolicLinkW(PWideChar(UnicodeString(Root + 'link.txt')), 'own.txt',
+    Unprivileged) then
+    Ignore('no symbolic links without Developer Mode');
+  {$else}
+  Exit;
+  {$endif}
+  {$endif}
+  AssertFalse('a link', ReadOwnBytes(Root + 'link.txt', Bytes));
+  AssertEquals('', string(Bytes));
 end;
 
 procedure TGitRepoTest.TestRevertFiles;

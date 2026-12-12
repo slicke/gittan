@@ -26,10 +26,10 @@ type
     FAmend: boolean;
     FParts: TGittanCommitParts;
     FOptions: TGittanCommitOptions;
-    FBranch: string;
+    FBranch, FOnBranch: string;
     FRest: TGittanCommitParts;
     FOk, FBack: boolean;
-    FId, FNote: string;
+    FId, FNote, FParent: string;
   protected
     procedure Execute; override;
   public
@@ -52,6 +52,11 @@ type
     {** The new branch the commit goes to (MoveTo), '' for a commit on
       the current one. }
     property Branch: string read FBranch;
+    {** Before Start: the branch the commit was agreed to for (#0 for a
+      detached HEAD), '' for whichever is checked out. The commit is
+      not made on another: asked as the thread starts it, which leaves
+      a checkout from outside the time git takes to start, no more. }
+    property OnBranch: string read FOnBranch write FOnBranch;
     {** Whether the commit was made. }
     property Ok: boolean read FOk;
     {** After MoveTo, when Ok: whether HEAD is back where it was; Error
@@ -59,6 +64,9 @@ type
     property Back: boolean read FBack;
     {** The new commit, when Ok. }
     property Id: string read FId;
+    { The commit the one made follows ('' for none, or after a move to
+      another branch). }
+    property Parent: string read FParent;
     {** When Ok, what the user is to know of the index after the commit
       (TGittanRepo.CommitNote); '' for nothing. }
     property Note: string read FNote;
@@ -77,6 +85,9 @@ begin
   FRoot := ARoot;
   FMessage := AMessage;
   FPaths := TStringList.Create;
+  { A.txt is not a.txt to what looks a path up here. }
+  FPaths.UseLocale := False;
+  FPaths.CaseSensitive := True;
   FPaths.AddStrings(APaths);
   FAmend := AAmend;
   FParts := Copy(AParts);
@@ -98,23 +109,55 @@ end;
 procedure TGittanCommitJob.Execute;
 var
   Repo: TGittanRepo;
+  Now: string;
+  Detached, Made: boolean;
 begin
+  { FOk, what Done reports, is set once the commit has returned: a
+    commit that raises is not reported as made, and one made is not
+    reported as failed by what is looked up after it. }
+  Made := False;
   Repo := TGittanRepo.Create;
   try
-    if not Repo.Open(FRoot) then
-      FOk := False
-    else if FBranch <> '' then
-      FOk := Repo.MoveToBranch(FBranch, FMessage, FPaths, FId, FBack, FParts, FRest, FOptions)
-    else
-      FOk := Repo.Commit(FMessage, FPaths, FAmend, FId, FParts, FOptions);
-    if FOk then
-      FNote := Repo.CommitNote;
-    { A move that is back may still have a file it could not write. }
-    if not FOk or (FBranch <> '') then
+    Made := Repo.Open(FRoot);
+    if Made and (FOnBranch <> '') then
+    begin
+      Now := Repo.Branch(Detached);
+      if Detached then
+        Now := #0;
+      Made := Now = FOnBranch;
+      if not Made then
+        FError := 'Not committed: another branch is checked out now.';
+    end;
+    if Made then
+    begin
+      if FBranch <> '' then
+        Made := Repo.MoveToBranch(FBranch, FMessage, FPaths, FId, FBack, FParts, FRest, FOptions)
+      else
+        Made := Repo.Commit(FMessage, FPaths, FAmend, FId, FParts, FOptions);
+      if Made then
+      begin
+        { Made it is, whatever the lookups after it do. }
+        FOk := True;
+        FNote := Repo.CommitNote;
+        { The parent is only for the cache (Parent): a lookup that fails
+          leaves it empty, which carries nothing over. }
+        if (FBranch = '') and (FId <> '') then
+          try
+            FParent := Repo.CommitId(FId + '^');
+          except
+            FParent := '';
+          end;
+      end;
+      { A move that is back may still have a file it could not write. }
+      if not Made or (FBranch <> '') then
+        FError := Repo.Error;
+    end
+    else if FError = '' then
       FError := Repo.Error;
   finally
     Repo.Free;
   end;
+  FOk := Made;
   Done;
 end;
 

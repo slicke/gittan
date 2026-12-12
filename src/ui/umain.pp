@@ -12,14 +12,16 @@ uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, Menus, ComCtrls,
   ExtCtrls, StdCtrls, LCLType, LazLoggerBase, Math, Types, contnrs, InkDraw,
   ATSynEdit, ATScrollBar, ATSynEdit_Adapter_EControl, ATSynEdit_Bookmarks, ATSynEdit_Commands,
-  ATSynEdit_Carets, ATSynEdit_Gutter_Decor, ATSynEdit_Globals, ATStringProc,
-  ATStringProc_WordJump,
+  ATSynEdit_Carets, ATSynEdit_Globals, ATStringProc,
+  ATStringProc_WordJump, ATStringProc_Arrays,
   ATSynEdit_Markers, ATSynEdit_LineParts, ATSynEdit_Ranges, ATSynEdit_WrapInfo,
   ec_SyntAnal,
   gittan.lexers, gittan.git, gittan.conflicts, gittan.icons, gittan.theme, gittan.changenav,
   gittan.summary, gittan.welcome, gittan.fileheader, gittan.watch, gittan.settings,
   gittan.sidenav, gittan.repoinfo, gittan.repopage, gittan.subpage,
   gittan.repocommands, gittan.repoconfig, gittan.project, gittan.commandpage, gittan.projectpage, gittan.job,
+  gittan.termview, gittan.termscreen, gittan.termlinks, gittan.cmdlogview, gittan.paneltabs,
+  gittan.searchview, gittan.reposearch,
   gittan.settingsdlg, gittan.findbar, gittan.worddiff, gittan.symbols, gittan.symbolbar,
   {$IFDEF LCLCocoa}gittan.memohint,{$ENDIF}
   {$IFDEF OWNBAR}gittan.owntitlebar,{$ENDIF}
@@ -27,9 +29,9 @@ uses
   {$IFDEF LCLGtk3}gittan.gtktitlebar,{$ENDIF}
   gittan.symbolindex, gittan.snapshots, gittan.blame, gittan.history, gittan.timelapse, gittan.timelapsebar, gittan.pickaxe, gittan.signing, gittan.trustkeys, gittan.navhistory, gittan.undo, gittan.paletteside,
   gittan.syntaxthemes, gittan.cli, gittan.update, gittan.symbolchanges, gittan.callers,
-  gittan.popuplist, gittan.statusbar, gittan.repofiles, gittan.textfile, gittan.sectionheader, gittan.hintbox,
+  gittan.popuplist, gittan.statusbar, gittan.repofiles, gittan.textfile, gittan.sectionheader, gittan.hintbox, gittan.mainbutton,
   gittan.forge, gittan.lfslocks, gittan.askdlg,
-  gittan.discard, gittan.keep, gittan.leaveout, gittan.absorb, gittan.hoverpills, gittan.submodules, gittan.reviews, gittan.imagediff, gittan.graph,
+  gittan.discard, gittan.keep, gittan.leaveout, gittan.compose, gittan.composedlg, gittan.absorb, gittan.hoverpills, gittan.submodules, gittan.reviews, gittan.imagediff, gittan.graph,
   fpjson, gittan.ext.engine, gittan.ext.registry, gittan.ext.api, gittan.ext.loader,
   gittan.app, gittan.smooth, gittan.searchbox, gittan.commitgraph, gittan.notice, gittan.banner, gittan.pofile, gittan.binaryview, gittan.commitjob, gittan.ai, gittan.remotejob, gittan.askpass, gittan.mdpreview,
   gittan.rebase, gittan.worktrees, gittan.gitflow, gittan.repolist, gittan.rebasedlg, gittan.cleandlg, gittan.absorbdlg, gittan.patchdlg, gittan.filespage, gittan.pullpage, gittan.clonedlg,
@@ -128,6 +130,10 @@ type
   TCommitMemo = class(TMemo)
   protected
     procedure InitializeWnd; override;
+    {$IFDEF LCLCocoa}
+    { The subject's length stays in the corner (gittan.memohint). }
+    procedure Resize; override;
+    {$ENDIF}
     {$IFDEF LCLWin32}
     { The scroll bar only while the text overflows (gittan.memoscroll). }
     procedure Change; override;
@@ -275,6 +281,21 @@ type
     gives the window its menu and caption, the shade and band of its
     title bar; a repository to open goes to the window, which picks the
     frame (TRepoWindow.OpenRepository). }
+  {** A file's changes as ComposeChanges made them, and what they were
+    made of (ComposeKey). }
+  TComposeMemo = record
+    Key: string;
+    {** The file, and the HEAD its changes were read against. }
+    Path, Head: string;
+    Part: TGittanChanges;
+  end;
+  TComposeMemos = array of TComposeMemo;
+  {** What stat told of each changed file (WholeStamp) before its changes
+    were read for a plan: Paths and Stamps go together. }
+  TComposeWholeStamps = record
+    Paths, Stamps: TStringArray;
+  end;
+
   TRepoFrame = class(TFrame)
     Edit: TATSynEdit;
     EditorPanel: TPanel;
@@ -284,6 +305,8 @@ type
     TreeImages: TImageList;
     TreeSplitter: TSplitter;
     procedure EditCalcBookmarkColor(Sender: TObject; ABookmarkKind: integer;
+      var AColor: TColor);
+    procedure EditCalcLineNumber(Sender: TObject; ALine: integer; var AText: string;
       var AColor: TColor);
     procedure EditChangeZoom(Sender: TObject);
     procedure EditChangeCaretPos(Sender: TObject);
@@ -373,17 +396,69 @@ type
       (-1 while the list has none). }
     FConflictJob: TGittanConflictJob;
     FConflictAIItem, FConflictMergeItem: integer;
-    { Splitting the changes into commits (umain.ai.inc): Commit > Split
-      Changes into Commits, the job while it runs, the plan it gave
-      (pruned of what has been committed since, PrunePlan) and the list
-      it is picked from. }
-    FSplitItem: TMenuItem;
+    { Composing commits (umain.ai.inc): Commit > Compose Commits... and
+      AI > Split into Commits..., the agent's job while it runs, and the
+      plan (gittan.compose), the user's or the agent's (FPlanAgent names
+      it, '' for the user's), kept in step with the changes whenever it
+      is shown or a commit of it is made. While FComposing, Commit All
+      makes the plan's commits one after the other, FComposeLeft still
+      to start and FComposeMade made. }
+    FSplitItem, FComposeItem: TMenuItem;
+    FComposing: boolean;
+    { The Compose dialog is open: no second one over it. }
+    FComposeOpen: boolean;
+    FComposeLeft, FComposeMade: integer;
+    {** The branch Commit All commits on (ComposeBranch), and the changes
+      its commit being started was laid out from (ComposeAsSeen). }
+    FComposeBranch: string;
+    FComposeSeen: TGittanChanges;
+    { For the first of FComposeSeen of each file in the commit being
+      started, what the file held and its mode then (ComposeStamp,
+      FileFingerprint): a file taken whole has no lines to tell an edit
+      by, and a block's pairs tell neither a mode nor the newline at the
+      file's end. #0 for a file that could not be read. }
+    FComposeStamps: array of string;
+    { The files the commit being started takes, in order, and of each
+      what it leaves out, as the plan laid them out (SaveComposeChoice):
+      Commit Again of it takes those or nothing. }
+    FComposePaths: TStringArray;
+    FComposeKept: array of TGittanKeepArray;
+    { A file the plan has in blocks whose diff ComposeChanges could not
+      read the last time, '' for none: the plan is left as it is then. }
+    FComposeUnread: string;
+    { The plan's files taken whole as the dialog showed them when Commit
+      All was answered: an edit since is no other change (SameChange),
+      and is not committed under the message written for it. }
+    FComposeShown: TGittanChanges;
+    { Of each of FComposeShown, what stat told of it before its changes
+      were read for the plan the dialog showed (FPlanStamps): its text
+      and counts cannot tell an edit of a binary, of a file past those
+      diffed or past the lines its text holds, nor of a file planned
+      whole that comes in blocks now. '' for one not stamped. }
+    FComposeWholeStamps: TStringArray;
+    { What stat told of each changed file before the changes of the plan
+      in the dialog were read (ShowPlan), and before those the agent was
+      asked to plan from the dialog (StartSplitJob), which become
+      FPlanStamps when its plan takes the place of the one shown. }
+    FPlanStamps, FAskedStamps: TComposeWholeStamps;
+    { FCommitPlan is the agent's answer to AI > Split into Commits, not
+      shown yet: the dialog that shows it holds the files the agent was
+      given to FAskedStamps, as they were when it was asked. }
+    FPlanAsked: boolean;
+    { The plan as Commit All was answered with, each commit's changes a
+      copy: a block edited or undone since is dropped from FCommitPlan
+      by SyncPlan, and its commit is not made without it (ChangeLost). }
+    FComposeAgreed: TGittanComposePlan;
     { Commit > Put Changes into Their Commits... (umain.absorb.inc). }
     FAbsorbItem: TMenuItem;
     FSplitJob: TGittanSplitJob;
-    FCommitPlan: TGittanCommitPlan;
+    FPlanDone: TGittanComposePlanned;
+    FCommitPlan: TGittanComposePlan;
+    { Each file's changes as ComposeChanges last made them, so a file
+      that did not change is not diffed again: Commit All asks before
+      every commit. }
+    FComposeMemos: TComposeMemos;
     FPlanAgent: string;
-    FPlanPopup: TGittanPopupList;
     { Fixing an AI finding (umain.ai.inc): the job while it runs and the
       finding it fixes (FindingKey). }
     FFixJob: TGittanFixJob;
@@ -578,7 +653,8 @@ type
       Amend took from HEAD. }
     FCheckImages: TImageList;
     FCommitOn, FCommitOff: TStringList;
-    FCommitPanel, FCommitBox, FCommitRow: TPanel;
+    FCommitPanel, FCommitBox, FCommitRow, FCommitTopRow: TPanel;
+    FComposeButton: TGittanMainButton;
     FCommitHeader: TGittanSectionHeader;
     { Whether there is nothing to commit, and whether the section folded
       itself for that (umain.commit.inc, UpdateCommitState). }
@@ -603,7 +679,11 @@ type
     FSignOff, FSkipHooks: boolean;
     { Sign Off or Skip Hooks is on, as UpdateCommitOptions shows it. }
     FHasCommitOption: boolean;
-    FCommitButton: TButton;
+    { Commit, the section's main button, which fills its row, and
+      whether a commit can be made now, as UpdateCommitState last saw
+      it: the button stays under the mouse while not, to say why. }
+    FCommitButton: TGittanMainButton;
+    FCanCommit: boolean;
     { The length of the message's first line, by the Commit button, once
       it is past the soft limit; in the warning color past the hard one
       (FRepoConfig's SubjectSoft and SubjectHard). }
@@ -620,6 +700,9 @@ type
       FFittingCommit keeps the panel's own resize out meanwhile. }
     FTipNoRoom, FFittingCommit: boolean;
     FTipHeight: integer;
+    { The height the message box asks for, as FitCommitPanel last read
+      it (CommitMemoWanted): it grows with the message. }
+    FMemoWanted: integer;
     FCommitItem, FIdentityItem: TMenuItem;
     FCommitJob: TGittanCommitJob;
     { A commit running as a fixup of a commit from the graph's menu
@@ -729,6 +812,10 @@ type
       on every snapshot, LoadRepoConfig. }
     FRepoConfig: TGittanRepoConfig;
     FEditStamp: LongInt;
+    { The age of the file OpenFile showed, as it was read or last
+      saved: a jump to a line of it (ShowWorkFile) reads it again when
+      it changed since, edited or not. }
+    FFileStamp: LongInt;
     FSaveItem: TMenuItem;
     { Discarding a block of changes (umain.discard.inc): the block the
       mouse is on and the row it is on (-1 for none; for a conflicted
@@ -885,6 +972,33 @@ type
       a snapshot came since its reports were built, and whether their
       reload is queued (ReloadProjectAsync). }
     FProjectPage: TGittanProjectPage;
+    { The terminal under the editor (umain.terminal.inc), made the first
+      time it is shown, and the splitter over it. }
+    FTermView: TGittanTermView;
+    FTermSplitter: TSplitter;
+    { The panel the terminal is in, the strip of tabs over it, the Git
+      Log beside the terminal and which of the two shows (BottomTerminal,
+      BottomCmdLog). }
+    FBottomPanel: TPanel;
+    FBottomTabs: TGittanPanelTabs;
+    FCmdLogView: TGittanCmdLogView;
+    FBottomTab: integer;
+    { The Search view of the panel, the search it waits for, and the
+      repository its hits are of. }
+    FSearchView: TGittanSearchView;
+    FSearchJob: TGittanSearchJob;
+    FSearchRoot: string;
+    { The ids last asked of git for a link in the terminal, each with the
+      commit it names ('' for none), the oldest written over first
+      (FTermLinkNext): the mouse asks again and again, along a log's
+      column of ids too, and each asking is a git process and a row of
+      the Git Log. An id that named none is asked for again after a few
+      seconds (Asked, a tick count): a fetch may have brought it. }
+    FTermLinks: array[0..63] of record
+      Id, Commit: string;
+      Asked: QWord;
+    end;
+    FTermLinkNext: integer;
     FProjectStale, FProjectReloadQueued: boolean;
     { The list of the kinds of project to pick from, under the page's
       chip. }
@@ -1053,6 +1167,25 @@ type
     { The notice tells of a failed commit: its first button commits
       again. }
     FNoticeCommit: boolean;
+    { That commit was one of Commit All's: made again from the notice it
+      is still held to its plan (FRetryPlanned, for the StartCommit the
+      notice calls). }
+    FNoticePlanned, FRetryPlanned: boolean;
+    { Skip Hooks and the co-authors the failed planned commit was made
+      with, which ComposeEnd put back: Commit Again uses them again. }
+    FRetrySkipHooks: boolean;
+    FRetryCoAuthors: TStringArray;
+    { The co-authors the planned commit under way was made with, which
+      the More menu may change while it runs: FRetryCoAuthors when it
+      fails. }
+    FPlannedCoAuthors: TStringArray;
+    { The commit under way is Commit Again of a planned commit, made with
+      FRetrySkipHooks and FRetryCoAuthors: the More menu's own are left
+      as they are when it is made. }
+    FCommitRetried: boolean;
+    { The commit under way is of the whole index (a merge's): it wrote
+      more files than those chosen. }
+    FCommitWhole: boolean;
     { The banner over the file header and the summary: what failed, until
       it is closed (BannerError). }
     FBanner: TGittanBanner;
@@ -1149,9 +1282,17 @@ type
     FHeadDetached: boolean;
     FFileCount: integer;
     FStats: TGittanFileStats;
+    { The last snapshot read the status; FStats is empty, not clean,
+      when it did not. }
+    FStatsOk: boolean;
     FLoadError: string;
     FDark: boolean;
-    FBookmarkBandWidth: integer;
+    { The change view's own line numbers, per editor ([AEd = FEditOld]):
+      the text of each row, empty for a row without a number, and the
+      bookmark kind that colors it (see SetRowNumbers). }
+    FOwnNumbers: array[boolean] of boolean;
+    FRowNumbers: array[boolean] of TStringArray;
+    FRowKinds: array[boolean] of TIntegerDynArray;
     FWatcher: TGittanWatcher;
     { The repository being opened, and what to do once it is. }
     FOpenJob: TGittanOpenJob;
@@ -1495,6 +1636,32 @@ type
     procedure LoadProject;
     procedure ReloadProjectAsync(Data: PtrInt);
     procedure MenuProjectClick(Sender: TObject);
+    procedure MenuTerminalClick(Sender: TObject);
+    procedure TerminalButtonClick;
+    procedure ShowTerminal(AShow: boolean);
+    procedure MenuCmdLogClick(Sender: TObject);
+    procedure MenuSearchClick(Sender: TObject);
+    procedure SearchAsk(Sender: TObject);
+    procedure SearchEdited(Sender: TObject);
+    procedure SearchJobDone(Sender: TObject);
+    procedure AbandonSearchJob;
+    procedure SearchOpen(Sender: TObject; const APath: string; ARow, ACol: integer;
+      AFocus: boolean);
+    function ShowWorkFile(const APath: string): boolean;
+    procedure SearchLeave(Sender: TObject);
+    procedure ShowBottom(AShow: boolean; ATab: integer = -1);
+    procedure BottomFollowRepo;
+    function BottomShown(ATab: integer): boolean;
+    function BottomFocused: boolean;
+    procedure BottomTabPick(Sender: TObject);
+    procedure BottomTabClose(Sender: TObject);
+    procedure TermExit(Sender: TObject);
+    function TermLinkFile(const AName: string; out AFull: string): boolean;
+    function TermLinkCommit(const AId: string): string;
+    function TermLinkCheck(Sender: TObject; const ALink: TGittanTermLink): boolean;
+    procedure TermLinkClick(Sender: TObject; const ALink: TGittanTermLink);
+    procedure ApplyTermTheme;
+    function TermFocused: boolean;
     procedure ShowProject;
     procedure ProjectPageOpenUrl(Sender: TObject; const AText: string);
     procedure ProjectPageIgnore(Sender: TObject; const ACheck: TGittanProjectCheck);
@@ -1559,6 +1726,7 @@ type
     procedure LfsInstallClick(Sender: TObject);
     procedure LfsPullClick(Sender: TObject);
     procedure AutoFetchTimerTimer(Sender: TObject);
+    procedure StartAutoFetch(AForce: boolean);
     procedure AutoFetchDone(Sender: TObject);
     procedure RunPendingRemote;
     procedure ShowBinaryFile(const AFileName: string);
@@ -1657,7 +1825,6 @@ type
     procedure DrawBlame(AEd: TATSynEdit; C: TCanvas);
     procedure EditClickGutter(Sender: TObject; ABand, ALine: integer; var AHandled: boolean);
     procedure ShowBlameCommit(const AHash: string);
-    procedure HandCursorAsync(Data: PtrInt);
     { umain.discard.inc }
     function CanDiscard: boolean;
     function LineAtRow(ARow: integer): integer;
@@ -1743,6 +1910,8 @@ type
     function ThreadOpen(AThread: integer): boolean;
     procedure ReviewFont(C: TCanvas; AKind: integer);
     function ReviewLineHeight(AKind: integer): integer;
+    function ReviewAvatarSize: integer;
+    function ReviewRowIndent(AObject: TObject): integer;
     function DetailsKey(AThread, AComment, ADetail: integer): string;
     function ReviewSegments(const ABody: string): TStrings;
     function ReviewInkOptions: THTMLOptions;
@@ -1754,7 +1923,6 @@ type
     procedure ReviewRelayoutAsync(Data: PtrInt);
     procedure RevealTopGapAsync(Data: PtrInt);
     procedure MatchScrollPixels(ASrc, ADst: TATSynEdit);
-    procedure DrawGapGutter(AEd: TATSynEdit; C: TCanvas);
     procedure EditDrawGap(Sender: TObject; C: TCanvas; const ARect: TRect;
       AGap: TATGapItem);
     procedure EditClickGap(Sender: TObject; AGapItem: TATGapItem; APos: TPoint);
@@ -1879,22 +2047,47 @@ type
     procedure ConflictJobDone(Sender: TObject);
     function EditingRepoPath(const ARelPath: string): boolean;
     procedure AbandonConflictJob;
-    {** Commit > Split Changes into Commits while AIAvailable: enabled with
-      two files or more to choose from, or a plan held; from
-      UpdateMessageAction. }
+    {** AI > Split into Commits... while AIAvailable, enabled with
+      something to commit or a plan held, and Commit > Compose
+      Commits..., enabled while CanCompose; from UpdateMessageAction. }
     procedure UpdateSplitItem;
     procedure MenuSplitClick(Sender: TObject);
     procedure StartSplitJob;
     procedure SplitJobDone(Sender: TObject);
     procedure AbandonSplitJob;
-    {** Drops from FCommitPlan the files no longer changed, and the
-      commits left with none. }
-    procedure PrunePlan;
+    {** Whether commits can be composed: the tree's boxes choose, nothing
+      is in progress or running, and Amend is off. }
+    function CanCompose: boolean;
+    {** The changes a plan is made of: every changed file but the
+      conflicts, a modified text file as its blocks. }
+    function ComposeKey(const AStat: TGittanFileStat; ADiff: boolean): string;
+    procedure CarryComposeMemos(const AId, AParent: string);
+    function ComposeBranch: string;
+    function ComposeAsSeen(APaths: TStrings): boolean;
+    procedure SaveComposeChoice;
+    function ComposeChanges(AFresh: TStrings = nil): TGittanChanges;
+    function ComposeStamp(const APath: string; out AOk: boolean): string;
+    function WholeStamp(const APath: string): string;
+    function WholeStampChanged(const AShown: TGittanChanges; const AStamps: TStringArray;
+      const AChanges: TGittanChanges): string;
+    function TakeWholeStamps: TComposeWholeStamps;
+    procedure KeepAskedStamps(var AStamps: TComposeWholeStamps);
+    function PlanStampsOf(const AChanges: TGittanChanges): TStringArray;
+    procedure MenuComposeClick(Sender: TObject);
+    {** The plan in the dialog (gittan.composedlg), brought in step with
+      the changes first, a plan of one commit when there is none; then
+      what the dialog was closed with. }
     procedure ShowPlan;
-    procedure PlanPopupPick(Sender: TObject; AIndex: integer);
-    {** Ticks the files of the plan's commit AIndex alone and puts its
-      message in the field. }
-    procedure ApplyPlannedCommit(AIndex: integer);
+    {** Includes the changes of the plan's commit AIndex alone, the
+      blocks of its files that other commits take left out, and puts
+      its message in the field, which gets the focus with AFocus. }
+    procedure ApplyPlannedCommit(AIndex: integer; AFocus: boolean = True);
+    {** Commit All: commits the plan's first commit; CommitJobDone asks
+      for the next. }
+    procedure ComposeNext;
+    procedure KeepComposeShown;
+    procedure ComposeNextAsync(Data: PtrInt);
+    procedure ComposeEnd(const ANote: string);
     {** A click on a finding's Fix (FShown[AThread]): has the agent fix
       it, or stops it while it does. }
     procedure FixFindingClick(AThread: integer);
@@ -2009,7 +2202,6 @@ type
       WheelDelta: integer; MousePos: TPoint; var Handled: boolean);
     procedure SetOverscroll(AValue: integer);
     procedure ShowFileEnd;
-    procedure SetWheelScroll(AOn: boolean);
     procedure OverscrollTimerTimer(Sender: TObject);
     procedure EditDrawEditor(Sender: TObject; C: TCanvas; const ARect: TRect);
     procedure BuildPopups;
@@ -2115,6 +2307,7 @@ type
     procedure FillRepoFiles;
     procedure LayoutRepoFiles;
     procedure FitCommitPanel;
+    function CommitMemoWanted: integer;
     procedure RepoHeaderToggle(Sender: TObject);
     procedure FileTreeFolded(Sender: TObject; Node: TTreeNode);
     procedure TreePanelResize(Sender: TObject);
@@ -2159,6 +2352,15 @@ type
     function EnsureIdentity: boolean;
     procedure IdentityClick(Sender: TObject);
     procedure CommitHeaderEnter(Sender: TObject);
+    {** Who a commit is made as, read from git now: "Name <e-mail>" with
+      whether it is the repository's own and what it signs with, or
+      that git has neither. }
+    function CommitterLine: string;
+    {** The identity dialog from the Compose Commits dialog; gives
+      CommitterLine afterwards. }
+    function ComposeWho: string;
+    function ComposePlan(ADone: TGittanComposePlanned): boolean;
+    procedure ComposeStopPlan;
     procedure StartCommit;
     {** Commits the ticked files as a fixup of ACommit ("fixup! " and
       its subject, what git commit --fixup writes), which the
@@ -2167,7 +2369,7 @@ type
     procedure FixupFoldClick(Sender: TObject);
     {** The notice with a failed commit's reason (a hook's output, in
       its colors), Commit Again and Copy Output. }
-    procedure ShowCommitFailure(const AError: string);
+    procedure ShowCommitFailure(const AError: string; APlanned: boolean);
     procedure CommitJobDone(Sender: TObject);
     procedure StopCommitJob(AWait: boolean);
     procedure DroppedCommitDone(Sender: TObject);
@@ -2593,6 +2795,9 @@ type
       the editors when it is one of them, as View > Zoom In and Out do
       but in proportion to the pinch. }
     function PinchZoom(AOver: TControl; AMagnification: double; ABegan: boolean): boolean;
+    {** Another tab zoomed (EditChangeZoom): the editors take its zoom,
+      as OptScaleFont (0 for the default). }
+    procedure TakeZoom(AScale: integer);
     procedure ExtSetStatus(const AText: string; ASeconds: integer);
     procedure ExtOpenFile(const APath: string; ALine: integer);
     {** A banner from an extension: an error's, which stays, or a note. }
@@ -2699,8 +2904,9 @@ type
       path (the gittan command, the Dock icon). }
     procedure FormDropFiles(Sender: TObject; const FileNames: array of string);
     {** Loads a file into the editor and picks its lexer from the file
-      name. }
-    procedure OpenFile(AFileName: string);
+      name. With ARaw a .po file is shown as text even with View >
+      Translations on. }
+    procedure OpenFile(AFileName: string; ARaw: boolean = False);
     {** Opens the git repository containing ADir, lists its changed files in
       the tree and shows the uncommitted changes as a diff in the editor.
       The git work runs in a thread (TGittanOpenJob), so the repository
@@ -2785,7 +2991,7 @@ implementation
 
 uses
   Clipbrd, LCLIntf, Process, FileUtil, LazFileUtils, DateUtils, StrUtils, LazUTF8, LCLProc,
-  LConvEncoding, InkMarkdown, gittan.textfit
+  LConvEncoding, InkMarkdown, ATStrings, gittan.textfit
   {$IFDEF LCLCocoa}, CocoaConfig, gittan.titlebar{$ENDIF};
 
 resourcestring
@@ -2857,6 +3063,13 @@ resourcestring
   rsRepoInfo = 'Repository &Info';
   rsCommandsMenu = '&Commands';
   rsProjectMenu = 'Pro&ject';
+  rsTerminalMenu = '&Terminal';
+  rsCmdLogMenu = '&Git Log';
+  rsBottomTerminal = 'Terminal';
+  rsBottomCmdLog = 'Git Log';
+  rsBottomSearch = 'Search';
+  rsSearchMenu = 'Find in &Repository...';
+  rsTerminalHint = 'Terminal (%s)';
   rsNavProject = 'Project';
   rsAutomaticKinds = 'Automatic';
   rsProjectKinds = 'Kinds of project';
@@ -2951,6 +3164,8 @@ resourcestring
   rsFont = 'Fo&nt...';
   rsMenuBar = '&Menu Bar';
   rsSyntaxTheme = 'Syntax T&heme';
+  rsThemeLightOnly = '%s (Light Only)';
+  rsThemeDarkOnly = '%s (Dark Only)';
   rsTagline = 'See what changed in a git repository';
   rsGo = '&Go';
   rsTools = '&Tools';
@@ -3043,6 +3258,9 @@ resourcestring
   rsCommitButton = 'Commit';
   rsCommitAmendButton = 'Amend Commit';
   rsCommitAmend = 'Amend';
+  rsCommitMore = 'More';
+  rsComposeButton = 'Compose';
+  rsComposeButtonHint = 'Lay the changes out as several commits before any is made';
   rsSignOffItem = 'Sign Off';
   rsSkipHooksItem = 'Skip Hooks';
   rsCoAuthorsItem = 'Co-authors...';
@@ -3085,13 +3303,43 @@ resourcestring
   rsSplitStopMenu = 'Stop Splitting into Commits';
   rsSplitting = '%s is splitting the changes into commits...';
   rsSplitFailed = '%s could not split the changes';
-  rsPlanHeader = 'Commits planned by %s';
-  rsPlanNoMessage = '(the files left over)';
-  rsPlanFile = '1 file';
-  rsPlanFiles = '%d files';
-  rsPlanAgain = 'Plan Again';
-  rsPlanTicked = 'Included the files of commit %d of %d: commit them, then Commit > Split ' +
-    'Changes into Commits for the next';
+  rsComposeMenu = 'Compose Commits...';
+  rsComposeCoAuthor = 'co-author %s';
+  rsComposeNothing = 'There are no changes to compose commits of';
+  rsPlanNotNow = 'Commits cannot be composed now: a commit or another operation ' +
+    'is under way, Amend is ticked, or no agent is set up';
+  rsPlanTicked = 'Included the changes of commit %d of %d: commit them, then Commit > ' +
+    'Compose Commits for the rest';
+  rsComposeDoneOne = 'Committed 1 commit of the plan';
+  rsComposeDone = 'Committed %d commits of the plan';
+  rsComposeStopped = 'Commit All stopped after %d of the plan''s commits: Commit > ' +
+    'Compose Commits has the rest';
+  rsComposeBranch = 'Commit All stopped after %d of the plan''s commits, since another ' +
+    'branch is checked out now: Commit > Compose Commits has the rest';
+  rsComposeChanged = 'Commit All stopped after %d of the plan''s commits, since the ' +
+    'changes left have no message: Commit > Compose Commits has them';
+  rsComposeMerged = 'Commit All stopped after %d of the plan''s commits, since git now ' +
+    'shows blocks of %s as one: Commit > Compose Commits has it in the first commit it ' +
+    'was in, with the messages';
+  rsPlanUnread = 'The changes of %s could not be read, so the plan was left as it is';
+  rsComposeUnread = 'Commit All stopped after %d of the plan''s commits, since the ' +
+    'changes of a file in the plan could not be read';
+  rsComposeStatusUnread = 'Commit All stopped after %d of the plan''s commits, since ' +
+    'git status could not be read: Commit > Compose Commits has the rest';
+  rsPlanStatusUnread = 'Git status could not be read, so the plan was left as it is';
+  rsComposeWholeChanged = 'Commit All stopped after %d of the plan''s commits, since %s ' +
+    'changed after it was reviewed: look at it in Commit > Compose Commits';
+  rsComposeLost = 'Commit All stopped after %d of the plan''s commits, since a change ' +
+    'of %s was edited or undone after it was reviewed: look at it in Commit > Compose ' +
+    'Commits';
+  rsPlanBranch = 'Another branch is checked out now, so nothing was included and the plan ' +
+    'was left as it is';
+  rsRetryStale = 'Not committed: the changes, the branch or what the repository is in the ' +
+    'middle of are not as the plan had them. Look at Commit > Compose Commits again';
+  rsSearchUnsaved = 'The file has changes that are not saved: the hit is where the saved ' +
+    'file has it';
+  rsPlanStale = 'The changes are not as the plan had them, so nothing was included: ' +
+    'look at Commit > Compose Commits again';
   rsPlanOne = '%s sees the changes as one commit';
   rsFixLink = '✦ Fix';
   rsFixStopLink = 'Stop Fixing';
@@ -3145,6 +3393,11 @@ resourcestring
   rsResolvePill = 'Resolve';
   rsCommitWhole = 'While %s, everything staged goes into the commit too.';
   rsCommitNothing = 'Include the files to commit.';
+  rsCommitOneFile = 'Commit 1 File';
+  rsCommitFiles = 'Commit %d Files';
+  rsCommitNeedsMessage = 'Write a message to commit.';
+  rsCommitNothingToDo = 'There is nothing to commit.';
+  rsCommitWaits = 'Waits for the command that is running.';
   rsCommitTickHint = 'A file with a tick goes into the commit. Click its box or press ' +
     'Space to leave it out.';
   rsDontShowAgain = 'Don''t Show Again';
@@ -3826,6 +4079,8 @@ resourcestring
   rsIdentityHint = 'Commits as %s <%s>%s. Click to change.';
   rsIdentityHintLocal = ' (this repository only)';
   rsIdentityHintSigns = ', signing with %s';
+  rsCommitterLine = 'Commits as %s <%s>%s';
+  rsCommitterNone = 'No name or e-mail to commit under: click to set them';
   rsTrustKeys = 'Trust %s''s keys';
   rsCaTrustKeys = 'Trust Signing Keys from %s';
   rsTrustAsking = 'Asking %s whose keys signed this commit...';
@@ -3873,6 +4128,8 @@ resourcestring
   rsLfsDownloaded = 'Downloaded %s';
   rsLfsDownloadFailed = 'The Git LFS download failed';
   rsWaitingDropped = 'The waiting fetch, pull or push was dropped, as the commit failed';
+  rsComposeWaitingDropped = 'The waiting fetch, pull or push was dropped, as Commit All ' +
+    'stopped short';
   rsWaitingForFetch = 'Waiting for the background fetch...';
   rsAlreadyWaiting = 'Another action is already waiting for the background fetch.';
   rsLfsMissingTitle = 'Git LFS is not installed';
@@ -4144,6 +4401,9 @@ resourcestring
   rsReviewLine = 'On line %d';
   rsReviewLines = 'Lines %d–%d';
   rsReviewRemovedLine = 'On removed line %d';
+  rsReviewWasLine = 'Was on line %d';
+  rsReviewWasRemovedLine = 'Was on removed line %d';
+  rsReviewBot = 'bot';
   rsReviewReplies = ' (+%d)';
   rsReviewSuggestion = 'Suggested change:';
   rsReviewLink = '%s ↗';
@@ -4169,10 +4429,13 @@ const
   KindsAutomatic = -2;
   { The least the tree of changed files keeps of the tree panel, and the
     message box's height, which it shrinks to at least CommitMemoMin
-    while the panel is short of room (FitCommitPanel); 96-DPI pixels. }
+    while the panel is short of room (FitCommitPanel) and which grows
+    with a message of more lines up to CommitMemoMax, or a third of the
+    tree panel (CommitMemoWanted); 96-DPI pixels. }
   MinFileTree = 80;
   CommitMemoHeight = 84;
   CommitMemoMin = 44;
+  CommitMemoMax = 260;
   { Scrolling on past the bottom of a file goes to the next one, and
     past the top to the previous: the wheel delta the pull needs (120 is
     one notch of a mouse wheel, 8 one pixel of a trackpad on macOS), the
@@ -4465,11 +4728,23 @@ begin
   inherited InitializeWnd;
   {$IFDEF LCLCocoa}
   SetMemoPlaceholder(Handle, TextHint);
+  { A text set before the field had its view is styled now. }
+  if Owner is TRepoFrame then
+    TRepoFrame(Owner).UpdateSubjectCount;
   {$ENDIF}
   {$IFDEF LCLWin32}
   FitMemoScrollBar(Self);
   {$ENDIF}
 end;
+
+{$IFDEF LCLCocoa}
+procedure TCommitMemo.Resize;
+begin
+  inherited Resize;
+  if HandleAllocated then
+    PlaceMemoCorner(Handle);
+end;
+{$ENDIF}
 
 {$IFDEF LCLWin32}
 procedure TCommitMemo.Change;
@@ -4505,6 +4780,9 @@ begin
   end;
   inherited MouseDown(Button, Shift, X, Y);
 end;
+
+{ In umain.actions.inc, which is included after Init. }
+function ShortcutLabel(AShortCut: TShortCut): string; forward;
 
 procedure TRepoFrame.Init(AWindow: TRepoWindow);
 begin
@@ -4575,7 +4853,6 @@ begin
   FPullTimer.OnTimer := @PullTimerTimer;
   Application.AddOnActivateHandler(@AppActivate);
   Application.AddOnDeactivateHandler(@AppDeactivate);
-  FBookmarkBandWidth := Edit.OptGutterWidthBookmarks;
   { The second editor shows the old side of the side-by-side view, left
     of the first, which then shows the new side. It has its own adapter,
     since an adapter parses one text. }
@@ -4609,6 +4886,8 @@ begin
   FStatus.OnPartClick := @StatusPartClick;
   FStatus.PartHint[spBranch] := HintSwitch + ' ' + rsSwitchBranchHint;
   FStatus.PartHint[spFiles] := rsShowSummaryHint;
+  FStatus.PartHint[spTerminal] := Format(rsTerminalHint,
+    [ShortcutLabel(ShortCut(VK_J, [ssModifier]))]);
 
   FillTreeIcons(TreeImages);
   FileTree.Options := FileTree.Options + [tvoRightClickSelect];
@@ -4870,9 +5149,6 @@ begin
   FFindPopup := TGittanPopupList.Create(Self);
   FFindPopup.Parent := Self;
   FFindPopup.OnPick := @FindPopupPick;
-  FPlanPopup := TGittanPopupList.Create(Self);
-  FPlanPopup.Parent := Self;
-  FPlanPopup.OnPick := @PlanPopupPick;
   FBasePopup := TGittanPopupList.Create(Self);
   FBasePopup.Parent := Self;
   FBasePopup.OnPick := @BasePopupPick;
@@ -5007,9 +5283,11 @@ end;
 function TRepoFrame.IsBlank: boolean;
 begin
   { A clone runs with no repository open yet: the frame is taken, or
-    opening another one in it would stop the clone's job unseen. }
+    opening another one in it would stop the clone's job unseen. A
+    running terminal is taken too: the repository opened in its tab
+    would leave the shell in another folder. }
   Result := (FRepo.Root = '') and (FOpenJob = nil) and (FRemoteJob = nil) and
-    (FView = gvSummary);
+    (FView = gvSummary) and not ((FTermView <> nil) and FTermView.Running);
 end;
 
 procedure TRepoFrame.ClearOpenError;
@@ -5253,21 +5531,6 @@ begin
     scrollers that take no room, so the minimap and the last line
     stopped a bar's width short of the bottom and the right edge. }
   AEd.OptScrollbarsNew := True;
-  {$IFDEF LCLGtk3}
-  { ATSynEdit paints into a bitmap of its own only where the widgetset
-    can draw outside Paint (EditorDoubleBufferedNeeded), and straight
-    onto the control elsewhere. gtk3 cannot, and unbuffered every blink
-    of the caret invalidated the editor, which GTK cleared to its
-    background before ATSynEdit painted it again: a repository file open
-    to edits flickered. With the bitmap a blink only blits it. The caret
-    does not blink either: on a blink ATSynEdit first inverts the caret
-    straight on the control's canvas, outside Paint, which gtk3 draws
-    onto the window outside its frame, so the caret flashed out of step
-    with the bitmap blitted after it; a still caret is drawn from the
-    bitmap alone. }
-  AEd.DoubleBuffered := True;
-  AEd.OptCaretBlinkEnabled := False;
-  {$ENDIF}
   { The caret stays within the line: a click past its end lands at the
     end, and typing there (in a repository file open to edits) does not
     pad the line with spaces. }
@@ -5279,7 +5542,13 @@ begin
   AEd.MouseActions := Actions;
   AEd.OptNumbersStyle := TATEditorNumbersStyle.All;
   AEd.OptTabSize := FTabSize;
-  AEd.GutterDecorAlignment := taRightJustify;
+  AEd.OnCalcLineNumber := @EditCalcLineNumber;
+  { A line's number background, strip and bookmark stay in the line's
+    height, off the review cards under it (the gaps), and the block
+    staples, the lines the editor draws down a block of code, stop at a
+    card and go on under it. }
+  AEd.OptGutterLineHeightAtGaps := True;
+  AEd.OptStapleBreakAtGaps := True;
   AEd.OnChangeZoom := @EditChangeZoom;
   AEd.OnCalcBookmarkColor := @EditCalcBookmarkColor;
   AEd.OnMouseUp := @EditMouseUp;
@@ -5348,8 +5617,6 @@ end;
   its own palette, light by default, and the lexer colors are tuned for a
   white background, so both are set here from FDark. }
 procedure TRepoFrame.ApplyEditorColors(AEd: TATSynEdit);
-var
-  i: integer;
 begin
   AEd.Colors.Init;
   { The strip in the gutter: added lines green, deleted (the "changed"
@@ -5403,11 +5670,6 @@ begin
       ComboboxArrow := RGBToColor(133, 133, 133);
       ComboboxArrowBG := RGBToColor(40, 40, 40);
     end;
-  { The change view's line numbers carry their own color: the strip's
-    green on an added line. }
-  for i := 0 to AEd.GutterDecor.Count - 1 do
-    AEd.GutterDecor.ItemPtr(i)^.Data.TextColor := LineNumberColor(
-      AEd.GutterDecor.ItemPtr(i)^.Data.Tag);
   AEd.Invalidate;
 end;
 
@@ -5506,14 +5768,33 @@ begin
     end;
 end;
 
+{ The caption of the syntax theme AIndex in View > Syntax Theme: a theme
+  of the other appearance, greyed out, says which it is for. }
+function ThemeItemCaption(AIndex: integer; ADark: boolean): string;
+begin
+  Result := SyntaxThemes[AIndex].Name;
+  if not SyntaxThemeFits(AIndex, ADark) then
+    if ADark then
+      Result := Format(rsThemeLightOnly, [Result])
+    else
+      Result := Format(rsThemeDarkOnly, [Result]);
+end;
+
 procedure TRepoFrame.ApplyTheme;
 var
   P: TGittanPalette;
   List: TGittanPopupList;
+  i: integer;
 begin
   ApplyEditorColors(Edit);
   ApplyEditorColors(FEditOld);
   App.Lexers.ApplyTheme(FDark, FSyntaxTheme);
+  { A theme of the other appearance would show the default's colors. }
+  for i := 0 to High(FThemeItems) do
+  begin
+    FThemeItems[i].Enabled := SyntaxThemeFits(i, FDark);
+    FThemeItems[i].Caption := ThemeItemCaption(i, FDark);
+  end;
   { The graph's lanes take the history view's hues. }
   FGraph.SetLaneColors([HistoryColor(0, htSwatch), HistoryColor(1, htSwatch),
     HistoryColor(2, htSwatch), HistoryColor(3, htSwatch), HistoryColor(4, htSwatch),
@@ -5532,7 +5813,7 @@ begin
   for List in [FBranchPopup, FStashPopup, FUpstreamPopup, FTagPopup, FViewPopup,
     FSubListPopup, FReflogPopup, FPullPopup, FReviewPopup, FSyncPopup,
     FSyntaxPopup, FBasePopup, FConflictPopup, FFindPopup, FCompositionPopup, FWorktreePopup,
-    FPalettePopup, FPlanPopup, FKindsPopup] do
+    FPalettePopup, FKindsPopup] do
     List.SetColors(P.Popup, P.Text, P.Dim, P.Hover, P.Border, P.Accent);
   FPaletteLeft.SetColors(P.Popup, P.Text, P.Dim, P.Hover, P.Border);
   FPaletteRight.SetColors(P.Popup, P.Text, P.Dim, P.Hover, P.Border);
@@ -5668,6 +5949,7 @@ begin
   ColorSidebar;
   RecolorWords(Edit);
   RecolorWords(FEditOld);
+  ApplyTermTheme;
 end;
 
 { A dropped folder opens as a repository, a dropped file as a file. }
@@ -6214,6 +6496,9 @@ begin
   AddItem(EditMenu, rsFind, ShortCut(VK_F, [ssModifier]), @MenuFindClick);
   AddItem(EditMenu, rsFindNext, ShortCut(VK_G, [ssModifier]), @MenuFindNextClick);
   AddItem(EditMenu, rsFindPrev, ShortCut(VK_G, [ssModifier, ssShift]), @MenuFindPrevClick);
+  { Not Shift+F as in VS Code: that is Filter Files, and Alt+F Fetch. }
+  AddItem(EditMenu, rsSearchMenu, ShortCut(VK_F, [ssModifier, ssAlt, ssShift]),
+    @MenuSearchClick);
 
   { Repository: what is done to the open repository as a whole, its
     remotes, its submodules and its untracked files (umain.remote.inc,
@@ -6260,6 +6545,8 @@ begin
   FCommitItem := AddItem(CommitMenu, rsCommitMenu, ShortCut(VK_K, [ssModifier]),
     @MenuCommitClick);
   FCommitItem.Enabled := False;
+  FComposeItem := AddItem(CommitMenu, rsComposeMenu, 0, @MenuComposeClick);
+  FComposeItem.Enabled := False;
   FAbsorbItem := AddItem(CommitMenu, rsAbsorbMenu, 0, @MenuAbsorbClick);
   FAbsorbItem.Enabled := False;
   CommitMenu.Add(NewLine);
@@ -6377,6 +6664,10 @@ begin
     @MenuPullsClick);
   FPullsItem.Visible := Assigned(FForge);
   AddItem(ViewMenu, rsProjectMenu, ShortCut(VK_7, ViewKeys), @MenuProjectClick);
+  { Cmd+J on macOS, Ctrl+J elsewhere, as VS Code's panel: Ctrl+` is a
+    dead key on many layouts. }
+  AddItem(ViewMenu, rsTerminalMenu, ShortCut(VK_J, [ssModifier]), @MenuTerminalClick);
+  AddItem(ViewMenu, rsCmdLogMenu, 0, @MenuCmdLogClick);
   ViewMenu.Add(NewLine);
   FCompareMenu := AddItem(ViewMenu, rsCompareWith, 0, nil);
   RebuildCompareMenu;
@@ -6449,10 +6740,14 @@ begin
   SetLength(FThemeItems, Length(SyntaxThemes));
   for i := 0 to High(SyntaxThemes) do
   begin
-    Item := AddItem(Sub, SyntaxThemes[i].Name, 0, @MenuSyntaxThemeClick);
+    { VS Code's themes, after Gittan's own. }
+    if i = BuiltinThemeCount then
+      Sub.Add(NewLine);
+    Item := AddItem(Sub, ThemeItemCaption(i, FDark), 0, @MenuSyntaxThemeClick);
     Item.Tag := i;
     Item.RadioItem := True;
     Item.Checked := i = FSyntaxTheme;
+    Item.Enabled := SyntaxThemeFits(i, FDark);
     FThemeItems[i] := Item;
   end;
   {$IF DEFINED(LCLWin32) OR DEFINED(LCLGtk3)}
@@ -6591,6 +6886,27 @@ var
   C: TWinControl;
 begin
   C := Screen.ActiveControl;
+  if C is TGittanTermView then
+  begin
+    case AAction of
+      eaCopy: TGittanTermView(C).CopySelection;
+      eaPaste: TGittanTermView(C).PasteClipboard;
+      eaSelectAll: TGittanTermView(C).SelectAll;
+    end;
+    Exit;
+  end;
+  if C is TGittanCmdLogView then
+  begin
+    if AAction = eaCopy then
+      TGittanCmdLogView(C).CopySelection;
+    Exit;
+  end;
+  if C is TGittanSearchView then
+  begin
+    if AAction = eaCopy then
+      TGittanSearchView(C).CopySelection;
+    Exit;
+  end;
   if C is TATSynEdit then
   begin
     TATSynEdit(C).DoCommand(EdCommands[AAction], TATCommandInvoke.AppInternal);
@@ -6845,8 +7161,8 @@ end;
 
 { Replaces the text with generated content that belongs to no file. A
   read-only ATSynEdit ignores assignments to Text, so read-only mode is
-  lifted while the text is replaced. Loading does not clear the second
-  bookmark list, so the diff colors are dropped here. }
+  lifted while the text is replaced. The load empties both bookmark
+  lists, so the diff colors of the text before go with it. }
 procedure TRepoFrame.ShowText(AEd: TATSynEdit; const AText: string;
   ALexer: TecSyntAnalyzer);
 var
@@ -6858,22 +7174,10 @@ begin
     LeaveEdit;
   end;
   AdapterOf(AEd).Lexer := nil;
-  AEd.BookmarkDeleteAll_2;
   AEd.Gaps.Clear;
   ResetLineNumbers(AEd);
   AEd.ModeReadOnly := False;
   AEd.Text := UTF8Decode(AText);
-  { Setting Text skips the wrap rebuild while the editor has no fold ranges
-    (it is in "virtual" wrap mode then) and never flags one as needed, so
-    once the lexer adds folds the wrap items of the previous text are
-    reused and lines paint cut off. LoadFromFile clears the wrap info and
-    flags the rebuild itself; do the same here. The rebuild must be a full
-    one: the editor otherwise applies the line operations it recorded for
-    the replacement to the cleared wrap info, which can leave it empty
-    and the editor blank (seen when the history view replaced its own
-    text), so the recorded operations are dropped too. }
-  AEd.WrapInfo.Clear;
-  AEd.Strings.WrapStructInvalidate;
   AEd.Update(True);
   AEd.ModeReadOnly := True;
   AEd.FileName := '';
@@ -6890,7 +7194,7 @@ end;
 
 { AFileName is not a const: callers pass FEditPath, which LeaveEdit
   clears, and a const would then name freed memory. }
-procedure TRepoFrame.OpenFile(AFileName: string);
+procedure TRepoFrame.OpenFile(AFileName: string; ARaw: boolean);
 var
   Failure: string;
 begin
@@ -6908,7 +7212,7 @@ begin
     BannerError(Format(rsOpenFileFailed, [ExtractFileName(AFileName)]), rsOpenFileGone);
     Exit;
   end;
-  if FTranslations and IsPoPath(AFileName) then
+  if FTranslations and not ARaw and IsPoPath(AFileName) then
   begin
     ShowTranslationFile(AFileName);
     UpdateChangeNav;
@@ -6921,7 +7225,6 @@ begin
     Exit;
   end;
   FAdapter.Lexer := nil;
-  Edit.BookmarkDeleteAll_2;
   ResetLineNumbers(Edit);
   Edit.ModeReadOnly := False;
   { A large file's load pumps messages for its progress, where the tab
@@ -6955,6 +7258,7 @@ begin
   end;
   SetLineStatesBand(Edit, False);
   Edit.FileName := AFileName;
+  FFileStamp := FileAge(AFileName);
   FHeader.SetFile(AFileName, -1);
   FSummary.Selected := '';
   FCurrentPath := '';
@@ -7390,41 +7694,60 @@ end;
   ---------------------------------------------------------------------------
   The change view keeps deleted lines in the text, so the editor's own
   numbering counts them and every line below a deletion shows a number
-  too high. ATSynEdit has no hook for the number text, but its gutter
-  "decor" draws a text per line in the bookmark band. So the number band
-  is hidden, the bookmark band is widened to the number width, and each
-  row gets its number in the file as decor text; a row without one (a
-  deleted line in the unified view, a gap, a filler) gets none. The file
-  view uses the editor's own numbering. }
+  too high. The editor asks for the text and the color of each number it
+  paints (OnCalcLineNumber), so each row gets its number in the file
+  there; a row without one (a deleted line in the unified view, a gap, a
+  filler) gets none. The file view uses the editor's own numbering. }
 
 { ANumbers holds one number per row, 0 for none; AKinds the bookmark
-  kind of the row, which colors the number. }
+  kind of the row, which colors the number. The editor sizes its number
+  band from the number of rows, which says nothing of the numbers shown,
+  so the band is sized here (UpdateNumberWidth). The caret's row gets no
+  background in the band, as it had none before the numbers were the
+  editor's. }
 procedure TRepoFrame.SetRowNumbers(AEd: TATSynEdit; const ANumbers, AKinds: TIntegerDynArray);
 var
-  Decor: TATGutterDecorData;
+  Old: boolean;
   Band, i: integer;
 begin
+  Old := AEd = FEditOld;
+  FRowNumbers[Old] := nil;
+  SetLength(FRowNumbers[Old], Length(ANumbers));
   for i := 0 to High(ANumbers) do
-  begin
-    if ANumbers[i] = 0 then
-      Continue;
-    Decor := Default(TATGutterDecorData);
-    Decor.LineNum := i;
-    Decor.ImageIndex := -1;
-    { The trailing space keeps the right-aligned number off the next band. }
-    Decor.TextAll := IntToStr(ANumbers[i]) + ' ';
-    { The tag keeps the kind, so ApplyTheme can recolor the number. }
-    Decor.Tag := AKinds[i];
-    Decor.TextColor := LineNumberColor(Decor.Tag);
-    AEd.GutterDecor.Add(Decor);
-  end;
-  Band := AEd.Gutter.FindIndexByTag(ATEditorOptions.GutterTagNumbers);
-  if Band >= 0 then
-    AEd.Gutter[Band].Visible := False;
+    if ANumbers[i] <> 0 then
+      FRowNumbers[Old][i] := IntToStr(ANumbers[i]);
+  FRowKinds[Old] := Copy(AKinds);
+  FOwnNumbers[Old] := True;
+  AEd.OptNumbersAutosize := False;
+  AEd.OptShowGutterCaretBG := False;
+  { The bookmark band is empty room left of the numbers. }
   Band := AEd.Gutter.FindIndexByTag(ATEditorOptions.GutterTagBookmarks);
   if Band >= 0 then
-    AEd.Gutter[Band].Scaled := False;
+    AEd.Gutter[Band].Visible := False;
   UpdateNumberWidth(AEd);
+end;
+
+{ The text and the color of the number the editor is about to paint at
+  row ALine: the change view's own while it has them. A row of the usual
+  color keeps the one the editor chose. }
+procedure TRepoFrame.EditCalcLineNumber(Sender: TObject; ALine: integer; var AText: string;
+  var AColor: TColor);
+var
+  Old: boolean;
+begin
+  Old := Sender = FEditOld;
+  if not Old and (Sender <> Edit) then
+    Exit;
+  if not FOwnNumbers[Old] then
+    Exit;
+  if (ALine < 0) or (ALine > High(FRowNumbers[Old])) then
+  begin
+    AText := '';
+    Exit;
+  end;
+  AText := FRowNumbers[Old][ALine];
+  if (ALine <= High(FRowKinds[Old])) and (FRowKinds[Old][ALine] <> 0) then
+    AColor := LineNumberColor(FRowKinds[Old][ALine]);
 end;
 
 { An added line's number takes the strip's green, a deleted line's (on
@@ -7448,16 +7771,18 @@ end;
 { Back to the editor's own numbering. }
 procedure TRepoFrame.ResetLineNumbers(AEd: TATSynEdit);
 var
+  Old: boolean;
   Band: integer;
 begin
-  AEd.GutterDecor.Clear;
-  Band := AEd.Gutter.FindIndexByTag(ATEditorOptions.GutterTagNumbers);
-  if Band >= 0 then
-    AEd.Gutter[Band].Visible := True;
+  Old := AEd = FEditOld;
+  FOwnNumbers[Old] := False;
+  FRowNumbers[Old] := nil;
+  FRowKinds[Old] := nil;
+  AEd.OptNumbersAutosize := True;
+  AEd.OptShowGutterCaretBG := True;
   Band := AEd.Gutter.FindIndexByTag(ATEditorOptions.GutterTagBookmarks);
   if Band >= 0 then
-    AEd.Gutter[Band].Scaled := True;
-  AEd.OptGutterWidthBookmarks := FBookmarkBandWidth;
+    AEd.Gutter[Band].Visible := True;
 end;
 
 { The width of one character of AEd's font, at its zoom, measured here:
@@ -7484,26 +7809,32 @@ begin
   Result := Max(1, C.TextWidth(ATEditorOptions.SampleChar));
 end;
 
-{ The bookmark band holds the line numbers while the change view is shown:
-  room for the widest number (its text has the trailing space) and one
-  character of indent. The band width is reapplied by the editor on every
+{ The number band while the change view numbers the rows itself: room
+  for the widest number and the editor's indent on both sides, as the
+  editor sizes the band for its own numbers, and for two digits at
+  least, as it does. The band width is reapplied by the editor on every
   update, so the option is set rather than the band. }
 procedure TRepoFrame.UpdateNumberWidth(AEd: TATSynEdit);
 var
-  Widest, i: integer;
+  Old: boolean;
+  Widest, CharW, i: integer;
 begin
-  if AEd.GutterDecor.Count = 0 then
+  Old := AEd = FEditOld;
+  if not FOwnNumbers[Old] then
     Exit;
-  Widest := 0;
-  for i := 0 to AEd.GutterDecor.Count - 1 do
-    Widest := Max(Widest, Length(AEd.GutterDecor.ItemPtr(i)^.Data.TextAll));
-  AEd.OptGutterWidthBookmarks := (Widest + 1) * EditorCharWidth(AEd);
+  Widest := 2;
+  for i := 0 to High(FRowNumbers[Old]) do
+    Widest := Max(Widest, UTF8Length(FRowNumbers[Old][i]));
+  CharW := EditorCharWidth(AEd);
+  AEd.OptGutterWidthNumbers := Widest * CharW +
+    2 * (CharW * AEd.OptNumbersIndentPercents div 100);
 end;
 
 { The two editors zoom together. }
 procedure TRepoFrame.EditChangeZoom(Sender: TObject);
 var
   Other: TATSynEdit;
+  i: integer;
 begin
   if Sender = FEditOld then
     Other := Edit
@@ -7512,13 +7843,32 @@ begin
   if Other.OptScaleFont <> TATSynEdit(Sender).OptScaleFont then
     Other.OptScaleFont := TATSynEdit(Sender).OptScaleFont;
   EditorMetricsChanged;
+  { One zoom for every tab, kept at once: each tab saves its own at the
+    close, the shown one last, so a tab left at another zoom would
+    otherwise put that back at the next start. }
+  App.Settings.Zoom := TATSynEdit(Sender).OptScaleFont;
+  for i := 0 to FWindow.FrameCount - 1 do
+    if FWindow.FrameAt(i) <> Self then
+      FWindow.FrameAt(i).TakeZoom(App.Settings.Zoom);
+end;
+
+procedure TRepoFrame.TakeZoom(AScale: integer);
+begin
+  if (Edit.OptScaleFont = AScale) and (FEditOld.OptScaleFont = AScale) then
+    Exit;
+  Edit.OptScaleFont := AScale;
+  FEditOld.OptScaleFont := AScale;
+  Edit.Invalidate;
+  FEditOld.Invalidate;
+  EditorMetricsChanged;
 end;
 
 { The editors' font or zoom changed: the number and blame bands are
   sized from the character width, and the preview's text follows the
   editor's size. EditChangeZoom calls it, which the wheel and the
   editor's own keys reach through OnChangeZoom and the menu's Zoom In
-  and Out directly; Actual Size and a new font call it themselves. }
+  and Out and Actual Size directly; a new font and another tab's zoom
+  (TakeZoom) call it themselves. }
 procedure TRepoFrame.EditorMetricsChanged;
 begin
   UpdateNumberWidth(Edit);
@@ -7526,6 +7876,12 @@ begin
   ApplyBlame;
   if FMdPreview.Visible then
     FMdPreview.SetFontSize(EditorFontSize(Edit));
+  if FTermView <> nil then
+  begin
+    FTermView.Font.Size := EditorFontSize(Edit);
+    FCmdLogView.Font.Size := EditorFontSize(Edit);
+    FSearchView.Font.Size := EditorFontSize(Edit);
+  end;
 end;
 
 { ---------------------------------------------------------------------------
@@ -7786,6 +8142,17 @@ begin
   FAIThreadsKey := '';
   FExtThreads := nil;
   FCommitPlan := nil;
+  FPlanAgent := '';
+  FPlanAsked := False;
+  FComposeMemos := nil;
+  FComposing := False;
+  { What Commit All laid out and agreed to was of the previous
+    repository. }
+  FComposeSeen := nil;
+  FComposeStamps := nil;
+  FComposeShown := nil;
+  FComposeWholeStamps := nil;
+  FComposeAgreed := nil;
   StopCommitJob(False);
   StopRemoteJob(False);
   { A failure's notice, which Try Again would run on this one. }
@@ -7843,6 +8210,7 @@ begin
     is no one's. }
   AbandonOpenJob;
   FRepo.Close;
+  BottomFollowRepo;
   FCommitDraftFor := '';
   ClearRepositoryViews('');
   FWelcome.SetBusy(OpeningText(ADir));
@@ -7900,6 +8268,14 @@ begin
     Exit;
   end;
   FRepo.OpenAt(Job.Root, Job.GitDir);
+  BottomFollowRepo;
+  { The commit a terminal link's id was found to be (TermLinkCommit) is
+    the repository's before. }
+  for i := 0 to High(FTermLinks) do
+  begin
+    FTermLinks[i].Id := '';
+    FTermLinks[i].Commit := '';
+  end;
   { The commands of an extension whose @repos names this root. }
   QueueRebuildExtMenu;
   ShowSidebar(True);
@@ -8060,6 +8436,7 @@ begin
   { The files a comment's paths link to may have come or gone. }
   FReviewSegments.Clear;
   FStats := ASnap.Stats;
+  FStatsOk := ASnap.Ok;
   FBranch := ASnap.Branch;
   FHeadDetached := ASnap.Detached;
   FSnapHead := ASnap.Head;
@@ -8358,6 +8735,11 @@ procedure TRepoFrame.MenuRefreshClick(Sender: TObject);
 begin
   RefreshRepository;
   StartPullJob(True);
+  { What the remote has since the last fetch, without waiting for the
+    background fetch's turn; only when the user asked (SettingsChanged
+    calls this with nil, in every tab). }
+  if Sender <> nil then
+    StartAutoFetch(True);
   if FRepo.Root <> '' then
   begin
     StartSubmoduleJobs;
@@ -8404,6 +8786,25 @@ var
   Path, RepoPath: string;
   View: TGittanView;
   TopLine, CaretY: integer;
+
+  { Whether ANode was folded before: a row of several folders ("src/lib",
+    FillFileTree's Compact) for any of them, as a folder left with one
+    row shares that row's line and its own is gone. }
+  function WasCollapsed(ANode: TTreeNode): boolean;
+  var
+    Full: string;
+    i: integer;
+  begin
+    Full := ANode.GetTextPath;
+    Result := Collapsed.IndexOf(Full) >= 0;
+    i := Length(Full) - Length(ANode.Text) + 1;
+    while not Result and (i <= Length(Full)) do
+    begin
+      if Full[i] = '/' then
+        Result := Collapsed.IndexOf(Copy(Full, 1, i - 1)) >= 0;
+      Inc(i);
+    end;
+  end;
 
   procedure RestoreScroll;
   begin
@@ -8460,7 +8861,7 @@ begin
         Node := FileTree.Items.GetFirstNode;
         while Node <> nil do
         begin
-          if (Node.Data = nil) and (Collapsed.IndexOf(Node.GetTextPath) >= 0) then
+          if (Node.Data = nil) and WasCollapsed(Node) then
             Node.Collapse(False);
           Node := Node.GetNext;
         end;
@@ -8485,7 +8886,7 @@ begin
         else
         begin
           KeepFolds;
-          OpenFile(FEditPath);
+          OpenFile(FEditPath, True);
           RestoreScroll;
         end;
     gvChanges, gvImage, gvTranslation, gvBinary, gvMerge:
@@ -9061,6 +9462,33 @@ var
   LastDirPath: string;
   i, Start, Sep: integer;
   Kind, FolderKind: TGittanChangeKind;
+
+  { A folder whose one row is a file or another folder shares that
+    row's line, "src/ui" or "assets/logo.bin": the row moves up in the
+    folder's place with the folder's name before its own, so its path
+    (GetTextPath) is what it was, and so on down while the folder it
+    made has one row too. }
+  procedure Compact(ANode: TTreeNode);
+  var
+    Child, Next: TTreeNode;
+  begin
+    while (ANode.Data = nil) and (ANode.Count = 1) do
+    begin
+      Child := ANode.GetFirstChild;
+      Child.Text := ANode.Text + '/' + Child.Text;
+      Child.MoveTo(ANode, naInsert);
+      ANode.Delete;
+      ANode := Child;
+    end;
+    Child := ANode.GetFirstChild;
+    while Child <> nil do
+    begin
+      Next := Child.GetNextSibling;
+      Compact(Child);
+      Child := Next;
+    end;
+  end;
+
 begin
   FileTree.BeginUpdate;
   try
@@ -9127,6 +9555,13 @@ begin
         Node.SelectedIndex := Node.ImageIndex;
         Node := Node.Parent;
       end;
+    end;
+    Node := FileTree.Items.GetFirstNode;
+    while Node <> nil do
+    begin
+      LastDir := Node.GetNextSibling;
+      Compact(Node);
+      Node := LastDir;
     end;
     FileTree.CustomSort(@CompareTreeNodes);
     { Every changed file is in view from the start. }
@@ -9360,6 +9795,10 @@ end;
 { A command's key runs it (CommandKey). }
 procedure TRepoFrame.FormKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
 begin
+  { The terminal's keys are the shell's, the Git Log's and the Search
+    view's their own. }
+  if BottomFocused then
+    Exit;
   if TimelapseKey(Key, Shift) or HistoryEscape(Key, Shift) or CommandKey(Key, Shift) then
     Key := 0;
 end;
@@ -9499,6 +9938,7 @@ const
 {$I umain.repofiles.inc}
 {$I umain.repopage.inc}
 {$I umain.commands.inc}
+{$I umain.terminal.inc}
 {$I umain.project.inc}
 {$I umain.submodules.inc}
 {$I umain.update.inc}

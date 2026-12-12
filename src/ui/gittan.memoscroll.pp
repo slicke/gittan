@@ -23,6 +23,9 @@ uses
 {** Shows AMemo's vertical scroll bar while its lines do not all fit,
   hides it while they do. }
 procedure FitMemoScrollBar(AMemo: TCustomMemo);
+{** The height AMemo needs to show all of its lines at the width it
+  has, its border with it; 0 when it cannot be told. }
+function MemoFullHeight(AMemo: TCustomMemo): integer;
 
 implementation
 
@@ -42,12 +45,20 @@ begin
     Exit;
   Wnd := AMemo.Handle;
   Lines := SendMessage(Wnd, EM_GETLINECOUNT, 0, 0);
+  FillChar(Metrics, SizeOf(Metrics), 0);
   DC := GetDC(Wnd);
+  if DC = 0 then
+    Exit;
+  OldFont := 0;
   try
     OldFont := SelectObject(DC, HGDIOBJ(SendMessage(Wnd, WM_GETFONT, 0, 0)));
-    GetTextMetrics(DC, Metrics);
-    SelectObject(DC, OldFont);
+    { A failed call leaves no height, which the check below takes for
+      one that cannot be told. }
+    if not GetTextMetrics(DC, Metrics) then
+      Metrics.tmHeight := 0;
   finally
+    if OldFont <> 0 then
+      SelectObject(DC, OldFont);
     ReleaseDC(Wnd, DC);
   end;
   SendMessage(Wnd, EM_GETRECT, 0, LPARAM(@Rect));
@@ -55,6 +66,44 @@ begin
     Exit;
   Fits := (Rect.Bottom - Rect.Top) div Metrics.tmHeight;
   ShowScrollBar(Wnd, SB_VERT, Lines > Fits);
+end;
+
+{ The lines as the control has wrapped them, each as high as the font,
+  and what the control keeps around its formatting rectangle. }
+function MemoFullHeight(AMemo: TCustomMemo): integer;
+var
+  Wnd: HWND;
+  DC: HDC;
+  OldFont: HGDIOBJ;
+  Metrics: TTextMetric;
+  Rect: TRect;
+  Lines: integer;
+begin
+  Result := 0;
+  if not AMemo.HandleAllocated then
+    Exit;
+  Wnd := AMemo.Handle;
+  Lines := SendMessage(Wnd, EM_GETLINECOUNT, 0, 0);
+  FillChar(Metrics, SizeOf(Metrics), 0);
+  DC := GetDC(Wnd);
+  if DC = 0 then
+    Exit;
+  OldFont := 0;
+  try
+    OldFont := SelectObject(DC, HGDIOBJ(SendMessage(Wnd, WM_GETFONT, 0, 0)));
+    { A failed call leaves no height, which the check below takes for
+      one that cannot be told. }
+    if not GetTextMetrics(DC, Metrics) then
+      Metrics.tmHeight := 0;
+  finally
+    if OldFont <> 0 then
+      SelectObject(DC, OldFont);
+    ReleaseDC(Wnd, DC);
+  end;
+  SendMessage(Wnd, EM_GETRECT, 0, LPARAM(@Rect));
+  if (Metrics.tmHeight <= 0) or (Lines <= 0) then
+    Exit;
+  Result := Lines * Metrics.tmHeight + AMemo.Height - (Rect.Bottom - Rect.Top);
 end;
 
 end.

@@ -101,6 +101,7 @@ begin
   AssertEquals('every copy goes', '/a', PathListRemove('/x:/a:/x', '/x', ':', False));
   AssertEquals('case counts', '/X:/a', PathListRemove('/X:/a', '/x', ':', False));
   AssertEquals('', PathListRemove('/x', '/x', ':', False));
+  AssertEquals('a backslash is a name''s', '/x\', PathListRemove('/x\:/x/', '/x', ':', False));
 end;
 
 procedure TCliTest.TestIsGittanScript;

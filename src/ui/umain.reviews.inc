@@ -20,7 +20,8 @@
   empty gap of the same height (Tag -1), so the rows stay in step. A
   resolved or outdated thread starts folded to one line; a click on a
   card folds or unfolds it, a click on "GitHub ↗" opens it in the
-  browser.
+  browser. A comment has its author's tile and name over what it says,
+  which is indented to the name; a fence is a box, a suggestion's green.
 
   The view shows FShown: the pull request's threads while they apply
   (PullThreadsShown) and the findings of an AI review (umain.ai.inc)
@@ -40,6 +41,30 @@ const
   rlMarkup = 7;
   { The summary of a <details> block, as markup, after "▸" or "▾". }
   rlDetails = 8;
+  { The room over and under the lines of a fence, which with them is one
+    box; the row's block (RowDetail) is 0 for a suggestion's, as its
+    rlCode lines' is. }
+  rlCodeTop = 9;
+  rlCodeEnd = 10;
+  { What a fence is, over it: "Suggested change:". }
+  rlLabel = 11;
+  { The kinds under a comment's header, indented to its name. }
+  ReviewBodyKinds = [rlMarkup, rlDetails, rlCode, rlCodeTop, rlCodeEnd, rlLabel];
+  { The room a fence's box has over and under its lines, of which
+    ReviewCodeMargin is outside the box; how far its lines are in it. }
+  ReviewCodePad = 9;
+  ReviewCodeMargin = 3;
+  ReviewCodeInset = 8;
+  { Between an author's tile and the name, between the parts of a
+    header, and inside a label's ends. }
+  ReviewAvatarGap = 8;
+  ReviewPartGap = 7;
+  ReviewPillPad = 6;
+  { The colors of the authors' tiles (AuthorColorIndex), which a white
+    letter reads on in either theme: blue, green, violet, orange, pink,
+    teal, red, slate. }
+  ReviewAvatarColors: array[0..7] of TColor = ($D67735, $528C2D, $DF5082, $1668C9,
+    $8939BF, $8C8716, $3E45CF, $7B6E63);
   { Room around a card, inside it, and the most it widens to. }
   ReviewMargin = 6;
   ReviewPadX = 12;
@@ -136,6 +161,34 @@ var
 begin
   if APath <> ShownRelPath then
     ShowRepoFile(APath);
+  { The Merge Editor shows the file's sides, not its lines as they are
+    numbered in the work tree: the file itself is shown for one of
+    those, as a click on it among the files would (which asks about
+    choices not saved). }
+  if (ALine > 0) and (FView = gvMerge) and (ShownRelPath = APath) then
+  begin
+    { Asked before the file is read: a save of the choices writes it,
+      and the text shown would be the one from before. }
+    if not FlushMerge then
+    begin
+      { A save that failed keeps the editor open, and the next leave
+        asks again (CloseMergeEditor). }
+      FMergeAsked := False;
+      Exit;
+    end;
+    { A file picked in the tree later must fire the selection event. }
+    FileTree.Selected := nil;
+    OpenFile(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath));
+  end;
+  { The translation view shows a .po file's entries, not its lines: the
+    file is opened as text for one of those, View > Translations left
+    on. }
+  if (ALine > 0) and (FView = gvTranslation) and (ShownRelPath = APath) then
+  begin
+    { A file picked in the tree later must fire the selection event. }
+    FileTree.Selected := nil;
+    OpenFile(IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(APath), True);
+  end;
   if (ALine <= 0) or not Edit.Visible or (ShownRelPath <> APath) then
     Exit;
   Row := RowOf(ALine);
@@ -152,13 +205,14 @@ begin
           Exit;
         Break;
       end;
-  { As a symbol picked in another file: the wrap info of the text just
-    loaded, and no line top kept from showing it. The editor centers a
-    row only when it is out of sight (an indent of 100 or more, negative
-    to count from the top either way), so the view starts at the top: a
-    row in the first screen stays where it is. }
+  { A text just loaded has no wrap info (the load empties it and the
+    next paint builds it), and without it DoGotoPos finds no row to
+    scroll to once the editor is not in its virtual mode (folds, or
+    wrapping on). The editor centers a row only when it is out of sight
+    (an indent of 100 or more, negative to count from the top either
+    way), so the view starts at the top: a row in the first screen
+    stays where it is. }
   Edit.UpdateWrapInfo(True);
-  Edit.LineTopTodo := 0;
   Edit.LineTop := 0;
   Edit.DoGotoPos(Point(0, Row), Point(-1, -1), 10, -100, True, FoldAction);
   { An editor not painted since it was shown (no bottom line yet) only
@@ -481,11 +535,14 @@ begin
     Result := ASeverity;
 end;
 
-{ Who wrote comment AComment of AThread as its card names them: an AI
-  agent with a sparkle before its name. }
+{ Who wrote comment AComment of AThread as its folded card names them:
+  an AI agent with a sparkle before its name, an app without its
+  "[bot]". }
 function TRepoFrame.ThreadAuthor(AThread, AComment: integer): string;
+var
+  Bot: boolean;
 begin
-  Result := FShown[AThread].Comments[AComment].Author;
+  Result := AuthorName(FShown[AThread].Comments[AComment].Author, Bot);
   if FShown[AThread].Extension <> '' then
     Result := '⚙ ' + Result
   else if FShown[AThread].Agent <> '' then
@@ -528,8 +585,33 @@ function TRepoFrame.ReviewLineHeight(AKind: integer): integer;
 begin
   if AKind = rlRule then
     Exit(ReviewRuleHeight);
+  if AKind in [rlCodeTop, rlCodeEnd] then
+    Exit(ReviewCodePad);
+  { A header has the author's tile, and air around it. }
+  if AKind = rlHeader then
+    Exit(ReviewAvatarSize + 6);
   ReviewFont(FReviewMeasure.Canvas, AKind);
   Result := FReviewMeasure.Canvas.TextHeight('Ag') + 4;
+end;
+
+{ How large the tile of an author is, in a comment's header. }
+function TRepoFrame.ReviewAvatarSize: integer;
+var
+  Was: TFont;
+begin
+  { The measuring canvas gets its font back: a row's indent is asked for
+    (ReviewRowIndent) while its text is measured in the body's font, and
+    the header's bold left there made the text wrap, and a link in it
+    take clicks, elsewhere than where it is painted. }
+  Was := TFont.Create;
+  try
+    Was.Assign(FReviewMeasure.Canvas.Font);
+    ReviewFont(FReviewMeasure.Canvas, rlHeader);
+    Result := FReviewMeasure.Canvas.TextHeight('Ag') + 4;
+    FReviewMeasure.Canvas.Font.Assign(Was);
+  finally
+    Was.Free;
+  end;
 end;
 
 { AText cut to AWidth with an ellipsis, in C's font. }
@@ -581,6 +663,16 @@ begin
   Result := (PtrUInt(AObject) shr 20) and $FFF;
 end;
 
+{ How far in a line of a card starts: what a comment says is under its
+  author's name, past the tile, and a <details> block's lines are in
+  ReviewIndent per level. }
+function TRepoFrame.ReviewRowIndent(AObject: TObject): integer;
+begin
+  Result := RowDepth(AObject) * ReviewIndent;
+  if RowKind(AObject) in ReviewBodyKinds then
+    Inc(Result, ReviewAvatarSize + ReviewAvatarGap);
+end;
+
 { The key in FThreadFlips of <details> block ADetail of comment AComment
   of AThread: there when the block is open. }
 function TRepoFrame.DetailsKey(AThread, AComment, ADetail: integer): string;
@@ -595,14 +687,15 @@ end;
   depth in <details> blocks in the Objects (ReviewRow, comment 0): the
   summary of a block as rlDetails, the text between fences as one
   rlMarkup each (CommentParts, then LazInk's inline markup, with only
-  the inline HTML it trusts), a fence's lines as rlCode, and the label
-  of a suggestion as rlNote before its code. }
+  the inline HTML it trusts), a fence's lines as rlCode between an
+  rlCodeTop and an rlCodeEnd (their block 0 for a suggestion's), and
+  the label of a suggestion as rlLabel before its code. }
 function TRepoFrame.ReviewSegments(const ABody: string): TStrings;
 var
   Parts: TGittanCommentParts;
   Lines: TStringList;
   Prose: string;
-  k, i, Depth: integer;
+  k, i, Depth, Sug: integer;
   InCode: boolean;
 
   procedure FlushProse;
@@ -642,17 +735,27 @@ begin
           if InCode then
           begin
             FlushProse;
+            Sug := -1;
             if Pos('suggestion', TrimLeft(Lines[i])) = 4 then
-              Result.AddObject(rsReviewSuggestion, ReviewRow(rlNote, Depth, -1, 0));
-          end;
+            begin
+              Sug := 0;
+              Result.AddObject(rsReviewSuggestion, ReviewRow(rlLabel, Depth, -1, 0));
+            end;
+            Result.AddObject('', ReviewRow(rlCodeTop, Depth, Sug, 0));
+          end
+          else
+            Result.AddObject('', ReviewRow(rlCodeEnd, Depth, Sug, 0));
           Continue;
         end;
         if InCode then
           Result.AddObject(StringReplace(Lines[i], #9, '    ', [rfReplaceAll]),
-            ReviewRow(rlCode, Depth, -1, 0))
+            ReviewRow(rlCode, Depth, Sug, 0))
         else
           Prose := Prose + Lines[i] + LineEnding;
       end;
+      { A fence the comment never closed. }
+      if InCode then
+        Result.AddObject('', ReviewRow(rlCodeEnd, Depth, Sug, 0));
       FlushProse;
     end;
   finally
@@ -678,20 +781,24 @@ begin
     Exit(ReviewLineHeight(RowKind(ALines.Objects[I])));
   C := FReviewMeasure.Canvas;
   ReviewFont(C, rlBody);
-  Result := HTMLTextExtentOpt(C, Rect(0, 0, Max(40, AInner - RowDepth(ALines.Objects[I]) * ReviewIndent),
+  Result := HTMLTextExtentOpt(C, Rect(0, 0, Max(1, AInner - ReviewRowIndent(ALines.Objects[I])),
     100000), [], ALines[I], ReviewInkOptions, FReviewInk).cy + 4;
 end;
 
 { The lines of the card of AThread, AInner wide: the text in Strings,
-  the kind and the rest in Objects (ReviewRow). Headers and notes are
-  wrapped at words; the Markdown of a comment is one rlMarkup that
+  the kind and the rest in Objects (ReviewRow). A line drawn in parts
+  has them with a tab between: a note its state (Resolved, Outdated, a
+  label) and where it is, a header the author, the age and "bot" for an
+  app, a folded card its state, where one at the top of the file was
+  made, who wrote it and the first line. The Markdown of a comment is one rlMarkup that
   LazInk wraps; code (between ``` fences) is not wrapped. A <details>
   block is its summary after "▸", and with "▾" the lines in it too
   when it is open (DetailsKey in FThreadFlips). }
 procedure TRepoFrame.ReviewLayout(AThread, AInner: integer; ALines: TStrings);
 var
   C: TCanvas;
-  Note, S, Head: string;
+  Note, S, Head, State: string;
+  Bot: boolean;
   Parts: TStringList;
   Segs: TStrings;
   i, k, Depth, HideBelow: integer;
@@ -752,19 +859,55 @@ var
     end;
   end;
 
+  { Where a thread that is on no line of the view was made. }
+  function Place: string;
+  var
+    n: integer;
+  begin
+    Result := '';
+    with FShown[AThread] do
+    begin
+      if Line > 0 then
+        n := Line
+      else
+        n := OriginalLine;
+      if OnFile then
+        Result := rsReviewOnFile
+      else if n <= 0 then
+        Exit
+      else if Outdated and LeftSide then
+        Result := Format(rsReviewWasRemovedLine, [n])
+      else if Outdated then
+        Result := Format(rsReviewWasLine, [n])
+      else if LeftSide then
+        Result := Format(rsReviewRemovedLine, [n])
+      else
+        Result := Format(rsReviewLine, [n]);
+    end;
+  end;
+
+  function OneLine(const AText: string): string;
+  begin
+    Result := StringReplace(AText, #9, ' ', [rfReplaceAll]);
+  end;
+
 begin
   ALines.Clear;
   C := FReviewMeasure.Canvas;
   with FShown[AThread] do
   begin
+    State := '';
+    if Resolved then
+      State := rsReviewResolved;
+    if Outdated then
+      State := State + IfThen(State <> '', ' · ', '') + rsReviewOutdated;
     if not ThreadOpen(AThread) then
     begin
-      if Resolved then
-        Note := rsReviewResolved
-      else if Outdated then
-        Note := rsReviewOutdated
-      else
-        Note := '';
+      { An outdated thread is at the top of the file, away from its
+        line: the folded card says which that was. }
+      Note := '';
+      if FThreadRows[AThread] = threadOnTop then
+        Note := Place;
       { The first line of text of the first comment, without its
         markup. }
       S := '';
@@ -780,47 +923,31 @@ begin
       finally
         Parts.Free;
       end;
-      Head := '▸ ';
-      if Note <> '' then
-        Head := Head + Note + ' · ';
-      Head := Head + ThreadAuthor(AThread, 0);
+      Head := ThreadAuthor(AThread, 0);
       if Length(Comments) > 1 then
         Head := Head + Format(rsReviewReplies, [Length(Comments) - 1]);
-      Add(Head + ': ' + S, rlFolded);
+      Add(State + #9 + Note + #9 + OneLine(Head) + #9 + OneLine(S), rlFolded);
       Exit;
     end;
     { What the place of the thread says, when there is something to say:
       for a finding, first how much it weighs. }
-    Note := SeverityLabel(Severity);
-    if Resolved then
-      Note := rsReviewResolved;
-    if Outdated then
-      Note := Note + IfThen(Note <> '', ' · ', '') + rsReviewOutdated;
-    if OnFile then
-      Note := Note + IfThen(Note <> '', ' · ', '') + rsReviewOnFile
-    else if FThreadRows[AThread] = threadOnTop then
-    begin
-      if Line > 0 then
-        k := Line
-      else
-        k := OriginalLine;
-      if LeftSide then
-        Note := Note + IfThen(Note <> '', ' · ', '') + Format(rsReviewRemovedLine, [k])
-      else if k > 0 then
-        Note := Note + IfThen(Note <> '', ' · ', '') + Format(rsReviewLine, [k]);
-    end
+    Note := '';
+    if not Resolved then
+      Note := SeverityLabel(Severity);
+    if OnFile or (FThreadRows[AThread] = threadOnTop) then
+      Note := Note + IfThen((Note <> '') and (Place <> ''), ' · ', '') + Place
     else if (StartLine > 0) and (StartLine < Line) then
       Note := Note + IfThen(Note <> '', ' · ', '') + Format(rsReviewLines, [StartLine, Line]);
-    if Note <> '' then
-      Add(Note, rlNote);
+    if (State <> '') or (Note <> '') then
+      Add(State + #9 + OneLine(Note), rlNote);
     for k := 0 to High(Comments) do
     begin
       if k > 0 then
         Add('', rlRule);
-      Head := ThreadAuthor(AThread, k);
-      S := ReviewAge(Comments[k].Created, LocalTimeToUniversal(Now));
-      if S <> '' then
-        Head := Head + ' · ' + S;
+      Head := OneLine(AuthorName(Comments[k].Author, Bot)) + #9 +
+        ReviewAge(Comments[k].Created, LocalTimeToUniversal(Now)) + #9;
+      if Bot then
+        Head := Head + rsReviewBot;
       Add(Head, rlHeader);
       Segs := ReviewSegments(Comments[k].Body);
       { The lines deeper than a closed block are left out. }
@@ -966,91 +1093,6 @@ begin
   SyncOldSide;
 end;
 
-{ The editor paints a line's gutter over the gaps under it as well, and
-  centers the number the change view puts there (gutter decor) in that
-  height. Over the cards the gutter is painted plain again and the
-  number put back next to its line. The block staples, the lines the
-  editor draws down a block of code after the text, run through the
-  cards under its lines, so the cards are painted again over them.
-  Called from OnDrawEditor, which comes after both. }
-procedure TRepoFrame.DrawGapGutter(AEd: TATSynEdit; C: TCanvas);
-var
-  Band, i, g, First, d, Line, Y, CharH, Below, GapTop: integer;
-  Decor: PATGutterDecorItem;
-begin
-  if (AEd.Gaps.Count = 0) or (FView <> gvChanges) then
-    Exit;
-  Band := AEd.Gutter.FindIndexByTag(ATEditorOptions.GutterTagBookmarks);
-  CharH := AEd.TextCharSize.Y;
-  try
-    i := 0;
-    while i < AEd.Gaps.Count do
-    begin
-      Line := AEd.Gaps[i].LineIndex;
-      { The gaps of one line, in a row. }
-      First := i;
-      Below := 0;
-      while (i < AEd.Gaps.Count) and (AEd.Gaps[i].LineIndex = Line) do
-      begin
-        Inc(Below, AEd.Gaps[i].Size);
-        Inc(i);
-      end;
-      if Line < 0 then
-      begin
-        { The gaps before the first line end where it starts. }
-        if AEd.Strings.Count = 0 then
-          Continue;
-        Y := -1;
-        GapTop := AEd.CaretPosToClientPos(Point(0, 0)).Y - Below;
-      end
-      else
-      begin
-        if not AEd.Strings.IsIndexValid(Line) or AEd.IsLineFolded(Line) then
-          Continue;
-        Y := AEd.CaretPosToClientPos(Point(0, Line)).Y;
-        { Under the last row of a wrapped line. }
-        GapTop := AEd.CaretPosToClientPos(Point(AEd.Strings.LinesLen[Line], Line)).Y + CharH;
-      end;
-      if (GapTop + Below < AEd.RectMain.Top) or (GapTop >= AEd.RectMain.Bottom) then
-        Continue;
-      for g := First to i - 1 do
-      begin
-        EditDrawGap(AEd, C, Rect(AEd.RectMain.Left, GapTop, AEd.RectMain.Right,
-          GapTop + AEd.Gaps[g].Size), AEd.Gaps[g]);
-        Inc(GapTop, AEd.Gaps[g].Size);
-      end;
-      if Line < 0 then
-        Continue;
-      C.Font.Name := AEd.Font.Name;
-      C.Font.Size := EditorFontSize(AEd);
-      C.Font.Style := [];
-      C.Clipping := True;
-      C.ClipRect := Rect(0, AEd.RectMain.Top, AEd.RectMain.Left, AEd.RectMain.Bottom);
-      C.Brush.Style := bsSolid;
-      C.Brush.Color := AEd.Colors.GutterBG;
-      C.FillRect(Rect(0, GapTop - Below, AEd.RectMain.Left, GapTop));
-      if Band < 0 then
-        Continue;
-      for d := 0 to AEd.GutterDecor.Count - 1 do
-      begin
-        Decor := AEd.GutterDecor.ItemPtr(d);
-        if Decor^.Data.LineNum <> Line then
-          Continue;
-        C.Brush.Style := bsSolid;
-        C.FillRect(Rect(AEd.Gutter[Band].Left, Y, AEd.Gutter[Band].Right, Y + CharH));
-        C.Brush.Style := bsClear;
-        C.Font.Color := Decor^.Data.TextColor;
-        C.TextOut(AEd.Gutter[Band].Right - C.TextWidth(Decor^.Data.TextAll),
-          Y + (CharH - C.TextHeight(Decor^.Data.TextAll)) div 2, Decor^.Data.TextAll);
-        Break;
-      end;
-    end;
-  finally
-    C.Clipping := False;
-    C.Brush.Style := bsSolid;
-  end;
-end;
-
 procedure TRepoFrame.ReviewRelayoutAsync(Data: PtrInt);
 begin
   if FView <> gvChanges then
@@ -1065,10 +1107,100 @@ var
   Ed: TATSynEdit;
   Lines: TStringList;
   Card: TRect;
-  Fill, Border, Dim, Accent, CodeFill: TColor;
-  i, y, H, Kind, W, Side, Right, Indent, k: integer;
-  First, HasLink: boolean;
+  Fill, Border, Dim, Accent, CodeFill, SugFill, SugBorder: TColor;
+  i, j, y, x, H, Kind, W, Side, Right, Indent, k, BoxH: integer;
+  First, HasLink, OnLink: boolean;
   Link: string;
+  Parts: TStringArray;
+
+  { Part N of a line drawn in parts (see ReviewLayout). }
+  function Part(N: integer): string;
+  begin
+    if N <= High(Parts) then
+      Result := Parts[N]
+    else
+      Result := '';
+  end;
+
+  { How wide the label S is, and the label itself at X in a row at Y
+    that is AH high: dimmed text in an outline with round ends. }
+  function PillWidth(const S: string): integer;
+  begin
+    ReviewFont(C, rlNote);
+    Result := C.TextWidth(S) + 2 * ReviewPillPad;
+  end;
+
+  procedure DrawPill(X, Y, AH: integer; const S: string);
+  var
+    TH, Top: integer;
+  begin
+    ReviewFont(C, rlNote);
+    TH := C.TextHeight('Ag');
+    Top := Y + (AH - TH) div 2;
+    C.Pen.Color := Border;
+    C.Brush.Style := bsSolid;
+    C.Brush.Color := Fill;
+    C.RoundRect(X, Top - 1, X + C.TextWidth(S) + 2 * ReviewPillPad, Top + TH + 1, TH + 2, TH + 2);
+    C.Brush.Style := bsClear;
+    C.Font.Color := Dim;
+    C.TextOut(X + ReviewPillPad, Top, S);
+  end;
+
+  { The tile of the author AName, D across: a disc in the author's
+    color with their letter, the agent's color and a sparkle for an AI
+    finding, a cog for an extension's card. }
+  procedure DrawAvatar(X, Y, D: integer; const AName: string);
+  var
+    Glyph: string;
+    Color: TColor;
+  begin
+    if FShown[AGap.Tag].Extension <> '' then
+    begin
+      Glyph := '⚙';
+      Color := ReviewAvatarColors[High(ReviewAvatarColors)];
+    end
+    else if FShown[AGap.Tag].Agent <> '' then
+    begin
+      Glyph := '✦';
+      Color := AgentColor;
+    end
+    else
+    begin
+      Glyph := AuthorInitial(AName);
+      Color := ReviewAvatarColors[AuthorColorIndex(AName, Length(ReviewAvatarColors))];
+    end;
+    SmoothEllipse(C, Rect(X, Y, X + D, Y + D), Color, Ed.GetCanvasScaleFactor);
+    ReviewFont(C, rlNote);
+    C.Font.Style := [fsBold];
+    C.Font.Color := clWhite;
+    C.Brush.Style := bsClear;
+    C.TextOut(X + (D - C.TextWidth(Glyph)) div 2, Y + (D - C.TextHeight(Glyph)) div 2, Glyph);
+  end;
+
+  { Text in the font of AKind and AColor at X in the row, cut to what
+    is left of it; X moves past it. }
+  procedure DrawPart(const AText: string; AKind: integer; AColor: TColor);
+  var
+    T: string;
+  begin
+    ReviewFont(C, AKind);
+    if (AText = '') or (Right - x < C.TextWidth('…')) then
+      Exit;
+    T := FitText(C, AText, Right - x);
+    C.Font.Color := AColor;
+    C.Brush.Style := bsClear;
+    C.TextOut(x, y + (H - C.TextHeight('Ag')) div 2, T);
+    Inc(x, C.TextWidth(T) + ReviewPartGap);
+  end;
+
+  procedure DrawState(const AState: string);
+  begin
+    if (AState = '') or (x + PillWidth(AState) > Right) then
+      Exit;
+    DrawPill(x, y, H, AState);
+    Inc(x, PillWidth(AState) + ReviewPartGap);
+  end;
+
 begin
   Ed := TATSynEdit(Sender);
   C.Brush.Style := bsSolid;
@@ -1089,14 +1221,18 @@ begin
     Fill := RGBToColor(37, 37, 38);
     Border := RGBToColor(62, 62, 62);
     Dim := RGBToColor(150, 150, 150);
-    CodeFill := RGBToColor(30, 30, 31);
+    CodeFill := RGBToColor(27, 27, 28);
+    SugFill := RGBToColor(27, 46, 33);
+    SugBorder := RGBToColor(46, 90, 58);
   end
   else
   begin
     Fill := RGBToColor(246, 248, 250);
     Border := RGBToColor(208, 215, 222);
     Dim := RGBToColor(110, 110, 110);
-    CodeFill := RGBToColor(234, 238, 242);
+    CodeFill := RGBToColor(255, 255, 255);
+    SugFill := RGBToColor(230, 255, 236);
+    SugBorder := RGBToColor(165, 215, 180);
   end;
   Link := CardLink(AGap.Tag);
   HasLink := Link <> '';
@@ -1129,64 +1265,20 @@ begin
       H := ReviewRowHeight(Lines, i, W - 2 * ReviewPadX);
       { A line in a <details> block is indented, a rule down the left of
         each level. }
-      Indent := RowDepth(Lines.Objects[i]) * ReviewIndent;
+      Indent := ReviewRowIndent(Lines.Objects[i]);
       k := RowDepth(Lines.Objects[i]);
       C.Pen.Color := Border;
       while k > 0 do
       begin
-        C.Line(Card.Left + ReviewPadX + (k - 1) * ReviewIndent + 4, y,
-          Card.Left + ReviewPadX + (k - 1) * ReviewIndent + 4, y + H);
+        x := Card.Left + ReviewPadX + Indent - (RowDepth(Lines.Objects[i]) - k + 1) * ReviewIndent + 4;
+        C.Line(x, y, x, y + H);
         Dec(k);
       end;
-      ReviewFont(C, Kind);
-      if Kind in [rlMarkup, rlDetails] then
-      begin
-        ReviewFont(C, rlBody);
-        if Kind = rlDetails then
-          C.Font.Color := Dim
-        else
-          C.Font.Color := Ed.Colors.TextFont;
-        C.Brush.Style := bsClear;
-        HTMLDrawOpt(C, Rect(Card.Left + ReviewPadX + Indent, y + 2, Card.Right - ReviewPadX, y + H), [],
-          Lines[i], ReviewInkOptions, FReviewInk);
-        Inc(y, H);
-        Continue;
-      end;
-      case Kind of
-        rlRule:
-          begin
-            C.Pen.Color := Border;
-            C.Line(Card.Left + ReviewPadX, y + H div 2, Card.Right - ReviewPadX, y + H div 2);
-          end;
-        rlCode:
-          begin
-            C.Brush.Style := bsSolid;
-            C.Brush.Color := CodeFill;
-            C.FillRect(Rect(Card.Left + ReviewPadX + Indent - 4, y, Card.Right - ReviewPadX + 4, y + H));
-          end;
-      end;
-      C.Brush.Style := bsClear;
-      if Kind in [rlNote, rlFolded] then
-        C.Font.Color := Dim
-      else
-        C.Font.Color := Ed.Colors.TextFont;
+      x := Card.Left + ReviewPadX + Indent;
       Right := Card.Right - ReviewPadX;
-      if First and HasLink and (Kind in [rlHeader, rlFolded]) then
-      begin
-        { The link takes the right end of the first header. }
-        ReviewFont(C, rlNote);
-        Right := Right - C.TextWidth(Link) - ReviewPadX;
-        ReviewFont(C, Kind);
-        if Kind = rlFolded then
-          C.Font.Color := Dim
-        else
-          C.Font.Color := Ed.Colors.TextFont;
-      end;
-      if Kind <> rlRule then
-        C.TextRect(Rect(Card.Left + ReviewPadX + Indent, y, Right, y + H),
-          Card.Left + ReviewPadX + Indent, y + 2,
-          FitText(C, Lines[i], Right - Card.Left - ReviewPadX - Indent));
-      if First and HasLink and (Kind in [rlHeader, rlFolded]) then
+      { The link takes the right end of the first header. }
+      OnLink := First and HasLink and (Kind in [rlHeader, rlFolded]);
+      if OnLink then
       begin
         First := False;
         ReviewFont(C, rlNote);
@@ -1194,10 +1286,83 @@ begin
           C.Font.Color := AgentColor
         else
           C.Font.Color := FLinkColor;
-        C.Brush.Color := Fill;
-        C.Brush.Style := bsSolid;
-        C.TextOut(Card.Right - ReviewPadX - C.TextWidth(Link), y + 2, Link);
         C.Brush.Style := bsClear;
+        Right := Right - C.TextWidth(Link);
+        C.TextOut(Right, y + (H - C.TextHeight('Ag')) div 2, Link);
+        Dec(Right, ReviewPadX);
+      end;
+      Parts := Lines[i].Split([#9]);
+      case Kind of
+        rlMarkup, rlDetails:
+          begin
+            ReviewFont(C, rlBody);
+            if Kind = rlDetails then
+              C.Font.Color := Dim
+            else
+              C.Font.Color := Ed.Colors.TextFont;
+            C.Brush.Style := bsClear;
+            HTMLDrawOpt(C, Rect(x, y + 2, Right, y + H), [], Lines[i], ReviewInkOptions, FReviewInk);
+          end;
+        rlRule:
+          begin
+            C.Pen.Color := Border;
+            C.Line(Card.Left + ReviewPadX, y + H div 2, Right, y + H div 2);
+          end;
+        rlNote:
+          begin
+            DrawState(Part(0));
+            DrawPart(Part(1), rlNote, Dim);
+          end;
+        rlFolded:
+          begin
+            DrawPart('▸', rlFolded, Dim);
+            DrawState(Part(0));
+            DrawPart(Part(1), rlFolded, Dim);
+            DrawPart(Part(2), rlFolded, Ed.Colors.TextFont);
+            DrawPart(Part(3), rlFolded, Dim);
+          end;
+        rlHeader:
+          begin
+            k := ReviewAvatarSize;
+            DrawAvatar(x, y + (H - k) div 2, k, Part(0));
+            Inc(x, k + ReviewAvatarGap);
+            DrawPart(Part(0), rlHeader, Ed.Colors.TextFont);
+            DrawState(Part(2));
+            DrawPart(Part(1), rlNote, Dim);
+          end;
+        rlCodeTop:
+          begin
+            { The box of the fence, down to the room under its lines. }
+            BoxH := H - ReviewCodeMargin;
+            j := i + 1;
+            while (j < Lines.Count) and (RowKind(Lines.Objects[j]) = rlCode) do
+            begin
+              Inc(BoxH, ReviewRowHeight(Lines, j, W - 2 * ReviewPadX));
+              Inc(j);
+            end;
+            Inc(BoxH, ReviewCodePad - ReviewCodeMargin);
+            C.Brush.Style := bsSolid;
+            if RowDetail(Lines.Objects[i]) = 0 then
+            begin
+              C.Pen.Color := SugBorder;
+              C.Brush.Color := SugFill;
+            end
+            else
+            begin
+              C.Pen.Color := Border;
+              C.Brush.Color := CodeFill;
+            end;
+            C.RoundRect(x, y + ReviewCodeMargin, Right, y + ReviewCodeMargin + BoxH, 8, 8);
+          end;
+        rlCode:
+          begin
+            Inc(x, ReviewCodeInset);
+            Dec(Right, ReviewCodeInset);
+            DrawPart(Lines[i], rlCode, Ed.Colors.TextFont);
+          end;
+        rlCodeEnd: ;
+      else
+        DrawPart(Lines[i], Kind, Dim);
       end;
       Inc(y, H);
     end;
@@ -1269,7 +1434,7 @@ begin
       begin
         ReviewFont(FReviewMeasure.Canvas, rlBody);
         Hit := HTMLHitTest(FReviewMeasure.Canvas, Rect(ReviewMargin + ReviewPadX +
-          RowDepth(Lines.Objects[i]) * ReviewIndent, y + 2,
+          ReviewRowIndent(Lines.Objects[i]), y + 2,
           ReviewMargin + W - ReviewPadX, y + H), Lines[i], ReviewInkOptions,
           APos.X, APos.Y, FReviewInk);
         if Hit.OnLink and (AnsiStartsText('https://', Hit.LinkName) or
@@ -1355,8 +1520,11 @@ begin
     Result := '';
 end;
 
-{ A file with review comments gets a speech bubble at the right end of
-  its row, with the number of open threads, gray when every thread is
+{ A file's row ends with its line counts, "+12 −3" in the header's green
+  and red, a side without lines left out and a binary file without
+  either; they are left out too where the name reaches that far. A file
+  with review comments gets a speech bubble left of them, with the
+  number of open threads, gray when every thread is
   resolved or outdated; after the name when that reaches further. The
   theme (tvoThemedDraw) marks a selected row behind its name alone, so
   the bubble keeps its colors there and nothing is filled under it. }
@@ -1366,32 +1534,70 @@ procedure TRepoFrame.FileTreeAdvancedCustomDrawItem(Sender: TCustomTreeView;
 var
   R: TRect;
   C: TCanvas;
-  Open, All, W, X: integer;
-  Num: string;
+  Open, All, W, X, Right, Stat, Y, Mark: integer;
+  Num, Path, Plus, Minus: string;
   Tint: TColor;
+  P: TGittanPalette;
 begin
   DefaultDraw := True;
   if (Stage <> cdPostPaint) or (Node.Data = nil) then
     Exit;
-  FileThreads(Node.GetTextPath, Open, All);
-  if All = 0 then
-    Exit;
+  Path := Node.GetTextPath;
   R := Node.DisplayRect(False);
   C := Sender.Canvas;
+  Right := R.Right - 8;
+  { The comments' mark first: it has the room before the counts, which
+    are left out when the row holds only one of the two, rather than
+    drawn under the mark. }
+  FileThreads(Path, Open, All);
+  Num := '';
+  if Open > 0 then
+    Num := IntToStr(Open);
+  Mark := 0;
+  if All > 0 then
+  begin
+    Mark := R.Height - 4 + 8;
+    if Num <> '' then
+      Inc(Mark, 3 + C.TextWidth(Num));
+  end;
+  Stat := StatIndexOf(Path);
+  if (Stat >= 0) and not FStats[Stat].Binary then
+  begin
+    Plus := '';
+    Minus := '';
+    if FStats[Stat].Added > 0 then
+      Plus := '+' + IntToStr(FStats[Stat].Added);
+    if FStats[Stat].Deleted > 0 then
+      Minus := '−' + IntToStr(FStats[Stat].Deleted);
+    W := C.TextWidth(Plus) + C.TextWidth(Minus);
+    if (Plus <> '') and (Minus <> '') then
+      Inc(W, 5);
+    if (W > 0) and (Right - W - Mark >= Node.DisplayTextRight + 8) then
+    begin
+      P := Palette;
+      Y := R.Top + (R.Height - C.TextHeight('0')) div 2;
+      C.Brush.Style := bsClear;
+      C.Font.Color := P.Deleted;
+      C.TextOut(Right - C.TextWidth(Minus), Y, Minus);
+      C.Font.Color := P.Added;
+      C.TextOut(Right - W, Y, Plus);
+      C.Brush.Style := bsSolid;
+      Right := Right - W - 8;
+    end;
+  end;
+  if All = 0 then
+    Exit;
   if Open > 0 then
     Tint := FLinkColor
   else if FDark then
     Tint := RGBToColor(150, 150, 150)
   else
     Tint := RGBToColor(110, 110, 110);
-  Num := '';
-  if Open > 0 then
-    Num := IntToStr(Open);
   { The icon takes a square 4 px smaller than the row (see DrawStatusIcon). }
   W := R.Height - 4;
   if Num <> '' then
     Inc(W, 3 + C.TextWidth(Num));
-  X := Max(R.Right - 8 - W, Node.DisplayTextRight + 8);
+  X := Max(Right - W, Node.DisplayTextRight + 8);
   DrawStatusIcon(C, HintComment, X, R.Top, R.Height, Tint);
   if Num <> '' then
   begin
