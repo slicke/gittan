@@ -740,6 +740,18 @@ begin
   FLines.Objects[2] := NoNewlineMark;
   AssertFalse('no CR before no newline',
     SameChange(FileChangesOf('a.txt', FLines, True, 1, 1)[0], C[0]));
+  { LF made CRLF, the text as it was: the preview marks the CR. The
+    pairs have the line alone. }
+  Lines([' one', '-two', '+two']);
+  FLines.Objects[2] := CrMark;
+  C := FileChangesOf('a.txt', FLines, True, 1, 1);
+  AssertTrue(C[0].Text, Pos(#10'+two' + CrNote, C[0].Text) > 0);
+  AssertTrue(C[0].Text, Pos(#10'-two'#10, C[0].Text) > 0);
+  AssertEquals('two', C[0].Pairs[0].New);
+  { Every line with a CR (a CRLF file): nothing to mark. }
+  FLines.Objects[1] := CrMark;
+  C := FileChangesOf('a.txt', FLines, True, 1, 1);
+  AssertEquals(0, Pos(CrNote, C[0].Text));
 end;
 
 procedure TComposeTest.TestFindJSONArray;

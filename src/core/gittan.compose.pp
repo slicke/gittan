@@ -26,6 +26,10 @@ const
   NoNewlineNote = '\ No newline at end of file';
 
 const
+  {** After a changed line of a block's text that ends in a CR, when
+    another changed line of the block does not: an edit of the line
+    ending alone shows so. The text alone has it, not the pairs. }
+  CrNote = ' '#$E2#$90#$8D;
   {** The unchanged lines a block's text has before and after it. }
   ComposeContext = 3;
   {** The most lines of a file taken whole that its text holds. }
@@ -240,12 +244,22 @@ resourcestring
 
 { The lines of the block at AFirst..ALast with the unchanged lines
   around it, up to ComposeContext and no further than the next block,
-  under its "@@ line N @@" line. }
+  under its "@@ line N @@" line. A block whose lines end otherwise, some
+  in a CR and some not, has CrNote after each that does: LF made CRLF
+  is two lines of the same text otherwise. }
 procedure AddBlockText(ALines: TStrings; AFirst, ALast, ANewLine: integer;
   AText: TStrings);
 var
   i, From, Till: integer;
+  Cr, Lf: boolean;
 begin
+  Cr := False;
+  Lf := False;
+  for i := AFirst to ALast do
+    if HasCr(ALines, i) then
+      Cr := True
+    else
+      Lf := True;
   From := AFirst;
   while (From > 0) and (AFirst - From < ComposeContext) and (ALines[From - 1][1] = ' ') do
     Dec(From);
@@ -256,7 +270,10 @@ begin
   AText.Add(Format('@@ line %d @@', [ANewLine]));
   for i := From to Till do
   begin
-    AText.Add(ALines[i]);
+    if Cr and Lf and (i >= AFirst) and (i <= ALast) and HasCr(ALines, i) then
+      AText.Add(ALines[i] + CrNote)
+    else
+      AText.Add(ALines[i]);
     { As git writes it: an edit of the last line's ending alone is two
       lines of the same text otherwise. }
     if HasNoNewline(ALines, i) then
