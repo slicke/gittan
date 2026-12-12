@@ -205,9 +205,14 @@ begin
           Exit;
         Break;
       end;
-  { The editor centers a row only when it is out of sight (an indent of
-    100 or more, negative to count from the top either way), so the view
-    starts at the top: a row in the first screen stays where it is. }
+  { A text just loaded has no wrap info (the load empties it and the
+    next paint builds it), and without it DoGotoPos finds no row to
+    scroll to once the editor is not in its virtual mode (folds, or
+    wrapping on). The editor centers a row only when it is out of sight
+    (an indent of 100 or more, negative to count from the top either
+    way), so the view starts at the top: a row in the first screen
+    stays where it is. }
+  Edit.UpdateWrapInfo(True);
   Edit.LineTop := 0;
   Edit.DoGotoPos(Point(0, Row), Point(-1, -1), 10, -100, True, FoldAction);
   { An editor not painted since it was shown (no bottom line yet) only
