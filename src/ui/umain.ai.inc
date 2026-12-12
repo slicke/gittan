@@ -657,13 +657,13 @@ begin
 end;
 
 { The commit HEAD is at, asked of git now; #0 on a branch without
-  commits (or when git cannot tell), as TGittanCommitJob.OnHead takes
-  it. }
+  commits, as TGittanCommitJob.OnHead takes it (HeadCommit), and #1
+  when git cannot tell, which no HEAD the job reads matches. }
 function TRepoFrame.ComposeHead: string;
 begin
-  Result := FRepo.CommitId('HEAD');
+  Result := HeadCommit(FRepo);
   if Result = '' then
-    Result := #0;
+    Result := #1;
 end;
 
 { What tells an edit of a file taken whole (a binary, a file past the

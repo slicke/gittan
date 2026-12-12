@@ -217,6 +217,22 @@ begin
     finally
       Job.Free;
     end;
+    { A HEAD git cannot read, here one on a tag of a blob, is not taken
+      for an unborn branch. }
+    WriteFile('blob.txt', 'blob');
+    Git(['add', 'blob.txt']);
+    Git(['tag', 'blob', ':blob.txt']);
+    Git(['rm', '-q', '--cached', 'blob.txt']);
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'blob.txt');
+    Git(['symbolic-ref', 'HEAD', 'refs/tags/blob']);
+    Job := Commit('a.txt', #0, False);
+    try
+      AssertFalse('an unreadable HEAD is not unborn', Job.Ok);
+      AssertTrue(Job.Error, Pos('could not tell', Job.Error) > 0);
+    finally
+      Job.Free;
+    end;
+    Git(['symbolic-ref', 'HEAD', 'refs/heads/unborn']);
     Job := Commit('a.txt', #0, False);
     try
       AssertTrue(Job.Error, Job.Ok);

@@ -58,7 +58,8 @@ type
       a checkout from outside the time git takes to start, no more. }
     property OnBranch: string read FOnBranch write FOnBranch;
     {** Before Start: the commit HEAD was agreed to be at (#0 for an
-      unborn branch), '' for wherever it is. Asked as OnBranch is, so a
+      unborn branch, as HeadCommit gives it), '' for wherever it is; a
+      HEAD git cannot read then is not committed on. Asked as OnBranch is, so a
       checkout or reset from outside does not have the commit made on
       a history nobody looked at. }
     property OnHead: string read FOnHead write FOnHead;
@@ -79,7 +80,29 @@ type
     property Error: string read FError;
   end;
 
+{** The commit HEAD is at in ARepo, #0 when HEAD names a branch git
+  has no commit for yet, '' when git cannot tell: a lookup of HEAD that
+  failed for a moment is not taken for an unborn branch, or a commit
+  agreed to there would be made on a first commit made from outside. }
+function HeadCommit(ARepo: TGittanRepo): string;
+
 implementation
+
+function HeadCommit(ARepo: TGittanRepo): string;
+var
+  Ref, Listed, Err: string;
+begin
+  Result := ARepo.CommitId('HEAD');
+  if (Result <> '') or (ARepo.Root = '') then
+    Exit;
+  if RunGitIn(ARepo.Root, ['symbolic-ref', '-q', 'HEAD'], Ref, Err) then
+  begin
+    Ref := Trim(Ref);
+    if (Ref <> '') and RunGitIn(ARepo.Root, ['for-each-ref', '--format=%(refname)', Ref],
+      Listed, Err) and (Trim(Listed) = '') then
+      Result := #0;
+  end;
+end;
 
 constructor TGittanCommitJob.Create(const ARoot, AMessage: string;
   APaths: TStrings; AAmend: boolean; const AParts: TGittanCommitParts;
@@ -135,11 +158,11 @@ begin
     end;
     if Made and (FOnHead <> '') then
     begin
-      Now := Repo.CommitId('HEAD');
+      Now := HeadCommit(Repo);
+      Made := (Now <> '') and (Now = FOnHead);
       if Now = '' then
-        Now := #0;
-      Made := Now = FOnHead;
-      if not Made then
+        FError := 'Not committed: git could not tell which commit HEAD is at.'
+      else if not Made then
         FError := 'Not committed: HEAD has moved to another commit since.';
     end;
     if Made then
