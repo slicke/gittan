@@ -2966,6 +2966,7 @@ begin
     AssertEquals('', HeadFile(FDir, 'a.txt'));
     AssertEquals('one'#10'two'#10'three'#10, HeadFile(FDir, 'b.txt'));
     AssertEquals('new'#10, HeadFile(FDir, 'staged.txt'));
+    AssertEquals('old path out of the index', '', Trim(Git(['ls-files', '--', 'a.txt'])));
     { Without a part, too. }
     Git(['mv', 'b.txt', 'c.txt']);
     AssertTrue(ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'b.txt'));

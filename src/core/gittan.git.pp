@@ -5970,13 +5970,17 @@ begin
           end;
           { An empty folder there holds no file to commit back, but git
             commit --only cannot index the path ("does not have a commit
-            checked out"); add -A in an index of its own takes the old
-            path out. }
+            checked out"); an index of its own takes the old path out by
+            its name alone (Gone), so a file that turns up under the
+            folder meanwhile is not added with it. }
           if not Same and DirectoryExists(FullPath(Fields[i])) and
             not LinkTargetAt(FullPath(Fields[i]), Source) and
             EmptyFolder(FullPath(Fields[i])) then
+          begin
             EmptyOld := True;
-          if Same then
+            Gone.Add(Fields[i]);
+          end
+          else if Same then
           begin
             Aliased.Add(Fields[i]);
             AliasedTo.Add(Path);
