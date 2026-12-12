@@ -272,6 +272,38 @@ begin
   {$ENDIF}
 end;
 
+{ After the commit AId with the subject ASubject (not an amend), a branch
+  that can be pushed as it is (it has an upstream and is not behind it,
+  so an amended pushed commit is left to Force Push) is offered the push
+  in a banner, one behind it the pull; False when neither is offered. }
+function TRepoFrame.OfferCommitRemote(const AId, ASubject: string): boolean;
+var
+  Subject: string;
+begin
+  Result := False;
+  if FHasUpstream and (FAhead > 0) and (FBehind = 0) and FPushItem.Enabled then
+  begin
+    FStatus.ShowMessage('', stNormal, 0);
+    FBanner.AddAction(Format(rsCommittedTitle, [Copy(AId, 1, 7)]), ASubject,
+      bkSuccess, BannerActionSeconds, rsPushAction, @CommitPushClick);
+    Result := True;
+  end
+  { Behind the upstream a push would be refused: the banner offers the
+    pull first, through Repository > Pull, which asks how to bring the
+    commits in (and about a rewritten branch). }
+  else if FHasUpstream and (FBehind > 0) and FPullItem.Enabled then
+  begin
+    FStatus.ShowMessage('', stNormal, 0);
+    if FBehind = 1 then
+      Subject := Format(rsCommittedBehindOne, [ASubject, FRepo.Upstream(FBranch)])
+    else
+      Subject := Format(rsCommittedBehind, [ASubject, FBehind, FRepo.Upstream(FBranch)]);
+    FBanner.AddAction(Format(rsCommittedTitle, [Copy(AId, 1, 7)]), Subject,
+      bkSuccess, BannerActionSeconds, rsPullAction, @MenuPullClick);
+    Result := True;
+  end;
+end;
+
 { The Push the banner after a commit offers: as Repository > Push, while
   nothing else runs. }
 procedure TRepoFrame.CommitPushClick(Sender: TObject);
@@ -1311,7 +1343,10 @@ begin
     { And on the branch the plan was agreed to for, which the job asks
       about itself as it starts. }
     if Planned then
+    begin
       FCommitJob.OnBranch := FComposeBranch;
+      FCommitJob.OnHead := FComposeHead;
+    end;
   finally
     Paths.Free;
   end;
@@ -1532,35 +1567,14 @@ begin
     else
       StatusNote(Format(rsCommitted, [Copy(Job.Id, 1, 7), Job.Message]));
   end
-  { One of several that Commit All makes: the last one's banner offers
-    the push. }
-  else if FComposing and (FComposeLeft > 0) then
+  { One of those Commit All makes: the status bar says it, and once
+    the plan is made ComposeEnd offers the push or pull for the last
+    one, as Push and Pull are dimmed while Commit All runs. }
+  else if FComposing then
     StatusNote(Format(rsCommitted, [Copy(Job.Id, 1, 7), Subject]))
-  { A branch that can be pushed as it is (it has an upstream and is not
-    behind it, so an amended pushed commit is left to Force Push) is
-    offered the push in a banner, one behind it the pull; otherwise the
-    status bar says it. }
-  else if not Amended and FHasUpstream and (FAhead > 0) and (FBehind = 0) and
-    FPushItem.Enabled then
-  begin
-    FStatus.ShowMessage('', stNormal, 0);
-    FBanner.AddAction(Format(rsCommittedTitle, [Copy(Job.Id, 1, 7)]), Subject,
-      bkSuccess, BannerActionSeconds, rsPushAction, @CommitPushClick);
-  end
-  { Behind the upstream a push would be refused: the banner offers the
-    pull first, through Repository > Pull, which asks how to bring the
-    commits in (and about a rewritten branch). }
-  else if not Amended and FHasUpstream and (FBehind > 0) and FPullItem.Enabled then
-  begin
-    FStatus.ShowMessage('', stNormal, 0);
-    if FBehind = 1 then
-      Subject := Format(rsCommittedBehindOne, [Subject, FRepo.Upstream(FBranch)])
-    else
-      Subject := Format(rsCommittedBehind, [Subject, FBehind, FRepo.Upstream(FBranch)]);
-    FBanner.AddAction(Format(rsCommittedTitle, [Copy(Job.Id, 1, 7)]), Subject,
-      bkSuccess, BannerActionSeconds, rsPullAction, @MenuPullClick);
-  end
-  else
+  { Otherwise the banner offers the push or pull (OfferCommitRemote), or
+    the status bar says it. }
+  else if Amended or not OfferCommitRemote(Job.Id, Subject) then
     StatusNote(Format(rsCommitted, [Copy(Job.Id, 1, 7), Subject]));
   if Job.Ok and (Job.Note <> '') then
     BannerError(rsCommitIndexStale, Job.Note);
@@ -1585,6 +1599,9 @@ begin
     if Job.Ok and not Moved and not Fixup then
     begin
       Inc(FComposeMade);
+      { HEAD moved with the plan's own commit, not from outside. }
+      FComposeHead := Job.Id;
+      FComposeSubject := Subject;
       Application.QueueAsyncCall(@ComposeNextAsync, 0);
     end
     else

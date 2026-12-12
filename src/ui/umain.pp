@@ -411,6 +411,12 @@ type
     {** The branch Commit All commits on (ComposeBranch), and the changes
       its commit being started was laid out from (ComposeAsSeen). }
     FComposeBranch: string;
+    { The commit HEAD is at for Commit All (ComposeHead): the one the
+      dialog was opened on, then each commit Commit All made. A checkout
+      or reset from outside stops it, a detached HEAD's too, which
+      ComposeBranch cannot tell from another. Of the last commit it
+      made, the subject, for the banner ComposeEnd offers the push in. }
+    FComposeHead, FComposeSubject: string;
     FComposeSeen: TGittanChanges;
     { For the first of FComposeSeen of each file in the commit being
       started, what the file held and its mode then (ComposeStamp,
@@ -2070,6 +2076,8 @@ type
     function ComposeKey(const AStat: TGittanFileStat; ADiff: boolean): string;
     procedure CarryComposeMemos(const AId, AParent: string);
     function ComposeBranch: string;
+    function ComposeHead: string;
+    function OfferCommitRemote(const AId, ASubject: string): boolean;
     function ComposeAsSeen(APaths: TStrings): boolean;
     function ComposeKindsOf(APaths: TStringList; AStatus: TStrings): TStringArray;
     procedure SaveComposeChoice;
@@ -3324,6 +3332,8 @@ resourcestring
     'Compose Commits has the rest';
   rsComposeBranch = 'Commit All stopped after %d of the plan''s commits, since another ' +
     'branch is checked out now: Commit > Compose Commits has the rest';
+  rsComposeMoved = 'Commit All stopped after %d of the plan''s commits, since HEAD ' +
+    'was moved to another commit from outside: Commit > Compose Commits has the rest';
   rsComposeChanged = 'Commit All stopped after %d of the plan''s commits, since the ' +
     'changes left have no message: Commit > Compose Commits has them';
   rsComposeMerged = 'Commit All stopped after %d of the plan''s commits, since git now ' +

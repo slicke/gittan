@@ -656,6 +656,16 @@ begin
     Result := #0;
 end;
 
+{ The commit HEAD is at, asked of git now; #0 on a branch without
+  commits (or when git cannot tell), as TGittanCommitJob.OnHead takes
+  it. }
+function TRepoFrame.ComposeHead: string;
+begin
+  Result := FRepo.CommitId('HEAD');
+  if Result = '' then
+    Result := #0;
+end;
+
 { What tells an edit of a file taken whole (a binary, a file past the
   limit of those diffed), which has no lines to compare: what it holds
   and its mode (FileFingerprint), '-' when it is not there. AOk is
@@ -1255,6 +1265,7 @@ begin
   FPlanAsked := False;
   FComposeOpen := True;
   FComposeBranch := ComposeBranch;
+  FComposeHead := ComposeHead;
   try
     Answer := ComposeCommits(FCommitPlan, Setup, Look, Index);
   finally
@@ -1405,6 +1416,16 @@ begin
     ComposeEnd(rsComposeBranch);
     Exit;
   end;
+  { Nor for another commit of it, or of a detached HEAD, which has no
+    name to tell: a reset or checkout from outside would have the rest
+    made on a history the user did not look at, and a push waiting for
+    the plan send the branch with part of it. Each commit Commit All
+    made moved FComposeHead along (CommitJobDone). }
+  if ComposeHead <> FComposeHead then
+  begin
+    ComposeEnd(rsComposeMoved);
+    Exit;
+  end;
   { A status git failed to give has no changes, and the plan would be
     read as all committed: it stays as it is for another try. }
   if not FStatsOk then
@@ -1522,6 +1543,8 @@ begin
       { StartCommit asks again after its questions. }
       if ComposeBranch <> FComposeBranch then
         ComposeEnd(rsComposeBranch)
+      else if ComposeHead <> FComposeHead then
+        ComposeEnd(rsComposeMoved)
       else
         ComposeEnd(rsComposeStopped);
     end;
@@ -1724,6 +1747,8 @@ end;
 { Commit All is over: with ANote when it stopped short, else how many
   commits it made, unless the last commit's banner says it. }
 procedure TRepoFrame.ComposeEnd(const ANote: string);
+var
+  Offer: boolean;
 begin
   FComposing := False;
   FComposeShown := nil;
@@ -1737,14 +1762,20 @@ begin
     FCoAuthors := nil;
     UpdateCommitOptions;
   end;
-  if ANote <> '' then
-    StatusNote(Format(ANote, [FComposeMade]), True)
-  else if FComposeMade = 1 then
-    StatusNote(rsComposeDoneOne)
-  else if FComposeMade > 1 then
-    StatusNote(Format(rsComposeDone, [FComposeMade]));
   UpdateSplitItem;
   UpdateRemoteItems;
+  { The last commit's banner offers the push or the pull, as a single
+    commit's does (CommitJobDone, which left it to here, Push being
+    dimmed while Commit All ran): not when the plan stopped short, nor
+    when a fetch, pull or push waits to go, which goes below. }
+  Offer := (ANote = '') and (FComposeMade > 0) and not FPendingRemote and
+    OfferCommitRemote(FComposeHead, FComposeSubject);
+  if ANote <> '' then
+    StatusNote(Format(ANote, [FComposeMade]), True)
+  else if not Offer and (FComposeMade = 1) then
+    StatusNote(rsComposeDoneOne)
+  else if not Offer and (FComposeMade > 1) then
+    StatusNote(Format(rsComposeDone, [FComposeMade]));
   { A fetch, pull or push asked for while the plan's commits were made
     waited for all of them (CommitJobDone): it goes once they are made,
     or with the background fetch's end when that still runs; a plan

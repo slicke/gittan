@@ -26,7 +26,7 @@ type
     FAmend: boolean;
     FParts: TGittanCommitParts;
     FOptions: TGittanCommitOptions;
-    FBranch, FOnBranch: string;
+    FBranch, FOnBranch, FOnHead: string;
     FRest: TGittanCommitParts;
     FOk, FBack: boolean;
     FId, FNote, FParent: string;
@@ -57,6 +57,11 @@ type
       not made on another: asked as the thread starts it, which leaves
       a checkout from outside the time git takes to start, no more. }
     property OnBranch: string read FOnBranch write FOnBranch;
+    {** Before Start: the commit HEAD was agreed to be at (#0 for an
+      unborn branch), '' for wherever it is. Asked as OnBranch is, so a
+      checkout or reset from outside does not have the commit made on
+      a history nobody looked at. }
+    property OnHead: string read FOnHead write FOnHead;
     {** Whether the commit was made. }
     property Ok: boolean read FOk;
     {** After MoveTo, when Ok: whether HEAD is back where it was; Error
@@ -127,6 +132,15 @@ begin
       Made := Now = FOnBranch;
       if not Made then
         FError := 'Not committed: another branch is checked out now.';
+    end;
+    if Made and (FOnHead <> '') then
+    begin
+      Now := Repo.CommitId('HEAD');
+      if Now = '' then
+        Now := #0;
+      Made := Now = FOnHead;
+      if not Made then
+        FError := 'Not committed: HEAD has moved to another commit since.';
     end;
     if Made then
     begin

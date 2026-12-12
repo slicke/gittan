@@ -30,6 +30,7 @@ type
     procedure TestCommits;
     procedure TestFails;
     procedure TestStopped;
+    procedure TestOnHead;
     procedure TestFreeRunning;
     procedure TestRemoteJob;
     procedure TestAbortFetch;
@@ -181,6 +182,75 @@ begin
     AssertTrue(Job.Error, Job.Ok);
   finally
     Job.Free;
+  end;
+end;
+
+{ A job given the commit HEAD was agreed to be at (OnHead) commits
+  there, #0 standing for a branch without commits, and nowhere else:
+  a detached HEAD moved to another commit with the same files, which
+  OnBranch cannot tell apart, is refused. }
+procedure TCommitJobTest.TestOnHead;
+var
+  Paths: TStringList;
+  Job: TGittanCommitJob;
+  First, Second: string;
+
+  function Commit(const AFile, AHead: string; ADetached: boolean): TGittanCommitJob;
+  begin
+    WriteFile(AFile, AFile);
+    Paths.Clear;
+    Paths.Add(AFile);
+    Result := TGittanCommitJob.Create(FDir, AFile, Paths, False);
+    if ADetached then
+      Result.OnBranch := #0;
+    Result.OnHead := AHead;
+    RunJob(Result);
+  end;
+
+begin
+  Paths := TStringList.Create;
+  try
+    { Unborn: #0 is HEAD, and a commit id is not. }
+    Job := Commit('a.txt', StringOfChar('0', 40), False);
+    try
+      AssertFalse('an unborn HEAD is not a commit', Job.Ok);
+    finally
+      Job.Free;
+    end;
+    Job := Commit('a.txt', #0, False);
+    try
+      AssertTrue(Job.Error, Job.Ok);
+      First := Job.Id;
+    finally
+      Job.Free;
+    end;
+    Git(['commit', '-q', '--allow-empty', '-m', 'second']);
+    Git(['checkout', '-q', '--detach', 'HEAD']);
+    Job := Commit('b.txt', First, True);
+    try
+      AssertFalse('HEAD moved from outside', Job.Ok);
+      AssertEquals('', Job.Id);
+      AssertTrue(Pos('HEAD has moved', Job.Error) > 0);
+    finally
+      Job.Free;
+    end;
+    Git(['checkout', '-q', '--detach', First]);
+    Job := Commit('b.txt', First, True);
+    try
+      AssertTrue(Job.Error, Job.Ok);
+      Second := Job.Id;
+    finally
+      Job.Free;
+    end;
+    { Its own commit moved HEAD: the next goes on from there. }
+    Job := Commit('c.txt', Second, True);
+    try
+      AssertTrue(Job.Error, Job.Ok);
+    finally
+      Job.Free;
+    end;
+  finally
+    Paths.Free;
   end;
 end;
 
