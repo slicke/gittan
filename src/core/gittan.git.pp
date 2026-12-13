@@ -283,6 +283,14 @@ type
   end;
   TGittanCommitParts = array of TGittanCommitPart;
 
+  {** A file of a commit to make and its FileFingerprint as the caller
+    looked at it: the commit is not made when the file is another once
+    it has been read for it (TGittanRepo.Commit's ASeen). }
+  TGittanSeenFile = record
+    Path, Stamp: string;
+  end;
+  TGittanSeenFiles = array of TGittanSeenFile;
+
   {** How a commit is made besides its message and files: with a
     Signed-off-by line of the committer (`--signoff`), without the
     pre-commit and commit-msg hooks (`--no-verify`), and not at all
@@ -517,11 +525,20 @@ type
       lock: git writes to what HEAD names then, so HEAD is read again
       afterwards, and a commit that went elsewhere is said as not made
       as agreed to (False, AId the commit written, '?' when it is not
-      found, the index left as it was). }
+      found, the index left as it was).
+
+      With ASeen the commit goes through an index of its own too, and
+      each of its files is looked at once that index has read the work
+      tree: one whose FileFingerprint is not the one given commits
+      nothing. The caller's look, the index's read and this look come in
+      that order, so a file the same at the first and the last was read
+      as the caller saw it, and an edit after the last is not in the
+      index; only an edit undone again between the two, to the byte,
+      would go in unseen. }
     function Commit(const AMessage: string; APaths: TStrings; AAmend: boolean;
       out AId: string; const AParts: TGittanCommitParts = nil;
       AOptions: TGittanCommitOptions = []; const AHead: string = '';
-      const ABranch: string = ''): boolean;
+      const ABranch: string = ''; const ASeen: TGittanSeenFiles = nil): boolean;
     {** The whole message of HEAD, without its trailing line ends; false
       before the first commit. }
     function HeadMessage(out AMessage: string): boolean;
@@ -5843,7 +5860,8 @@ end;
   gone. }
 function TGittanRepo.Commit(const AMessage: string; APaths: TStrings;
   AAmend: boolean; out AId: string; const AParts: TGittanCommitParts;
-  AOptions: TGittanCommitOptions; const AHead: string; const ABranch: string): boolean;
+  AOptions: TGittanCommitOptions; const AHead: string; const ABranch: string;
+  const ASeen: TGittanSeenFiles): boolean;
 var
   Output, Entry, Path, XY, Op, Err, SpecFile, AddFile, MsgFile, PartFile, Index,
     Source: string;
@@ -5968,7 +5986,7 @@ var
   var
     HeadId, HeadRef, Tip, Expected, Now, Left, Written: string;
     Parents: TStringArray;
-    Raced, Parted: boolean;
+    Raced, Parted, Readable: boolean;
     j, k: integer;
 
     { The branch HEAD names, '' for a detached HEAD. }
@@ -6321,6 +6339,17 @@ var
     end;
     if not Result then
       Exit;
+    { The files as the caller looked at them (ASeen), now that the index
+      has read them: one edited between that look and the read is
+      another now, and one edited from here on is not in the index. }
+    for j := 0 to High(ASeen) do
+      if (FileFingerprint(FullPath(ASeen[j].Path), Readable) <> ASeen[j].Stamp) or
+        not Readable then
+      begin
+        FError := 'Not committed: ' + ASeen[j].Path + ' was edited while the commit was ' +
+          'prepared.';
+        Exit(False);
+      end;
     WriteBytes(MsgFile, AMessage);
     Args := nil;
     AddCommitArgs(False);
@@ -6660,8 +6689,8 @@ begin
       none of them, and a branch checked out at the same commit since
       the caller looked would get the commit. }
     if ((Length(AParts) > 0) or (Untrack.Count > 0) or (Aliased.Count > 0) or EmptyOld or
-      (Gone.Count > 0) or (coNoOperation in AOptions) or (AHead <> '') or (ABranch <> '')) and
-      not Whole then
+      (Gone.Count > 0) or (coNoOperation in AOptions) or (AHead <> '') or (ABranch <> '') or
+      (Length(ASeen) > 0)) and not Whole then
       Exit(CommitThroughIndex);
     if Added.Count > 0 then
     begin

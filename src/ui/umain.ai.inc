@@ -825,6 +825,7 @@ var
   end;
 
 begin
+  FComposeChecked := nil;
   { A plan's commit adds one; Amend, ticked meanwhile from the keyboard
     while a failure's notice stayed, would replace HEAD with it. }
   if (ComposeBranch <> FComposeBranch) or (FRepo.Operation <> '') or
@@ -876,6 +877,9 @@ begin
         Stamp := ComposeStamp(Now[i].Path, Readable);
         if not Readable or (Stamp <> FComposeStamps[j]) then
           Exit(False);
+        SetLength(FComposeChecked, Length(FComposeChecked) + 1);
+        FComposeChecked[High(FComposeChecked)].Path := Now[i].Path;
+        FComposeChecked[High(FComposeChecked)].Stamp := Stamp;
       end;
       Inc(j);
     end;

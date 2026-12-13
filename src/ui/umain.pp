@@ -430,6 +430,11 @@ type
       by, and a block's pairs tell neither a mode nor the newline at the
       file's end. #0 for a file that could not be read. }
     FComposeStamps: array of string;
+    { The files ComposeAsSeen last found as they were laid out, each
+      with the stamp it had: the commit's job holds them to it once it
+      has read them (TGittanCommitJob.Seen), so an edit between the
+      look and the job's read is not committed. }
+    FComposeChecked: TGittanSeenFiles;
     { Of the files of the commit being started, path, #0 and its kind
       (TGittanChangeKind) for each of its entries in git status as the
       commit was laid out, sorted: a file taken out of the index meanwhile

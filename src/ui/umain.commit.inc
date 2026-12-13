@@ -1421,6 +1421,9 @@ begin
     begin
       FCommitJob.OnBranch := FComposeBranch;
       FCommitJob.OnHead := FComposeHead;
+      { And with its files as ComposeAsSeen just found them, which the
+        job looks at again once it has read them. }
+      FCommitJob.Seen := Copy(FComposeChecked);
     end;
   finally
     Held.Free;

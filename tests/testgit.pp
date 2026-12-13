@@ -109,6 +109,7 @@ type
     procedure TestCommitCherryPickRaced;
     procedure TestCommitCheckoutRaced;
     procedure TestCommitTipAdvanced;
+    procedure TestCommitSeen;
     procedure TestCommitBranchSwitched;
     procedure TestCommitPlannedWhole;
     procedure TestCommitBranchRenamed;
@@ -3326,6 +3327,49 @@ end;
   index.lock is held, against the branch agreed to and without one
   against the branch the index was made on. A branch agreed to that is
   not the one checked out commits nothing either. }
+{ A commit held to its files as they were looked at (ASeen): one edited
+  since is not committed, and neither is another file of the commit
+  with it; as it was looked at, it is. }
+procedure TGitRepoTest.TestCommitSeen;
+var
+  Paths: TStringList;
+  Seen: TGittanSeenFiles;
+  Id, Head: string;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  WriteFile('seen.txt', 'reviewed'#10);
+  WriteFile('other.txt', 'other'#10);
+  Seen := nil;
+  SetLength(Seen, 2);
+  Seen[0].Path := 'seen.txt';
+  Seen[0].Stamp := FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'seen.txt');
+  Seen[1].Path := 'other.txt';
+  Seen[1].Stamp := FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'other.txt');
+  Paths := TStringList.Create;
+  try
+    Paths.Add('seen.txt');
+    Paths.Add('other.txt');
+    WriteFile('seen.txt', 'edited since'#10);
+    AssertFalse('an edited file is not committed', FRepo.Commit('seen', Paths, False, Id, nil,
+      [], '', '', Seen));
+    AssertTrue(FRepo.Error, Pos('Not committed: seen.txt was edited', FRepo.Error) > 0);
+    AssertEquals('no commit made', Head, Trim(Git(['rev-parse', 'HEAD'])));
+    AssertEquals('nothing staged', '', Trim(Git(['diff', '--cached', '--name-only'])));
+    AssertFalse('no index.lock left', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/index.lock'));
+    WriteFile('seen.txt', 'reviewed'#10);
+    AssertTrue(FRepo.Error, FRepo.Commit('seen', Paths, False, Id, nil, [], '', '', Seen));
+    AssertEquals('reviewed'#10, HeadFile(FDir, 'seen.txt'));
+    AssertEquals('other'#10, HeadFile(FDir, 'other.txt'));
+  finally
+    Paths.Free;
+  end;
+end;
+
 procedure TGitRepoTest.TestCommitBranchSwitched;
 {$IFDEF UNIX}
 var

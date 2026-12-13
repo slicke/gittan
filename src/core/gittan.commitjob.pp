@@ -28,6 +28,7 @@ type
     FOptions: TGittanCommitOptions;
     FBranch, FOnBranch, FOnHead: string;
     FRest: TGittanCommitParts;
+    FSeen: TGittanSeenFiles;
     FOk, FBack: boolean;
     FId, FNote, FParent: string;
   protected
@@ -73,6 +74,10 @@ type
       cannot read after it is written (Id '?' when the id is not
       known). }
     property OnHead: string read FOnHead write FOnHead;
+    {** Before Start: the commit's files as they were looked at, each
+      with its FileFingerprint; one that is another once the commit has
+      read it is not committed (TGittanRepo.Commit's ASeen). }
+    property Seen: TGittanSeenFiles read FSeen write FSeen;
     {** Whether the commit was made. }
     property Ok: boolean read FOk;
     {** After MoveTo, when Ok: whether HEAD is back where it was; Error
@@ -183,7 +188,8 @@ begin
       if FBranch <> '' then
         Made := Repo.MoveToBranch(FBranch, FMessage, FPaths, FId, FBack, FParts, FRest, FOptions)
       else
-        Made := Repo.Commit(FMessage, FPaths, FAmend, FId, FParts, FOptions, FOnHead, FOnBranch);
+        Made := Repo.Commit(FMessage, FPaths, FAmend, FId, FParts, FOptions, FOnHead, FOnBranch,
+          FSeen);
       if Made then
       begin
         { Made it is, whatever the lookups after it do. }
