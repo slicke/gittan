@@ -2391,6 +2391,7 @@ type
     procedure UpdateSubjectCount;
     procedure CommitPushClick(Sender: TObject);
     procedure CommitPullClick(Sender: TObject);
+    procedure OfferRemote(const ATitle, ADetail, AAction: string; AHandler: TNotifyEvent);
     function OfferHeld: boolean;
     procedure ColorCommit;
     procedure CommitHeaderToggle(Sender: TObject);

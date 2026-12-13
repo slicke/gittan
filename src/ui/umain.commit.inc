@@ -284,9 +284,8 @@ begin
   if FHasUpstream and (FAhead > 0) and (FBehind = 0) and FPushItem.Enabled then
   begin
     FStatus.ShowMessage('', stNormal, 0);
-    FOfferHead := CheckoutId;
-    FBanner.AddAction(Format(rsCommittedTitle, [Copy(AId, 1, 7)]), ASubject,
-      bkSuccess, BannerActionSeconds, rsPushAction, @CommitPushClick);
+    OfferRemote(Format(rsCommittedTitle, [Copy(AId, 1, 7)]), ASubject, rsPushAction,
+      @CommitPushClick);
     Result := True;
   end
   { Behind the upstream a push would be refused: the banner offers the
@@ -299,11 +298,25 @@ begin
       Subject := Format(rsCommittedBehindOne, [ASubject, FRepo.Upstream(FBranch)])
     else
       Subject := Format(rsCommittedBehind, [ASubject, FBehind, FRepo.Upstream(FBranch)]);
-    FOfferHead := CheckoutId;
-    FBanner.AddAction(Format(rsCommittedTitle, [Copy(AId, 1, 7)]), Subject,
-      bkSuccess, BannerActionSeconds, rsPullAction, @CommitPullClick);
+    OfferRemote(Format(rsCommittedTitle, [Copy(AId, 1, 7)]), Subject, rsPullAction,
+      @CommitPullClick);
     Result := True;
   end;
+end;
+
+{ The banner that offers a push or pull (AHandler, CommitPushClick or
+  CommitPullClick) for what is checked out now, which FOfferHead keeps
+  for OfferHeld. The banner keeps its older messages under the newest,
+  and FOfferHead is one: an offer made before, for another checkout
+  perhaps, would be judged by this one's once this one is closed, so
+  the older offers are closed first. }
+procedure TRepoFrame.OfferRemote(const ATitle, ADetail, AAction: string;
+  AHandler: TNotifyEvent);
+begin
+  FBanner.CloseAction(@CommitPushClick);
+  FBanner.CloseAction(@CommitPullClick);
+  FOfferHead := CheckoutId;
+  FBanner.AddAction(ATitle, ADetail, bkSuccess, BannerActionSeconds, AAction, AHandler);
 end;
 
 { Whether what is checked out is still what the banner's push or pull

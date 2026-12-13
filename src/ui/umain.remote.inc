@@ -462,14 +462,12 @@ begin
           if FHasUpstream and (FAhead > 0) and (FBehind = 0) then
           begin
             MarkNews;
-            FOfferHead := CheckoutId;
             FBanner.DetailFont.Assign(Edit.Font);
             if FAhead = 1 then
-              FBanner.AddAction(Msg, rsPulledPushOne, bkSuccess, BannerActionSeconds,
-                rsPushAction, @CommitPushClick)
+              OfferRemote(Msg, rsPulledPushOne, rsPushAction, @CommitPushClick)
             else
-              FBanner.AddAction(Msg, Format(rsPulledPush, [FAhead]), bkSuccess,
-                BannerActionSeconds, rsPushAction, @CommitPushClick);
+              OfferRemote(Msg, Format(rsPulledPush, [FAhead]), rsPushAction,
+                @CommitPushClick);
           end
           else
             BannerSuccess(Msg);
