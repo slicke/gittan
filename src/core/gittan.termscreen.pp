@@ -166,7 +166,7 @@ type
     { The most FRepLeft holds. }
     function RepCredit: integer;
     procedure EraseLine(AMode: integer);
-    procedure InsertChars(ACount: integer);
+    procedure InsertChars(ACount: integer; APrinted: boolean = False);
     procedure DeleteChars(ACount: integer);
     procedure InsertLines(ACount: integer);
     procedure DeleteLines(ACount: integer);
@@ -902,7 +902,7 @@ begin
     LineFeed;
   end;
   if FInsert then
-    InsertChars(W);
+    InsertChars(W, True);
   with FLines[FY] do
   begin
     FixWide(FY, FX);
@@ -1002,14 +1002,20 @@ begin
   Inc(FVersion);
 end;
 
-procedure TGittanTermScreen.InsertChars(ACount: integer);
+{ ACount blank cells at the cursor, the rest of the row moved right:
+  ICH, or with APrinted the room insert mode makes for the character
+  Print writes there next. }
+procedure TGittanTermScreen.InsertChars(ACount: integer; APrinted: boolean);
 var
   i: integer;
   Cut: boolean;
 begin
   ACount := Min(ACount, FCols - FX);
-  { Blanks before the first row's text: it is no end of a word above. }
-  if (FY = 0) and (FX = 0) and (ACount > 0) then
+  { Blanks before the first row's text: it is no end of a word above.
+    A character printed there is text like any other, which may be
+    the one a line wrapped with, so the row above still goes on into
+    it, as when it is written over the cell. }
+  if (FY = 0) and (FX = 0) and (ACount > 0) and not APrinted then
     TopReplaced;
   with FLines[FY] do
   begin

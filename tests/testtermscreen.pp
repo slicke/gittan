@@ -278,6 +278,34 @@ begin
   finally
     S.Free;
   end;
+  { Insert mode: the character a line wraps with is put in by moving
+    the row right, which is no ICH: the row above still goes on into
+    it, and a copy gives the path whole. ICH there ends it. }
+  S := TGittanTermScreen.Create(10, 1, 4);
+  try
+    S.Write(Esc + '[4h/abc/defghb.c:1');
+    AssertEquals('/abc/defgh', S.RowText(-1));
+    AssertEquals('b.c:1', S.RowText(0));
+    AssertTrue('insert mode', S[-1]^.Wrapped);
+    AssertEquals('/abc/defghb.c:1', S.TextRange(-1, 0, 0, 10));
+    S.Write(#13'x');
+    AssertEquals('xb.c:1', S.RowText(0));
+    AssertTrue('printed at the start', S[-1]^.Wrapped);
+    S.Write(#13 + Esc + '[@');
+    AssertFalse('ICH', S[-1]^.Wrapped);
+  finally
+    S.Free;
+  end;
+  S := TGittanTermScreen.Create(10, 2, 2);
+  try
+    S.Write('aaaaaaaaaabbbbbbbbbbcc' + Esc + '[3J' + Esc + '[1;1H');
+    AssertTrue(S.LostWrapped);
+    S.Write(Esc + '[4hx');
+    AssertEquals('xbbbbbbbbb', S.RowText(0));
+    AssertTrue('insert mode, no history', S.LostWrapped);
+  finally
+    S.Free;
+  end;
   Ops := TStringArray.Create('[@', '[P', '[L', '[M', 'M', '[T');
   for i := 0 to High(Ops) do
   begin
