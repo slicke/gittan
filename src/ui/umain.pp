@@ -408,6 +408,12 @@ type
     { The Compose dialog is open: no second one over it. }
     FComposeOpen: boolean;
     FComposeLeft, FComposeMade: integer;
+    { Sign Off, Skip Hooks and the co-authors as they were when Commit
+      All was pressed, which the dialog told of: every commit of the
+      plan is made with these, whatever the More menu is set to while
+      they are made. }
+    FComposeSignOff, FComposeSkipHooks: boolean;
+    FComposeCoAuthors: TStringArray;
     {** The branch Commit All commits on (ComposeBranch), and the changes
       its commit being started was laid out from (ComposeAsSeen). }
     FComposeBranch: string;
@@ -2154,6 +2160,7 @@ type
     {** Commit All: commits the plan's first commit; CommitJobDone asks
       for the next. }
     procedure ComposeNext;
+    procedure ComposeOptionsBack;
     procedure KeepComposeShown;
     procedure ComposeNextAsync(Data: PtrInt);
     procedure ComposeEnd(const ANote: string);

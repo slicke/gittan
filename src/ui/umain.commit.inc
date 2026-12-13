@@ -1278,7 +1278,7 @@ var
   Parts: TGittanCommitParts;
   Options: TGittanCommitOptions;
   Err, Msg, Stale: string;
-  Planned, Skip, Retried: boolean;
+  Planned, Skip, Sign, Retried: boolean;
   Co: TStringArray;
   Held: TStringList;
 begin
@@ -1293,11 +1293,20 @@ begin
     Skip := FRetrySkipHooks;
     Co := Copy(FRetryCoAuthors);
   end
+  else if FComposing then
+  begin
+    { One of Commit All's: as they were when it was pressed. }
+    Skip := FComposeSkipHooks;
+    Co := Copy(FComposeCoAuthors);
+  end
   else
   begin
     Skip := FSkipHooks;
     Co := Copy(FCoAuthors);
   end;
+  Sign := FSignOff;
+  if FComposing then
+    Sign := FComposeSignOff;
   Retried := FRetryPlanned and not FComposing;
   FRetryPlanned := False;
   if (FCommitJob <> nil) or (FRemoteJob <> nil) or not FCanCommit or
@@ -1387,7 +1396,7 @@ begin
       end;
     end;
     Options := [];
-    if FSignOff then
+    if Sign then
       Include(Options, coSignOff);
     if Skip then
       Include(Options, coNoVerify);
@@ -1564,7 +1573,12 @@ begin
         commit of the plan that Commit All makes. Commit Again of a
         planned commit was made with its own (FRetrySkipHooks,
         FRetryCoAuthors): those of the More menu are left. }
-      if not (FComposing and (FComposeLeft > 0)) and not Retried then
+      if FComposing then
+      begin
+        if FComposeLeft = 0 then
+          ComposeOptionsBack;
+      end
+      else if not Retried then
       begin
         FSkipHooks := False;
         FCoAuthors := nil;
@@ -1697,8 +1711,7 @@ begin
       FRetryCoAuthors := Copy(FPlannedCoAuthors);
       if FComposeMade > 0 then
       begin
-        FSkipHooks := False;
-        FCoAuthors := nil;
+        ComposeOptionsBack;
         UpdateCommitOptions;
       end;
       { Compose... and the menu items were dimmed for Commit All, and
