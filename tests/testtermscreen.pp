@@ -27,6 +27,8 @@ type
     procedure TestScrollAndHistory;
     procedure TestLostWrapped;
     procedure TestScrollEndsWrap;
+    procedure TestResizeEndsWrap;
+    procedure TestEraseEndsWrap;
     procedure TestScrollRegion;
     procedure TestAltScreen;
     procedure TestWideAndCombining;
@@ -49,6 +51,7 @@ type
     procedure TestInsertDelete;
     procedure TestTabs;
     procedure TestJoinerThenTab;
+    procedure TestJoinerThenScroll;
     procedure TestModes;
     procedure TestCharWidth;
     procedure TestResizeSavedWrap;
@@ -374,6 +377,36 @@ begin
   finally
     S.Free;
   end;
+  { So does the one a wide character makes that finds the last column
+    of the last row free, with no wrap waiting, and no room in it. }
+  S := TGittanTermScreen.Create(10, 3, 10);
+  try
+    S.Write(Esc + '[3;1H' + '012345678' + '字');
+    AssertEquals('scrolled', 1, S.HistoryCount);
+    AssertEquals('012345678', S.RowText(1));
+    AssertTrue('goes on into the new row', S[1]^.Wrapped);
+    AssertEquals('字', S.RowText(2));
+    AssertEquals(2, S.CursorX);
+    AssertEquals(2, S.CursorY);
+    AssertEquals('012345678字', S.TextRange(1, 0, 2, -1));
+  finally
+    S.Free;
+  end;
+  { On the last row under the region the cursor stays where it is and
+    the text goes on over the same row: no line that goes on, so a row
+    added under it is another line. }
+  S := TGittanTermScreen.Create(10, 3, 10);
+  try
+    S.Write(Esc + '[1;2r' + Esc + '[3;1H' + A + 'bb');
+    AssertEquals('bb' + Copy(A, 3, 8), S.RowText(2));
+    AssertEquals(0, S.HistoryCount);
+    AssertFalse('under the region', S[2]^.Wrapped);
+    S.Resize(10, 4);
+    S.Write(Esc + '[4;1Hnew');
+    AssertEquals('bb' + Copy(A, 3, 8) + LineEnding + 'new', S.TextRange(2, 0, 3, -1));
+  finally
+    S.Free;
+  end;
   { A region under the first row: the row over it gets another row
     under it, scrolled up or down. }
   FScreen.Write(A + B + C + 'dd' + Esc + '[2;3r' + Esc + '[S');
@@ -416,6 +449,101 @@ begin
   FScreen.Write(Esc + '[T' + Esc + '[1;1H' + Esc + '[L' + Esc + '[M');
   FScreen.Write(Esc + '[?1049l');
   AssertTrue('the history''s line stays', FScreen[-1]^.Wrapped);
+end;
+
+procedure TTermScreenTest.TestResizeEndsWrap;
+const
+  Digits = '0123456789';
+var
+  S: TGittanTermScreen;
+begin
+  { Fewer rows with the cursor high up: the rows under it are cut off,
+    and the last one left went on into the first of them. Rows that
+    stay next to each other keep their wrap. }
+  S := TGittanTermScreen.Create(10, 3, 10);
+  try
+    S.Write(Digits + Digits + 'old' + Esc + '[H');
+    AssertTrue(S[1]^.Wrapped);
+    S.Resize(10, 2);
+    AssertTrue('still next to each other', S[0]^.Wrapped);
+    AssertFalse('its next row was cut off', S[1]^.Wrapped);
+    S.Resize(10, 3);
+    S.Write(Esc + '[3;1Hnew');
+    AssertEquals(Digits + Digits + LineEnding + 'new', S.TextRange(0, 0, 2, -1));
+  finally
+    S.Free;
+  end;
+  { The cursor at the bottom: the rows go into the history, none is cut
+    off, and the line is whole across it. }
+  S := TGittanTermScreen.Create(10, 3, 10);
+  try
+    S.Write(Digits + Digits + 'old');
+    S.Resize(10, 2);
+    AssertEquals(1, S.HistoryCount);
+    AssertTrue('into the history', S[-1]^.Wrapped);
+    AssertTrue(S[0]^.Wrapped);
+    AssertEquals(Digits + Digits + 'old', S.TextRange(-1, 0, 1, -1));
+  finally
+    S.Free;
+  end;
+  { The alternate screen is cut at the bottom. }
+  S := TGittanTermScreen.Create(10, 3, 10);
+  try
+    S.Write(Esc + '[?1049h' + Esc + '[H' + Digits + Digits + 'old' + Esc + '[H');
+    S.Resize(10, 2);
+    AssertTrue('alternate, still next to each other', S[0]^.Wrapped);
+    AssertFalse('alternate, cut off', S[1]^.Wrapped);
+  finally
+    S.Free;
+  end;
+  { The main screen behind the alternate one, and the alternate one
+    behind the main. }
+  S := TGittanTermScreen.Create(10, 3, 10);
+  try
+    S.Write(Digits + Digits + 'old' + Esc + '[H' + Esc + '[?47h');
+    S.Resize(10, 2);
+    S.Write(Esc + '[?47l');
+    AssertTrue('main behind', S[0]^.Wrapped);
+    AssertFalse('main behind, cut off', S[1]^.Wrapped);
+  finally
+    S.Free;
+  end;
+  S := TGittanTermScreen.Create(10, 3, 10);
+  try
+    S.Write(Esc + '[?47h' + Esc + '[H' + Digits + Digits + 'old' + Esc + '[?47l' +
+      Esc + '[H');
+    S.Resize(10, 2);
+    S.Write(Esc + '[?47h');
+    AssertTrue('alternate behind', S[0]^.Wrapped);
+    AssertFalse('alternate behind, cut off', S[1]^.Wrapped);
+  finally
+    S.Free;
+  end;
+end;
+
+procedure TTermScreenTest.TestEraseEndsWrap;
+const
+  A = 'AAAAAAAAAA';
+begin
+  { ECH through the last column takes the row's end, as EL 0 does: the
+    line goes on into no other row. Short of it the end stays. }
+  FScreen.Write(A + 'bb' + Esc + '[1;6H' + Esc + '[2X');
+  AssertTrue('ECH short of the end', FScreen[0]^.Wrapped);
+  FScreen.Write(Esc + '[5X');
+  AssertFalse('ECH through the end', FScreen[0]^.Wrapped);
+  AssertEquals('AAAAA' + LineEnding + 'bb', FScreen.TextRange(0, 0, 1, -1));
+  { An erase at the start of a row under the first leaves the row over
+    it alone: a line editor that draws a wrapped line's second row anew
+    erases it from its start and writes it again, and the line is still
+    one. }
+  FScreen.Write(Esc + '[2J' + Esc + '[H' + A + 'bb' + Esc + '[2;1H' + Esc + '[K');
+  AssertTrue('EL 0', FScreen[0]^.Wrapped);
+  FScreen.Write('cc' + Esc + '[2;1H' + Esc + '[2X');
+  AssertTrue('ECH', FScreen[0]^.Wrapped);
+  FScreen.Write('dd' + Esc + '[2;1H' + Esc + '[P' + Esc + '[@' + Esc + '[2K' +
+    Esc + '[J' + 'ee');
+  AssertTrue('DCH, ICH, EL 2, ED 0', FScreen[0]^.Wrapped);
+  AssertEquals(A + 'ee', FScreen.TextRange(0, 0, 1, -1));
 end;
 
 procedure TTermScreenTest.TestScrollRegion;
@@ -1089,6 +1217,39 @@ begin
   FScreen.Write(Esc + '[3;1H0123456789'#$E2#$80#$8D#9'b');
   AssertEquals('9'#$E2#$80#$8D'b', FScreen.CellText(FScreen[2]^.Cells[9]));
   AssertEquals('', FScreen.RowText(3));
+end;
+
+procedure TTermScreenTest.TestJoinerThenScroll;
+const
+  Zwj = #$E2#$80#$8D;
+begin
+  { SU takes the joiner's row from under the cursor: the next character
+    is one of its own, not lost on the blank cell. }
+  FScreen.Write('A' + Zwj + Esc + '[S' + 'B');
+  AssertEquals('A' + Zwj, FScreen.RowText(-1));
+  AssertEquals(' B', FScreen.RowText(0));
+  CheckCursor(2, 0);
+  { SD puts another row there, whose character it does not join. }
+  FScreen.Write(Esc + '[2J' + Esc + '[H' + 'X'#13#10'A' + Zwj + Esc + '[T' + 'B');
+  CheckRows(['', 'XB', 'A' + Zwj]);
+  AssertEquals('X', FScreen.CellText(FScreen[1]^.Cells[0]));
+  AssertEquals('B', FScreen.CellText(FScreen[1]^.Cells[1]));
+  { A wrap that was due there is over too: the row holds other text. }
+  FScreen.Write(Esc + '[2J' + Esc + '[H' + '0123456789' + Esc + '[S' + 'X');
+  AssertEquals('0123456789', FScreen.RowText(-1));
+  AssertEquals('         X', FScreen.RowText(0));
+  AssertFalse(FScreen[0]^.Wrapped);
+  { A cursor outside the region is on the row it was on: the joiner
+    still waits, either way. }
+  FScreen.Write(Esc + '[2J' + Esc + '[2;4r' + 'A' + Zwj + Esc + '[S' + 'B');
+  AssertEquals('A' + Zwj + 'B', FScreen.CellText(FScreen[0]^.Cells[0]));
+  FScreen.Write(Esc + '[H' + Esc + '[K' + 'A' + Zwj + Esc + '[T' + 'B');
+  AssertEquals('A' + Zwj + 'B', FScreen.CellText(FScreen[0]^.Cells[0]));
+  { Another screen under the cursor (47, 1047) ends it as well. }
+  FScreen.Write(Esc + '[r' + Esc + '[2J' + Esc + '[H' + 'A' + Zwj + Esc + '[?47h' + 'B');
+  AssertEquals(' B', FScreen.RowText(0));
+  FScreen.Write(Esc + '[?47l');
+  AssertEquals('A' + Zwj, FScreen.RowText(0));
 end;
 
 procedure TTermScreenTest.TestModes;

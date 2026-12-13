@@ -154,6 +154,8 @@ type
     procedure ScrollUp(ATop, ABottom, ACount: integer; AWrapped: boolean = False);
     procedure ScrollDown(ATop, ABottom, ACount: integer);
     procedure LineFeed(AWrapped: boolean = False);
+    procedure WrapLine;
+    procedure ScrollRegion(ACount: integer; ADown: boolean);
     procedure EndWrap(ARow: integer);
     procedure ReverseIndex;
     procedure CarriageReturn;
@@ -727,6 +729,32 @@ begin
   LeaveLast;
 end;
 
+{ The line goes on in the next row: a character wraps at the right
+  edge. On the last row under the scroll region the cursor stays where
+  it is and the text goes on over the same row, which goes on into no
+  other: no mark there, or rows added under it (Resize) would be joined
+  to it. }
+procedure TGittanTermScreen.WrapLine;
+begin
+  FLines[FY].Wrapped := (FY = FBottom) or (FY < FRows - 1);
+  CarriageReturn;
+  LineFeed(True);
+end;
+
+{ SU and SD. The cursor stays, and with it in the region the row under
+  it holds other text: what waited for the cell written last there (a
+  wrap, a joiner, the mark for the last column) is over, as after an
+  erase. A cursor outside the region is on the row it was on. }
+procedure TGittanTermScreen.ScrollRegion(ACount: integer; ADown: boolean);
+begin
+  if ADown then
+    ScrollDown(FTop, FBottom, ACount)
+  else
+    ScrollUp(FTop, FBottom, ACount);
+  if (FY >= FTop) and (FY <= FBottom) then
+    LeaveLast;
+end;
+
 procedure TGittanTermScreen.ReverseIndex;
 begin
   if FY = FTop then
@@ -906,11 +934,7 @@ begin
   end;
   if FWrapNext then
     if FAutoWrap then
-    begin
-      FLines[FY].Wrapped := True;
-      CarriageReturn;
-      LineFeed(True);
-    end
+      WrapLine
     else
       { Autowrap turned off since: the character goes over the last
         column, as in xterm. }
@@ -923,9 +947,7 @@ begin
       too. }
     FixWide(FY, FX);
     FLines[FY].Cells[FX] := BlankCell;
-    FLines[FY].Wrapped := True;
-    CarriageReturn;
-    LineFeed(True);
+    WrapLine;
   end;
   if FInsert then
     InsertChars(W, True);
@@ -1179,6 +1201,11 @@ begin
   FOther := T;
   FAlt := AOn;
   Inc(FAltSwitches);
+  { The cursor is on another screen's cell: what waited for the one
+    written last on the screen left (a wrap, a joiner, the mark for the
+    last column) is over. 1049 back restores the saved cursor's wrap
+    after this. }
+  LeaveLast;
   if AOn and AClear then
     for i := 0 to FRows - 1 do
       FLines[i] := NewRow(FCols);
@@ -1375,8 +1402,8 @@ begin
     'L': InsertLines(N);
     'M': DeleteLines(N);
     'P': DeleteChars(N);
-    'S': ScrollUp(FTop, FBottom, N);
-    'T': ScrollDown(FTop, FBottom, N);
+    'S': ScrollRegion(N, False);
+    'T': ScrollRegion(N, True);
     'X':
       begin
         { A wide character half in the range goes whole: its head left of
@@ -1387,6 +1414,10 @@ begin
           TopReplaced;
         ClearRow(FLines[FY], FX, FX + N - 1);
         FixWide(FY, Min(FX + N, FCols) - 1);
+        { Through the last column the row's end went, as with EL 0: the
+          line goes on into no other row. }
+        if FX + N >= FCols then
+          FLines[FY].Wrapped := False;
         { What is under the cursor went: no wrap waits, as in xterm. }
         LeaveLast;
         Inc(FVersion);
@@ -1949,12 +1980,17 @@ var
     SetLength(ALines, ARows);
     for k := Old to ARows - 1 do
       ALines[k] := NewRow(FCols);
+    { The row the last one left went on into is cut off. }
+    if ARows < Old then
+      ALines[ARows - 1].Wrapped := False;
   end;
 
   { The main screen, with its cursor on line AY: shrunk, the lines over
     the cursor's go to the history so it stays in view (blank lines
     under it go first); grown, lines come back from the history. How far
-    the lines moved down. }
+    the lines moved down. Rows that stay next to each other, in the
+    history too, keep their wraps; the last row left ends its line when
+    the rows under it were cut off. }
   function FitMain(var ALines: TRows; AY: integer): integer;
   var
     k, Lost, Back: integer;
@@ -1970,6 +2006,8 @@ var
       SetLength(Fresh, ARows);
       for k := 0 to ARows - 1 do
         Fresh[k] := ALines[k + Lost];
+      if Lost + ARows < FRows then
+        Fresh[ARows - 1].Wrapped := False;
       ALines := Fresh;
       Result := -Lost;
     end
