@@ -161,9 +161,13 @@ procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges;
   left is cannot be told then (the first of two undone moves the
   second up to where no line says it is the second), and going by
   order may have given a commit the other's; the user looks at the
-  plan before a commit of it is made. As many now as planned are each
-  the one they were, and with one committed the others stay on their
-  lines, so neither is among them. }
+  plan before a commit of it is made, and a commit left with nothing
+  by it gives its message to those that kept one of the edit, after
+  their own, so none is lost to the guess. As many now as planned are
+  paired in the order of their lines and not named, nor are the ones
+  left on their lines when one was committed. One undone and the same
+  edit made again elsewhere keeps the count: that is not seen here,
+  and is another block to ChangeLost only by the lines around it. }
 procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges;
   var AFollow: integer; out AMerged, AUnsure: TStringArray);
 
@@ -1016,6 +1020,8 @@ var
 begin
   AMerged := nil;
   AUnsure := nil;
+  Donor := nil;
+  SetLength(Donor, Length(APlan));
   Taken := nil;
   SetLength(Taken, Length(ANow));
   Done := nil;
@@ -1177,6 +1183,14 @@ begin
           Inc(k);
         if k > High(AUnsure) then
           Insert(APlan[i].Changes[j].Path, AUnsure, k);
+        { The one left may be the edit of a commit that got none: its
+          message goes to each commit that kept one, should it be left
+          with nothing, so the user has every message to look at. }
+        for k := 0 to High(Same) do
+          if Pairs[k] < 0 then
+            for p := 0 to High(Same) do
+              if Pairs[p] >= 0 then
+                GaveTo(Same[k].Commit, Same[p].Commit);
       end;
     end;
     for k := 0 to High(Same) do
@@ -1208,8 +1222,6 @@ begin
     last commit back (the commit just made is the first, and its lines
     are in no block now). Only when every line is one of theirs are the
     blocks theirs; an edit made meanwhile has lines of its own. }
-  Donor := nil;
-  SetLength(Donor, Length(APlan));
   { A file planned in blocks that is one whole change now (binary now,
     deleted, or taken out of the index): it goes to the first commit
     that had a block of it, the commits it empties give that one their

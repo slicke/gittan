@@ -1016,6 +1016,10 @@ begin
   SyncPlan(Plan, Now, Follow, Merged, Unsure);
   AssertEquals(1, Length(Unsure));
   AssertEquals('t.txt', Unsure[0]);
+  { Whichever commit got the one left has the other's message too. }
+  AssertEquals(1, Length(Plan));
+  AssertTrue(Plan[0].Message, Pos('Upper', Plan[0].Message) > 0);
+  AssertTrue(Plan[0].Message, Pos('Lower', Plan[0].Message) > 0);
   { The upper one committed: the lower stays on its line. }
   Twins(True);
   Lines([' a', ' y', ' z', ' b', ' c', '-x', '+y', '+z', ' i']);
