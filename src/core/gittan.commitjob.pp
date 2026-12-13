@@ -56,9 +56,11 @@ type
       detached HEAD), '' for whichever is checked out. The commit is
       not made on another: asked as the thread starts it, which leaves
       a checkout from outside the time git takes to start, no more, and
-      by a commit through an index of its own once more holding
-      index.lock (TGittanRepo.Commit's ABranch), after which none can
-      come. }
+      by the commit, made through an index of its own for it, once more
+      holding index.lock (TGittanRepo.Commit's ABranch), after which
+      none can come; a commit git wrote elsewhere all the same, the
+      branch renamed meanwhile, is said as not made (Ok false, Id
+      set). }
     property OnBranch: string read FOnBranch write FOnBranch;
     {** Before Start: the commit HEAD was agreed to be at (#0 for an
       unborn branch, as HeadCommit gives it), '' for wherever it is; a

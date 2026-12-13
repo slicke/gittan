@@ -155,7 +155,9 @@ function AbsorbTarget(ABlame: TGittanBlame; AFrom, ATo, ABefore, AAfter: integer
   the plan was built, a file changed since or cannot be read, a commit
   failed, the branch holds a merge commit, the rebase did not start, or
   nothing was chosen, with the fixup commits made before taken back
-  (ACommits 0), so the branch and the work tree are as they were, or
+  (ACommits 0), so the branch and the work tree are as they were (an
+  index.lock that could not be removed afterwards is said after AError
+  and leaves them taken back all the same), or
   ACommits as it was and rsAbsorbNotUndone after AError when taking them
   back failed; AConflicts and AStopped as
   RebaseInteractive gives them when the rebase stopped, which the Commit
@@ -614,15 +616,19 @@ var
     reset in its copy and put in place at the end, so no operation or
     checkout can begin between the looks and the writes. When anything
     is in the way nothing is taken back and rsAbsorbLeft says so. False,
-    with git's error after AError, when a reset failed. }
+    with git's error after AError, when a reset failed. Taken back they
+    are once the branch is moved and the new index in its place: an
+    index.lock that then cannot be removed is said after AError, with
+    its path, and is no fixup left on the branch (True). }
   function UndoCommits: boolean;
   var
-    SpecFile, Spec, Ref, Op, Why: string;
+    SpecFile, Spec, Ref, Op, Why, Left: string;
     i: integer;
   begin
     Result := False;
     Why := '';
     Op := '';
+    Left := '';
     try
       if not ARepo.LockIndex then
         Why := ARepo.Error
@@ -664,10 +670,19 @@ var
           else
           begin
             Result := ARepo.RunLocked(['--literal-pathspecs', 'reset', '-q', APlan.Head,
-              '--pathspec-from-file=' + SpecFile, '--pathspec-file-nul'], Output) and
-              ARepo.UnlockIndex(True);
+              '--pathspec-from-file=' + SpecFile, '--pathspec-file-nul'], Output);
             if not Result then
-              Err := ARepo.Error;
+              Err := ARepo.Error
+            else if not ARepo.UnlockIndex(True) then
+            begin
+              { The index is in place and the lock alone is left: taken
+                back all the same, and the lock said by itself. }
+              Result := ARepo.IndexWritten;
+              if Result then
+                Left := ARepo.Error
+              else
+                Err := ARepo.Error;
+            end;
           end;
         finally
           DeleteFile(SpecFile);
@@ -677,10 +692,12 @@ var
       { An index.lock that could not be removed is said with its path
         (after a reset that failed with it, Err has it already). }
       if not ARepo.UnlockIndex(False) then
+        Left := ARepo.Error;
+      if Left <> '' then
       begin
         if AError <> '' then
           AError := AError + LineEnding;
-        AError := AError + ARepo.Error;
+        AError := AError + Left;
       end;
     end;
     if not Result then

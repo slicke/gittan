@@ -48,6 +48,7 @@ type
     procedure TestRunMoved;
     procedure TestBuildMerges;
     procedure TestRunUndone;
+    procedure TestRunUndoneLockLeft;
     procedure TestRunUndoMoved;
     procedure TestRunUndoMerging;
     procedure TestRunRebaseRefused;
@@ -57,7 +58,7 @@ type
 implementation
 
 uses
-  {$ifdef unix}BaseUnix,{$endif} gittan.keep, gittan.discard;
+  {$ifdef unix}BaseUnix,{$endif} {$ifdef darwin}Process,{$endif} gittan.keep, gittan.discard;
 
 procedure TAbsorbTest.SetUp;
 begin
@@ -672,6 +673,80 @@ begin
   finally
     Plan.Free;
   end;
+end;
+
+{ The fixups taken back, the branch moved and the index put in place,
+  and index.lock then not to be removed (made unchangeable, chflags
+  uchg, right after the update-ref that moves the branch, by the script
+  git runs through here): they are taken back all the same (no fixup
+  left, rsAbsorbNotUndone not said), and the lock is said with its
+  path. }
+procedure TAbsorbTest.TestRunUndoneLockLeft;
+{$ifdef darwin}
+var
+  Plan: TGittanAbsorbPlan;
+  Commits: integer;
+  Conflicts, Stopped: boolean;
+  Err, Hook, Before, Wrapper, Lock, Output: string;
+{$endif}
+begin
+  {$ifdef darwin}
+  MakeBranch;
+  ChangeWorkTree;
+  Before := GitOut(['rev-parse', 'HEAD']);
+  Hook := IncludeTrailingPathDelimiter(FDir) + '.git' + PathDelim + 'hooks' + PathDelim +
+    'commit-msg';
+  ForceDirectories(ExtractFileDir(Hook));
+  Wrapper := IncludeTrailingPathDelimiter(FDir) + '.git' + PathDelim + 'git-then-uchg';
+  Lock := IncludeTrailingPathDelimiter(FRepo.GitDir) + 'index.lock';
+  with TStringList.Create do
+  try
+    TextLineBreakStyle := tlbsLF;
+    Add('#!/bin/sh');
+    Add('if grep -q "Change five" "$1"; then exit 1; fi');
+    Add('exit 0');
+    SaveToFile(Hook);
+    Clear;
+    Add('#!/bin/sh');
+    Add('"' + GitExe + '" "$@"');
+    Add('code=$?');
+    Add('case " $* " in');
+    Add('*" update-ref -m reset: moving to "*) chflags uchg .git/index.lock;;');
+    Add('esac');
+    Add('exit $code');
+    SaveToFile(Wrapper);
+  finally
+    Free;
+  end;
+  FpChmod(Hook, &755);
+  FpChmod(Wrapper, &755);
+  Plan := TGittanAbsorbPlan.Create;
+  try
+    AssertEquals('', Build(Plan, ['a.txt', 'b.txt', 'c.txt']));
+    SetGitExe(Wrapper);
+    try
+      AssertFalse('refused', AbsorbRun(FRepo, Plan, [True, True, True, True, True], [],
+        Commits, Conflicts, Stopped, Err));
+    finally
+      SetGitExe('');
+      RunCommand('chflags', ['nouchg', Lock], Output);
+    end;
+    AssertEquals('the lock is left', Lock, FRepo.LockLeft);
+    AssertTrue('still there', FileExists(Lock));
+    AssertTrue(DeleteFile(Lock));
+    AssertEquals(Err, 0, Commits);
+    AssertTrue(Err, Pos(Lock, Err) > 0);
+    AssertTrue(Err, Pos('could not be removed', Err) > 0);
+    AssertEquals(Err, 0, Pos(Copy(rsAbsorbNotUndone, 1, Pos('%', rsAbsorbNotUndone) - 1), Err));
+    AssertEquals('HEAD as it was', Before, GitOut(['rev-parse', 'HEAD']));
+    AssertEquals('Change beta|Change five|Change two|Base', Subjects);
+    AssertEquals('nothing staged', '', GitOut(['diff', '--cached', '--name-only']));
+    AssertEquals('one|two!!|three|four|five!|five-b|six!|seven|eight|nine|ten!',
+      ReadLines('a.txt'));
+  finally
+    Plan.Free;
+  end;
+  {$endif}
 end;
 
 { A fixup refused after one was made, with another commit put on the

@@ -306,10 +306,12 @@ type
     { The index.lock LockIndex holds (FIndexLocked), the index file it
       is the lock of (FIndexTarget, what a link at the index's path
       leads to), and the copy of the index git makes the new one in
-      meanwhile. FLockLeft is a lock UnlockIndex could not remove. }
+      meanwhile. FLockLeft is a lock UnlockIndex could not remove, and
+      FIndexWritten whether it put the new index in place. }
     FIndexLocked: boolean;
     FIndexLock: THandle;
     FLockedIndex, FIndexTarget, FLockLeft: string;
+    FIndexWritten: boolean;
     FBase: string;
     FWholeTree: boolean;
     FTempIndex: string;
@@ -499,6 +501,9 @@ type
       over them, and the real index takes the committed paths as the new
       HEAD has them, so what was left out shows as not staged; during a
       merge, a cherry-pick or a revert AParts go into the real index.
+      Outside those operations a commit with coNoOperation, AHead or
+      ABranch is made that way with whole files alone too, as git
+      commit --only holds to none of them.
       AOptions add a sign-off or skip the hooks. AHead, when given, is
       the commit HEAD was agreed to be at (#0 for an unborn branch, as
       HeadCommit in gittan.commitjob gives it): a commit made through
@@ -506,7 +511,13 @@ type
       as the parent it is to have, and with HEAD elsewhere then nothing
       is committed. ABranch, when given, is the branch agreed to (as
       Branch names it, #0 for a detached HEAD): such a commit is made
-      only while HEAD names it, asked again once index.lock is held. }
+      only while HEAD names it, asked again once index.lock is held.
+      The lock keeps a checkout out until git has written, not a
+      rename of the branch or another move of HEAD that takes no index
+      lock: git writes to what HEAD names then, so HEAD is read again
+      afterwards, and a commit that went elsewhere is said as not made
+      as agreed to (False, AId the commit written, '?' when it is not
+      found, the index left as it was). }
     function Commit(const AMessage: string; APaths: TStrings; AAmend: boolean;
       out AId: string; const AParts: TGittanCommitParts = nil;
       AOptions: TGittanCommitOptions = []; const AHead: string = '';
@@ -1118,11 +1129,17 @@ type
       was. False, with Error, when the new one could not be put there
       (the old one is left then), and when index.lock could not be
       removed, which LockLeft then names: no git writes the index
-      until that file is deleted. Nothing when no lock is held. }
+      until that file is deleted. IndexWritten tells the two apart.
+      Nothing when no lock is held. }
     function UnlockIndex(AWrite: boolean): boolean;
     {** The index.lock the last UnlockIndex could not remove; '' when it
-      removed it. }
+      removed it, which it takes as done only once the system says no
+      file is at that path. }
     property LockLeft: string read FLockLeft;
+    {** Whether the last UnlockIndex that gave a lock back put the new
+      index in place (AWrite, and the write went through), also when it
+      could not remove the lock afterwards. }
+    property IndexWritten: boolean read FIndexWritten;
     {** The copy of the index git works on while LockIndex holds the
       lock; '' when none is held. }
     property LockedIndex: string read FLockedIndex;
@@ -3629,11 +3646,41 @@ begin
   {$ENDIF}
 end;
 
+function PathAbsent(const AFull: string): boolean; forward;
+
+{ Whether the target ALink of a symbolic link is absolute as git takes
+  it (is_absolute_path): from the root, and on Windows from a drive
+  too. Elsewhere a colon or a backslash is a character of a name like
+  any other, and "a:index" a file beside the link. }
+function AbsoluteLink(const ALink: string): boolean;
+begin
+  {$IFDEF WINDOWS}
+  Result := (ALink <> '') and ((ALink[1] in ['/', '\']) or ((Length(ALink) > 1) and
+    (ALink[1] in ['A'..'Z', 'a'..'z']) and (ALink[2] = ':')));
+  {$ELSE}
+  Result := (ALink <> '') and (ALink[1] = '/');
+  {$ENDIF}
+end;
+
+{ APath up to its last separator, that one included: what a relative
+  link target is put after. Not ExtractFilePath, which cuts at a
+  backslash and a colon on every system. }
+function LinkFolder(const APath: string): string;
+var
+  i: integer;
+begin
+  i := Length(APath);
+  while (i > 0) and (APath[i] <> '/') {$IFDEF WINDOWS} and (APath[i] <> '\'){$ENDIF} do
+    Dec(i);
+  Result := Copy(APath, 1, i);
+end;
+
 { The file git locks and writes for the index: the index's path, or
   what a symbolic link there leads to, followed as git's lockfile does
   it (resolve_symlink): through five links at most, an absolute target
-  taken as it is and a relative one put in the place of the link's
-  name, the path not tidied, so the system reads it as it does git's.
+  (AbsoluteLink) taken as it is and a relative one put in the place of
+  the link's name, the path not tidied, so the system reads it as it
+  does git's.
   False, with Error, when nothing is open or the fifth link leads to
   one more: git locks beside that link then and would write its index
   over it, which is not followed here. }
@@ -3657,10 +3704,10 @@ begin
       Exit(True);
     if n > GitLinkDepth then
       Break;
-    if (Link[1] in AllowDirectorySeparators) or ((Length(Link) > 1) and (Link[2] = ':')) then
+    if AbsoluteLink(Link) then
       ATarget := Link
     else
-      ATarget := ExtractFilePath(ATarget) + Link;
+      ATarget := LinkFolder(ATarget) + Link;
   end;
   FError := 'The index is a symbolic link through too many others: ''' + IndexPath + '''.';
   Result := False;
@@ -3774,7 +3821,12 @@ end;
 
 { A lock that cannot be removed (the git directory read-only since,
   say) stays in every git's way: said with its path, after the error of
-  a write that failed too, and kept in LockLeft. }
+  a write that failed too, and kept in LockLeft. Removed it is only
+  when the system says nothing is at its path (PathAbsent): with the
+  folder closed to searching the removal fails and so does every look
+  for the file, which is still there when the folder opens again.
+  IndexWritten keeps the two apart for a caller: the new index in
+  place, whatever became of the lock. }
 function TGittanRepo.UnlockIndex(AWrite: boolean): boolean;
 var
   Lock, Left: string;
@@ -3783,11 +3835,13 @@ begin
   if not FIndexLocked then
     Exit;
   FLockLeft := '';
+  FIndexWritten := False;
   Lock := FIndexTarget + '.lock';
   if AWrite then
     try
       Result := FileExists(FLockedIndex) and
         WriteFileReplacing(FIndexTarget, ReadFileBytes(FLockedIndex), &666);
+      FIndexWritten := Result;
       if not Result then
         FError := 'The new index could not be written.';
     except
@@ -3798,7 +3852,7 @@ begin
       end;
     end;
   FileClose(FIndexLock);
-  if not DeleteFile(Lock) and FileExists(Lock) then
+  if not DeleteFile(Lock) and not PathAbsent(Lock) then
   begin
     FLockLeft := Lock;
     Left := 'The lock on the index could not be removed: delete ''' + Lock +
@@ -5946,6 +6000,91 @@ var
         FError := 'Not committed: another branch is checked out now.';
     end;
 
+    { ARef, a branch's ref or '' for a detached HEAD, as it is said. }
+    function RefSaid(const ARef: string): string;
+    begin
+      if ARef = '' then
+        Result := 'a detached HEAD'
+      else if Pos('refs/heads/', ARef) = 1 then
+        Result := 'the branch ' + Copy(ARef, Length('refs/heads/') + 1, MaxInt)
+      else
+        Result := ARef;
+    end;
+
+    { Whether ARev is the commit git just made: not the one HEAD was
+      at, with the tree the temporary index holds now (ATree, what git
+      committed from it, a hook's changes to it too) and, with AParent,
+      on the parent it was to have. Its id in AFound. }
+    function IsWritten(const ARev, ATree: string; AParent: boolean;
+      out AFound: string): boolean;
+    var
+      Listed, Tree: string;
+      Ids: TStringArray;
+    begin
+      AFound := '';
+      Result := False;
+      if (ATree = '') or
+        not RunGit(FRoot, ['rev-list', '--parents', '-n', '1', ARev], Listed) then
+        Exit;
+      Ids := Trim(Listed).Split([' ']);
+      if (Length(Ids) = 0) or (Ids[0] = '') or (Ids[0] = HeadId) then
+        Exit;
+      if AParent and (((Expected = '') and (Length(Ids) > 1)) or
+        ((Expected <> '') and ((Length(Ids) < 2) or (Ids[1] <> Expected)))) then
+        Exit;
+      Result := RunGit(FRoot, ['rev-parse', '--verify', '-q', Ids[0] + '^{tree}'], Tree) and
+        (Trim(Tree) = ATree);
+      if Result then
+        AFound := Ids[0];
+    end;
+
+    { Whether git wrote the commit somewhere else than the branch the
+      temporary index was made on (HeadRef), with FError saying where.
+      git commit writes to what HEAD names at the moment it writes, and
+      nothing binds it to a name: index.lock keeps a checkout out, but
+      a branch renamed (git branch -m) or a HEAD pointed elsewhere
+      (git symbolic-ref) takes no index lock, and a commit that does
+      not hold the lock can meet a checkout too. So HEAD is read again
+      once git has written: while it names the same branch nothing
+      moved. Naming another, the commit is looked for by what it is,
+      first on the branch it was meant for (a checkout after git wrote
+      it: the commit is where it belongs, and the caller goes on), then
+      at HEAD: found there, it went to the other branch, or to the
+      branch under its new name, and AId is that commit, the one
+      written. Found at neither it is made and unchecked (AId '?').
+      Either way the commit is not as agreed to, and the real index is
+      left as it was. }
+    function WrittenElsewhere: boolean;
+    var
+      After, Tree, Found: string;
+    begin
+      Result := False;
+      After := HeadBranch;
+      if After = HeadRef then
+        Exit;
+      if not RunGit(FRoot, ['write-tree'], Tree, Index) then
+        Tree := '';
+      Tree := Trim(Tree);
+      if (HeadRef <> '') and IsWritten(HeadRef, Tree, False, Found) then
+        Exit;
+      Result := True;
+      if IsWritten('HEAD', Tree, True, Found) then
+      begin
+        AId := Found;
+        FError := 'The commit was made on ' + RefSaid(After) + ', not on ' + RefSaid(HeadRef) +
+          ': HEAD was moved there, by a checkout or by a rename of the branch, while the ' +
+          'commit was made.';
+      end
+      else
+      begin
+        AId := '?';
+        FError := 'The commit was made but could not be checked: HEAD was moved from ' +
+          RefSaid(HeadRef) + ' to ' + RefSaid(After) + ' while it was made.';
+      end;
+      FError := FError + LineEnding +
+        'The index was left as it was, so the committed files may show as staged.';
+    end;
+
     { Whether git made the commit ACommit the end of an operation that
       began meanwhile, as its entry in the reflog of Tip (the branch, or
       HEAD) says ("commit (cherry-pick): ..."), with the operation's
@@ -6155,7 +6294,9 @@ var
         have passed for long) would get the commit, and under the lock
         no checkout comes after this look. Held against the branch
         agreed to, and against the one the index was made on, which
-        the commit is looked at on afterwards. }
+        the commit is looked at on afterwards. What takes no index
+        lock, a rename of the branch say, can still come between this
+        look and git's write: WrittenElsewhere finds that afterwards. }
       Now := HeadBranch;
       if not OnAgreedBranch(Now) then
         Exit(False);
@@ -6180,6 +6321,10 @@ var
       Result := RunGit(FRoot, Args, Output, Index);
       if not Result then
         Exit;
+      { On the branch it was made for, or said with the id of the
+        commit git wrote, wherever that is. }
+      if WrittenElsewhere then
+        Exit(False);
       { And should a merge have begun all the same (in the moment
         between its index and its MERGE_HEAD, or with the lock
         stale-removed by hand), the commit is its merge commit: said,
@@ -6429,8 +6574,14 @@ begin
       if Added.IndexOf(Path) >= 0 then
         Added.Delete(Added.IndexOf(Path));
 
+    { A commit held to something, to no operation (coNoOperation), a
+      branch (ABranch) or a commit (AHead), goes through the index of
+      its own with whole files alone too: git commit --only asks about
+      none of them, and a branch checked out at the same commit since
+      the caller looked would get the commit. }
     if ((Length(AParts) > 0) or (Untrack.Count > 0) or (Aliased.Count > 0) or EmptyOld or
-      (Gone.Count > 0)) and not Whole then
+      (Gone.Count > 0) or (coNoOperation in AOptions) or (AHead <> '') or (ABranch <> '')) and
+      not Whole then
       Exit(CommitThroughIndex);
     if Added.Count > 0 then
     begin
