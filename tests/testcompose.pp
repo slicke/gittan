@@ -31,6 +31,7 @@ type
     procedure TestOnePerFile;
     procedure TestSync;
     procedure TestSyncTwins;
+    procedure TestSyncTwinsUnsure;
     procedure TestSyncSwapped;
     procedure TestSyncWholeToBlocks;
     procedure TestSyncWholeEdited;
@@ -980,6 +981,61 @@ begin
   SyncPlan(Plan, Now, i);
   AssertEquals('the lower commit moved up', 0, i);
   AssertEquals('Lower', Plan[i].Message);
+end;
+
+{ The same edit in two commits, one of them undone: the one left is
+  told as unsure when it is not on the line it was, since no line says
+  which of the two it is; on its line, or with both there, or with both
+  in one commit, it is not. }
+procedure TComposeTest.TestSyncTwinsUnsure;
+var
+  C, Now: TGittanChanges;
+  Plan: TGittanComposePlan;
+  Merged, Unsure: TStringArray;
+  Follow: integer;
+
+  procedure Twins(ASplit: boolean);
+  begin
+    Lines([' a', '-x', '+y', '+z', ' b', ' c', '-x', '+y', '+z', ' i']);
+    C := FileChangesOf('t.txt', FLines, True, 4, 2);
+    AssertEquals(2, Length(C));
+    Plan := OneCommitPlan(C, 'Upper');
+    if ASplit then
+    begin
+      MoveChange(Plan, 0, 1, 1);
+      Plan[1].Message := 'Lower';
+    end;
+    Follow := -1;
+  end;
+
+begin
+  { The upper one undone: the lower moves up a line. }
+  Twins(True);
+  Lines([' a', ' x', ' b', ' c', '-x', '+y', '+z', ' i']);
+  Now := FileChangesOf('t.txt', FLines, True, 2, 1);
+  SyncPlan(Plan, Now, Follow, Merged, Unsure);
+  AssertEquals(1, Length(Unsure));
+  AssertEquals('t.txt', Unsure[0]);
+  { The upper one committed: the lower stays on its line. }
+  Twins(True);
+  Lines([' a', ' y', ' z', ' b', ' c', '-x', '+y', '+z', ' i']);
+  Now := FileChangesOf('t.txt', FLines, True, 2, 1);
+  SyncPlan(Plan, Now, Follow, Merged, Unsure);
+  AssertEquals('one committed', 0, Length(Unsure));
+  AssertEquals(1, Length(Plan));
+  AssertEquals('Lower', Plan[0].Message);
+  { Both there, lines come in above them. }
+  Twins(True);
+  Lines(['+new', ' a', '-x', '+y', '+z', ' b', ' c', '-x', '+y', '+z', ' i']);
+  Now := FileChangesOf('t.txt', FLines, True, 5, 2);
+  SyncPlan(Plan, Now, Follow, Merged, Unsure);
+  AssertEquals('both there', 0, Length(Unsure));
+  { Both in one commit: whichever is left is that commit's. }
+  Twins(False);
+  Lines([' a', ' x', ' b', ' c', '-x', '+y', '+z', ' i']);
+  Now := FileChangesOf('t.txt', FLines, True, 2, 1);
+  SyncPlan(Plan, Now, Follow, Merged, Unsure);
+  AssertEquals('one commit', 0, Length(Unsure));
 end;
 
 { Thousands of one edit in two commits, the later lines in the first:

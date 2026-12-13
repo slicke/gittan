@@ -3412,6 +3412,9 @@ resourcestring
   rsComposeMerged = 'Commit All stopped after %d of the plan''s commits, since git now ' +
     'shows blocks of %s as one: Commit > Compose Commits has it in the first commit it ' +
     'was in, with the messages';
+  rsComposeUnsure = 'Commit All stopped after %d of the plan''s commits, since %s has ' +
+    'the same change in several commits and it cannot be told any more which is which: ' +
+    'look at it in Commit > Compose Commits';
   rsPlanUnread = 'The changes of %s could not be read, so the plan was left as it is';
   rsComposeUnread = 'Commit All stopped after %d of the plan''s commits, since the ' +
     'changes of a file in the plan could not be read';

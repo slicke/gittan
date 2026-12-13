@@ -1467,7 +1467,7 @@ var
   Setup: TGittanComposeSetup;
   Look: TGittanComposeLook;
   Answer: TGittanComposeAction;
-  Merged: TStringArray;
+  Merged, Unsure: TStringArray;
   Shown: TGittanChanges;
   Index, Had, i, k: integer;
   Reviewed: TStringList;
@@ -1634,13 +1634,15 @@ begin
             StatusNote(Format(rsPlanUnread, [FComposeUnread]), True)
           else
           begin
-            SyncPlan(FCommitPlan, Changes, Index, Merged);
+            SyncPlan(FCommitPlan, Changes, Index, Merged, Unsure);
             { A file whose blocks are one whole change now went to one
               commit with the count unchanged: looked at again too. So is
               a file shown whole that stat tells was edited since, and a
-              block edited into one that took its place, the count the same. }
+              block edited into one that took its place, the count the same;
+              and a file with the same edit in several commits, of which
+              it cannot be told any more which is which. }
             if (Index < 0) or (Length(FCommitPlan[Index].Changes) <> Had) or
-              (Merged <> nil) or ShownRenamed(Index) or (ChangeLost(Shown, FCommitPlan[Index].Changes) <> '') or (WholeNotShown(Shown, FCommitPlan[Index].Changes) <> '') or
+              (Merged <> nil) or (Unsure <> nil) or ShownRenamed(Index) or (ChangeLost(Shown, FCommitPlan[Index].Changes) <> '') or (WholeNotShown(Shown, FCommitPlan[Index].Changes) <> '') or
               (WholeStampChanged(Shown, PlanStampsOf(Shown), FCommitPlan[Index].Changes) <> '') or
               { The kinds stat and the stamps were read with may be
                 older than the index: git is asked again. }
@@ -1750,7 +1752,7 @@ procedure TRepoFrame.ComposeNext;
 var
   i, At, Follow: integer;
   Next: TStringList;
-  Merged: TStringArray;
+  Merged, Unsure: TStringArray;
   Edited: string;
   Remaining: TGittanChanges;
   Readable: boolean;
@@ -1791,7 +1793,16 @@ begin
     Exit;
   end;
   Follow := -1;
-  SyncPlan(FCommitPlan, FComposeSeen, Follow, Merged);
+  SyncPlan(FCommitPlan, FComposeSeen, Follow, Merged, Unsure);
+  { The same edit in several commits, fewer of it now and one not where
+    it was: the commit to make may have been given another's, which is
+    the same lines and passes for its own (ChangeLost). }
+  if Unsure <> nil then
+  begin
+    ComposeEnd(StringReplace(Format(rsComposeUnsure, [FComposeMade, Unsure[0]]),
+      '%', '%%', [rfReplaceAll]));
+    Exit;
+  end;
   { Blocks git drew anew went into one commit: what that one takes is
     not what the user agreed to, so they look at it first. }
   if Merged <> nil then

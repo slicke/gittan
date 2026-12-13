@@ -154,6 +154,18 @@ procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges;
   var AFollow: integer);
 procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges;
   var AFollow: integer; out AMerged: TStringArray);
+{** With AUnsure, the files, each once, where it is not known which of
+  the same edit is which any more: changes with the same content that
+  commits of the plan share, fewer or more of them now than planned,
+  and one kept that is not on the line it was. Which commit's the one
+  left is cannot be told then (the first of two undone moves the
+  second up to where no line says it is the second), and going by
+  order may have given a commit the other's; the user looks at the
+  plan before a commit of it is made. As many now as planned are each
+  the one they were, and with one committed the others stay on their
+  lines, so neither is among them. }
+procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges;
+  var AFollow: integer; out AMerged, AUnsure: TStringArray);
 
 {** The files the commit AIndex takes, each once, in the plan's order. }
 function PlanPaths(const APlan: TGittanComposePlan; AIndex: integer): TStringArray;
@@ -957,6 +969,14 @@ end;
 
 procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges;
   var AFollow: integer; out AMerged: TStringArray);
+var
+  Unsure: TStringArray;
+begin
+  SyncPlan(APlan, ANow, AFollow, AMerged, Unsure);
+end;
+
+procedure SyncPlan(var APlan: TGittanComposePlan; const ANow: TGittanChanges;
+  var AFollow: integer; out AMerged, AUnsure: TStringArray);
 type
   TPlace = record
     Commit, Change: integer;
@@ -975,7 +995,7 @@ var
   NowOf, GoneOf: array of TIntegerDynArray;
   Whole: TIntegerDynArray;
   t, Target, Remaining: integer;
-  Fits: boolean;
+  Fits, Shared, Moved: boolean;
   FlatKey, NowKey: array of cardinal;
   FlatHead, FlatNext, NowHead, NowNext: TIntegerDynArray;
   i, j, k, p, q, f, g, n, Total, Size: integer;
@@ -995,6 +1015,7 @@ var
 
 begin
   AMerged := nil;
+  AUnsure := nil;
   Taken := nil;
   SetLength(Taken, Length(ANow));
   Done := nil;
@@ -1136,6 +1157,28 @@ begin
     end;
     Lines := Order;
     Pairs := PairInOrder(Planned, Lines);
+    { Another count of the same edit than planned, over more than one
+      commit, and one kept that is not where it was: which is which is
+      a guess (AUnsure). A list sorted by path, as the plan's changes
+      are not across commits. }
+    if (Length(Same) <> Length(Lines)) and (Length(Same) > 1) then
+    begin
+      Shared := False;
+      Moved := False;
+      for k := 0 to High(Same) do
+      begin
+        Shared := Shared or (Same[k].Commit <> Same[0].Commit);
+        Moved := Moved or ((Pairs[k] >= 0) and (Planned[k] <> Lines[Pairs[k]]));
+      end;
+      if Shared and Moved then
+      begin
+        k := 0;
+        while (k <= High(AUnsure)) and (AUnsure[k] <> APlan[i].Changes[j].Path) do
+          Inc(k);
+        if k > High(AUnsure) then
+          Insert(APlan[i].Changes[j].Path, AUnsure, k);
+      end;
+    end;
     for k := 0 to High(Same) do
       if Pairs[k] < 0 then
         Gone[Same[k].Commit][Same[k].Change] := True
