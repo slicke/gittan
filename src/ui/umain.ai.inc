@@ -916,6 +916,22 @@ begin
     for i := 0 to High(Renames) do
       if Renames[i] <> FComposeSources[i] then
         Exit(False);
+    { Each with its file for the job, which holds the status it stages
+      from to them: a file with no change of its own is added, without
+      a stamp. }
+    for i := 0 to High(Renames) do
+    begin
+      Stamp := Copy(Renames[i], 1, Pos(#0, Renames[i]) - 1);
+      j := 0;
+      while (j <= High(FComposeChecked)) and (FComposeChecked[j].Path <> Stamp) do
+        Inc(j);
+      if j > High(FComposeChecked) then
+      begin
+        SetLength(FComposeChecked, j + 1);
+        FComposeChecked[j].Path := Stamp;
+      end;
+      FComposeChecked[j].Source := Copy(Renames[i], Pos(#0, Renames[i]) + 1, MaxInt);
+    end;
     Result := True;
   finally
     Taken.Free;

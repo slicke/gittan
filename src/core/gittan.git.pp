@@ -288,6 +288,9 @@ type
     it has been read for it (TGittanRepo.Commit's ASeen). }
   TGittanSeenFile = record
     Path, Stamp: string;
+    {** The path git had the file renamed or copied from then, '' for
+      none; a Stamp of '' is a file held to this alone. }
+    Source: string;
   end;
   TGittanSeenFiles = array of TGittanSeenFile;
 
@@ -534,7 +537,11 @@ type
       that order, so a file the same at the first and the last was read
       as the caller saw it, and an edit after the last is not in the
       index; only an edit undone again between the two, to the byte,
-      would go in unseen. }
+      would go in unseen. The renames are held to ASeen too, in the
+      status the commit itself reads its paths from: a file git has
+      renamed or copied from another path than its Source, or from one
+      when it had none, or from none when it had one, commits nothing,
+      since the old path goes into the commit with the new one. }
     function Commit(const AMessage: string; APaths: TStrings; AAmend: boolean;
       out AId: string; const AParts: TGittanCommitParts = nil;
       AOptions: TGittanCommitOptions = []; const AHead: string = '';
@@ -5868,7 +5875,9 @@ var
   Fields, Chosen, Spec, Added, Untrack, Aliased, AliasedTo, Gone: TStringList;
   Args: TStringArray;
   Whole, Same, EmptyOld: boolean;
-  i: integer;
+  i, SeenFound: integer;
+  SeenAt: TStringList;
+  SeenMet: array of boolean;
 
   { Whether ADir holds nothing at all, no hidden file either. }
   function EmptyFolder(const ADir: string): boolean;
@@ -6343,8 +6352,9 @@ var
       has read them: one edited between that look and the read is
       another now, and one edited from here on is not in the index. }
     for j := 0 to High(ASeen) do
-      if (FileFingerprint(FullPath(ASeen[j].Path), Readable) <> ASeen[j].Stamp) or
-        not Readable then
+      if (ASeen[j].Stamp <> '') and
+        ((FileFingerprint(FullPath(ASeen[j].Path), Readable) <> ASeen[j].Stamp) or
+        not Readable) then
       begin
         FError := 'Not committed: ' + ASeen[j].Path + ' was edited while the commit was ' +
           'prepared.';
@@ -6598,7 +6608,17 @@ begin
   PartFile := TempFileName('gittan-part-');
   Index := '';
   EmptyOld := False;
+  SeenAt := TStringList.Create;
   try
+    SeenAt.UseLocale := False;
+    SeenAt.CaseSensitive := True;
+    SeenAt.Sorted := True;
+    SeenAt.Duplicates := dupIgnore;
+    for i := 0 to High(ASeen) do
+      if not SeenAt.Find(ASeen[i].Path, SeenFound) then
+        SeenAt.AddObject(ASeen[i].Path, TObject(PtrInt(i)));
+    SeenMet := nil;
+    SetLength(SeenMet, Length(ASeen));
     Chosen.CaseSensitive := True;
     Chosen.Sorted := True;
     Chosen.Duplicates := dupIgnore;
@@ -6621,6 +6641,24 @@ begin
       end;
       if (Entry[1] in ['R', 'C']) or (Entry[2] in ['R', 'C']) then
       begin
+        { The source as the caller saw it (ASeen), in the status the
+          paths below are taken from. }
+        if (i < Fields.Count) and (Length(ASeen) > 0) and (Chosen.IndexOf(Path) >= 0) then
+        begin
+          if SeenAt.Find(Path, SeenFound) then
+          begin
+            SeenFound := PtrInt(SeenAt.Objects[SeenFound]);
+            SeenMet[SeenFound] := True;
+          end
+          else
+            SeenFound := -1;
+          if (SeenFound < 0) or (ASeen[SeenFound].Source <> Fields[i]) then
+          begin
+            FError := Format('Not committed: git now has %s as renamed from %s, which is ' +
+              'not what was looked at.', [Path, Fields[i]]);
+            Exit(False);
+          end;
+        end;
         if (i < Fields.Count) and (Pos('R', XY) > 0) and (Chosen.IndexOf(Path) >= 0) then
         begin
           { A rename in case alone on a volume that ignores case finds
@@ -6676,6 +6714,13 @@ begin
         not LinkTargetAt(FullPath(Path), Source) then
         Gone.Add(Path);
     end;
+    for i := 0 to High(ASeen) do
+      if (ASeen[i].Source <> '') and not SeenMet[i] then
+      begin
+        FError := Format('Not committed: git no longer has %s as renamed from %s.',
+          [ASeen[i].Path, ASeen[i].Source]);
+        Exit(False);
+      end;
     { A file taken out of the index but kept (git rm --cached) is
       untracked too, and is not to go back in. }
     Added.CaseSensitive := True;
@@ -6733,6 +6778,7 @@ begin
     if RunGit(FRoot, ['rev-parse', 'HEAD'], Output) then
       AId := Trim(Output);
   finally
+    SeenAt.Free;
     Fields.Free;
     Chosen.Free;
     Spec.Free;

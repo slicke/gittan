@@ -110,6 +110,7 @@ type
     procedure TestCommitCheckoutRaced;
     procedure TestCommitTipAdvanced;
     procedure TestCommitSeen;
+    procedure TestCommitSeenRename;
     procedure TestCommitBranchSwitched;
     procedure TestCommitPlannedWhole;
     procedure TestCommitBranchRenamed;
@@ -3365,6 +3366,68 @@ begin
     AssertTrue(FRepo.Error, FRepo.Commit('seen', Paths, False, Id, nil, [], '', '', Seen));
     AssertEquals('reviewed'#10, HeadFile(FDir, 'seen.txt'));
     AssertEquals('other'#10, HeadFile(FDir, 'other.txt'));
+  finally
+    Paths.Free;
+  end;
+end;
+
+{ A commit held to its renames as they were looked at (ASeen's Source):
+  two files of the same bytes, one staged as deleted and the new path
+  added, which git pairs; with the other deleted in its place git takes
+  that one for the source, and nothing is committed, nor when the file
+  was no rename then, or is none now. As it was looked at, it is. }
+procedure TGitRepoTest.TestCommitSeenRename;
+var
+  Paths: TStringList;
+  Seen: TGittanSeenFiles;
+  Id, Head, Text: string;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Text := 'the same lines'#10'in both of them'#10'for git to pair'#10;
+  WriteFile('one.txt', Text);
+  WriteFile('two.txt', Text);
+  Git(['add', 'one.txt', 'two.txt']);
+  Git(['commit', '-q', '-m', 'twins']);
+  AssertTrue(FRepo.Open(FDir));
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['mv', 'one.txt', 'new.txt']);
+  Seen := nil;
+  SetLength(Seen, 1);
+  Seen[0].Path := 'new.txt';
+  Seen[0].Stamp := FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'new.txt');
+  Paths := TStringList.Create;
+  try
+    Paths.Add('new.txt');
+    { Looked at as no rename. }
+    AssertFalse('a rename not looked at', FRepo.Commit('moved', Paths, False, Id, nil, [],
+      '', '', Seen));
+    AssertTrue(FRepo.Error, Pos('renamed from one.txt', FRepo.Error) > 0);
+    { Looked at as a rename of the other twin. }
+    Seen[0].Source := 'two.txt';
+    AssertFalse('another source', FRepo.Commit('moved', Paths, False, Id, nil, [], '', '',
+      Seen));
+    AssertTrue(FRepo.Error, Pos('renamed from one.txt', FRepo.Error) > 0);
+    AssertEquals('no commit made', Head, Trim(Git(['rev-parse', 'HEAD'])));
+    { As it is. }
+    Seen[0].Source := 'one.txt';
+    AssertTrue(FRepo.Error, FRepo.Commit('moved', Paths, False, Id, nil, [], '', '', Seen));
+    AssertEquals(Text, HeadFile(FDir, 'new.txt'));
+    AssertEquals('the old path went with it', '', Trim(Git(['ls-files', 'one.txt'])));
+    { A plain edit looked at as a rename is none now. }
+    WriteFile('two.txt', Text + 'more'#10);
+    Paths.Clear;
+    Paths.Add('two.txt');
+    Seen[0].Path := 'two.txt';
+    Seen[0].Stamp := '';
+    Seen[0].Source := 'gone.txt';
+    Head := Trim(Git(['rev-parse', 'HEAD']));
+    AssertFalse('no rename any more', FRepo.Commit('edit', Paths, False, Id, nil, [], '', '',
+      Seen));
+    AssertTrue(FRepo.Error, Pos('no longer has two.txt as renamed from gone.txt',
+      FRepo.Error) > 0);
+    AssertEquals('no commit made', Head, Trim(Git(['rev-parse', 'HEAD'])));
   finally
     Paths.Free;
   end;
