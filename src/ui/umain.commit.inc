@@ -1304,9 +1304,13 @@ begin
     Skip := FSkipHooks;
     Co := Copy(FCoAuthors);
   end;
+  { Sign Off as the plan was approved with, for its commits and for
+    Commit Again of one that failed; the menu's for any other. }
   Sign := FSignOff;
   if FComposing then
-    Sign := FComposeSignOff;
+    Sign := FComposeSignOff
+  else if FRetryPlanned then
+    Sign := FRetrySignOff;
   Retried := FRetryPlanned and not FComposing;
   FRetryPlanned := False;
   if (FCommitJob <> nil) or (FRemoteJob <> nil) or not FCanCommit or
@@ -1711,6 +1715,7 @@ begin
         StatusNote(rsComposeWaitingDropped, True);
       end;
       FRetrySkipHooks := coNoVerify in Job.Options;
+      FRetrySignOff := coSignOff in Job.Options;
       FRetryCoAuthors := Copy(FPlannedCoAuthors);
       if FComposeMade > 0 then
       begin

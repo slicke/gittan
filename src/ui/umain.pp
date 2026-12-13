@@ -413,6 +413,9 @@ type
       plan is made with these, whatever the More menu is set to while
       they are made. }
     FComposeSignOff, FComposeSkipHooks: boolean;
+    { ComposeOptionsBack put Skip Hooks and the co-authors back for
+      this run of Commit All already. }
+    FComposeOptionsBack: boolean;
     FComposeCoAuthors: TStringArray;
     {** The branch Commit All commits on (ComposeBranch), and the changes
       its commit being started was laid out from (ComposeAsSeen). }
@@ -1236,7 +1239,7 @@ type
     FNoticePlanned, FRetryPlanned: boolean;
     { Skip Hooks and the co-authors the failed planned commit was made
       with, which ComposeEnd put back: Commit Again uses them again. }
-    FRetrySkipHooks: boolean;
+    FRetrySkipHooks, FRetrySignOff: boolean;
     FRetryCoAuthors: TStringArray;
     { The co-authors the planned commit under way was made with, which
       the More menu may change while it runs: FRetryCoAuthors when it

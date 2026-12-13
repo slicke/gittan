@@ -1549,12 +1549,19 @@ begin
     dialog says. }
   FSignOff := FRepo.SignOff(FRepoConfig.SignOff);
   UpdateCommitOptions;
-  if FSignOff then
+  { Kept as the dialog is told them, for the commits of Commit All: a
+    refresh while the dialog is open may read Sign Off anew (the
+    repository's config edited from outside), and the commits would
+    then be made otherwise than it says. }
+  FComposeSignOff := FSignOff;
+  FComposeSkipHooks := FSkipHooks;
+  FComposeCoAuthors := Copy(FCoAuthors);
+  if FComposeSignOff then
     Setup.Options := rsSignOffItem;
-  if FSkipHooks then
+  if FComposeSkipHooks then
     Setup.Options := Setup.Options + ', ' + rsSkipHooksItem;
-  for i := 0 to High(FCoAuthors) do
-    Setup.Options := Setup.Options + ', ' + Format(rsComposeCoAuthor, [FCoAuthors[i]]);
+  for i := 0 to High(FComposeCoAuthors) do
+    Setup.Options := Setup.Options + ', ' + Format(rsComposeCoAuthor, [FComposeCoAuthors[i]]);
   if Copy(Setup.Options, 1, 2) = ', ' then
     Delete(Setup.Options, 1, 2);
   { The lines of a change as the change view shows them. }
@@ -1612,12 +1619,11 @@ begin
       FShownPaths := nil;
       FShownKept := nil;
       KeepComposeShown;
-      { As the dialog told of them: the More menu stays enabled while
-        the commits are made, and a change there is for a later commit
-        by hand, not for the rest of the plan. }
-      FComposeSignOff := FSignOff;
-      FComposeSkipHooks := FSkipHooks;
-      FComposeCoAuthors := Copy(FCoAuthors);
+      { With the options as the dialog told of them (FComposeSignOff
+        and the others, taken as it opened): the More menu stays
+        enabled while the commits are made, and a change there is for
+        a later commit by hand, not for the rest of the plan. }
+      FComposeOptionsBack := False;
       FComposing := True;
       FComposeLeft := Length(FCommitPlan);
       FComposeMade := 0;
@@ -1755,6 +1761,12 @@ var
   i: integer;
   Same: boolean;
 begin
+  { Once for a run of Commit All, at its last commit or where it ends:
+    what the user sets after that is not held against what the plan
+    was made with a second time. }
+  if FComposeOptionsBack then
+    Exit;
+  FComposeOptionsBack := True;
   if FSkipHooks = FComposeSkipHooks then
     FSkipHooks := False;
   Same := Length(FCoAuthors) = Length(FComposeCoAuthors);
