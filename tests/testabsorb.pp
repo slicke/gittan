@@ -49,6 +49,7 @@ type
     procedure TestBuildMerges;
     procedure TestRunUndone;
     procedure TestRunUndoneLockLeft;
+    procedure TestRunUndoneIndexLeft;
     procedure TestRunUndoMoved;
     procedure TestRunUndoMerging;
     procedure TestRunRebaseRefused;
@@ -679,7 +680,7 @@ end;
   and index.lock then not to be removed (made unchangeable, chflags
   uchg, right after the update-ref that moves the branch, by the script
   git runs through here): they are taken back all the same (no fixup
-  left, rsAbsorbNotUndone not said), and the lock is said with its
+  left, rsAbsorbIndexLeft not said), and the lock is said with its
   path. }
 procedure TAbsorbTest.TestRunUndoneLockLeft;
 {$ifdef darwin}
@@ -737,12 +738,98 @@ begin
     AssertEquals(Err, 0, Commits);
     AssertTrue(Err, Pos(Lock, Err) > 0);
     AssertTrue(Err, Pos('could not be removed', Err) > 0);
-    AssertEquals(Err, 0, Pos(Copy(rsAbsorbNotUndone, 1, Pos('%', rsAbsorbNotUndone) - 1), Err));
+    AssertEquals(Err, 0, Pos(Copy(rsAbsorbIndexLeft, 1, Pos('%', rsAbsorbIndexLeft) - 1), Err));
     AssertEquals('HEAD as it was', Before, GitOut(['rev-parse', 'HEAD']));
     AssertEquals('Change beta|Change five|Change two|Base', Subjects);
     AssertEquals('nothing staged', '', GitOut(['diff', '--cached', '--name-only']));
     AssertEquals('one|two!!|three|four|five!|five-b|six!|seven|eight|nine|ten!',
       ReadLines('a.txt'));
+  finally
+    Plan.Free;
+  end;
+  {$endif}
+end;
+
+{ The branch moved back and the new index then not to be put in place
+  (a folder is at its path by then, made right after the update-ref
+  that moves the branch, by the script git runs through here, and a
+  rename onto a folder fails): the fixups are off the branch (no fixup
+  left to count) and their changes still staged, which
+  rsAbsorbIndexLeft says with the branch, not that they are left on
+  it. The index was reset in its copy before the branch moved. }
+procedure TAbsorbTest.TestRunUndoneIndexLeft;
+{$ifdef unix}
+var
+  Plan: TGittanAbsorbPlan;
+  Commits: integer;
+  Conflicts, Stopped: boolean;
+  Err, Hook, Before, Wrapper, Index: string;
+{$endif}
+begin
+  {$ifdef unix}
+  MakeBranch;
+  ChangeWorkTree;
+  Before := GitOut(['rev-parse', 'HEAD']);
+  Hook := IncludeTrailingPathDelimiter(FDir) + '.git' + PathDelim + 'hooks' + PathDelim +
+    'commit-msg';
+  ForceDirectories(ExtractFileDir(Hook));
+  Wrapper := IncludeTrailingPathDelimiter(FDir) + '.git' + PathDelim + 'git-then-folder';
+  Index := IncludeTrailingPathDelimiter(FRepo.GitDir) + 'index';
+  with TStringList.Create do
+  try
+    TextLineBreakStyle := tlbsLF;
+    Add('#!/bin/sh');
+    Add('if grep -q "Change five" "$1"; then exit 1; fi');
+    Add('exit 0');
+    SaveToFile(Hook);
+    Clear;
+    Add('#!/bin/sh');
+    Add('"' + GitExe + '" "$@"');
+    Add('code=$?');
+    Add('case " $* " in');
+    Add('*" update-ref -m reset: moving to "*)');
+    Add('  mv .git/index .git/index-kept && mkdir .git/index && touch .git/index/in-the-way;;');
+    Add('esac');
+    Add('exit $code');
+    SaveToFile(Wrapper);
+  finally
+    Free;
+  end;
+  FpChmod(Hook, &755);
+  FpChmod(Wrapper, &755);
+  Plan := TGittanAbsorbPlan.Create;
+  try
+    AssertEquals('', Build(Plan, ['a.txt', 'b.txt', 'c.txt']));
+    SetGitExe(Wrapper);
+    try
+      AssertFalse('refused', AbsorbRun(FRepo, Plan, [True, True, True, True, True], [],
+        Commits, Conflicts, Stopped, Err));
+    finally
+      SetGitExe('');
+      { The index as it was when it could not be replaced. }
+      if FileExists(Index + '-kept') then
+      begin
+        DeleteFile(Index + PathDelim + 'in-the-way');
+        RemoveDir(Index);
+        RenameFile(Index + '-kept', Index);
+      end;
+    end;
+    AssertEquals(Err, 0, Commits);
+    AssertTrue(Err, Pos(Format(Copy(rsAbsorbIndexLeft, 1, Pos('%s', rsAbsorbIndexLeft) + 1),
+      ['main']), Err) > 0);
+    AssertTrue(Err, Pos('still staged', Err) > 0);
+    AssertTrue(Err, Pos('The new index could not be written', Err) > 0);
+    AssertEquals(Err, 0, Pos('left on the branch', Err));
+    AssertEquals('no lock left', '', FRepo.LockLeft);
+    AssertFalse('no index.lock', FileExists(Index + '.lock'));
+    AssertEquals('the branch as it was', Before, GitOut(['rev-parse', 'HEAD']));
+    AssertEquals('Change beta|Change five|Change two|Base', Subjects);
+    { The index of the last fixup still: its change staged. }
+    AssertTrue('the fixup''s change still staged',
+      GitOut(['diff', '--cached', '--name-only']) <> '');
+    AssertEquals('one|two!!|three|four|five!|five-b|six!|seven|eight|nine|ten!',
+      ReadLines('a.txt'));
+    AssertEquals('alpha|beta!!|gamma', ReadLines('b.txt'));
   finally
     Plan.Free;
   end;
