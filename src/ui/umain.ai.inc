@@ -1985,6 +1985,13 @@ begin
   Delete(Result, 1, i);
 end;
 
+{ The kinds in a stamp of WholeStamp, as a set's bits: the digits
+  before its "x", 0 for none. }
+function StampKinds(const AStamp: string): PtrInt;
+begin
+  Result := StrToInt64Def(Copy(AStamp, 1, Pos('x', AStamp) - 1), 0);
+end;
+
 { The path of a change of AChanges, whole or a block, of a file AShown
   has whole with a stamp (AStamps, beside AShown's changes) that is
   another now; '' for none. A block is held to it too: a file planned
@@ -1993,7 +2000,13 @@ end;
   not committed under the message written for it, unless stat tells
   the same of it. A block of a file AShown does not have whole is held
   to its mode alone in FPlanStamps, as the dialog read it: its lines
-  are compared anew (ComposeAsSeen), but they do not tell a chmod. A
+  are compared anew (ComposeAsSeen), but they do not tell a chmod. Nor
+  do they tell a file taken out of the index and kept on disk (git rm
+  --cached) since, whose blocks are the same and which the commit
+  would delete: such a block is held to the file's kinds in git status
+  as the dialog read them too, and a kind it did not have then stops
+  it. Modified alone may come, as a rename or a new file is once an
+  earlier commit of the plan took some of its blocks. A
   stamp that ends in #0 (WholeStamp, a look that failed) matches
   nothing. }
 function TRepoFrame.WholeStampChanged(const AShown: TGittanChanges;
@@ -2001,7 +2014,7 @@ function TRepoFrame.WholeStampChanged(const AShown: TGittanChanges;
 var
   Stamped, Planned, Kinds: TStringList;
   i, At: integer;
-  Stamp: string;
+  Stamp, Fresh: string;
 begin
   Result := '';
   Stamped := TStringList.Create;
@@ -2035,7 +2048,10 @@ begin
       else if (AChanges[i].Block <> 0) and Planned.Find(AChanges[i].Path, At) then
       begin
         Stamp := FPlanStamps.Stamps[PtrInt(Planned.Objects[At])];
-        if StampMode(WholeStamp(AChanges[i].Path, Kinds)) <> StampMode(Stamp) then
+        Fresh := WholeStamp(AChanges[i].Path, Kinds);
+        if (StampMode(Fresh) <> StampMode(Stamp)) or
+          (StampKinds(Fresh) and not StampKinds(Stamp) and
+          not (PtrInt(1) shl Ord(ckModified)) <> 0) then
           Exit(AChanges[i].Path);
       end;
     end;
