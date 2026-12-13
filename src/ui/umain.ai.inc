@@ -916,6 +916,22 @@ begin
     for i := 0 to High(Renames) do
       if Renames[i] <> FComposeSources[i] then
         Exit(False);
+    { The kinds as they were found the same, a bit each, with their
+      files for the job: it holds the status it stages from to them. }
+    for i := 0 to High(Kinds) do
+    begin
+      Stamp := Copy(Kinds[i], 1, Pos(#0, Kinds[i]) - 1);
+      j := 0;
+      while (j <= High(FComposeChecked)) and (FComposeChecked[j].Path <> Stamp) do
+        Inc(j);
+      if j > High(FComposeChecked) then
+      begin
+        SetLength(FComposeChecked, j + 1);
+        FComposeChecked[j].Path := Stamp;
+      end;
+      FComposeChecked[j].Kinds := FComposeChecked[j].Kinds or
+        (1 shl StrToIntDef(Copy(Kinds[i], Pos(#0, Kinds[i]) + 1, MaxInt), 0));
+    end;
     { Each with its file for the job, which holds the status it stages
       from to them: a file with no change of its own is added, without
       a stamp. }

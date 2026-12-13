@@ -289,8 +289,13 @@ type
   TGittanSeenFile = record
     Path, Stamp: string;
     {** The path git had the file renamed or copied from then, '' for
-      none; a Stamp of '' is a file held to this alone. }
+      none; a Stamp of '' is a file not held to its fingerprint. }
     Source: string;
+    {** The kinds of the file's entries in git status then, a bit for
+      each TGittanChangeKind (as ChangedPaths tells them: a file taken
+      out of the index and kept on disk is deleted, not untracked too);
+      0 for a file not held to them. }
+    Kinds: integer;
   end;
   TGittanSeenFiles = array of TGittanSeenFile;
 
@@ -541,7 +546,12 @@ type
       status the commit itself reads its paths from: a file git has
       renamed or copied from another path than its Source, or from one
       when it had none, or from none when it had one, commits nothing,
-      since the old path goes into the commit with the new one. }
+      since the old path goes into the commit with the new one. So are
+      the kinds (Kinds): a file taken out of the index and kept on disk
+      since holds the same bytes, and would be committed as deleted.
+      Not for a commit that takes the whole index, a merge's or the
+      like without coNoOperation, which reads no file for itself: that
+      is refused with ASeen. }
     function Commit(const AMessage: string; APaths: TStrings; AAmend: boolean;
       out AId: string; const AParts: TGittanCommitParts = nil;
       AOptions: TGittanCommitOptions = []; const AHead: string = '';
@@ -5877,7 +5887,8 @@ var
   Whole, Same, EmptyOld: boolean;
   i, SeenFound: integer;
   SeenAt: TStringList;
-  SeenMet: array of boolean;
+  SeenMet, SeenRemoved: array of boolean;
+  SeenKinds: array of integer;
 
   { Whether ADir holds nothing at all, no hidden file either. }
   function EmptyFolder(const ADir: string): boolean;
@@ -6592,6 +6603,14 @@ begin
     FError := 'No files chosen to commit.';
     Exit(False);
   end;
+  { The whole index is committed as it is, no file read for it: files
+    held to what they were looked at as cannot be. }
+  if Whole and (Length(ASeen) > 0) then
+  begin
+    FError := 'Not committed: the repository is ' + Op + ' now, and the commit would take ' +
+      'the whole index.';
+    Exit(False);
+  end;
   if not RunGit(FRoot, ['status', '--porcelain', '-z', '--untracked-files=all'], Output) then
     Exit(False);
   Fields := TStringList.Create;
@@ -6619,6 +6638,10 @@ begin
         SeenAt.AddObject(ASeen[i].Path, TObject(PtrInt(i)));
     SeenMet := nil;
     SetLength(SeenMet, Length(ASeen));
+    SeenRemoved := nil;
+    SetLength(SeenRemoved, Length(ASeen));
+    SeenKinds := nil;
+    SetLength(SeenKinds, Length(ASeen));
     Chosen.CaseSensitive := True;
     Chosen.Sorted := True;
     Chosen.Duplicates := dupIgnore;
@@ -6638,6 +6661,17 @@ begin
       begin
         FError := 'Resolve the conflict in ' + Path + ' first.';
         Exit(False);
+      end;
+      { The kinds of a file looked at (ASeen), as ChangedFiles tells
+        them: one taken out of the index and kept on disk is listed as
+        deleted and again as untracked, which is not counted. }
+      if (Length(ASeen) > 0) and SeenAt.Find(Path, SeenFound) then
+      begin
+        SeenFound := PtrInt(SeenAt.Objects[SeenFound]);
+        if Entry[1] = 'D' then
+          SeenRemoved[SeenFound] := True;
+        if (XY <> '??') or not SeenRemoved[SeenFound] then
+          SeenKinds[SeenFound] := SeenKinds[SeenFound] or (1 shl Ord(ChangeKind(XY)));
       end;
       if (Entry[1] in ['R', 'C']) or (Entry[2] in ['R', 'C']) then
       begin
@@ -6695,6 +6729,12 @@ begin
             Aliased.Add(Fields[i]);
             AliasedTo.Add(Path);
           end
+          { A planned commit takes the old path out by its name alone
+            too: it is not on disk now (asked above), and one put there
+            again before add -A reads the work tree would be added with
+            the commit's files, unseen. }
+          else if coNoOperation in AOptions then
+            Gone.Add(Fields[i])
           else
             Spec.Add(Fields[i]);
         end;
@@ -6715,12 +6755,20 @@ begin
         Gone.Add(Path);
     end;
     for i := 0 to High(ASeen) do
+    begin
       if (ASeen[i].Source <> '') and not SeenMet[i] then
       begin
         FError := Format('Not committed: git no longer has %s as renamed from %s.',
           [ASeen[i].Path, ASeen[i].Source]);
         Exit(False);
       end;
+      if (ASeen[i].Kinds <> 0) and (SeenKinds[i] <> ASeen[i].Kinds) then
+      begin
+        FError := Format('Not committed: %s is another kind of change in git status than ' +
+          'when it was looked at.', [ASeen[i].Path]);
+        Exit(False);
+      end;
+    end;
     { A file taken out of the index but kept (git rm --cached) is
       untracked too, and is not to go back in. }
     Added.CaseSensitive := True;

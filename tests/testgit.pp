@@ -3366,6 +3366,50 @@ begin
     AssertTrue(FRepo.Error, FRepo.Commit('seen', Paths, False, Id, nil, [], '', '', Seen));
     AssertEquals('reviewed'#10, HeadFile(FDir, 'seen.txt'));
     AssertEquals('other'#10, HeadFile(FDir, 'other.txt'));
+    { Looked at as an edit, and taken out of the index since with its
+      bytes kept: the commit would delete it. As a deletion looked at,
+      it does. }
+    WriteFile('seen.txt', 'edited'#10);
+    Head := Trim(Git(['rev-parse', 'HEAD']));
+    Paths.Clear;
+    Paths.Add('seen.txt');
+    SetLength(Seen, 1);
+    Seen[0].Stamp := FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'seen.txt');
+    Seen[0].Kinds := 1 shl Ord(ckModified);
+    Git(['rm', '--cached', '-q', 'seen.txt']);
+    AssertFalse('an edit that is a deletion now', FRepo.Commit('edit', Paths, False, Id, nil,
+      [coNoOperation], '', '', Seen));
+    AssertTrue(FRepo.Error, Pos('another kind of change', FRepo.Error) > 0);
+    AssertEquals('no commit made', Head, Trim(Git(['rev-parse', 'HEAD'])));
+    Seen[0].Kinds := 1 shl Ord(ckDeleted);
+    AssertTrue(FRepo.Error, FRepo.Commit('drop', Paths, False, Id, nil, [coNoOperation], '',
+      '', Seen));
+    AssertEquals('gone from the commit', '',
+      Trim(Git(['ls-tree', '--name-only', Id, '--', 'seen.txt'])));
+    { An edit staged since is the same kind, and goes in. }
+    WriteFile('other.txt', 'other, edited'#10);
+    Paths.Clear;
+    Paths.Add('other.txt');
+    Seen[0].Path := 'other.txt';
+    Seen[0].Stamp := FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'other.txt');
+    Seen[0].Kinds := 1 shl Ord(ckModified);
+    Git(['add', 'other.txt']);
+    AssertTrue(FRepo.Error, FRepo.Commit('staged', Paths, False, Id, nil, [coNoOperation], '',
+      '', Seen));
+    AssertEquals('other, edited'#10, HeadFile(FDir, 'other.txt'));
+    { A merge to conclude takes the whole index, which no file is read
+      for: not with files held. }
+    Git(['checkout', '-q', '-b', 'side', 'HEAD~1']);
+    WriteFile('side.txt', 'side'#10);
+    Git(['add', 'side.txt']);
+    Git(['commit', '-q', '-m', 'side']);
+    Git(['checkout', '-q', '-']);
+    Git(['merge', '-q', '--no-ff', '--no-commit', 'side']);
+    Head := Trim(Git(['rev-parse', 'HEAD']));
+    AssertFalse('the whole index with files held', FRepo.Commit('merge', Paths, False, Id,
+      nil, [], '', '', Seen));
+    AssertTrue(FRepo.Error, Pos('would take the whole index', FRepo.Error) > 0);
+    AssertEquals('no commit made', Head, Trim(Git(['rev-parse', 'HEAD'])));
   finally
     Paths.Free;
   end;
@@ -3414,7 +3458,24 @@ begin
     Seen[0].Source := 'one.txt';
     AssertTrue(FRepo.Error, FRepo.Commit('moved', Paths, False, Id, nil, [], '', '', Seen));
     AssertEquals(Text, HeadFile(FDir, 'new.txt'));
-    AssertEquals('the old path went with it', '', Trim(Git(['ls-files', 'one.txt'])));
+    AssertEquals('the old path is not in the commit', '',
+      Trim(Git(['ls-tree', '--name-only', Id, '--', 'one.txt'])));
+    AssertEquals('nor in the index', '', Trim(Git(['ls-files', 'one.txt'])));
+    { A planned commit takes the old path out by its name. }
+    Git(['mv', 'new.txt', 'newer.txt']);
+    Paths.Clear;
+    Paths.Add('newer.txt');
+    Seen[0].Path := 'newer.txt';
+    Seen[0].Stamp := FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'newer.txt');
+    Seen[0].Source := 'new.txt';
+    Seen[0].Kinds := 1 shl Ord(ckRenamed);
+    AssertTrue(FRepo.Error, FRepo.Commit('moved on', Paths, False, Id, nil, [coNoOperation],
+      '', '', Seen));
+    AssertEquals('the old path is not in the planned commit', '',
+      Trim(Git(['ls-tree', '--name-only', Id, '--', 'new.txt'])));
+    AssertEquals('newer.txt', Trim(Git(['ls-tree', '--name-only', Id, '--', 'newer.txt'])));
+    AssertEquals('nothing left staged', '', Trim(Git(['status', '--porcelain'])));
+    Seen[0].Kinds := 0;
     { A plain edit looked at as a rename is none now. }
     WriteFile('two.txt', Text + 'more'#10);
     Paths.Clear;
