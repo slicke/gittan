@@ -816,7 +816,7 @@ var
   i, j, At: integer;
   Stamp: string;
   Readable: boolean;
-  Fresh, Sources: TStringList;
+  Fresh, Sources, Checked: TStringList;
   Kinds, Renames: TStringArray;
 
   function IsTaken(const APath: string): boolean;
@@ -824,7 +824,34 @@ var
     Result := Taken.Find(APath, At);
   end;
 
+  { Where APath is in FComposeChecked, added when it is not there: by a
+    sorted list of the paths, made at the first call, so thousands of
+    files are not gone through for each of them. }
+  function CheckedAt(const APath: string): integer;
+  var
+    n, Found: integer;
+  begin
+    if Checked = nil then
+    begin
+      Checked := TStringList.Create;
+      Checked.UseLocale := False;
+      Checked.CaseSensitive := True;
+      Checked.Sorted := True;
+      Checked.Duplicates := dupIgnore;
+      for n := 0 to High(FComposeChecked) do
+        if not Checked.Find(FComposeChecked[n].Path, Found) then
+          Checked.AddObject(FComposeChecked[n].Path, TObject(PtrInt(n)));
+    end;
+    if Checked.Find(APath, Found) then
+      Exit(PtrInt(Checked.Objects[Found]));
+    Result := Length(FComposeChecked);
+    SetLength(FComposeChecked, Result + 1);
+    FComposeChecked[Result].Path := APath;
+    Checked.AddObject(APath, TObject(PtrInt(Result)));
+  end;
+
 begin
+  Checked := nil;
   FComposeChecked := nil;
   { A plan's commit adds one; Amend, ticked meanwhile from the keyboard
     while a failure's notice stayed, would replace HEAD with it. }
@@ -920,15 +947,7 @@ begin
       files for the job: it holds the status it stages from to them. }
     for i := 0 to High(Kinds) do
     begin
-      Stamp := Copy(Kinds[i], 1, Pos(#0, Kinds[i]) - 1);
-      j := 0;
-      while (j <= High(FComposeChecked)) and (FComposeChecked[j].Path <> Stamp) do
-        Inc(j);
-      if j > High(FComposeChecked) then
-      begin
-        SetLength(FComposeChecked, j + 1);
-        FComposeChecked[j].Path := Stamp;
-      end;
+      j := CheckedAt(Copy(Kinds[i], 1, Pos(#0, Kinds[i]) - 1));
       FComposeChecked[j].Kinds := FComposeChecked[j].Kinds or
         (1 shl StrToIntDef(Copy(Kinds[i], Pos(#0, Kinds[i]) + 1, MaxInt), 0));
     end;
@@ -937,19 +956,12 @@ begin
       a stamp. }
     for i := 0 to High(Renames) do
     begin
-      Stamp := Copy(Renames[i], 1, Pos(#0, Renames[i]) - 1);
-      j := 0;
-      while (j <= High(FComposeChecked)) and (FComposeChecked[j].Path <> Stamp) do
-        Inc(j);
-      if j > High(FComposeChecked) then
-      begin
-        SetLength(FComposeChecked, j + 1);
-        FComposeChecked[j].Path := Stamp;
-      end;
+      j := CheckedAt(Copy(Renames[i], 1, Pos(#0, Renames[i]) - 1));
       FComposeChecked[j].Source := Copy(Renames[i], Pos(#0, Renames[i]) + 1, MaxInt);
     end;
     Result := True;
   finally
+    Checked.Free;
     Taken.Free;
   end;
 end;
