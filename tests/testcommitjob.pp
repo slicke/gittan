@@ -268,7 +268,8 @@ begin
     end;
     { Written, but HEAD unreadable after it (a post-commit hook moves
       it to a branch without commits): made but unchecked, which is no
-      commit to go on from, nor a refusal (Id set). }
+      commit to go on from, nor a refusal (Id set, to the commit git
+      said it wrote, which is on no branch now). }
     {$ifdef unix}
     ForceDirectories(IncludeTrailingPathDelimiter(FDir) + '.git' + PathDelim + 'hooks');
     WriteFile('.git/hooks/post-commit', '#!/bin/sh' + LineEnding +
@@ -277,7 +278,11 @@ begin
     Job := Commit('d.txt', Second, True);
     try
       AssertFalse('written but unchecked', Job.Ok);
-      AssertEquals('?', Job.Id);
+      AssertTrue('the commit written: ' + Job.Id, (Job.Id <> '?') and (Job.Id <> Second) and
+        (Length(Job.Id) >= 40));
+      { On the one before it: each the other's ancestor, or git fails. }
+      Git(['merge-base', '--is-ancestor', Job.Id + '^', Second]);
+      Git(['merge-base', '--is-ancestor', Second, Job.Id + '^']);
       AssertTrue(Job.Error, Pos('could not be checked', Job.Error) > 0);
     finally
       Job.Free;

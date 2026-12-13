@@ -5887,11 +5887,13 @@ var
   end;
 
   { -F with the message, then --amend, --signoff and --no-verify as
-    asked. }
-  procedure AddCommitArgs;
+    asked. Quiet (-q) but for a commit whose id is read from what git
+    says it made (CommitThroughIndex). }
+  procedure AddCommitArgs(AQuiet: boolean);
   begin
     AddArg(Args, 'commit');
-    AddArg(Args, '-q');
+    if AQuiet then
+      AddArg(Args, '-q');
     AddArg(Args, '-F');
     AddArg(Args, MsgFile);
     if AAmend then
@@ -5957,11 +5959,14 @@ var
     files under it, which are changes of their own. HEAD is read once,
     for the tree and for the parent the new commit is to have: another
     commit made on the branch in the meantime would be its parent, and
-    the commit would undo it with the old tree's files, which is said.
-    With AHead, HEAD read anywhere else commits nothing. }
+    the commit would undo it with the old tree's files. So HEAD is
+    read again right before git commit, under index.lock when the
+    commit holds it, and nothing is committed when it is at another
+    commit; one that gets in after that look is said, with the commit
+    made. With AHead, HEAD read anywhere else commits nothing. }
   function CommitThroughIndex: boolean;
   var
-    HeadId, HeadRef, Tip, Expected, Now, Left: string;
+    HeadId, HeadRef, Tip, Expected, Now, Left, Written: string;
     Parents: TStringArray;
     Raced, Parted: boolean;
     j, k: integer;
@@ -6011,31 +6016,48 @@ var
         Result := ARef;
     end;
 
-    { Whether ARev is the commit git just made: not the one HEAD was
-      at, with the tree the temporary index holds now (ATree, what git
-      committed from it, a hook's changes to it too) and, with AParent,
-      on the parent it was to have. Its id in AFound. }
-    function IsWritten(const ARev, ATree: string; AParent: boolean;
-      out AFound: string): boolean;
+    { The id of the commit git says it made, in what it printed
+      (ASaid): the line "[<branch> <id>] <subject>" it ends a commit
+      with unless told to be quiet, the last such line, with the id as
+      short as git gave it read out in full. '' when git said none, or
+      one that names no commit, or more than one. The id is the first
+      word of hexadecimal digits before a "]", since a branch's name
+      can hold a "]" but no space, and the subject comes after it. }
+    function SaidCommit(const ASaid: string): string;
     var
-      Listed, Tree: string;
-      Ids: TStringArray;
+      Lines: TStringArray;
+      Line, Token, Full: string;
+      n, p, q: integer;
+      Hex: boolean;
     begin
-      AFound := '';
-      Result := False;
-      if (ATree = '') or
-        not RunGit(FRoot, ['rev-list', '--parents', '-n', '1', ARev], Listed) then
-        Exit;
-      Ids := Trim(Listed).Split([' ']);
-      if (Length(Ids) = 0) or (Ids[0] = '') or (Ids[0] = HeadId) then
-        Exit;
-      if AParent and (((Expected = '') and (Length(Ids) > 1)) or
-        ((Expected <> '') and ((Length(Ids) < 2) or (Ids[1] <> Expected)))) then
-        Exit;
-      Result := RunGit(FRoot, ['rev-parse', '--verify', '-q', Ids[0] + '^{tree}'], Tree) and
-        (Trim(Tree) = ATree);
-      if Result then
-        AFound := Ids[0];
+      Result := '';
+      Lines := ASaid.Split([#10]);
+      for n := High(Lines) downto 0 do
+      begin
+        Line := TrimRight(Lines[n]);
+        if (Line = '') or (Line[1] <> '[') then
+          Continue;
+        for p := 2 to Length(Line) do
+        begin
+          if (Line[p] <> ']') or ((p < Length(Line)) and (Line[p + 1] <> ' ')) then
+            Continue;
+          q := p - 1;
+          while (q > 1) and (Line[q] <> ' ') do
+            Dec(q);
+          if Line[q] <> ' ' then
+            Continue;
+          Token := Copy(Line, q + 1, p - q - 1);
+          Hex := Length(Token) >= 4;
+          for q := 1 to Length(Token) do
+            if not (Token[q] in ['0'..'9', 'a'..'f']) then
+              Hex := False;
+          if not Hex then
+            Continue;
+          if RunGit(FRoot, ['rev-parse', '--verify', '-q', Token + '^{commit}'], Full) then
+            Result := Trim(Full);
+          Exit;
+        end;
+      end;
     end;
 
     { Whether git wrote the commit somewhere else than the branch the
@@ -6046,38 +6068,49 @@ var
       (git symbolic-ref) takes no index lock, and a commit that does
       not hold the lock can meet a checkout too. So HEAD is read again
       once git has written: while it names the same branch nothing
-      moved. Naming another, the commit is looked for by what it is,
-      first on the branch it was meant for (a checkout after git wrote
+      moved. Naming another, the commit is looked for by its id, the
+      one git said it made (Written), and by nothing else: a commit
+      with the same tree, on the same parent even, can be another's.
+      First on the branch it was meant for (a checkout after git wrote
       it: the commit is where it belongs, and the caller goes on), then
-      at HEAD: found there, it went to the other branch, or to the
-      branch under its new name, and AId is that commit, the one
-      written. Found at neither it is made and unchecked (AId '?').
-      Either way the commit is not as agreed to, and the real index is
-      left as it was. }
+      at HEAD: there, it went to the other branch, or to the branch
+      under its new name, and AId is that commit. At neither it is made
+      and unchecked, with its id all the same; with no id from git it
+      is unchecked too, and AId '?'. Either way the commit is not as
+      agreed to, and the real index is left as it was. }
     function WrittenElsewhere: boolean;
     var
-      After, Tree, Found: string;
+      After, Seen: string;
+
+      { Whether ARev is the commit written. }
+      function IsWritten(const ARev: string): boolean;
+      begin
+        Result := (Written <> '') and
+          RunGit(FRoot, ['rev-parse', '--verify', '-q', ARev + '^{commit}'], Seen) and
+          (Trim(Seen) = Written);
+      end;
+
     begin
       Result := False;
       After := HeadBranch;
       if After = HeadRef then
         Exit;
-      if not RunGit(FRoot, ['write-tree'], Tree, Index) then
-        Tree := '';
-      Tree := Trim(Tree);
-      if (HeadRef <> '') and IsWritten(HeadRef, Tree, False, Found) then
+      if (HeadRef <> '') and IsWritten(HeadRef) then
         Exit;
       Result := True;
-      if IsWritten('HEAD', Tree, True, Found) then
+      if IsWritten('HEAD') then
       begin
-        AId := Found;
+        AId := Written;
         FError := 'The commit was made on ' + RefSaid(After) + ', not on ' + RefSaid(HeadRef) +
           ': HEAD was moved there, by a checkout or by a rename of the branch, while the ' +
           'commit was made.';
       end
       else
       begin
-        AId := '?';
+        if Written <> '' then
+          AId := Written
+        else
+          AId := '?';
         FError := 'The commit was made but could not be checked: HEAD was moved from ' +
           RefSaid(HeadRef) + ' to ' + RefSaid(After) + ' while it was made.';
       end;
@@ -6273,7 +6306,7 @@ var
       Exit;
     WriteBytes(MsgFile, AMessage);
     Args := nil;
-    AddCommitArgs;
+    AddCommitArgs(False);
     { A commit that is not to be made during an operation holds
       index.lock from here until the real index is set below: a merge,
       cherry-pick, revert or rebase writes the index before it writes
@@ -6306,6 +6339,23 @@ var
           'prepared.';
         Exit(False);
       end;
+      { And the commit HEAD is at, the one the tree was read from (the
+        one agreed to, AHead, when one was): git commit takes HEAD as
+        it finds it for the parent, and a commit made on the branch
+        while the temporary index was made would have its changes
+        undone by the old tree's files. Nothing is written then. With
+        the lock held no commit that takes it comes after this look;
+        what takes none (git update-ref, a commit-tree) still can, and
+        so can any commit when the lock is not held: that is found
+        afterwards (Raced), with the commit made. }
+      if not RunGit(FRoot, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'], Now) then
+        Now := '';
+      if Trim(Now) <> HeadId then
+      begin
+        FError := 'Not committed: HEAD moved to another commit while the commit was ' +
+          'prepared.';
+        Exit(False);
+      end;
       { Files in conflict are an operation's whose index was written
         just before the lock was taken, and its file not yet. }
       if coNoOperation in AOptions then
@@ -6321,6 +6371,7 @@ var
       Result := RunGit(FRoot, Args, Output, Index);
       if not Result then
         Exit;
+      Written := SaidCommit(Output);
       { On the branch it was made for, or said with the id of the
         commit git wrote, wherever that is. }
       if WrittenElsewhere then
@@ -6595,7 +6646,7 @@ begin
     WriteBytes(MsgFile, AMessage);
     Args := nil;
     AddArg(Args, '--literal-pathspecs');
-    AddCommitArgs;
+    AddCommitArgs(True);
     if not Whole then
     begin
       AddArg(Args, '--only');

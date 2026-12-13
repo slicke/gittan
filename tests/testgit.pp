@@ -104,6 +104,7 @@ type
     procedure TestCommitPartOfDeletedScript;
     procedure TestCommitDeletedNowFolder;
     procedure TestCommitThroughIndexRaced;
+    procedure TestCommitHeadMovedPrepared;
     procedure TestCommitCherryPickRaced;
     procedure TestCommitCheckoutRaced;
     procedure TestCommitTipAdvanced;
@@ -111,6 +112,7 @@ type
     procedure TestCommitPlannedWhole;
     procedure TestCommitBranchRenamed;
     procedure TestCommitWrittenElsewhere;
+    procedure TestCommitWrittenById;
     procedure TestLockIndexLinked;
     procedure TestUnlockIndexLockLeft;
     procedure TestCommitAgreedHead;
@@ -2694,17 +2696,17 @@ begin
   end;
 end;
 
-{ A commit made on the branch between the temporary index read from
-  HEAD and the commit from it: the commit is made on top of it, with
-  its id, and said; the real index takes the committed file as the new
-  HEAD has it. The other commit comes from an fsmonitor hook, which git
-  add runs in the temporary index. }
+{ A commit made on the branch between the last look at HEAD and git's
+  own (git runs through a script, SetGitExe, that makes one right
+  before git commit runs): the commit is made on top of it, with its
+  id, and said; the real index takes the committed file as the new
+  HEAD has it. }
 procedure TGitRepoTest.TestCommitThroughIndexRaced;
 {$IFDEF UNIX}
 var
   Paths: TStringList;
   Parts: TGittanCommitParts;
-  Id, Text: string;
+  Id, Text, Wrapper: string;
   Code: integer;
 {$ENDIF}
 begin
@@ -2712,13 +2714,84 @@ begin
   MakeHistory;
   Git(['config', 'user.name', 'Gittan Test']);
   Git(['config', 'user.email', 'test@example.invalid']);
+  Wrapper := IncludeTrailingPathDelimiter(FDir) + '.git/git-outside-first';
+  WriteFile('.git/git-outside-first',
+    '#!/bin/sh'#10 +
+    'git="' + GitExe + '"'#10 +
+    'case " $* " in'#10 +
+    '*" commit -F "*)'#10 +
+    '  if [ ! -e .git/outside-done ]; then'#10 +
+    '    touch .git/outside-done'#10 +
+    '    (unset GIT_INDEX_FILE'#10 +
+    '    echo outside > staged.txt'#10 +
+    '    "$git" add staged.txt'#10 +
+    '    "$git" commit -q --no-verify -m outside) >/dev/null 2>&1'#10 +
+    '  fi;;'#10 +
+    'esac'#10 +
+    'exec "$git" "$@"'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/git-outside-first'], Text, Code, []);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    SetGitExe(Wrapper);
+    try
+      AssertFalse(FRepo.Commit('part', Paths, False, Id, Parts));
+    finally
+      SetGitExe('');
+    end;
+    AssertTrue('the other commit was made', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/outside-done'));
+    AssertTrue(FRepo.Error, Pos('Another commit', FRepo.Error) > 0);
+    AssertEquals(Trim(Git(['rev-parse', 'HEAD'])), Id);
+    AssertEquals('outside', Trim(Git(['log', '-1', '--format=%s', 'HEAD~1'])));
+    AssertEquals(' M a.txt'#0'M  staged.txt'#0, Git(['status', '--porcelain', '-z']));
+    { Without one, the same commit goes through. }
+    Git(['reset', '-q', '--mixed', 'HEAD']);
+    Parts[0].Text := 'one'#10'two'#10'THREE'#10;
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts));
+    AssertEquals('part', Trim(Git(['log', '-1', '--format=%s', 'HEAD'])));
+    AssertEquals('part', Trim(Git(['log', '-1', '--format=%s', 'HEAD~1'])));
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
+end;
+
+{ A commit made on the branch while the temporary index is made (by an
+  fsmonitor hook, which git add runs in that index), after HEAD was
+  read and found to be the commit agreed to: HEAD is read again before
+  git commit, under index.lock for a planned commit, and nothing is
+  written, as the commit would have the other one as its parent and
+  undo its change with the old tree's files. The same for a commit
+  held to nothing. }
+procedure TGitRepoTest.TestCommitHeadMovedPrepared;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, Text, Branch, Head, Outside: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Branch := Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD']));
+  Head := Trim(Git(['rev-parse', 'HEAD']));
   WriteFile('.git/outside.sh',
     '#!/bin/sh'#10 +
     '[ -n "$GIT_INDEX_FILE" ] || exit 1'#10 +
     '[ -e .git/outside-done ] && exit 1'#10 +
     'touch .git/outside-done'#10 +
     'unset GIT_INDEX_FILE'#10 +
-    'echo outside > staged.txt'#10 +
+    'echo outside >> staged.txt'#10 +
     'git -c core.fsmonitor= add staged.txt'#10 +
     'git -c core.fsmonitor= commit -q --no-verify -m outside'#10 +
     'exit 1'#10);
@@ -2733,21 +2806,38 @@ begin
   Paths := TStringList.Create;
   try
     Paths.Add('a.txt');
-    AssertFalse(FRepo.Commit('part', Paths, False, Id, Parts));
+    AssertFalse('planned', FRepo.Commit('part', Paths, False, Id, Parts, [coNoOperation], Head,
+      Branch));
     AssertTrue('the hook ran', FileExists(IncludeTrailingPathDelimiter(FDir) +
       '.git/outside-done'));
-    AssertTrue(FRepo.Error, Pos('Another commit', FRepo.Error) > 0);
-    AssertEquals(Trim(Git(['rev-parse', 'HEAD'])), Id);
-    AssertEquals('outside', Trim(Git(['log', '-1', '--format=%s', 'HEAD~1'])));
-    AssertEquals(' M a.txt'#0'M  staged.txt'#0, Git(['-c', 'core.fsmonitor=', 'status',
-      '--porcelain', '-z']));
-    { Without one, the same commit goes through. }
+    AssertTrue(FRepo.Error, Pos('HEAD moved to another commit while the commit was prepared',
+      FRepo.Error) > 0);
+    AssertEquals('no commit to say', '', Id);
+    Outside := Trim(Git(['-c', 'core.fsmonitor=', 'rev-parse', 'HEAD']));
+    AssertEquals('outside', Trim(Git(['-c', 'core.fsmonitor=', 'log', '-1', '--format=%s',
+      'HEAD'])));
+    AssertEquals('on the commit agreed to', Head, Trim(Git(['-c', 'core.fsmonitor=',
+      'rev-parse', 'HEAD~1'])));
+    AssertEquals('the index and the file as they were', ' M a.txt'#0,
+      Git(['-c', 'core.fsmonitor=', 'status', '--porcelain', '-z']));
+    AssertFalse('no index.lock left', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/index.lock'));
+    { Held to nothing, and no lock: the same look. }
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + '.git/outside-done');
+    AssertFalse('held to nothing: ' + FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts));
+    AssertTrue(FRepo.Error, Pos('HEAD moved to another commit while the commit was prepared',
+      FRepo.Error) > 0);
+    AssertEquals('', Id);
+    AssertEquals('outside', Trim(Git(['-c', 'core.fsmonitor=', 'log', '-1', '--format=%s',
+      'HEAD'])));
+    AssertEquals(Outside, Trim(Git(['-c', 'core.fsmonitor=', 'rev-parse', 'HEAD~1'])));
+    { With nothing in between, on the commit agreed to: made. }
     Git(['config', '--unset', 'core.fsmonitor']);
-    Git(['reset', '-q', '--mixed', 'HEAD']);
-    Parts[0].Text := 'one'#10'two'#10'THREE'#10;
-    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts));
-    AssertEquals('part', Trim(Git(['log', '-1', '--format=%s', 'HEAD'])));
-    AssertEquals('part', Trim(Git(['log', '-1', '--format=%s', 'HEAD~1'])));
+    Outside := Trim(Git(['rev-parse', 'HEAD']));
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts, [coNoOperation],
+      Outside, Branch));
+    AssertEquals(Trim(Git(['rev-parse', 'HEAD'])), Id);
+    AssertEquals(Outside, Trim(Git(['rev-parse', Id + '^'])));
   finally
     Paths.Free;
   end;
@@ -3352,6 +3442,66 @@ begin
     AssertTrue(FRepo.Error, Pos('made on the branch topic, not on the branch ' + Branch,
       FRepo.Error) > 0);
     AssertEquals('the index as it was', 'one'#10'two'#10'three'#10, Git(['show', ':a.txt']));
+    AssertFalse('no index.lock left', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/index.lock'));
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
+end;
+
+{ The commit written to another branch (the pre-commit hook points HEAD
+  at topic, which takes no index lock) while the branch it was meant
+  for gets another commit with the same tree on the same parent (from
+  the post-commit hook): that one is not taken for the commit made.
+  The id given is the one git said it wrote, the commit on topic, and
+  the error names both branches. }
+procedure TGitRepoTest.TestCommitWrittenById;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, Text, Branch, Head, Other: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Branch := Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD']));
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['branch', 'topic']);
+  WriteFile('.git/hooks/pre-commit',
+    '#!/bin/sh'#10 +
+    'git symbolic-ref HEAD refs/heads/topic'#10);
+  WriteFile('.git/hooks/post-commit',
+    '#!/bin/sh'#10 +
+    'git update-ref refs/heads/' + Branch + ' $(git commit-tree -p ' + Head +
+    ' -m other "HEAD^{tree}")'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/hooks/pre-commit', '.git/hooks/post-commit'],
+    Text, Code, []);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    AssertFalse(FRepo.Commit('part [x 0123abc] said', Paths, False, Id, Parts,
+      [coNoOperation], Head, Branch));
+    Other := Trim(Git(['rev-parse', Branch]));
+    AssertEquals('other', Trim(Git(['log', '-1', '--format=%s', Other])));
+    AssertEquals('the same tree', Trim(Git(['rev-parse', 'topic^{tree}'])),
+      Trim(Git(['rev-parse', Other + '^{tree}'])));
+    AssertTrue('not the branch''s other commit', Id <> Other);
+    AssertEquals('the commit written', Trim(Git(['rev-parse', 'topic'])), Id);
+    AssertEquals('part [x 0123abc] said', Trim(Git(['log', '-1', '--format=%s', Id])));
+    AssertTrue(FRepo.Error, Pos('made on the branch topic, not on the branch ' + Branch,
+      FRepo.Error) > 0);
+    AssertTrue(FRepo.Error, Pos('The index was left as it was', FRepo.Error) > 0);
     AssertFalse('no index.lock left', FileExists(IncludeTrailingPathDelimiter(FDir) +
       '.git/index.lock'));
   finally
