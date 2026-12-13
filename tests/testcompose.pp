@@ -1020,6 +1020,26 @@ begin
   AssertEquals(1, Length(Plan));
   AssertTrue(Plan[0].Message, Pos('Upper', Plan[0].Message) > 0);
   AssertTrue(Plan[0].Message, Pos('Lower', Plan[0].Message) > 0);
+  { The message goes to a later commit, with a commit between them
+    dropped for an edit of its own undone: the later one is found where
+    it is, not where it was before that one went. }
+  Lines([' a', '-x', '+y', '+z', ' b', '-m', '+n', ' c', '-x', '+y', '+z', ' i']);
+  C := FileChangesOf('t.txt', FLines, True, 5, 3);
+  AssertEquals(3, Length(C));
+  Plan := OneCommitPlan(C, 'Upper');
+  MoveChange(Plan, 0, 1, 1);
+  Plan[1].Message := 'Middle';
+  MoveChange(Plan, 0, 1, 2);
+  Plan[2].Message := 'Lower';
+  Lines([' a', ' x', ' b', ' m', ' c', '-x', '+y', '+z', ' i']);
+  Now := FileChangesOf('t.txt', FLines, True, 2, 1);
+  Follow := 2;
+  SyncPlan(Plan, Now, Follow, Merged, Unsure);
+  AssertEquals(1, Length(Unsure));
+  AssertEquals(1, Length(Plan));
+  AssertTrue(Plan[0].Message, Pos('Upper', Plan[0].Message) > 0);
+  AssertTrue(Plan[0].Message, Pos('Lower', Plan[0].Message) > 0);
+  AssertEquals('the middle one is gone with its edit', 0, Pos('Middle', Plan[0].Message));
   { The upper one committed: the lower stays on its line. }
   Twins(True);
   Lines([' a', ' y', ' z', ' b', ' c', '-x', '+y', '+z', ' i']);

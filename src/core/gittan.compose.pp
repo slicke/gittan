@@ -1000,6 +1000,8 @@ var
   Whole: TIntegerDynArray;
   t, Target, Remaining: integer;
   Fits, Shared, Moved: boolean;
+  Sides: array of byte;
+  Losers, Keepers: TIntegerDynArray;
   FlatKey, NowKey: array of cardinal;
   FlatHead, FlatNext, NowHead, NowNext: TIntegerDynArray;
   i, j, k, p, q, f, g, n, Total, Size: integer;
@@ -1020,6 +1022,7 @@ var
 begin
   AMerged := nil;
   AUnsure := nil;
+  Sides := nil;
   Donor := nil;
   SetLength(Donor, Length(APlan));
   Taken := nil;
@@ -1186,11 +1189,34 @@ begin
         { The one left may be the edit of a commit that got none: its
           message goes to each commit that kept one, should it be left
           with nothing, so the user has every message to look at. }
+        { Each commit once, as one that lost the edit (1) or kept it
+          (2): thousands of the edit in two commits are one pair of
+          commits, not millions of pairs of blocks. }
+        if Sides = nil then
+          SetLength(Sides, Length(APlan));
+        Losers := nil;
+        Keepers := nil;
         for k := 0 to High(Same) do
-          if Pairs[k] < 0 then
-            for p := 0 to High(Same) do
-              if Pairs[p] >= 0 then
-                GaveTo(Same[k].Commit, Same[p].Commit);
+        begin
+          p := Same[k].Commit;
+          if (Pairs[k] < 0) and (Sides[p] and 1 = 0) then
+          begin
+            Sides[p] := Sides[p] or 1;
+            Insert(p, Losers, Length(Losers));
+          end
+          else if (Pairs[k] >= 0) and (Sides[p] and 2 = 0) then
+          begin
+            Sides[p] := Sides[p] or 2;
+            Insert(p, Keepers, Length(Keepers));
+          end;
+        end;
+        for k := 0 to High(Losers) do
+          for p := 0 to High(Keepers) do
+            GaveTo(Losers[k], Keepers[p]);
+        for k := 0 to High(Losers) do
+          Sides[Losers[k]] := 0;
+        for k := 0 to High(Keepers) do
+          Sides[Keepers[k]] := 0;
       end;
     end;
     for k := 0 to High(Same) do
@@ -1385,9 +1411,14 @@ begin
     SortChanges(APlan[i].Changes);
     for k := 0 to High(Blocks[i]) do
       PlaceChange(APlan[i].Changes, Blocks[i][k]);
-    { Its blocks went to earlier commits: its message goes with them, to
+  end;
+  { The messages before a commit is taken out of the plan: a commit may
+    give its message to a later one (AUnsure), whose place in the plan
+    a commit dropped before it would have moved. }
+  for i := High(APlan) downto 0 do
+    { Its blocks went to other commits: its message goes with them, to
       each that took some, since it may tell of what any of them has;
-      the plan stops for the user to look at it (AMerged). }
+      the plan stops for the user to look at it (AMerged, AUnsure). }
     if (APlan[i].Changes = nil) and (Trim(APlan[i].Message) <> '') then
       for k := 0 to High(Donor[i]) do
         if Trim(APlan[Donor[i][k]].Message) = '' then
@@ -1395,6 +1426,8 @@ begin
         else
           APlan[Donor[i][k]].Message := TrimRight(APlan[Donor[i][k]].Message) + #10#10 +
             APlan[i].Message;
+  for i := High(APlan) downto 0 do
+  begin
     if APlan[i].Changes = nil then
     begin
       Delete(APlan, i, 1);
