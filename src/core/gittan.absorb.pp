@@ -52,8 +52,9 @@ resourcestring
   rsAbsorbNoBase = 'Could not find where the branch leaves %s.';
   rsAbsorbMoved = 'The branch has moved since the changes were read; try again.';
   rsAbsorbIndexLeft = 'The fixup commits made were taken off %s again, but the index ' +
-    'could not be put back, so their changes are still staged: unstage them (git reset) ' +
-    'to have the files as they were. %s';
+    'could not be put back, so their changes are still staged. Look at what is staged ' +
+    '(git diff --cached) before unstaging the files they changed: a plain git reset ' +
+    'would unstage every other staged change too. %s';
   rsAbsorbLeft = 'Fixup commit %s was made all the same; it is left on the branch with ' +
     'any made before it, since Gittan could not make sure nothing else is among them.';
   rsAbsorbSpecFile = 'Could not write %s.';

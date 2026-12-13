@@ -818,6 +818,12 @@ begin
     AssertTrue(Err, Pos(Format(Copy(rsAbsorbIndexLeft, 1, Pos('%s', rsAbsorbIndexLeft) + 1),
       ['main']), Err) > 0);
     AssertTrue(Err, Pos('still staged', Err) > 0);
+    { What to look at first, and no advice to reset the whole index,
+      which would unstage what was staged before the run too. }
+    AssertTrue(Err, Pos('index could not be put back', Err) > 0);
+    AssertTrue(Err, Pos('git diff --cached', Err) > 0);
+    AssertEquals(Err, 0, Pos('(git reset)', Err));
+    AssertEquals(Err, 0, Pos('unstage them', Err));
     AssertTrue(Err, Pos('The new index could not be written', Err) > 0);
     AssertEquals(Err, 0, Pos('left on the branch', Err));
     AssertEquals('no lock left', '', FRepo.LockLeft);

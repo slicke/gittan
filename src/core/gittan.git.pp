@@ -6019,14 +6019,15 @@ var
     { The id of the commit git says it made, in what it printed
       (ASaid): the line "[<branch> <id>] <subject>" it ends a commit
       with unless told to be quiet, the last such line, with the id as
-      short as git gave it read out in full. '' when git said none, or
-      one that names no commit, or more than one. The id is the first
+      short as git gave it read out in full, as the id of an object
+      and not as a name. '' when git said none, or one that names no
+      commit, or more than one. The id is the first
       word of hexadecimal digits before a "]", since a branch's name
       can hold a "]" but no space, and the subject comes after it. }
     function SaidCommit(const ASaid: string): string;
     var
-      Lines: TStringArray;
-      Line, Token, Full: string;
+      Lines, Ids: TStringArray;
+      Line, Token, Full, Kind: string;
       n, p, q: integer;
       Hex: boolean;
     begin
@@ -6053,8 +6054,24 @@ var
               Hex := False;
           if not Hex then
             Continue;
-          if RunGit(FRoot, ['rev-parse', '--verify', '-q', Token + '^{commit}'], Full) then
-            Result := Trim(Full);
+          { As an object's id and never a name: a tag or a branch
+            called what git printed would be taken before the object by
+            a plain rev-parse, and is some other commit. Every object
+            the digits begin is listed, and the commit among them is
+            the one, when there is one alone. }
+          if not RunGit(FRoot, ['rev-parse', '--disambiguate=' + Token], Full) then
+            Exit;
+          Ids := Trim(Full).Split([#10]);
+          for q := 0 to High(Ids) do
+          begin
+            Full := Trim(Ids[q]);
+            if (Full = '') or not RunGit(FRoot, ['cat-file', '-t', Full], Kind) or
+              (Trim(Kind) <> 'commit') then
+              Continue;
+            if Result <> '' then
+              Exit('');
+            Result := Full;
+          end;
           Exit;
         end;
       end;
@@ -6348,8 +6365,20 @@ var
         what takes none (git update-ref, a commit-tree) still can, and
         so can any commit when the lock is not held: that is found
         afterwards (Raced), with the commit made. }
+      { A look that fails says nothing: the branch is without a commit
+        only when git says so now (HeadUnborn), asked again here, as
+        the first commit may have been made on it since the temporary
+        index was begun empty; taken for unborn, that index would be
+        committed on top of it. }
       if not RunGit(FRoot, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'], Now) then
+      begin
+        if not HeadUnborn then
+        begin
+          FError := 'Not committed: HEAD could not be read.';
+          Exit(False);
+        end;
         Now := '';
+      end;
       if Trim(Now) <> HeadId then
       begin
         FError := 'Not committed: HEAD moved to another commit while the commit was ' +

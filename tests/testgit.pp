@@ -97,6 +97,7 @@ type
     procedure TestCommitAmendAndHook;
     procedure TestHeadPaths;
     procedure TestCommitUnborn;
+    procedure TestCommitUnbornRaced;
     procedure TestCommitParts;
     procedure TestCommitPartsKeepCr;
     procedure TestCommitPartsKeepBareCr;
@@ -113,6 +114,7 @@ type
     procedure TestCommitBranchRenamed;
     procedure TestCommitWrittenElsewhere;
     procedure TestCommitWrittenById;
+    procedure TestCommitWrittenNotByName;
     procedure TestLockIndexLinked;
     procedure TestUnlockIndexLockLeft;
     procedure TestCommitAgreedHead;
@@ -2472,6 +2474,77 @@ begin
   AssertEquals('?? later.txt'#0, Git(['status', '--porcelain', '-z']));
 end;
 
+{ The first commit made on an unborn branch by another while the
+  temporary index, begun empty, is made, and the look at HEAD right
+  before git commit failing (git runs through a script, SetGitExe, that
+  makes that commit at the second look and fails it): a look that
+  fails is not taken for a branch still unborn, the branch is asked
+  about again, and nothing is written, as the commit would have the
+  other one as its parent and none of its files. }
+procedure TGitRepoTest.TestCommitUnbornRaced;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Id, Text, Wrapper, Outside: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  Git(['init', '-q']);
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Wrapper := IncludeTrailingPathDelimiter(FDir) + '.git/git-first-outside';
+  WriteFile('.git/git-first-outside',
+    '#!/bin/sh'#10 +
+    'git="' + GitExe + '"'#10 +
+    'case " $* " in'#10 +
+    '*" rev-parse --verify -q HEAD^{commit} "*)'#10 +
+    '  if [ ! -e .git/looked-once ]; then'#10 +
+    '    touch .git/looked-once'#10 +
+    '  elif [ ! -e .git/outside-done ]; then'#10 +
+    '    (unset GIT_INDEX_FILE'#10 +
+    '    blob=$(echo outside | "$git" hash-object -w --stdin) &&'#10 +
+    '    tree=$(printf "100644 blob %s\tother.txt\n" $blob | "$git" mktree) &&'#10 +
+    '    "$git" update-ref HEAD $("$git" commit-tree -m outside $tree) &&'#10 +
+    '    touch .git/outside-done) >/dev/null 2>&1'#10 +
+    '    exit 1'#10 +
+    '  fi;;'#10 +
+    'esac'#10 +
+    'exec "$git" "$@"'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/git-first-outside'], Text, Code, []);
+  AssertTrue(FRepo.Open(FDir));
+  WriteFile('first.txt', 'first'#10);
+  Paths := TStringList.Create;
+  try
+    Paths.Add('first.txt');
+    SetGitExe(Wrapper);
+    try
+      AssertFalse('nothing written', FRepo.Commit('first', Paths, False, Id, nil,
+        [coNoOperation], #0));
+    finally
+      SetGitExe('');
+    end;
+    AssertTrue('the other commit was made', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/outside-done'));
+    AssertTrue(FRepo.Error, Pos('Not committed: HEAD could not be read', FRepo.Error) > 0);
+    AssertEquals('no id', '', Id);
+    Outside := Trim(Git(['rev-parse', 'HEAD']));
+    AssertEquals('the other commit alone', 'outside', Trim(Git(['log', '--format=%s'])));
+    AssertEquals('outside'#10, Git(['show', 'HEAD:other.txt']));
+    AssertFalse('no index.lock left', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/index.lock'));
+    { On that commit the same file is committed, and keeps the other. }
+    Git(['reset', '-q', '--mixed', 'HEAD']);
+    AssertTrue(FRepo.Error, FRepo.Commit('first', Paths, False, Id, nil, [coNoOperation],
+      Outside));
+    AssertEquals('first'#10, HeadFile(FDir, 'first.txt'));
+    AssertEquals('outside'#10, Git(['show', 'HEAD:other.txt']));
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
+end;
+
 { A part goes in with its own text, the work tree's mode and the rest
   of the chosen files; the real index then holds the committed text, so
   what was left out shows as not staged, and a staged file not chosen
@@ -2950,6 +3023,60 @@ begin
   AssertTrue('said', FRepo.CommitNote <> '');
   AssertEquals('nothing staged on topic', '', Git(['diff', '--cached', '--name-only']));
   AssertEquals(' M a.txt'#0, Git(['status', '--porcelain', '-z']));
+  {$ENDIF}
+end;
+
+{ A tag named like the short id git prints for the commit it wrote,
+  on the commit before, and HEAD pointed at another branch there (both
+  by the post-commit hook, which runs before git prints): the short id
+  is read as an object's id, not as the tag, so the commit is found on
+  the branch it was meant for and the commit is made as agreed to. Read
+  as a name it would be the commit before, found at HEAD, and the
+  commit said as made on the other branch with that id. }
+procedure TGitRepoTest.TestCommitWrittenNotByName;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, Text, Branch, Head: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Branch := Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD']));
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['branch', 'topic']);
+  WriteFile('.git/hooks/post-commit',
+    '#!/bin/sh'#10 +
+    'git tag $(git rev-parse --short HEAD) ' + Head + ' &&'#10 +
+    'git symbolic-ref HEAD refs/heads/topic'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/hooks/post-commit'], Text, Code, []);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    FRepo.Commit('part', Paths, False, Id, Parts, [coNoOperation], Head, Branch);
+    AssertEquals('HEAD was pointed elsewhere', 'topic',
+      Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD'])));
+    AssertEquals('the tag is the commit before', Head,
+      Trim(Git(['rev-parse', 'refs/tags/' + Trim(Git(['rev-parse', '--short', Branch]))])));
+    AssertTrue('a new commit', Id <> Head);
+    AssertEquals('the commit written', Trim(Git(['rev-parse', 'refs/heads/' + Branch])), Id);
+    AssertEquals(FRepo.Error, 0, Pos('made on the branch topic', FRepo.Error));
+    AssertEquals(FRepo.Error, 0, Pos('could not be checked', FRepo.Error));
+    AssertFalse('no index.lock left', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/index.lock'));
+  finally
+    Paths.Free;
+  end;
   {$ENDIF}
 end;
 
