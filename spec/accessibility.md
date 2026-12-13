@@ -7,10 +7,10 @@ What a screen reader (VoiceOver on macOS) is told about the controls Gittan draw
 - A control that Gittan draws on a `TCustomControl` is a blank view to a screen reader: no role, no name, nothing to press. The LCL has `AccessibleRole` and `AccessibleName` on `TControl`, but its Cocoa widgetset does nothing with them (`RegisterLazAccessibleObject` in `cocoawsfactory.pas` registers nothing). So `gittan.access` (`src/ui`) has an interface of its own.
 - A control implements `IGittanAccessible`:
   - `AccessCount` is how many items it has.
-  - `AccessItem(i)` gives an item as a `TGittanAccessItem`: its role (button, check box, radio button, text), its name, its help, whether it is enabled, and whether it is checked.
+  - `AccessItem(i)` gives an item as a `TGittanAccessItem`: its role (button, check box, radio button, text), its name, its help, whether it is enabled, and whether it is checked, and for a text its value, which is read after the name.
   - `AccessPress(i)` does what a click on the item does.
 - The control calls `AccessAttach(Self)` in `CreateWnd`, after `inherited`. It calls `AccessChanged(Self)` when its name changes, and the screen reader then reads it again.
-- For now one item is supported, and that item is the control itself. Several items, each with its own rectangle, are the next step: the status bar's pills, the side navigator's rows, the panel tabs and the section headers. The record and the calls already take an index for that. After them come the lists (the file tree, the commit graph) and the text views (the change view, the terminal), which need roles the interface does not have yet.
+- For now one item is supported, and that item is the control itself. Several items, each with its own rectangle, are the next step: the status bar's pills, the side navigator's rows, the panel tabs and the section headers. The record and the calls already take an index for that. After them come the lists (the file tree, the commit graph) and the change view, which need roles the interface does not have yet; the terminal is told as one text for now, without a cursor or ranges of its own.
 - The other widgetsets do nothing with these calls yet.
 
 ## Cocoa
@@ -48,6 +48,11 @@ What a screen reader (VoiceOver on macOS) is told about the controls Gittan draw
 - `TComposeWho` (the Compose dialog's author line, which opens the identity editor):
   - It is told as a button named by its caption, with its hint as help.
   - It takes Tab focus, and Space, Return or a press clicks it.
+- `TGittanTermView` (the terminal):
+  - It is told as a text named "Terminal", with the title the shell set as help.
+  - Its value is the screen's rows as they are now, one per line, without the blank rows under the last written and without the history.
+  - A press gives it the focus, as a click does.
+  - It tells of no change (`AccessChanged`): the screen reader would read the whole screen again at every line a program writes.
 
 ## Testing
 
@@ -55,4 +60,5 @@ What a screen reader (VoiceOver on macOS) is told about the controls Gittan draw
   - `AXUIElementCreateApplication(pid)` and a walk over `AXChildren` lists the elements.
   - `AXUIElementCopyElementAtPosition` hit-tests a point on the screen.
   - `AXUIElementPerformAction(e, kAXPressAction)` presses an element.
+- The terminal listed as `AXStaticText` with the label "Terminal", and its value held what was typed into it and the shell's answer.
 - When this was written, Commit and Compose listed as `AXButton` with their caption and hint, the hit test over them found them, and a press on Compose opened its dialog with the call returning at once.

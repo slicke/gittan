@@ -54,6 +54,8 @@ type
     Enabled: boolean;
     {** A check box's tick, a radio button's choice. }
     Checked: boolean;
+    {** What a text holds, read after its name: a terminal's screen. }
+    Value: string;
   end;
 
   IGittanAccessible = interface
@@ -306,6 +308,8 @@ begin
     Exit(inherited accessibilityValue);
   if Item.Role in [garCheckBox, garRadioButton] then
     Result := NSNumber.numberWithInt(Ord(Item.Checked))
+  else if (Item.Role = garText) and (Item.Value <> '') then
+    Result := NS(Item.Value)
   else
     Result := nil;
 end;

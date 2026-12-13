@@ -45,7 +45,7 @@ interface
 
 uses
   Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, LCLType, LMessages,
-  gittan.pty, gittan.terminal, gittan.termscreen, gittan.termlinks;
+  gittan.pty, gittan.terminal, gittan.termscreen, gittan.termlinks, gittan.access;
 
 type
   TGittanTermLinkEvent = procedure(Sender: TObject; const ALink: TGittanTermLink) of object;
@@ -55,7 +55,7 @@ type
 
   { TGittanTermView }
 
-  TGittanTermView = class(TCustomControl)
+  TGittanTermView = class(TCustomControl, IGittanAccessible)
   private
     type
     TSelPoint = record
@@ -161,7 +161,13 @@ type
     procedure ClearHover(AInvalidate: boolean = True);
     procedure WMGetDlgCode(var Message: TLMNoParams); message LM_GETDLGCODE;
     procedure CMWantSpecialKey(var Message: TLMessage); message CM_WANTSPECIALKEY;
+    { IGittanAccessible: the view is one text, its value the screen's
+      rows as they are now. }
+    function AccessCount: integer;
+    function AccessItem(AIndex: integer): TGittanAccessItem;
+    function AccessPress(AIndex: integer): boolean;
   protected
+    procedure CreateWnd; override;
     procedure Paint; override;
     procedure Resize; override;
     procedure FontChanged(Sender: TObject); override;
@@ -214,6 +220,9 @@ implementation
 
 uses
   Math, StrUtils, Clipbrd, gittan.console, gittan.theme;
+
+resourcestring
+  rsTermAccessName = 'Terminal';
 
 const
   ScrollBarWidth = 4;
@@ -627,6 +636,46 @@ begin
 end;
 
 { ---- painting ---- }
+
+procedure TGittanTermView.CreateWnd;
+begin
+  inherited CreateWnd;
+  AccessAttach(Self);
+end;
+
+function TGittanTermView.AccessCount: integer;
+begin
+  Result := 1;
+end;
+
+function TGittanTermView.AccessItem(AIndex: integer): TGittanAccessItem;
+var
+  i, Last: integer;
+begin
+  Result := Default(TGittanAccessItem);
+  Result.Role := garText;
+  Result.Name := rsTermAccessName;
+  Result.Help := FTitle;
+  Result.Enabled := True;
+  { The rows of the screen, without the blank ones under the last
+    written: the history is not read out with them. }
+  Last := FScreen.Rows - 1;
+  while (Last >= 0) and (FScreen.RowText(Last) = '') do
+    Dec(Last);
+  for i := 0 to Last do
+  begin
+    if i > 0 then
+      Result.Value := Result.Value + LineEnding;
+    Result.Value := Result.Value + FScreen.RowText(i);
+  end;
+end;
+
+function TGittanTermView.AccessPress(AIndex: integer): boolean;
+begin
+  Result := CanSetFocus;
+  if Result then
+    SetFocus;
+end;
 
 procedure TGittanTermView.Paint;
 var
