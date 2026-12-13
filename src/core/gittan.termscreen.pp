@@ -151,9 +151,10 @@ type
     procedure PushHistory(const ARow: TGittanTermRow);
     { Rows ATop to ABottom hold other text under the same numbers. }
     procedure Moved(ATop, ABottom: integer);
-    procedure ScrollUp(ATop, ABottom, ACount: integer);
+    procedure ScrollUp(ATop, ABottom, ACount: integer; AWrapped: boolean = False);
     procedure ScrollDown(ATop, ABottom, ACount: integer);
-    procedure LineFeed;
+    procedure LineFeed(AWrapped: boolean = False);
+    procedure EndWrap(ARow: integer);
     procedure ReverseIndex;
     procedure CarriageReturn;
     procedure LeaveLast;
@@ -644,13 +645,37 @@ begin
   end;
 end;
 
-procedure TGittanTermScreen.ScrollUp(ATop, ABottom, ACount: integer);
+{ The row gets another row under it than the one its line went on
+  into (lines scrolled, inserted or deleted): the line ends there, so a
+  copy does not join it to what comes under it. The row over the main
+  screen's first is the history's newest. }
+procedure TGittanTermScreen.EndWrap(ARow: integer);
+begin
+  if ARow < 0 then
+    TopReplaced
+  else
+    FLines[ARow].Wrapped := False;
+end;
+
+{ AWrapped: the scroll a character makes that wraps at the region's last
+  row, whose line goes on in the new row. }
+procedure TGittanTermScreen.ScrollUp(ATop, ABottom, ACount: integer;
+  AWrapped: boolean);
 var
   i: integer;
 begin
   ACount := Min(ACount, ABottom - ATop + 1);
   if ACount <= 0 then
     Exit;
+  { The region's last row gets a blank row under it, wherever it goes
+    (up, or into the history when the whole region leaves), and the row
+    over the region another one. From the main screen's top the lines go
+    to the history in their order, the history's newest row still going
+    on into the first of them. }
+  if not AWrapped then
+    EndWrap(ABottom);
+  if ATop > 0 then
+    EndWrap(ATop - 1);
   for i := 0 to ACount - 1 do
   begin
     { Lines leaving the top of the main screen are kept. }
@@ -680,22 +705,23 @@ begin
   ACount := Min(ACount, ABottom - ATop + 1);
   if ACount <= 0 then
     Exit;
-  { A blank first row now (IL, RI, SD at the top): the history's last
-    line goes on into none. }
-  if ATop = 0 then
-    TopReplaced;
+  { A blank row at the region's top now (IL, RI, SD): the row over it,
+    the history's last line at the screen's top, goes on into none. }
+  EndWrap(ATop - 1);
   Moved(ATop, ABottom);
   for i := ABottom downto ATop + ACount do
     FLines[i] := FLines[i - ACount];
   for i := ATop to ATop + ACount - 1 do
     FLines[i] := NewRow(FCols);
+  { The row its line went on into left at the bottom. }
+  EndWrap(ABottom);
   Inc(FVersion);
 end;
 
-procedure TGittanTermScreen.LineFeed;
+procedure TGittanTermScreen.LineFeed(AWrapped: boolean);
 begin
   if FY = FBottom then
-    ScrollUp(FTop, FBottom, 1)
+    ScrollUp(FTop, FBottom, 1, AWrapped)
   else if FY < FRows - 1 then
     Inc(FY);
   LeaveLast;
@@ -883,7 +909,7 @@ begin
     begin
       FLines[FY].Wrapped := True;
       CarriageReturn;
-      LineFeed;
+      LineFeed(True);
     end
     else
       { Autowrap turned off since: the character goes over the last
@@ -899,7 +925,7 @@ begin
     FLines[FY].Cells[FX] := BlankCell;
     FLines[FY].Wrapped := True;
     CarriageReturn;
-    LineFeed;
+    LineFeed(True);
   end;
   if FInsert then
     InsertChars(W, True);
@@ -1081,10 +1107,14 @@ begin
   ACount := Min(ACount, FBottom - FY + 1);
   if ACount > 0 then
     Moved(FY, FBottom);
-  { Another row is the first now, which the history's last line did
-    not go on into. }
-  if (FY = 0) and (ACount > 0) then
-    TopReplaced;
+  { Another row is under the one over the cursor's now (at the first
+    row the history's last line), which that one did not go on into,
+    and a blank one under the region's last. }
+  if ACount > 0 then
+  begin
+    EndWrap(FY - 1);
+    EndWrap(FBottom);
+  end;
   for i := FY to FBottom - ACount do
     FLines[i] := FLines[i + ACount];
   for i := FBottom - ACount + 1 to FBottom do

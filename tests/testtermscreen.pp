@@ -26,6 +26,7 @@ type
     procedure TestLineEditorRedraw;
     procedure TestScrollAndHistory;
     procedure TestLostWrapped;
+    procedure TestScrollEndsWrap;
     procedure TestScrollRegion;
     procedure TestAltScreen;
     procedure TestWideAndCombining;
@@ -319,6 +320,102 @@ begin
       S.Free;
     end;
   end;
+end;
+
+procedure TTermScreenTest.TestScrollEndsWrap;
+const
+  A = 'aaaaaaaaaa';
+  B = 'bbbbbbbbbb';
+  C = 'cccccccccc';
+var
+  S: TGittanTermScreen;
+begin
+  { A scroll that takes the whole region into the history: its last row
+    went on into the row under the region, and has a blank row under it
+    now, so a copy gives what is written there a line of its own. }
+  S := TGittanTermScreen.Create(10, 3, 10);
+  try
+    S.Write(A + B + 'k' + Esc + '[1;2r' + Esc + '[2S' + 'https://x');
+    AssertEquals(2, S.HistoryCount);
+    AssertTrue('still one line in the history', S[-2]^.Wrapped);
+    AssertFalse('the region''s last row', S[-1]^.Wrapped);
+    AssertEquals(A + B + LineEnding + 'https://x',
+      S.TextRange(-2, 0, 0, -1));
+    CheckEquals('k', S.RowText(2));
+  finally
+    S.Free;
+  end;
+  { One row of the two: the row left has a blank row under it too, and
+    the history's row still goes on into it. }
+  S := TGittanTermScreen.Create(10, 3, 10);
+  try
+    S.Write(A + B + 'k' + Esc + '[1;2r' + Esc + '[S');
+    AssertTrue(S[-1]^.Wrapped);
+    AssertEquals(B, S.RowText(0));
+    AssertFalse(S[0]^.Wrapped);
+    { A line feed at the region's last row scrolls the same way. }
+    S.Write(Esc + '[r' + Esc + '[2J' + Esc + '[1;1H' + A + B + 'k' +
+      Esc + '[1;2r' + Esc + '[2;1H'#10);
+    AssertEquals(B, S.RowText(0));
+    AssertFalse('line feed', S[0]^.Wrapped);
+  finally
+    S.Free;
+  end;
+  { The scroll a character makes as it wraps keeps the line whole, in
+    a region too. }
+  S := TGittanTermScreen.Create(10, 3, 10);
+  try
+    S.Write(Esc + '[1;2r' + A + B + C + 'dd');
+    AssertEquals(2, S.HistoryCount);
+    AssertTrue(S[-2]^.Wrapped);
+    AssertTrue(S[-1]^.Wrapped);
+    AssertTrue(S[0]^.Wrapped);
+    AssertEquals(A + B + C + 'dd', S.TextRange(-2, 0, 1, -1));
+  finally
+    S.Free;
+  end;
+  { A region under the first row: the row over it gets another row
+    under it, scrolled up or down. }
+  FScreen.Write(A + B + C + 'dd' + Esc + '[2;3r' + Esc + '[S');
+  CheckRows([A, C, '', 'dd']);
+  AssertFalse('over the region, up', FScreen[0]^.Wrapped);
+  AssertFalse('the region''s last row, up', FScreen[1]^.Wrapped);
+  FScreen.Restart;
+  FScreen.Write(A + B + C + 'dd' + Esc + '[2;3r' + Esc + '[T');
+  CheckRows([A, '', B, 'dd']);
+  AssertFalse('over the region, down', FScreen[0]^.Wrapped);
+  AssertFalse('the region''s last row, down', FScreen[2]^.Wrapped);
+  { Lines inserted: the row over them ends its line, the last row loses
+    the one it went on into, and a row moved with the next one keeps
+    its mark. }
+  FScreen.Restart;
+  FScreen.Write(A + B + C + 'dd' + Esc + '[2;1H' + Esc + '[L');
+  CheckRows([A, '', B, C]);
+  AssertFalse('over the inserted line', FScreen[0]^.Wrapped);
+  AssertTrue('moved with the next', FScreen[2]^.Wrapped);
+  AssertFalse('the last row', FScreen[3]^.Wrapped);
+  { Lines deleted. }
+  FScreen.Restart;
+  FScreen.Write(A + B + C + 'dd' + Esc + '[2;1H' + Esc + '[M');
+  CheckRows([A, C, 'dd', '']);
+  AssertFalse('over the deleted line', FScreen[0]^.Wrapped);
+  AssertTrue('moved with the next', FScreen[1]^.Wrapped);
+  FScreen.Restart;
+  FScreen.Write(A + B + C + 'dd' + Esc + '[1;3r' + Esc + '[2;1H' +
+    Esc + '[M');
+  CheckRows([A, C, '', 'dd']);
+  AssertFalse('a blank row under it', FScreen[1]^.Wrapped);
+  { The alternate screen's scrolls do the same to its rows and leave
+    the history's last line as it is. }
+  FScreen.Restart;
+  FScreen.Write(A + B + C + A + B + Esc + '[?1049h');
+  AssertTrue('into the first row', FScreen[-1]^.Wrapped);
+  FScreen.Write(Esc + '[1;1H' + A + B + 'k' + Esc + '[1;2r' + Esc + '[S');
+  CheckRows([B, '', 'k', '']);
+  AssertFalse('alternate screen', FScreen[0]^.Wrapped);
+  FScreen.Write(Esc + '[T' + Esc + '[1;1H' + Esc + '[L' + Esc + '[M');
+  FScreen.Write(Esc + '[?1049l');
+  AssertTrue('the history''s line stays', FScreen[-1]^.Wrapped);
 end;
 
 procedure TTermScreenTest.TestScrollRegion;
