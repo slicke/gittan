@@ -143,6 +143,9 @@ type
     { The characters REP may still write: RepPerByte more for each byte
       read, up to four screens' worth (RepCredit). }
     FRepLeft: integer;
+    { The cells written by more than a character of the program's each:
+      erased, filled or made as a row. WriteSome stops by it. }
+    FWork: int64;
     FBells: integer;
     FVersion: QWord;
     function BlankCell: TGittanTermCell; inline;
@@ -192,6 +195,12 @@ type
     destructor Destroy; override;
     {** Reads what the program wrote next. }
     procedure Write(const AData: string);
+    {** Reads AData until it has written AMaxCells cells by erasing,
+      filling and scrolling (a short command may write a whole screen),
+      and says how many bytes it read, one at least: the caller gives
+      the rest again later. What a sequence cut there holds is kept, as
+      between two calls of Write. }
+    function WriteSome(const AData: string; AMaxCells: int64): integer;
     {** Makes the screen ACols by ARows (at least 2 by 1). }
     procedure Resize(ACols, ARows: integer);
     {** Back to the state a new screen has, the history kept (RIS).
@@ -459,6 +468,7 @@ begin
   for i := 0 to ACols - 1 do
     Result.Cells[i] := B;
   Result.Wrapped := False;
+  Inc(FWork, ACols);
 end;
 
 procedure TGittanTermScreen.ClearRow(var ARow: TGittanTermRow; AFrom, ATo: integer);
@@ -469,6 +479,7 @@ begin
   B := BlankCell;
   for i := Max(0, AFrom) to Min(ATo, High(ARow.Cells)) do
     ARow.Cells[i] := B;
+  Inc(FWork, Max(0, Min(ATo, High(ARow.Cells)) - Max(0, AFrom) + 1));
 end;
 
 procedure TGittanTermScreen.Reset;
@@ -1445,6 +1456,7 @@ begin
         if not FAutoWrap then
           N := Min(N, FCols - FX);
         Dec(FRepLeft, N);
+        Inc(FWork, N);
         for i := 1 to N do
           Print(FLastChar);
       end;
@@ -1656,6 +1668,7 @@ begin
             end;
             FLines[i].Wrapped := False;
           end;
+          Inc(FWork, int64(FRows) * FCols);
           { Every row holds other text under its number now, the first
             too, so the history's last line does not go on into it. }
           TopReplaced;
@@ -1730,15 +1743,30 @@ begin
 end;
 
 procedure TGittanTermScreen.Write(const AData: string);
+begin
+  WriteSome(AData, High(int64));
+end;
+
+function TGittanTermScreen.WriteSome(const AData: string; AMaxCells: int64): integer;
 var
   i, Cap: integer;
   B: byte;
   C: char;
   U: string;
+  Stop: int64;
 begin
   Cap := RepCredit;
+  Result := Length(AData);
+  if AMaxCells > High(int64) - FWork then
+    Stop := High(int64)
+  else
+    Stop := FWork + AMaxCells;
   for i := 1 to Length(AData) do
   begin
+    { Asked before a byte, so one is always read: the parser's state is
+      the screen's, and the rest is read from it as from another call. }
+    if (FWork >= Stop) and (i > 1) then
+      Exit(i - 1);
     if FRepLeft < Cap then
       FRepLeft := Min(FRepLeft + RepPerByte, Cap);
     C := AData[i];

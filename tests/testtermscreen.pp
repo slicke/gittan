@@ -43,6 +43,7 @@ type
     procedure TestTabsAtTheEdge;
     procedure TestRestoreInRegion;
     procedure TestLimits;
+    procedure TestWriteSome;
     procedure TestVersion;
     procedure TestLineDrawing;
     procedure TestSplitInput;
@@ -885,6 +886,54 @@ begin
   { The wrap saved at the right edge still comes back. }
   FScreen.Write(Esc + '[2J' + Esc + '[H' + '0123456789' + Esc + '7' + Esc + '[H' + Esc + '8' + 'x');
   AssertEquals('x', FScreen.RowText(1));
+end;
+
+procedure TTermScreenTest.TestWriteSome;
+var
+  Whole: TGittanTermScreen;
+  S, Rest: string;
+  i, N, Calls: integer;
+begin
+  { Short commands that each write the whole screen: WriteSome stops
+    once it wrote its cells and says how far it read, and the rest read
+    later gives what one Write gives, also when it stops in the middle
+    of a sequence. }
+  S := '';
+  for i := 1 to 50 do
+    S := S + Esc + '#8' + Esc + '[2J' + Esc + '[H' + 'row' + IntToStr(i) + #13#10 +
+      Esc + '[31m' + 'å' + Esc + '[0m';
+  Whole := TGittanTermScreen.Create(FScreen.Cols, FScreen.Rows);
+  try
+    Whole.Write(S);
+    Rest := S;
+    Calls := 0;
+    while Rest <> '' do
+    begin
+      N := FScreen.WriteSome(Rest, FScreen.Cols * FScreen.Rows);
+      AssertTrue('reads a byte at least', N >= 1);
+      AssertTrue('no more than there is', N <= Length(Rest));
+      Delete(Rest, 1, N);
+      Inc(Calls);
+    end;
+    { A screen's cells a call, and a hundred commands that each write
+      them: about a call for each. }
+    AssertTrue('stops by the cells written: ' + IntToStr(Calls), Calls >= 50);
+    for i := 0 to FScreen.Rows - 1 do
+      AssertEquals('row ' + IntToStr(i), Whole.RowText(i), FScreen.RowText(i));
+    AssertEquals(Whole.CursorX, FScreen.CursorX);
+    AssertEquals(Whole.CursorY, FScreen.CursorY);
+  finally
+    Whole.Free;
+  end;
+  { No cells to write, and it still reads a byte each call; with some,
+    the command that writes more is read to its end, and plain text,
+    which costs nothing, whole. }
+  FScreen.Reset;
+  AssertEquals(1, FScreen.WriteSome(Esc + '[2J', 0));
+  AssertEquals(3, FScreen.WriteSome('[2J' + Esc + '[2J', 1));
+  AssertEquals(4, FScreen.WriteSome(Esc + '[2J', 1));
+  AssertEquals(5, FScreen.WriteSome('hello', 1));
+  AssertEquals('hello', FScreen.RowText(0));
 end;
 
 procedure TTermScreenTest.TestLimits;

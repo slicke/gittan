@@ -93,6 +93,9 @@ type
     { The input left unread at the last tick, to tell a program that
       reads it, however slowly, from one that reads none. }
     FUnreadWas: integer;
+    { What a tick took from the reader and the screen has not read yet:
+      it stops at WorkCells, and the next tick goes on from here. }
+    FRest: string;
     FSelWords, FSelLines: boolean;
     { Whether a tick saw the shell gone, and when it first did: a child
       left in the background that holds the terminal keeps the reader
@@ -222,6 +225,9 @@ const
     looked at. }
   ReadMs = 8;
   ChunkSize = 2048;
+  { The cells the screen may erase, fill or scroll in before the clock
+    is asked again: about a millisecond's worth. }
+  WorkCells = 250000;
   { Ticks of the timer a program may hold its drawing back (mode 2026). }
   MaxSyncTicks = 12;
   { The most input the program may leave unread while the screen's own
@@ -324,6 +330,7 @@ begin
   FMouseHeld := [];
   FreeAndNil(FReader);
   FreeAndNil(FPty);
+  FRest := '';
   FDir := ADir;
   FitScreen;
   FUsed := True;
@@ -374,7 +381,7 @@ const
     has not ended, in milliseconds: on Windows past the reader's 2 s. }
   GoneWait = {$ifdef windows}3000{$else}300{$endif};
 var
-  S, R: string;
+  R: string;
   Before, Unmoved, MovedFirst, MovedLast: int64;
   Began: QWord;
   Took, WasEnded, Reads: boolean;
@@ -397,11 +404,15 @@ begin
   Before := FScreen.LinesPushed;
   Began := GetTickCount64;
   repeat
-    S := FReader.Take(ChunkSize);
-    if S = '' then
+    if FRest = '' then
+      FRest := FReader.Take(ChunkSize);
+    if FRest = '' then
       Break;
     Took := True;
-    FScreen.Write(S);
+    { The clock is asked after WorkCells at most, not after a chunk:
+      a chunk of short commands that each fill the screen (DECALN, ED 2)
+      took 25 ms on 200 by 60 cells and 100 ms on 400 by 120. }
+    Delete(FRest, 1, FScreen.WriteSome(FRest, WorkCells));
   until GetTickCount64 - Began >= ReadMs;
   if Took then
   begin
