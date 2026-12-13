@@ -674,7 +674,14 @@ var
         end;
       end;
     finally
-      ARepo.UnlockIndex(False);
+      { An index.lock that could not be removed is said with its path
+        (after a reset that failed with it, Err has it already). }
+      if not ARepo.UnlockIndex(False) then
+      begin
+        if AError <> '' then
+          AError := AError + LineEnding;
+        AError := AError + ARepo.Error;
+      end;
     end;
     if not Result then
     begin

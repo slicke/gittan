@@ -303,11 +303,13 @@ type
       (LastFetch), '' until they are asked for. }
     FLfsStore, FFetchHead: string;
     FError, FCommitNote: string;
-    { The index.lock LockIndex holds (FIndexLocked), and the copy of the
-      index git makes the new one in meanwhile. }
+    { The index.lock LockIndex holds (FIndexLocked), the index file it
+      is the lock of (FIndexTarget, what a link at the index's path
+      leads to), and the copy of the index git makes the new one in
+      meanwhile. FLockLeft is a lock UnlockIndex could not remove. }
     FIndexLocked: boolean;
     FIndexLock: THandle;
-    FLockedIndex: string;
+    FLockedIndex, FIndexTarget, FLockLeft: string;
     FBase: string;
     FWholeTree: boolean;
     FTempIndex: string;
@@ -341,6 +343,7 @@ type
     function LfsStore: string;
     function LfsInstalled: boolean;
     function IndexPath: string;
+    function IndexTarget(out ATarget: string): boolean;
     function CopyIndex(const ATarget: string): boolean;
     function CommitTree(const ATree, AParent, AMessage: string; out AId: string): boolean;
     function WholeTreeActive: boolean;
@@ -501,10 +504,13 @@ type
       HeadCommit in gittan.commitjob gives it): a commit made through
       the temporary index reads its tree from that commit and takes it
       as the parent it is to have, and with HEAD elsewhere then nothing
-      is committed. }
+      is committed. ABranch, when given, is the branch agreed to (as
+      Branch names it, #0 for a detached HEAD): such a commit is made
+      only while HEAD names it, asked again once index.lock is held. }
     function Commit(const AMessage: string; APaths: TStrings; AAmend: boolean;
       out AId: string; const AParts: TGittanCommitParts = nil;
-      AOptions: TGittanCommitOptions = []; const AHead: string = ''): boolean;
+      AOptions: TGittanCommitOptions = []; const AHead: string = '';
+      const ABranch: string = ''): boolean;
     {** The whole message of HEAD, without its trailing line ends; false
       before the first commit. }
     function HeadMessage(out AMessage: string): boolean;
@@ -1098,9 +1104,11 @@ type
       index does, again for a second or two while another git holds it:
       until UnlockIndex no other git writes the index, so none checks
       out another branch or begins a merge, cherry-pick, revert or
-      rebase, each of which writes it first. The index is copied to
-      LockedIndex, where RunLocked has git make the new one. False,
-      with Error, when it could not be taken. }
+      rebase, each of which writes it first. An index that is a
+      symbolic link is locked where git locks it, beside the file the
+      link leads to. The index is copied to LockedIndex, where
+      RunLocked has git make the new one. False, with Error, when it
+      could not be taken. }
     function LockIndex: boolean;
     {** Runs git with LockedIndex for its index, while LockIndex holds
       the real one's lock. }
@@ -1108,8 +1116,13 @@ type
     {** Gives index.lock back: with AWrite LockedIndex becomes the
       index, put in its place in one rename, else the index stays as it
       was. False, with Error, when the new one could not be put there
-      (the old one is left then). Nothing when no lock is held. }
+      (the old one is left then), and when index.lock could not be
+      removed, which LockLeft then names: no git writes the index
+      until that file is deleted. Nothing when no lock is held. }
     function UnlockIndex(AWrite: boolean): boolean;
+    {** The index.lock the last UnlockIndex could not remove; '' when it
+      removed it. }
+    property LockLeft: string read FLockLeft;
     {** The copy of the index git works on while LockIndex holds the
       lock; '' when none is held. }
     property LockedIndex: string read FLockedIndex;
@@ -3573,13 +3586,14 @@ end;
   when another git holds it. }
 function TGittanRepo.RefreshIndex: boolean;
 var
-  Output: string;
+  Output, Target: string;
 begin
   Result := False;
-  if (FRoot = '') or FileExists(IndexPath + '.lock') then
+  if (FRoot = '') or not IndexTarget(Target) or FileExists(Target + '.lock') then
     Exit;
   Result := RunGitEnv(FRoot, ['status', '--porcelain', '-uno', '--no-renames',
-    '--ignore-submodules=all'], ['GIT_OPTIONAL_LOCKS=1'], Output, FError) and not FileExists(IndexPath + '.lock');
+    '--ignore-submodules=all'], ['GIT_OPTIONAL_LOCKS=1'], Output, FError) and
+    not FileExists(Target + '.lock');
 end;
 
 function TGittanRepo.IndexPath: string;
@@ -3590,6 +3604,66 @@ begin
   Dir := GitDir;
   if Dir <> '' then
     Result := IncludeTrailingPathDelimiter(Dir) + 'index';
+end;
+
+{ The target of the symbolic link AName, '' for what is no link. }
+function LinkTarget(const AName: string): string;
+{$IF NOT (DEFINED(UNIX) OR DEFINED(HAIKU))}
+var
+  Name, Target: RawByteString;
+{$ENDIF}
+begin
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  Result := fpReadLink(AName);
+  {$ELSE}
+  Result := '';
+  Name := AName;
+  Target := '';
+  { It raises for a name that is not there. }
+  try
+    if FileGetSymLinkTarget(Name, Target) then
+      Result := Target;
+  except
+    Result := '';
+  end;
+  {$ENDIF}
+end;
+
+{ The file git locks and writes for the index: the index's path, or
+  what a symbolic link there leads to, followed as git's lockfile does
+  it (resolve_symlink): through five links at most, an absolute target
+  taken as it is and a relative one put in the place of the link's
+  name, the path not tidied, so the system reads it as it does git's.
+  False, with Error, when nothing is open or the fifth link leads to
+  one more: git locks beside that link then and would write its index
+  over it, which is not followed here. }
+function TGittanRepo.IndexTarget(out ATarget: string): boolean;
+const
+  GitLinkDepth = 5;
+var
+  Link: string;
+  n: integer;
+begin
+  ATarget := IndexPath;
+  if ATarget = '' then
+  begin
+    FError := 'No repository is open.';
+    Exit(False);
+  end;
+  for n := 1 to GitLinkDepth + 1 do
+  begin
+    Link := LinkTarget(ATarget);
+    if Link = '' then
+      Exit(True);
+    if n > GitLinkDepth then
+      Break;
+    if (Link[1] in AllowDirectorySeparators) or ((Length(Link) > 1) and (Link[2] = ':')) then
+      ATarget := Link
+    else
+      ATarget := ExtractFilePath(ATarget) + Link;
+  end;
+  FError := 'The index is a symbolic link through too many others: ''' + IndexPath + '''.';
+  Result := False;
 end;
 
 function TGittanRepo.GitDir: string;
@@ -3627,9 +3701,12 @@ begin
 end;
 
 { index.lock is made as git makes it, only when there is none (O_EXCL,
-  CREATE_NEW), so it is held by one process at a time. The new index
-  goes in through WriteFileReplacing, a rename over the old one as git
-  does it, before the lock is taken away. }
+  CREATE_NEW), so it is held by one process at a time, and where git
+  makes it: beside the file a linked index leads to (IndexTarget), not
+  beside the link, where no git would look for it. The new index goes
+  in through WriteFileReplacing, a rename over the old one as git does
+  it, before the lock is taken away; the target found as the lock was
+  taken is the one read and written, whatever the link says later. }
 function TGittanRepo.LockIndex: boolean;
 const
   GenericWrite = $40000000;
@@ -3644,12 +3721,10 @@ begin
     FError := 'The index is locked already.';
     Exit;
   end;
-  if IndexPath = '' then
-  begin
-    FError := 'No repository is open.';
+  if not IndexTarget(FIndexTarget) then
     Exit;
-  end;
-  Lock := IndexPath + '.lock';
+  FLockLeft := '';
+  Lock := FIndexTarget + '.lock';
   Tries := 0;
   repeat
     {$IFDEF WINDOWS}
@@ -3674,8 +3749,8 @@ begin
   FLockedIndex := TempFileName('gittan-locked-index-');
   try
     { No index yet is an empty one to git, as a missing file is. }
-    if FileExists(IndexPath) then
-      WriteBytes(FLockedIndex, ReadFileBytes(IndexPath));
+    if FileExists(FIndexTarget) then
+      WriteBytes(FLockedIndex, ReadFileBytes(FIndexTarget));
     Result := True;
   except
     on E: Exception do
@@ -3697,18 +3772,22 @@ begin
   Result := RunGit(FRoot, AArgs, AOutput, FLockedIndex);
 end;
 
+{ A lock that cannot be removed (the git directory read-only since,
+  say) stays in every git's way: said with its path, after the error of
+  a write that failed too, and kept in LockLeft. }
 function TGittanRepo.UnlockIndex(AWrite: boolean): boolean;
 var
-  Lock: string;
+  Lock, Left: string;
 begin
   Result := True;
   if not FIndexLocked then
     Exit;
-  Lock := IndexPath + '.lock';
+  FLockLeft := '';
+  Lock := FIndexTarget + '.lock';
   if AWrite then
     try
       Result := FileExists(FLockedIndex) and
-        WriteFileReplacing(IndexPath, ReadFileBytes(FLockedIndex), &666);
+        WriteFileReplacing(FIndexTarget, ReadFileBytes(FLockedIndex), &666);
       if not Result then
         FError := 'The new index could not be written.';
     except
@@ -3719,11 +3798,22 @@ begin
       end;
     end;
   FileClose(FIndexLock);
-  DeleteFile(Lock);
+  if not DeleteFile(Lock) and FileExists(Lock) then
+  begin
+    FLockLeft := Lock;
+    Left := 'The lock on the index could not be removed: delete ''' + Lock +
+      ''', or git cannot write the index.';
+    if Result then
+      FError := Left
+    else
+      FError := FError + LineEnding + Left;
+    Result := False;
+  end;
   FIndexLocked := False;
   DeleteFile(FLockedIndex);
   DeleteFile(FLockedIndex + '.lock');
   FLockedIndex := '';
+  FIndexTarget := '';
 end;
 
 function TGittanRepo.RebaseBranch: string;
@@ -5699,7 +5789,7 @@ end;
   gone. }
 function TGittanRepo.Commit(const AMessage: string; APaths: TStrings;
   AAmend: boolean; out AId: string; const AParts: TGittanCommitParts;
-  AOptions: TGittanCommitOptions; const AHead: string): boolean;
+  AOptions: TGittanCommitOptions; const AHead: string; const ABranch: string): boolean;
 var
   Output, Entry, Path, XY, Op, Err, SpecFile, AddFile, MsgFile, PartFile, Index,
     Source: string;
@@ -5817,7 +5907,7 @@ var
     With AHead, HEAD read anywhere else commits nothing. }
   function CommitThroughIndex: boolean;
   var
-    HeadId, HeadRef, Tip, Expected: string;
+    HeadId, HeadRef, Tip, Expected, Now, Left: string;
     Parents: TStringArray;
     Raced, Parted: boolean;
     j, k: integer;
@@ -5832,17 +5922,28 @@ var
     end;
 
     { Whether HEAD is still the checkout the commit was made in: the
-      branch it named then (or still detached), at the commit or a
-      commit made on top of it since. }
+      branch it named then (or still detached), at the commit itself.
+      A commit made on top of it since has its own index entries for
+      the paths, which a reset to this one would stage the reversal
+      of. }
     function SameCheckout: boolean;
     var
-      Now, Answer: string;
+      Now: string;
     begin
       Result := (HeadBranch = HeadRef) and
-        RunGit(FRoot, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'], Now);
-      Now := Trim(Now);
-      Result := Result and ((Now = AId) or
-        RunGit(FRoot, ['merge-base', '--is-ancestor', AId, Now], Answer));
+        RunGit(FRoot, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'], Now) and
+        (Trim(Now) = AId);
+    end;
+
+    { Whether HEAD names the branch agreed to (ABranch, #0 for a
+      detached HEAD), any when none was given; FError says so when
+      not. }
+    function OnAgreedBranch(const ARef: string): boolean;
+    begin
+      Result := (ABranch = '') or ((ABranch = #0) and (ARef = '')) or
+        ((ABranch <> #0) and (ARef = 'refs/heads/' + ABranch));
+      if not Result then
+        FError := 'Not committed: another branch is checked out now.';
     end;
 
     { Whether git made the commit ACommit the end of an operation that
@@ -5962,6 +6063,8 @@ var
     HeadId := '';
     Expected := '';
     HeadRef := HeadBranch;
+    if not OnAgreedBranch(HeadRef) then
+      Exit;
     if RunGit(FRoot, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'], HeadId) then
     begin
       HeadId := Trim(HeadId);
@@ -6047,6 +6150,21 @@ var
         seen here. }
       if StoppedByOperation(Operation) then
         Exit(False);
+      { And the branch: one checked out while the temporary index was
+        made (at the same commit, or the look at HEAD above would not
+        have passed for long) would get the commit, and under the lock
+        no checkout comes after this look. Held against the branch
+        agreed to, and against the one the index was made on, which
+        the commit is looked at on afterwards. }
+      Now := HeadBranch;
+      if not OnAgreedBranch(Now) then
+        Exit(False);
+      if Now <> HeadRef then
+      begin
+        FError := 'Not committed: another branch was checked out while the commit was ' +
+          'prepared.';
+        Exit(False);
+      end;
       { Files in conflict are an operation's whose index was written
         just before the lock was taken, and its file not yet. }
       if coNoOperation in AOptions then
@@ -6147,8 +6265,8 @@ var
         if not FIndexLocked and not LockIndex then
           FCommitNote := FError
         else if not SameCheckout then
-          FCommitNote := 'Another branch or commit was checked out while the commit was ' +
-            'made: its index was left as it was.'
+          FCommitNote := 'Another branch or commit was checked out, or another commit ' +
+            'made, while the commit was made: the index was left as it was.'
         else
         begin
           if (Spec.Count > 0) and not RunLocked(['--literal-pathspecs', 'reset', '-q', AId,
@@ -6175,7 +6293,21 @@ var
         Exit(False);
       end;
     finally
-      UnlockIndex(False);
+      { A lock that could not be removed is said beside what the
+        commit itself has to say, not in its place: after its error,
+        or as the note of a commit made. }
+      Err := FError;
+      if not UnlockIndex(False) then
+      begin
+        Left := FError;
+        FError := Err;
+        if not Result then
+          FError := FError + LineEnding + Left
+        else if FCommitNote = '' then
+          FCommitNote := Left
+        else if Pos(Left, FCommitNote) = 0 then
+          FCommitNote := FCommitNote + LineEnding + Left;
+      end;
     end;
   end;
 

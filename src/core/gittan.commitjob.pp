@@ -55,7 +55,10 @@ type
     {** Before Start: the branch the commit was agreed to for (#0 for a
       detached HEAD), '' for whichever is checked out. The commit is
       not made on another: asked as the thread starts it, which leaves
-      a checkout from outside the time git takes to start, no more. }
+      a checkout from outside the time git takes to start, no more, and
+      by a commit through an index of its own once more holding
+      index.lock (TGittanRepo.Commit's ABranch), after which none can
+      come. }
     property OnBranch: string read FOnBranch write FOnBranch;
     {** Before Start: the commit HEAD was agreed to be at (#0 for an
       unborn branch, as HeadCommit gives it), '' for wherever it is; a
@@ -178,7 +181,7 @@ begin
       if FBranch <> '' then
         Made := Repo.MoveToBranch(FBranch, FMessage, FPaths, FId, FBack, FParts, FRest, FOptions)
       else
-        Made := Repo.Commit(FMessage, FPaths, FAmend, FId, FParts, FOptions, FOnHead);
+        Made := Repo.Commit(FMessage, FPaths, FAmend, FId, FParts, FOptions, FOnHead, FOnBranch);
       if Made then
       begin
         { Made it is, whatever the lookups after it do. }
