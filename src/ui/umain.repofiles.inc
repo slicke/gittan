@@ -762,7 +762,11 @@ end;
   status bar says. }
 function TRepoFrame.SaveEdit(ARefresh: boolean): boolean;
 var
-  Shown: string;
+  Shown, Stamp: string;
+  Age: LongInt;
+  Written: TMemoryStream;
+  OnDisk: RawByteString;
+  Ours: boolean;
 begin
   Result := False;
   if FEditPath = '' then
@@ -784,8 +788,40 @@ begin
       Exit;
     end;
   end;
-  FEditStamp := FileAge(FEditPath);
-  FFileStamp := ShownFileStamp(FEditPath);
+  { The stamps are of what the editor wrote only when the file holds
+    just that, read between two looks that tell the same: another tool
+    may have written the file right after the save, and its stamp kept
+    as the editor's would have the editor show the old text as the
+    disk's, and save over the other's later. Then no stamp is kept, and
+    the next look reads the file again. }
+  Stamp := ShownFileStamp(FEditPath);
+  Age := FileAge(FEditPath);
+  Ours := False;
+  Written := TMemoryStream.Create;
+  try
+    try
+      OnDisk := ReadFileBytes(FEditPath);
+      Edit.Strings.SaveToStream(Written, Edit.Strings.Encoding,
+        Edit.Strings.IsSavingWithSignature);
+      Ours := (Written.Size = Length(OnDisk)) and
+        ((Written.Size = 0) or CompareMem(Written.Memory, Pointer(OnDisk), Written.Size)) and
+        (ShownFileStamp(FEditPath) = Stamp);
+    except
+      Ours := False;
+    end;
+  finally
+    Written.Free;
+  end;
+  if Ours then
+  begin
+    FEditStamp := Age;
+    FFileStamp := Stamp;
+  end
+  else
+  begin
+    FEditStamp := Low(LongInt);
+    FFileStamp := '';
+  end;
   FHeader.SetNote('');
   { A .gitattributes may make files lockable or put them in Git LFS,
     which the check reads again, as after Track with Git LFS. }
