@@ -1286,7 +1286,7 @@ begin
   if (FSplitJob <> nil) or not AIAvailable or not CanCompose then
     Exit;
   { Before the changes are read, so an edit while they are is seen. }
-  FAskedStamps := TakeWholeStamps;
+  FSplitStamps := TakeWholeStamps;
   FAskedSources := ComposeAllSources;
   Changes := ComposeChanges;
   if Changes = nil then
@@ -1338,7 +1338,7 @@ begin
       FPlanAgent := Job.AgentName;
       { The dialog shows the changes the agent planned from now, and
         the renames as they were when they were read for it. }
-      FPlanStamps := FAskedStamps;
+      FPlanStamps := FSplitStamps;
       FComposeReviewed := FAskedSources;
       Done(Job.Plan, '');
     end
@@ -1356,7 +1356,10 @@ begin
     FCommitPlan := Job.Plan;
     FPlanAgent := Job.AgentName;
     { An edit while the agent planned is no part of what it wrote its
-      messages for: ShowPlan stamps its files as they were asked. }
+      messages for: ShowPlan stamps its files as they were asked. Taken
+      from this job now, so that asking again before the plan is shown,
+      without an answer, leaves the stamps of the plan held. }
+    FAskedStamps := FSplitStamps;
     FPlanAsked := True;
     if Length(FCommitPlan) = 1 then
       StatusNote(Format(rsPlanOne, [Job.AgentName]));

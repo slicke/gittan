@@ -489,6 +489,11 @@ type
       asked to plan from the dialog (StartSplitJob), which become
       FPlanStamps when its plan takes the place of the one shown. }
     FPlanStamps, FAskedStamps: TComposeWholeStamps;
+    { As FAskedStamps, of the job that plans now: FAskedStamps (the
+      menu's answer) or FPlanStamps (the dialog's) once it gives a plan.
+      Those of a plan held and not shown yet stay when the agent is
+      asked once more and gives none. }
+    FSplitStamps: TComposeWholeStamps;
     { FCommitPlan is the agent's answer to AI > Split into Commits, not
       shown yet: the dialog that shows it holds the files the agent was
       given to FAskedStamps, as they were when it was asked. }
