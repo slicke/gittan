@@ -197,16 +197,11 @@ begin
 end;
 
 { Puts the caret on ARow at ACol with ATop the first row in view, as far
-  as the text reaches. The editor may only just have been shown: the
-  scroll needs the wrap info of its text, which the first paint would
-  build, and the line top kept from the resize of showing it would win
-  at that paint (as for the symbol bar's pick). }
+  as the text reaches. }
 procedure TRepoFrame.NavRestoreRow(ARow, ACol, ATop: integer);
 begin
   if not Edit.Visible or (Edit.Strings.Count = 0) then
     Exit;
-  Edit.UpdateWrapInfo(True);
-  Edit.LineTopTodo := 0;
   ARow := Max(0, Min(ARow, Edit.Strings.Count - 1));
   Edit.DoCaretSingle(Max(0, Min(ACol, Length(Edit.Strings.Lines[ARow]))), ARow);
   Edit.LineTop := Max(0, Min(ATop, Edit.Strings.Count - 1));
@@ -273,9 +268,10 @@ begin
       begin
         { A file picked in the tree later must fire the selection event. }
         FileTree.Selected := nil;
-        OpenFile(APlace.Path);
-        { A file that could not be shown (a translation file that cannot
-          be read) leaves the view as it was. }
+        { Raw: pkFile is recorded only from gvFile, where a translation
+          file was opened as text. }
+        OpenFile(APlace.Path, True);
+        { A file that could not be shown leaves the view as it was. }
         if (FView <> gvFile) or (Edit.FileName <> APlace.Path) then
           Exit;
       end;

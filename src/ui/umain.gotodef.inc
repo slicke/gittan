@@ -732,11 +732,6 @@ begin
     Exit;
   if FSymbolPlaces then
   begin
-    { The scroll to the row needs the wrap info of the text just loaded,
-      which the first paint would build, and the line top the editor
-      kept from the resize of showing the file would win at that paint. }
-    Edit.UpdateWrapInfo(True);
-    Edit.LineTopTodo := 0;
     JumpToDefinition(Edit, Point(Symbol.Col, Symbol.Row), Ident);
     Exit;
   end;
@@ -766,15 +761,16 @@ end;
   Hover
   --------------------------------------------------------------------------- }
 
-{ The number the gutter shows for ARow: the change view's own (the decor
-  text, see SetRowNumbers), else the editor's. }
+{ The number the gutter shows for ARow: the change view's own (see
+  SetRowNumbers), else the editor's. }
 function TRepoFrame.RowLabel(AEd: TATSynEdit; ARow: integer): string;
 var
-  i: integer;
+  Old: boolean;
 begin
-  for i := 0 to AEd.GutterDecor.Count - 1 do
-    if AEd.GutterDecor.ItemPtr(i)^.Data.LineNum = ARow then
-      Exit(Trim(AEd.GutterDecor.ItemPtr(i)^.Data.TextAll));
+  Old := AEd = FEditOld;
+  if FOwnNumbers[Old] and (ARow >= 0) and (ARow <= High(FRowNumbers[Old])) and
+    (FRowNumbers[Old][ARow] <> '') then
+    Exit(Trim(FRowNumbers[Old][ARow]));
   Result := IntToStr(ARow + 1);
 end;
 
@@ -842,7 +838,7 @@ begin
   begin
     ClearHover;
     if GapPart <> gapPartHeading then
-      Application.QueueAsyncCall(@HandCursorAsync, PtrInt(Ed));
+      Ed.Cursor := crHandPoint;
     Exit;
   end;
   if Word <> '' then
@@ -854,10 +850,10 @@ begin
       FHoverBlame := Word;
       FHoverTimer.Enabled := True;
     end;
-    { The editor sets its own cursor after this handler, a plain arrow
-      over a band it does not know; the hand comes after that. }
+    { The editor sets its own cursor before this handler, a plain arrow
+      over a band it does not know; the hand set here stays. }
     if Word <> rsNotCommittedYet then
-      Application.QueueAsyncCall(@HandCursorAsync, PtrInt(Ed));
+      Ed.Cursor := crHandPoint;
     Exit;
   end;
   P := Ed.ClientPosToCaretPos(ATPoint(X, Y), Details);

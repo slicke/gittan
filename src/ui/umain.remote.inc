@@ -29,8 +29,10 @@ procedure TRepoFrame.UpdateRemoteItems;
 var
   Can: boolean;
 begin
+  { Nor between two of Commit All's commits: one waiting for the
+    background fetch goes from ComposeEnd, as from a commit's end. }
   Can := (FRepo <> nil) and (FRepo.Root <> '') and (FRemoteJob = nil) and
-    (FCommitJob = nil);
+    (FCommitJob = nil) and not FComposing;
   HoldWatcher;
   { The status bar's buttons are dimmed while a job runs, from its start,
     which also moves what it says into their row. }
@@ -58,7 +60,7 @@ procedure TRepoFrame.StartRemote(AKind: TGittanRemoteKind; AMode: TGittanPullMod
 var
   Remote, Ref: string;
 begin
-  if (FRepo.Root = '') or (FRemoteJob <> nil) or (FCommitJob <> nil) then
+  if (FRepo.Root = '') or (FRemoteJob <> nil) or (FCommitJob <> nil) or FComposing then
     Exit;
   { Two fetches or a fetch and a pull would fight over the same refs:
     this one waits for the background fetch, which is quick. }
@@ -76,6 +78,7 @@ begin
     FPendingArg := AArg;
     FPendingRemoteName := ARemote;
     FPendingNoVerify := ANoVerify;
+    FPendingHead := CheckoutId;
     FStatus.ShowBusy(rsWaitingForFetch, HintFetch);
     Exit;
   end;
@@ -461,11 +464,10 @@ begin
             MarkNews;
             FBanner.DetailFont.Assign(Edit.Font);
             if FAhead = 1 then
-              FBanner.AddAction(Msg, rsPulledPushOne, bkSuccess, BannerActionSeconds,
-                rsPushAction, @CommitPushClick)
+              OfferRemote(Msg, rsPulledPushOne, rsPushAction, @CommitPushClick)
             else
-              FBanner.AddAction(Msg, Format(rsPulledPush, [FAhead]), bkSuccess,
-                BannerActionSeconds, rsPushAction, @CommitPushClick);
+              OfferRemote(Msg, Format(rsPulledPush, [FAhead]), rsPushAction,
+                @CommitPushClick);
           end
           else
             BannerSuccess(Msg);
@@ -672,6 +674,10 @@ begin
           a notice of one is closed when another repository opens. }
         if FNoticeCommit then
         begin
+          { A commit of Commit All's is made again with the options it
+            was made with (StartCommit takes them from FRetrySkipHooks
+            and FRetryCoAuthors), not those of the More menu now. }
+          FRetryPlanned := FNoticePlanned;
           StartCommit;
           Exit;
         end;
@@ -712,6 +718,8 @@ end;
   it, as a pull stopped halfway would leave a mess; a push is waited for
   until it has been silent for a minute (TGittanRemoteJob.Leave). }
 procedure TRepoFrame.StopRemoteJob(AWait: boolean);
+var
+  Job: TGittanRemoteJob;
 begin
   FPendingRemote := False;
   StopLfsLocks;
@@ -743,20 +751,26 @@ begin
   end
   else
   begin
-    FRemoteJob.Leave(AWait, FNoticeHook);
+    { The job is let go of before the wait below, whose CheckSynchronize
+      would otherwise run its RemoteJobDone. }
+    Job := FRemoteJob;
+    FRemoteJob := nil;
+    Job.Leave(AWait, FNoticeHook);
+    Job.OnDone := nil;
+    Job.OnOutput := nil;
     { git may wait for a password nobody can give while this waits: the
       questions are given up until it ends. }
     if AWait then
-      while not FRemoteJob.Finished do
+      while not Job.Finished do
       begin
         CancelAskpassQuestions;
         CheckSynchronize(50);
       end;
-    FRemoteJob.Stop(AWait);
+    Job.Stop(AWait);
     if AWait then
-      FRemoteJob.Free
+      Job.Free
     else
-      FBlameZombies.Add(FRemoteJob);
+      FBlameZombies.Add(Job);
   end;
   FRemoteJob := nil;
 end;
@@ -906,27 +920,42 @@ end;
   (FAutoFetchTried): the next waits AutoFetchMinutes, twice that after
   two failures in a row and so on, up to AutoFetchBackoffMax times; a
   repository without a remote waits as after a failure. Nothing runs
-  git before the wait is over. }
+  git before the wait is over.
+
+  View > Refresh asks for one at once (AForce): whatever the setting,
+  the wait and the time since the last fetch, as the user asked to see
+  how things are now. It is as silent as the timer's. }
 procedure TRepoFrame.AutoFetchTimerTimer(Sender: TObject);
+begin
+  StartAutoFetch(False);
+end;
+
+procedure TRepoFrame.StartAutoFetch(AForce: boolean);
 const
   AutoFetchBackoffMax = 8;
 var
   Last: TDateTime;
   Wait: integer;
 begin
-  if not App.Settings.AutoFetch or (FRepo.Root = '') or (FAutoFetchJob <> nil) or
-    (FRemoteJob <> nil) then
+  { Not between two commits of Commit All either, as no fetch of the
+    user's starts then: the timer tries again after it. }
+  if (FRepo.Root = '') or (FAutoFetchJob <> nil) or (FRemoteJob <> nil) or FComposing then
     Exit;
-  if FAutoFetchFails > 0 then
+  if not AForce then
   begin
-    Wait := App.Settings.AutoFetchMinutes * Min(AutoFetchBackoffMax,
-      1 shl Min(FAutoFetchFails - 1, 3));
-    if (Now - FAutoFetchTried) * MinsPerDay < Wait then
+    if not App.Settings.AutoFetch then
+      Exit;
+    if FAutoFetchFails > 0 then
+    begin
+      Wait := App.Settings.AutoFetchMinutes * Min(AutoFetchBackoffMax,
+        1 shl Min(FAutoFetchFails - 1, 3));
+      if (Now - FAutoFetchTried) * MinsPerDay < Wait then
+        Exit;
+    end;
+    Last := FRepo.LastFetch;
+    if (Last > 0) and ((Now - Last) * MinsPerDay < App.Settings.AutoFetchMinutes) then
       Exit;
   end;
-  Last := FRepo.LastFetch;
-  if (Last > 0) and ((Now - Last) * MinsPerDay < App.Settings.AutoFetchMinutes) then
-    Exit;
   FAutoFetchTried := Now;
   if FRepo.RemoteFor('') = '' then
   begin
@@ -961,9 +990,24 @@ begin
     StartLfsLocks;
   end;
   { A commit started while the action waited: it waits for that too,
-    and CommitJobDone runs it, where StartRemote refused it unsaid. }
-  if FPendingRemote and (FCommitJob = nil) then
+    and CommitJobDone runs it, where StartRemote refused it unsaid;
+    Commit All between two commits runs it from ComposeEnd. }
+  if FPendingRemote and (FCommitJob = nil) and not FComposing then
     RunPendingRemote;
+end;
+
+{ What is checked out, asked of git now: the repository's root, #0 and
+  the branch; for a detached HEAD #1 and its short id in place of the
+  branch, so a branch named as that id is another checkout. }
+function TRepoFrame.CheckoutId: string;
+var
+  Detached: boolean;
+  Head: string;
+begin
+  Head := FRepo.Branch(Detached);
+  if Detached then
+    Head := #1 + Head;
+  Result := FRepo.Root + #0 + Head;
 end;
 
 { The fetch, pull or push asked for while the background fetch ran. }
@@ -971,6 +1015,16 @@ procedure TRepoFrame.RunPendingRemote;
 begin
   FPendingRemote := False;
   FStatus.ShowMessage('', stNormal, 0);
+  { A plain push or pull takes the branch checked out when it runs: one
+    asked on another branch, or on no branch (a branch named as the
+    detached HEAD's short id is no match for it), is dropped rather than
+    publish or move a branch the user did not pick. }
+  if (FPendingKind in [rkPush, rkForcePush, rkPull]) and
+    (CheckoutId <> FPendingHead) then
+  begin
+    StatusNote(rsBranchWaitingDropped, True);
+    Exit;
+  end;
   if FPendingKind = rkFetchPull then
     StartPullFetch(StrToIntDef(FPendingArg, 0), FPendingRemoteName, FPendingBranch)
   else
@@ -1101,7 +1155,9 @@ begin
   if FRepo.Root = '' then
     Exit;
   FSyncPopup.Clear;
-  if FRemoteJob = nil then
+  { Only what can start, as UpdateRemoteItems has the menu: not while a
+    job or a commit runs, nor between Commit All's commits. }
+  if (FRemoteJob = nil) and (FCommitJob = nil) and not FComposing then
   begin
     Detail := '';
     if FHasUpstream and (FBehind > 0) then

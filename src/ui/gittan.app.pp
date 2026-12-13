@@ -25,7 +25,7 @@ interface
 uses
   Classes, SysUtils, Graphics, ExtCtrls, gittan.settings, gittan.lexers,
   gittan.update, gittan.git, gittan.forge, gittan.ext.loader, gittan.ext.engine,
-  gittan.ext.api, gittan.repolist, gittan.askpassdlg;
+  gittan.ext.api, gittan.repolist, gittan.askpassdlg, gittan.vscodethemes;
 
 const
   {** A check for a newer build a little after start, then this far
@@ -142,6 +142,9 @@ begin
   FExtensions := TGittanExtLoader.Create(FSettings);
   FExtensions.OnProvision := @ProvisionExtension;
   FLexers := TGittanLexers.Create;
+  { The color themes of VS Code and its kin join Gittan's syntax themes
+    before a frame reads the chosen one from the settings. }
+  AddVSCodeThemes([]);
   FAskpass := TGittanAskpassWatch.Create;
   FIcon := TIcon.Create;
   try

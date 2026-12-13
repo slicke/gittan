@@ -100,7 +100,7 @@ function CommitPeople(const ARoot, AHash: string; out AAuthorEmail, ACommitterEm
 implementation
 
 uses
-  fpjson, jsonparser, gittan.http, gittan.textfile;
+  fpjson, jsonparser, gittan.http, gittan.textfile, gittan.cmdlog;
 
 const
   GitHubAccept = 'Accept: application/vnd.github+json';
@@ -418,11 +418,17 @@ begin
   { Without a token GitHub answers 404 for a private repository's
     commit; a tool not logged in to the host gives none. }
   Token := '';
-  if (FCli <> '') and RunCli(FCli, FRoot, ['auth', 'token', '--hostname', GitHubWebHost(FHost)],
-    ['GH_PROMPT_DISABLED=1', 'GH_NO_UPDATE_NOTIFIER=1'], Token, Err) then
-    Token := Trim(Token)
-  else
-    Token := '';
+  { What it writes is the token: not for the Git Log. }
+  CmdLogSecret(True);
+  try
+    if (FCli <> '') and RunCli(FCli, FRoot, ['auth', 'token', '--hostname', GitHubWebHost(FHost)],
+      ['GH_PROMPT_DISABLED=1', 'GH_NO_UPDATE_NOTIFIER=1'], Token, Err) then
+      Token := Trim(Token)
+    else
+      Token := '';
+  finally
+    CmdLogSecret(False);
+  end;
   if not GitHubCommitPeople(Base, FOwner, FRepo, FHash, Author, Committer, FError, Token) then
   begin
     { 404 or 422: GitHub has no such commit, as before a push. }

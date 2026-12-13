@@ -30,6 +30,7 @@ type
     procedure TestCommits;
     procedure TestFails;
     procedure TestStopped;
+    procedure TestOnHead;
     procedure TestFreeRunning;
     procedure TestRemoteJob;
     procedure TestAbortFetch;
@@ -181,6 +182,115 @@ begin
     AssertTrue(Job.Error, Job.Ok);
   finally
     Job.Free;
+  end;
+end;
+
+{ A job given the commit HEAD was agreed to be at (OnHead) commits
+  there, #0 standing for a branch without commits, and nowhere else:
+  a detached HEAD moved to another commit with the same files, which
+  OnBranch cannot tell apart, is refused. }
+procedure TCommitJobTest.TestOnHead;
+var
+  Paths: TStringList;
+  Job: TGittanCommitJob;
+  First, Second: string;
+
+  function Commit(const AFile, AHead: string; ADetached: boolean): TGittanCommitJob;
+  begin
+    WriteFile(AFile, AFile);
+    Paths.Clear;
+    Paths.Add(AFile);
+    Result := TGittanCommitJob.Create(FDir, AFile, Paths, False);
+    if ADetached then
+      Result.OnBranch := #0;
+    Result.OnHead := AHead;
+    RunJob(Result);
+  end;
+
+begin
+  Paths := TStringList.Create;
+  try
+    { Unborn: #0 is HEAD, and a commit id is not. }
+    Job := Commit('a.txt', StringOfChar('0', 40), False);
+    try
+      AssertFalse('an unborn HEAD is not a commit', Job.Ok);
+    finally
+      Job.Free;
+    end;
+    { A HEAD git cannot read, here one on a tag of a blob, is not taken
+      for an unborn branch. }
+    WriteFile('blob.txt', 'blob');
+    Git(['add', 'blob.txt']);
+    Git(['tag', 'blob', ':blob.txt']);
+    Git(['rm', '-q', '--cached', 'blob.txt']);
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'blob.txt');
+    Git(['symbolic-ref', 'HEAD', 'refs/tags/blob']);
+    Job := Commit('a.txt', #0, False);
+    try
+      AssertFalse('an unreadable HEAD is not unborn', Job.Ok);
+      AssertTrue(Job.Error, Pos('could not tell', Job.Error) > 0);
+    finally
+      Job.Free;
+    end;
+    Git(['symbolic-ref', 'HEAD', 'refs/heads/unborn']);
+    Job := Commit('a.txt', #0, False);
+    try
+      AssertTrue(Job.Error, Job.Ok);
+      First := Job.Id;
+    finally
+      Job.Free;
+    end;
+    Git(['commit', '-q', '--allow-empty', '-m', 'second']);
+    Git(['checkout', '-q', '--detach', 'HEAD']);
+    Job := Commit('b.txt', First, True);
+    try
+      AssertFalse('HEAD moved from outside', Job.Ok);
+      AssertEquals('', Job.Id);
+      AssertTrue(Pos('HEAD has moved', Job.Error) > 0);
+    finally
+      Job.Free;
+    end;
+    Git(['checkout', '-q', '--detach', First]);
+    Job := Commit('b.txt', First, True);
+    try
+      AssertTrue(Job.Error, Job.Ok);
+      Second := Job.Id;
+    finally
+      Job.Free;
+    end;
+    { Its own commit moved HEAD: the next goes on from there. }
+    Job := Commit('c.txt', Second, True);
+    try
+      AssertTrue(Job.Error, Job.Ok);
+      Second := Job.Id;
+    finally
+      Job.Free;
+    end;
+    { Written, but HEAD unreadable after it (a post-commit hook moves
+      it to a branch without commits): made but unchecked, which is no
+      commit to go on from, nor a refusal (Id set, to the commit git
+      said it wrote, which is on no branch now). }
+    {$ifdef unix}
+    ForceDirectories(IncludeTrailingPathDelimiter(FDir) + '.git' + PathDelim + 'hooks');
+    WriteFile('.git/hooks/post-commit', '#!/bin/sh' + LineEnding +
+      'git symbolic-ref HEAD refs/heads/nowhere');
+    FpChmod(IncludeTrailingPathDelimiter(FDir) + '.git/hooks/post-commit', &755);
+    Job := Commit('d.txt', Second, True);
+    try
+      AssertFalse('written but unchecked', Job.Ok);
+      AssertTrue('the commit written: ' + Job.Id, (Job.Id <> '?') and (Job.Id <> Second) and
+        (Length(Job.Id) >= 40));
+      { On the one before it: each the other's ancestor, or git fails. }
+      Git(['merge-base', '--is-ancestor', Job.Id + '^', Second]);
+      Git(['merge-base', '--is-ancestor', Second, Job.Id + '^']);
+      AssertTrue(Job.Error, Pos('could not be checked', Job.Error) > 0);
+    finally
+      Job.Free;
+    end;
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + '.git/hooks/post-commit');
+    {$endif}
+  finally
+    Paths.Free;
   end;
 end;
 

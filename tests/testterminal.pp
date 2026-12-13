@@ -23,6 +23,7 @@ type
     procedure TestPlain;
     procedure TestColors;
     procedure TestExtendedColors;
+    procedure TestIncompleteColors;
     procedure TestAttributes;
     procedure TestSplitSequence;
     procedure TestOtherSequences;
@@ -97,6 +98,59 @@ begin
   AssertEquals(TermRGB or $FF0000, FTerminal[0].Spans[4].Style.Back);
 end;
 
+procedure TTerminalTest.TestIncompleteColors;
+var
+  Style: TGittanTermStyle;
+  Group: string;
+
+  function From31(const AParams: string): TGittanTermStyle;
+  begin
+    Result := DefaultTermStyle;
+    ApplyTermSgr(Result, '31');
+    ApplyTermSgr(Result, AParams);
+  end;
+
+begin
+  { A color cut short keeps the one before, and its numbers are not read
+    as codes (2 would be dim). }
+  Style := From31('38;2;10;20');
+  AssertEquals(1, Style.Fore);
+  AssertTrue(Style.Attrs = []);
+  AssertEquals(1, From31('38;5').Fore);
+  AssertEquals(1, From31('38').Fore);
+  AssertEquals(1, From31('38:5').Fore);
+  AssertEquals(1, From31('38:2:10:20').Fore);
+  { A background cut short keeps the one set before it. }
+  for Group in TStringArray.Create('48;2;1', '48;5', '48:2:10:20') do
+  begin
+    Style := From31('44');
+    ApplyTermSgr(Style, Group);
+    AssertEquals(Group, 1, Style.Fore);
+    AssertEquals(Group, 4, Style.Back);
+    AssertTrue(Group, Style.Attrs = []);
+  end;
+  { Whole ones still count, and what follows them too. }
+  Style := From31('38;5;208;1');
+  AssertEquals(208, Style.Fore);
+  AssertTrue(Style.Attrs = [taBold]);
+  AssertEquals(TermRGB or $0A141E, From31('38;2;10;20;30').Fore);
+  AssertEquals(42, From31('38:5:42').Fore);
+  Style := From31('58;2;1;2;3;1');
+  AssertEquals(1, Style.Fore);
+  AssertTrue(Style.Attrs = [taBold]);  { An empty index or channel is no 0: the color stays, and what follows
+    is still read. }
+  AssertEquals(1, From31('38;5;').Fore);
+  AssertEquals(1, From31('38;2;1;;3').Fore);
+  AssertEquals(1, From31('38:5:').Fore);
+  AssertEquals(1, From31('38:2:1::3').Fore);
+  Style := From31('38;5;;1');
+  AssertEquals(1, Style.Fore);
+  AssertTrue(Style.Attrs = [taBold]);
+  AssertEquals(0, From31('38;5;0').Fore);
+  { An empty color space is fine. }
+  AssertEquals(TermRGB or $010203, From31('38:2::1:2:3').Fore);
+end;
+
 procedure TTerminalTest.TestAttributes;
 begin
   FTerminal.Append(#27'[1;2;3;4;7;9ma'#27'[22;23mb'#27'[24;27;29mc');
@@ -136,6 +190,28 @@ begin
   FTerminal.Append(#27'[2K'#27'[1G'#27'[?25lok'#27'[?25h'#27'[>4;2m'#27'(B!'#7);
   AssertEquals('ok!', FTerminal.PlainText);
   CheckSpan(0, 0, 'ok!', TermDefault);
+  { BEL ends an OSC only; a DCS runs on to ST, and CAN or SUB end any
+    string. }
+  AssertEquals('ab', TerminalPlainText('a'#27'Pq'#7'x'#27'\b'));
+  AssertEquals('ok', TerminalPlainText(#27']0;t'#7'ok'));
+  AssertEquals('ab', TerminalPlainText('a'#27'Px'#24'b'));
+  AssertEquals('ab', TerminalPlainText('a'#27'_x'#26'b'));
+  { Another ESC pair inside a DCS does not end it; in an OSC it does. }
+  AssertEquals('ab', TerminalPlainText('a'#27'Pq'#27'Zx'#27'\b'));
+  AssertEquals('ab', TerminalPlainText('a'#27'Pq'#27#24'b'));
+  AssertEquals('ab', TerminalPlainText('a'#27']0;t'#27'Zb'));
+  { An ESC right before the ST: the second one starts it. }
+  AssertEquals('ab', TerminalPlainText('a'#27'Pq'#27#27'\b'));
+  { ST split over two chunks. }
+  FTerminal.Clear;
+  FTerminal.Append('a'#27'Pq'#7'x'#27);
+  FTerminal.Append('\b');
+  AssertEquals('ab', FTerminal.PlainText);
+  FTerminal.Clear;
+  FTerminal.Append('a'#27'Pq'#27);
+  FTerminal.Append('Zx'#27);
+  FTerminal.Append('\b');
+  AssertEquals('ab', FTerminal.PlainText);
 end;
 
 procedure TTerminalTest.TestReturnTabBackspace;

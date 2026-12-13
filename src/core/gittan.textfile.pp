@@ -15,8 +15,23 @@ uses
   Classes, SysUtils, fpjson;
 
 {** The bytes of the file AFileName, unconverted; raises when it cannot
-  be read. }
+  be read, or gives fewer bytes than its size (EReadError). }
 function ReadFileBytes(const AFileName: string): RawByteString;
+
+{** The bytes of AFileName in ABytes when it is a plain file of at most
+  AMaxBytes, read through the one handle its type and size are asked of,
+  so a file put in its place or grown after a check of the name is
+  never read past the limit. On Unix the open does not wait: a FIFO with
+  no writer at the name is passed over, as are a socket, a device and a
+  folder; a symbolic link to a plain file is followed. False, with
+  ABytes empty, when it is none of that or cannot be read whole. }
+function ReadPlainFileBytes(const AFileName: string; AMaxBytes: Int64;
+  out ABytes: RawByteString): boolean;
+
+{** Whether AName is a plain file, following a symbolic link: not a
+  FIFO, socket or device, whose open or read would wait, nor a folder.
+  On Windows, where there are none of those to meet, FileExists. }
+function IsRegularFile(const AName: string): boolean;
 
 {** AText's lines into ALines (cleared first), split at LF only, so each
   keeps the CR a CRLF file ends it with. A final LF starts no line. }
@@ -56,8 +71,11 @@ resourcestring
 function ReadTomlBytes(const AFileName: string): RawByteString;
 
 {** Whether AJson nests arrays and objects deeper than MaxNesting, its
-  strings left out. }
-function JsonTooDeep(const AJson: string): boolean;
+  strings left out, and with AComments its comments too (// to the
+  line's end, /* to */), for text a parser with joComments reads: a
+  bracket in a comment is none to that parser, so "/*]*/[" a thousand
+  times is a thousand levels deep to it. }
+function JsonTooDeep(const AJson: string; AComments: boolean = False): boolean;
 
 {** GetJSON of AJson, which raises as on text that is not JSON when it
   nests deeper than MaxNesting; for JSON that others write, an
@@ -87,8 +105,24 @@ function Utf8Clean(const S: RawByteString): RawByteString;
   after it): a mark, never an object to use or free. }
 function NoNewlineMark: TObject;
 
-{** Whether ALines' line AIndex has NoNewlineMark. }
+{** Whether ALines' line AIndex has NoNewlineMark or NoNewlineCrMark. }
 function HasNoNewline(ALines: TStrings; AIndex: integer): boolean;
+
+{** The object TGittanRepo.FileChanges gives a line of a diff that ended
+  in CR before the CR was taken off it, a line of HEAD's side ('-' or
+  ' ') put back as it was (LeaveOutText). A mark, never an object to
+  use or free. }
+function CrMark: TObject;
+
+{** The object TGittanRepo.FileChanges gives the last line of a side
+  that ends in a CR of its own and no newline after it ("old\r" at the
+  end of the file): both NoNewlineMark and CrMark, so the CR, taken off
+  the text as for any line, is put back with it (LeaveOutText). A mark,
+  never an object to use or free. }
+function NoNewlineCrMark: TObject;
+
+{** Whether ALines' line AIndex has CrMark or NoNewlineCrMark. }
+function HasCr(ALines: TStrings; AIndex: integer): boolean;
 
 {** A path in the temporary folder that no other call, in this process
   or another, gets: APrefix, the process id and a count. Nothing is
@@ -120,20 +154,116 @@ uses
   { The parser GetJSON reads with. }
   jsonparser;
 
+{ ASize bytes of AStream from where it stands, every one of them:
+  ReadBuffer raises EReadError when a read comes short (an I/O error, a
+  file cut meanwhile), where Read would give 0 and a prefix would pass
+  for the whole file. }
+function ReadStreamBytes(AStream: TStream; ASize: Int64): RawByteString;
+const
+  { ReadBuffer takes a Longint count: a file over 2 GiB is read in parts. }
+  Chunk = 1 shl 30;
+var
+  Got, n: Int64;
+begin
+  Result := '';
+  SetLength(Result, ASize);
+  Got := 0;
+  while Got < ASize do
+  begin
+    n := ASize - Got;
+    if n > Chunk then
+      n := Chunk;
+    AStream.ReadBuffer(Result[Got + 1], n);
+    Inc(Got, n);
+  end;
+end;
+
 function ReadFileBytes(const AFileName: string): RawByteString;
 var
   F: TFileStream;
 begin
-  Result := '';
   F := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyNone);
   try
-    SetLength(Result, F.Size);
-    if F.Size > 0 then
-      F.ReadBuffer(Result[1], F.Size);
+    { The size asked once, and every byte of it read. }
+    Result := ReadStreamBytes(F, F.Size);
   finally
     F.Free;
   end;
 end;
+
+function ReadPlainFileBytes(const AFileName: string; AMaxBytes: Int64;
+  out ABytes: RawByteString): boolean;
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+var
+  Fd: cint;
+  Info: Stat;
+  Stream: THandleStream;
+begin
+  ABytes := '';
+  Result := False;
+  { Without waiting: a FIFO put there would hold the open until a writer
+    came, and is refused below with what is not a plain file. }
+  repeat
+    Fd := FpOpen(AFileName, O_RDONLY or O_NONBLOCK);
+  until (Fd >= 0) or (fpgeterrno <> ESysEINTR);
+  if Fd < 0 then
+    Exit;
+  try
+    if (FpFStat(Fd, Info) <> 0) or not FpS_ISREG(Info.st_mode) or
+      (Info.st_size > AMaxBytes) then
+      Exit;
+    Stream := THandleStream.Create(Fd);
+    try
+      ABytes := ReadStreamBytes(Stream, Info.st_size);
+      Result := True;
+    except
+      on Exception do
+        ABytes := '';
+    end;
+    Stream.Free;
+  finally
+    FpClose(Fd);
+  end;
+end;
+{$ELSE}
+var
+  F: TFileStream;
+  Size: Int64;
+begin
+  ABytes := '';
+  Result := False;
+  if not FileExists(AFileName) then
+    Exit;
+  try
+    F := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyNone);
+    try
+      Size := F.Size;
+      if Size > AMaxBytes then
+        Exit;
+      ABytes := ReadStreamBytes(F, Size);
+      Result := True;
+    finally
+      F.Free;
+    end;
+  except
+    on Exception do
+      ABytes := '';
+  end;
+end;
+{$ENDIF}
+
+function IsRegularFile(const AName: string): boolean;
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+var
+  Info: Stat;
+begin
+  Result := (FpStat(AName, Info) = 0) and FpS_ISREG(Info.st_mode);
+end;
+{$ELSE}
+begin
+  Result := FileExists(AName);
+end;
+{$ENDIF}
 
 procedure SplitLf(const AText: RawByteString; ALines: TStrings);
 var
@@ -208,7 +338,7 @@ begin
   SetLength(Result, n);
 end;
 
-function JsonTooDeep(const AJson: string): boolean;
+function JsonTooDeep(const AJson: string; AComments: boolean): boolean;
 var
   i, Depth: integer;
   Quote: char;
@@ -218,6 +348,17 @@ begin
   while i <= Length(AJson) do
   begin
     case AJson[i] of
+      '/':
+        if AComments and (i < Length(AJson)) and (AJson[i + 1] = '/') then
+          while (i < Length(AJson)) and not (AJson[i + 1] in [#10, #13]) do
+            Inc(i)
+        else if AComments and (i < Length(AJson)) and (AJson[i + 1] = '*') then
+        begin
+          Inc(i, 2);
+          while (i < Length(AJson)) and not ((AJson[i] = '*') and (AJson[i + 1] = '/')) do
+            Inc(i);
+          Inc(i);
+        end;
       { GetJSON is not strict and reads a string in single quotes too. }
       '"', '''':
       begin
@@ -588,7 +729,24 @@ end;
 
 function HasNoNewline(ALines: TStrings; AIndex: integer): boolean;
 begin
-  Result := (AIndex >= 0) and (AIndex < ALines.Count) and (ALines.Objects[AIndex] = NoNewlineMark);
+  Result := (AIndex >= 0) and (AIndex < ALines.Count) and
+    ((ALines.Objects[AIndex] = NoNewlineMark) or (ALines.Objects[AIndex] = NoNewlineCrMark));
+end;
+
+function CrMark: TObject;
+begin
+  Result := TObject(PtrUInt(2));
+end;
+
+function NoNewlineCrMark: TObject;
+begin
+  Result := TObject(PtrUInt(3));
+end;
+
+function HasCr(ALines: TStrings; AIndex: integer): boolean;
+begin
+  Result := (AIndex >= 0) and (AIndex < ALines.Count) and
+    ((ALines.Objects[AIndex] = CrMark) or (ALines.Objects[AIndex] = NoNewlineCrMark));
 end;
 
 {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
@@ -703,6 +861,11 @@ end;
 {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
 initialization
   InitCriticalSection(PrivateTempLock);
+  { A backslash is part of a name here, as git and the system have it:
+    FPC takes it for a separator everywhere, so SetDirSeparators and
+    ExpandFileName made "a\b.txt" a file b.txt in a folder a. With
+    this they leave it, in every unit: they read this set. }
+  AllowDirectorySeparators := ['/'];
 
 finalization
   DoneCriticalSection(PrivateTempLock);

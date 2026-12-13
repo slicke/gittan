@@ -12,7 +12,12 @@ unit gittan.leaveout;
   the diff may have been taken with whitespace ignored: the added lines
   are checked against the file first, so a file that changed since the
   diff was taken is not committed with the wrong lines, and its line
-  ends (LF or CRLF) and whether it ends with a newline are kept. No LCL;
+  ends (LF or CRLF) and whether it ends with a newline are kept: a line
+  put back ends as HEAD's did (CrMark) when HEAD's side of the diff has
+  a CR anywhere, else as the file's first line does, since a file
+  that git turns from CRLF to LF (core.autocrlf) has none there; but
+  with LF when an added line has a CR, as git then sees the file's
+  CRs and HEAD's lines had none. No LCL;
   tested in tests/testleaveout.pp. }
 
 {$mode objfpc}{$H+}
@@ -53,9 +58,9 @@ var
   Match: TIntegerDynArray;
   Pairs: TGittanKeepArray;
   Found: array of boolean;
-  Cr: string;
+  Cr, FileCr: string;
   i, k, Old, Next, Left, Emitted, NewLine, Seen: integer;
-  FinalNewline, EndNewline, BareCr: boolean;
+  FinalNewline, EndNewline, BareCr, OwnCr: boolean;
 
   { ALine goes into the result; ABare when no newline may follow it,
     as the last line of a side git marks so. }
@@ -64,9 +69,10 @@ var
     if Emitted > 0 then
     begin
       { A line put back with no newline of its own is not the last after
-        all: it ends as the file's lines do. }
+        all: it ends as the file's lines do (FileCr, the work tree's,
+        also when an added line's CR keeps it from lines put back). }
       if BareCr then
-        Out.Append(Cr);
+        Out.Append(FileCr);
       Out.Append(#10);
     end;
     BareCr := False;
@@ -113,13 +119,28 @@ begin
   Out := TStringBuilder.Create;
   try
     { The lines as they are, each with the CR it may end with, split at
-      LF; a line put back gets the CR when the file's first line has
-      one. }
+      LF; a line put back gets the CR its line in HEAD had when HEAD's
+      side has CRs (OwnCr: a CRLF line in an LF file stays one), else
+      when the file's first line has one. }
     FinalNewline := (AText = '') or (AText[Length(AText)] = #10);
     SplitLf(AText, FileLines);
     Cr := '';
     if (FileLines.Count > 0) and (FileLines[0] <> BareLine(FileLines[0])) then
       Cr := #13;
+    FileCr := Cr;
+    { A CR on an added line: git sees the file's CRs (no autocrlf turns
+      them to LF), so HEAD's side without one has LF lines, and a line
+      put back is not given the file's CR. }
+    OwnCr := False;
+    for i := 0 to ALines.Count - 1 do
+      if HasCr(ALines, i) then
+        if ALines[i][1] <> '+' then
+        begin
+          OwnCr := True;
+          Break;
+        end
+        else
+          Cr := '';
     Next := 0;
     Emitted := 0;
     BareCr := False;
@@ -160,11 +181,22 @@ begin
           if Pairs[k].HasOld then
             if HasNoNewline(ALines, i + k) then
             begin
-              Emit(Pairs[k].Old, True);
-              BareCr := True;
+              { With the CR it ended in, "old\r" at the end, which
+                makes a CRLF of it when a line still follows. }
+              if HasCr(ALines, i + k) then
+                Emit(Pairs[k].Old + #13, True)
+              else
+              begin
+                Emit(Pairs[k].Old, True);
+                BareCr := True;
+              end;
             end
+            else if not OwnCr then
+              Emit(Pairs[k].Old + Cr, False)
+            else if HasCr(ALines, i + k) then
+              Emit(Pairs[k].Old + #13, False)
             else
-              Emit(Pairs[k].Old + Cr, False);
+              Emit(Pairs[k].Old, False);
           if Pairs[k].HasNew and not Take(Pairs[k].New, False) then
             Exit;
         end

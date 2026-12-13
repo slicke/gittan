@@ -48,13 +48,18 @@ type
     procedure TestRunMoved;
     procedure TestBuildMerges;
     procedure TestRunUndone;
+    procedure TestRunUndoneLockLeft;
+    procedure TestRunUndoneIndexLeft;
+    procedure TestRunUndoMoved;
+    procedure TestRunUndoMerging;
     procedure TestRunRebaseRefused;
+    procedure TestRunRaced;
   end;
 
 implementation
 
 uses
-  {$ifdef unix}BaseUnix,{$endif} gittan.keep, gittan.discard;
+  {$ifdef unix}BaseUnix,{$endif} {$ifdef darwin}Process,{$endif} gittan.keep, gittan.discard;
 
 procedure TAbsorbTest.SetUp;
 begin
@@ -671,6 +676,266 @@ begin
   end;
 end;
 
+{ The fixups taken back, the branch moved and the index put in place,
+  and index.lock then not to be removed (made unchangeable, chflags
+  uchg, right after the update-ref that moves the branch, by the script
+  git runs through here): they are taken back all the same (no fixup
+  left, rsAbsorbIndexLeft not said), and the lock is said with its
+  path. }
+procedure TAbsorbTest.TestRunUndoneLockLeft;
+{$ifdef darwin}
+var
+  Plan: TGittanAbsorbPlan;
+  Commits: integer;
+  Conflicts, Stopped: boolean;
+  Err, Hook, Before, Wrapper, Lock, Output: string;
+{$endif}
+begin
+  {$ifdef darwin}
+  MakeBranch;
+  ChangeWorkTree;
+  Before := GitOut(['rev-parse', 'HEAD']);
+  Hook := IncludeTrailingPathDelimiter(FDir) + '.git' + PathDelim + 'hooks' + PathDelim +
+    'commit-msg';
+  ForceDirectories(ExtractFileDir(Hook));
+  Wrapper := IncludeTrailingPathDelimiter(FDir) + '.git' + PathDelim + 'git-then-uchg';
+  Lock := IncludeTrailingPathDelimiter(FRepo.GitDir) + 'index.lock';
+  with TStringList.Create do
+  try
+    TextLineBreakStyle := tlbsLF;
+    Add('#!/bin/sh');
+    Add('if grep -q "Change five" "$1"; then exit 1; fi');
+    Add('exit 0');
+    SaveToFile(Hook);
+    Clear;
+    Add('#!/bin/sh');
+    Add('"' + GitExe + '" "$@"');
+    Add('code=$?');
+    Add('case " $* " in');
+    Add('*" update-ref -m reset: moving to "*) chflags uchg .git/index.lock;;');
+    Add('esac');
+    Add('exit $code');
+    SaveToFile(Wrapper);
+  finally
+    Free;
+  end;
+  FpChmod(Hook, &755);
+  FpChmod(Wrapper, &755);
+  Plan := TGittanAbsorbPlan.Create;
+  try
+    AssertEquals('', Build(Plan, ['a.txt', 'b.txt', 'c.txt']));
+    SetGitExe(Wrapper);
+    try
+      AssertFalse('refused', AbsorbRun(FRepo, Plan, [True, True, True, True, True], [],
+        Commits, Conflicts, Stopped, Err));
+    finally
+      SetGitExe('');
+      RunCommand('chflags', ['nouchg', Lock], Output);
+    end;
+    AssertEquals('the lock is left', Lock, FRepo.LockLeft);
+    AssertTrue('still there', FileExists(Lock));
+    AssertTrue(DeleteFile(Lock));
+    AssertEquals(Err, 0, Commits);
+    AssertTrue(Err, Pos(Lock, Err) > 0);
+    AssertTrue(Err, Pos('could not be removed', Err) > 0);
+    AssertEquals(Err, 0, Pos(Copy(rsAbsorbIndexLeft, 1, Pos('%', rsAbsorbIndexLeft) - 1), Err));
+    AssertEquals('HEAD as it was', Before, GitOut(['rev-parse', 'HEAD']));
+    AssertEquals('Change beta|Change five|Change two|Base', Subjects);
+    AssertEquals('nothing staged', '', GitOut(['diff', '--cached', '--name-only']));
+    AssertEquals('one|two!!|three|four|five!|five-b|six!|seven|eight|nine|ten!',
+      ReadLines('a.txt'));
+  finally
+    Plan.Free;
+  end;
+  {$endif}
+end;
+
+{ The branch moved back and the new index then not to be put in place
+  (a folder is at its path by then, made right after the update-ref
+  that moves the branch, by the script git runs through here, and a
+  rename onto a folder fails): the fixups are off the branch (no fixup
+  left to count) and their changes still staged, which
+  rsAbsorbIndexLeft says with the branch, not that they are left on
+  it. The index was reset in its copy before the branch moved. }
+procedure TAbsorbTest.TestRunUndoneIndexLeft;
+{$ifdef unix}
+var
+  Plan: TGittanAbsorbPlan;
+  Commits: integer;
+  Conflicts, Stopped: boolean;
+  Err, Hook, Before, Wrapper, Index: string;
+{$endif}
+begin
+  {$ifdef unix}
+  MakeBranch;
+  ChangeWorkTree;
+  Before := GitOut(['rev-parse', 'HEAD']);
+  Hook := IncludeTrailingPathDelimiter(FDir) + '.git' + PathDelim + 'hooks' + PathDelim +
+    'commit-msg';
+  ForceDirectories(ExtractFileDir(Hook));
+  Wrapper := IncludeTrailingPathDelimiter(FDir) + '.git' + PathDelim + 'git-then-folder';
+  Index := IncludeTrailingPathDelimiter(FRepo.GitDir) + 'index';
+  with TStringList.Create do
+  try
+    TextLineBreakStyle := tlbsLF;
+    Add('#!/bin/sh');
+    Add('if grep -q "Change five" "$1"; then exit 1; fi');
+    Add('exit 0');
+    SaveToFile(Hook);
+    Clear;
+    Add('#!/bin/sh');
+    Add('"' + GitExe + '" "$@"');
+    Add('code=$?');
+    Add('case " $* " in');
+    Add('*" update-ref -m reset: moving to "*)');
+    Add('  mv .git/index .git/index-kept && mkdir .git/index && touch .git/index/in-the-way;;');
+    Add('esac');
+    Add('exit $code');
+    SaveToFile(Wrapper);
+  finally
+    Free;
+  end;
+  FpChmod(Hook, &755);
+  FpChmod(Wrapper, &755);
+  Plan := TGittanAbsorbPlan.Create;
+  try
+    AssertEquals('', Build(Plan, ['a.txt', 'b.txt', 'c.txt']));
+    SetGitExe(Wrapper);
+    try
+      AssertFalse('refused', AbsorbRun(FRepo, Plan, [True, True, True, True, True], [],
+        Commits, Conflicts, Stopped, Err));
+    finally
+      SetGitExe('');
+      { The index as it was when it could not be replaced. }
+      if FileExists(Index + '-kept') then
+      begin
+        DeleteFile(Index + PathDelim + 'in-the-way');
+        RemoveDir(Index);
+        RenameFile(Index + '-kept', Index);
+      end;
+    end;
+    AssertEquals(Err, 0, Commits);
+    AssertTrue(Err, Pos(Format(Copy(rsAbsorbIndexLeft, 1, Pos('%s', rsAbsorbIndexLeft) + 1),
+      ['main']), Err) > 0);
+    AssertTrue(Err, Pos('still staged', Err) > 0);
+    { What to look at first, and no advice to reset the whole index,
+      which would unstage what was staged before the run too. }
+    AssertTrue(Err, Pos('index could not be put back', Err) > 0);
+    AssertTrue(Err, Pos('git diff --cached', Err) > 0);
+    AssertEquals(Err, 0, Pos('(git reset)', Err));
+    AssertEquals(Err, 0, Pos('unstage them', Err));
+    AssertTrue(Err, Pos('The new index could not be written', Err) > 0);
+    AssertEquals(Err, 0, Pos('left on the branch', Err));
+    AssertEquals('no lock left', '', FRepo.LockLeft);
+    AssertFalse('no index.lock', FileExists(Index + '.lock'));
+    AssertEquals('the branch as it was', Before, GitOut(['rev-parse', 'HEAD']));
+    AssertEquals('Change beta|Change five|Change two|Base', Subjects);
+    { The index of the last fixup still: its change staged. }
+    AssertTrue('the fixup''s change still staged',
+      GitOut(['diff', '--cached', '--name-only']) <> '');
+    AssertEquals('one|two!!|three|four|five!|five-b|six!|seven|eight|nine|ten!',
+      ReadLines('a.txt'));
+    AssertEquals('alpha|beta!!|gamma', ReadLines('b.txt'));
+  finally
+    Plan.Free;
+  end;
+  {$endif}
+end;
+
+{ A fixup refused after one was made, with another commit put on the
+  branch meanwhile (the commit-msg hook moves the branch, then refuses):
+  the first fixup is not taken back, as the reset would take the other
+  commit off the branch too; both are left and rsAbsorbLeft says so. }
+procedure TAbsorbTest.TestRunUndoMoved;
+var
+  Plan: TGittanAbsorbPlan;
+  Commits: integer;
+  Conflicts, Stopped: boolean;
+  Err, Hook: string;
+begin
+  MakeBranch;
+  ChangeWorkTree;
+  Hook := IncludeTrailingPathDelimiter(FDir) + '.git' + PathDelim + 'hooks' + PathDelim +
+    'commit-msg';
+  ForceDirectories(ExtractFileDir(Hook));
+  with TStringList.Create do
+  try
+    Add('#!/bin/sh');
+    Add('if grep -q "Change five" "$1"; then');
+    Add('  git update-ref refs/heads/main $(git commit-tree -p HEAD -m Other "HEAD^{tree}")');
+    Add('  exit 1');
+    Add('fi');
+    Add('exit 0');
+    TextLineBreakStyle := tlbsLF;
+    SaveToFile(Hook);
+  finally
+    Free;
+  end;
+  {$ifdef unix}
+  FpChmod(Hook, &755);
+  {$endif}
+  Plan := TGittanAbsorbPlan.Create;
+  try
+    AssertEquals('', Build(Plan, ['a.txt', 'b.txt', 'c.txt']));
+    AssertFalse('refused', AbsorbRun(FRepo, Plan, [True, True, True, True, True], [],
+      Commits, Conflicts, Stopped, Err));
+    AssertEquals('fixup left', 1, Commits);
+    AssertTrue(Err, Pos('is left on the branch', Err) > 0);
+    AssertEquals('Other|fixup! Change two|Change beta|Change five|Change two|Base', Subjects);
+  finally
+    Plan.Free;
+  end;
+end;
+
+{ A fixup refused after one was made, with a merge begun meanwhile (the
+  commit-msg hook leaves MERGE_HEAD, then refuses): the first fixup is
+  not taken back, as git reset --soft would refuse too, and the merge's
+  state is left as it is; rsAbsorbLeft says so. }
+procedure TAbsorbTest.TestRunUndoMerging;
+var
+  Plan: TGittanAbsorbPlan;
+  Commits: integer;
+  Conflicts, Stopped: boolean;
+  Err, Hook: string;
+begin
+  MakeBranch;
+  ChangeWorkTree;
+  Hook := IncludeTrailingPathDelimiter(FDir) + '.git' + PathDelim + 'hooks' + PathDelim +
+    'commit-msg';
+  ForceDirectories(ExtractFileDir(Hook));
+  with TStringList.Create do
+  try
+    Add('#!/bin/sh');
+    Add('if grep -q "Change five" "$1"; then');
+    Add('  git rev-parse HEAD~1 > .git/MERGE_HEAD');
+    Add('  exit 1');
+    Add('fi');
+    Add('exit 0');
+    TextLineBreakStyle := tlbsLF;
+    SaveToFile(Hook);
+  finally
+    Free;
+  end;
+  {$ifdef unix}
+  FpChmod(Hook, &755);
+  {$endif}
+  Plan := TGittanAbsorbPlan.Create;
+  try
+    AssertEquals('', Build(Plan, ['a.txt', 'b.txt', 'c.txt']));
+    AssertFalse('refused', AbsorbRun(FRepo, Plan, [True, True, True, True, True], [],
+      Commits, Conflicts, Stopped, Err));
+    AssertEquals('fixup left', 1, Commits);
+    AssertTrue(Err, Pos('merging', Err) > 0);
+    AssertTrue(Err, Pos('is left on the branch', Err) > 0);
+    AssertEquals('fixup! Change two|Change beta|Change five|Change two|Base', Subjects);
+    AssertEquals('merging', FRepo.Operation);
+    AssertFalse('no index.lock left', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git' + PathDelim + 'index.lock'));
+  finally
+    Plan.Free;
+  end;
+end;
+
 { A pre-rebase hook that refuses: git does not start the rebase, so the
   fixup commits are taken back as for a refused commit, and the branch,
   the index and the work tree are as they were. }
@@ -714,6 +979,48 @@ begin
       ReadLines('a.txt'));
     AssertEquals('alpha|beta!!|gamma', ReadLines('b.txt'));
     AssertEquals('no stash left', '', GitOut(['stash', 'list']));
+  finally
+    Plan.Free;
+  end;
+end;
+
+{ A fixup commit written with another made on top of it (a post-commit
+  hook): Commit fails with its id, and the run leaves both on the branch
+  and says so, since taking the fixup back would take the other too. }
+procedure TAbsorbTest.TestRunRaced;
+var
+  Plan: TGittanAbsorbPlan;
+  Commits: integer;
+  Conflicts, Stopped: boolean;
+  Err, Hook: string;
+begin
+  MakeBranch;
+  ChangeWorkTree;
+  Hook := IncludeTrailingPathDelimiter(FDir) + '.git' + PathDelim + 'hooks' + PathDelim +
+    'post-commit';
+  ForceDirectories(ExtractFileDir(Hook));
+  with TStringList.Create do
+  try
+    Add('#!/bin/sh');
+    Add('[ -f .git/once ] && exit 0');
+    Add('touch .git/once');
+    Add('git commit -q --allow-empty -m Other');
+    TextLineBreakStyle := tlbsLF;
+    SaveToFile(Hook);
+  finally
+    Free;
+  end;
+  {$ifdef unix}
+  FpChmod(Hook, &755);
+  {$endif}
+  Plan := TGittanAbsorbPlan.Create;
+  try
+    AssertEquals('', Build(Plan, ['a.txt', 'b.txt', 'c.txt']));
+    AssertFalse('raced', AbsorbRun(FRepo, Plan, [True, True, True, True, True], [],
+      Commits, Conflicts, Stopped, Err));
+    AssertEquals('none counted', 0, Commits);
+    AssertTrue(Err, Pos('is left on the branch', Err) > 0);
+    AssertEquals('Other|fixup! Change two|Change beta|Change five|Change two|Base', Subjects);
   finally
     Plan.Free;
   end;

@@ -121,6 +121,7 @@ begin
   Pairs := BlockPairs(FChangeLines, FBlockStarts[ABlock]);
   if Length(Pairs) = 0 then
     Exit;
+  ShownTouched(FCurrentPath);
   for k := 0 to High(Pairs) do
     FLeftOut.Add(FCurrentPath, Pairs[k]);
   if AllLeftOut(FRawChangeLines, FLeftOut.Items(FCurrentPath)) then
@@ -145,6 +146,7 @@ var
   b, k, i, Line: integer;
   Drop: array of boolean;
 begin
+  ShownTouched(FCurrentPath);
   i := StatIndexOf(FCurrentPath);
   if not CommitChosen(i) then
   begin
@@ -184,6 +186,7 @@ end;
 { The header's Include All: every change of the file goes in. }
 procedure TRepoFrame.IncludeFile;
 begin
+  ShownTouched(FCurrentPath);
   FLeftOut.Clear(FCurrentPath);
   StatusNote(Format(rsIncludedAll, [FCurrentPath]));
   LeftOutChanged;
@@ -201,6 +204,7 @@ begin
       if SameKeep(Items[j], APairs[k]) and (Items[j].Line = APairs[k].Line) then
       begin
         FLeftOut.Remove(FCurrentPath, j);
+        ShownTouched(FCurrentPath);
         Break;
       end;
 end;
@@ -217,6 +221,7 @@ end;
   changes left out go; when it is the shown file the view follows. }
 procedure TRepoFrame.DropLeftOut(const APath: string);
 begin
+  ShownTouched(APath);
   if FLeftOut.Count(APath) = 0 then
     Exit;
   FLeftOut.Clear(APath);
@@ -230,9 +235,11 @@ end;
   when a file's diff cannot be taken or does not fit it. With AOthers
   the text is the other way round, the work tree's with the changes
   that go into the commit as HEAD has them: what a move to a new branch
-  leaves behind (umain.tobranch.inc). }
+  leaves behind (umain.tobranch.inc). A file of AHeld (sorted) has every
+  change left out found in its diff, or nothing is committed: False,
+  with the file in AStale. }
 function TRepoFrame.CommitParts(APaths: TStrings; out AParts: TGittanCommitParts;
-  out AError: string; AOthers: boolean): boolean;
+  out AError: string; AOthers: boolean; AHeld: TStrings; AStale: PString): boolean;
 var
   Lines: TStringList;
   Stream: TFileStream;
@@ -271,6 +278,14 @@ begin
         AOthers) then
       begin
         AError := APaths[i] + ': ' + AError;
+        Exit(False);
+      end;
+      if (AHeld <> nil) and (AHeld.IndexOf(APaths[i]) >= 0) and
+        (Found < FLeftOut.Count(APaths[i])) then
+      begin
+        AError := Format(rsShownStale, [APaths[i]]);
+        if AStale <> nil then
+          AStale^ := APaths[i];
         Exit(False);
       end;
       if Found = 0 then
@@ -393,6 +408,7 @@ var
 begin
   if not CanLeaveOut or not SelectedPairs(Pairs, Including) then
     Exit;
+  ShownTouched(FCurrentPath);
   i := StatIndexOf(FCurrentPath);
   if Including and not CommitChosen(i) then
   begin
