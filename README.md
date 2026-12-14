@@ -110,12 +110,13 @@ make run        # build and start
 make debug      # debug info (DWARF 2 on macOS)
 make rebuild    # recompile every unit
 make test       # build and run the unit tests with plain fpc
+make app        # macOS: dist/macos/Gittan.app, the app as it ships
 make help       # every target
 ```
 
 On macOS, make finds lazbuild in `/Applications/lazarus` when it is not on `PATH`. On Linux you need GTK 3's headers (`libgtk-3-dev` on Debian and Ubuntu, `gtk3-devel` on Fedora); `make desktop` then installs a launcher and the icons in `~/.local/share`, without which a Wayland desktop shows a generic icon for Gittan. On Windows there is no make: `.\make.ps1` has the same targets and finds lazbuild on `PATH`, in `C:\lazarus` or in `C:\fpcupdeluxe\lazarus`.
 
-Every build copies the lexers into `lexlib/`, which must sit beside the executable (inside `Contents/Resources` in the macOS bundle), and the extensions' engine (`libqjs` and `tqshim` from `externals/quickjs/prebuilt/`) beside the executable (inside `Contents/MacOS`). A build from the IDE does neither, so run `make` once (`.\make.ps1 build` on Windows).
+Every build copies the lexers into `lexlib/`, which must sit beside the executable (inside `Contents/Resources` in the macOS bundle), and the extensions' engine (`libqjs` and `tqshim` from `externals/quickjs/prebuilt/`) beside the executable (inside `Contents/MacOS`). A build from the IDE does neither, so run `make` once (`.\make.ps1 build` on Windows). The `Gittan.app` a build leaves in the repository's folder links to the executable beside it and has no lexers, so it runs only there; `make app` makes one that can be moved, with the executable, the lexers and the engine inside, signed ad hoc.
 
 ## Repository layout
 

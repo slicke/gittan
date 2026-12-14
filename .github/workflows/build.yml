@@ -450,30 +450,11 @@ jobs:
           # it as Linux and Windows do.
           if [ "$CPU" = x86_64 ]; then export GITTAN_SKIP_GIT_REPO_TESTS=1; fi
           PATH="$(dirname "$(xcrun --find git)"):$PATH" gmake test CPU="$CPU"
-          # Lazarus's bundle links Contents/MacOS/Gittan to ../../../Gittan;
-          # replace the link with the binary and carry lexlib in Resources,
-          # where gittan.lexers.pp looks for it.
-          # The DMG gets a folder of its own: dist/ holds the Linux and
-          # Windows files, which hdiutil would pack beside the app.
-          mkdir -p dist/macos
-          cp -R Gittan.app dist/macos/
-          rm -f dist/macos/Gittan.app/Contents/MacOS/Gittan
-          cp Gittan dist/macos/Gittan.app/Contents/MacOS/Gittan
-          # FPC's -Xs leaves the symbols in on macOS; strip them (27 MB to
-          # 12 MB with the smart linking of the Release mode).
-          strip dist/macos/Gittan.app/Contents/MacOS/Gittan
-          cp -R lexlib dist/macos/Gittan.app/Contents/Resources/
-          # The extensions' JavaScript engine and its shim beside the binary,
-          # whose rpath is @loader_path; signed ad hoc each, since --deep
-          # below leaves loose dylibs in Contents/MacOS alone.
-          cp externals/quickjs/prebuilt/"${CPU:-aarch64}"-darwin/*.dylib dist/macos/Gittan.app/Contents/MacOS/
-          cp externals/quickjs/LICENSE.quickjs-ng dist/macos/Gittan.app/Contents/Resources/
-          cp LICENSE dist/macos/Gittan.app/Contents/Resources/LICENSE.gittan
-          cp NOTICE dist/macos/Gittan.app/Contents/Resources/
-          codesign --force --sign - dist/macos/Gittan.app/Contents/MacOS/*.dylib
-          # Apple Silicon refuses unsigned code; sign ad hoc.
-          codesign --force --deep --sign - dist/macos/Gittan.app
-          codesign --verify --deep --strict dist/macos/Gittan.app
+          # The app as it ships (the binary in place of Lazarus's link,
+          # lexlib, the extensions' engine, the licenses, signed ad hoc), in
+          # dist/macos: a folder of its own for the DMG, since dist/ holds
+          # the Linux and Windows files, which hdiutil would pack beside it.
+          gmake app CPU="$CPU"
           ln -s /Applications dist/macos/Applications
           # hdiutil mounts a scratch image to fill it, and on the hosted
           # runners something (XProtect, Spotlight) now and then holds that
