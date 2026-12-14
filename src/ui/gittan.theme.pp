@@ -19,9 +19,12 @@ type
   {** The colors that tell an addition from a deletion: the text, gutter
     strip and counts (Added, Deleted), a changed line's background (Row),
     a changed word's on top of it (Word), and a line left out of the
-    commit (LeftOut). }
+    commit (LeftOut); beside them the warning's amber (Warning: a pending
+    check, a tag), which sits between ok and error and must stay apart
+    from both, and the Markdown preview's bar of a changed block
+    (Changed). }
   TDiffTones = record
-    Added, Deleted: TColor;
+    Added, Deleted, Warning, Changed: TColor;
     AddedRow, DeletedRow: TColor;
     AddedWord, DeletedWord: TColor;
     LeftOutAdded, LeftOutDeleted: TColor;
@@ -138,11 +141,15 @@ end;
 function DiffTones(ADark, AColorBlind: boolean): TDiffTones;
 begin
   if AColorBlind then
-    { GitHub's colors for protanopia and deuteranopia. }
+    { GitHub's colors for protanopia and deuteranopia; the warning a
+      yellow on dark and a magenta on light, since an amber lies too close
+      to the orange there (a light yellow on white cannot be read). }
     if ADark then
     begin
       Result.Added := RGBToColor(88, 166, 255);
       Result.Deleted := RGBToColor(240, 136, 62);
+      Result.Warning := RGBToColor(252, 204, 0);
+      Result.Changed := Result.Warning;
       Result.AddedRow := RGBToColor(28, 45, 68);
       Result.DeletedRow := RGBToColor(66, 44, 28);
       Result.AddedWord := RGBToColor(36, 78, 128);
@@ -154,6 +161,8 @@ begin
     begin
       Result.Added := RGBToColor(9, 105, 218);
       Result.Deleted := RGBToColor(188, 76, 0);
+      Result.Warning := RGBToColor(130, 40, 140);
+      Result.Changed := Result.Warning;
       Result.AddedRow := RGBToColor(221, 244, 255);
       Result.DeletedRow := RGBToColor(255, 241, 229);
       Result.AddedWord := RGBToColor(182, 227, 255);
@@ -165,6 +174,8 @@ begin
   begin
     Result.Added := RGBToColor(63, 185, 80);
     Result.Deleted := RGBToColor(248, 81, 73);
+    Result.Warning := RGBToColor(227, 179, 65);
+    Result.Changed := RGBToColor(210, 153, 34);
     Result.AddedRow := RGBToColor(32, 52, 37);
     Result.DeletedRow := RGBToColor(66, 38, 38);
     Result.AddedWord := RGBToColor(38, 98, 54);
@@ -176,6 +187,8 @@ begin
   begin
     Result.Added := RGBToColor(26, 127, 55);
     Result.Deleted := RGBToColor(207, 34, 46);
+    Result.Warning := RGBToColor(154, 103, 0);
+    Result.Changed := RGBToColor(154, 103, 0);
     Result.AddedRow := RGBToColor(218, 251, 225);
     Result.DeletedRow := RGBToColor(255, 235, 233);
     Result.AddedWord := RGBToColor(171, 242, 188);

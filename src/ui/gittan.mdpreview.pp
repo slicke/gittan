@@ -315,10 +315,7 @@ procedure TGittanMarkdownPreview.ApplyStyle;
 var
   AddedColor, ChangedColor, DeletedColor: TColor;
 begin
-  if FDark then
-    ChangedColor := RGBToColor(210, 153, 34)
-  else
-    ChangedColor := RGBToColor(154, 103, 0);
+  ChangedColor := DiffTones(FDark).Changed;
   AddedColor := DiffTones(FDark).Added;
   DeletedColor := DiffTones(FDark).Deleted;
   Color := FBack;

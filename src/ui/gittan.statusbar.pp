@@ -1324,7 +1324,14 @@ var
         FillColor := MixColor(FBack, FillColor, 0.5);
       case B.Tone of
         stGood: Ink := FDim;
-        stWarn: Ink := RGBToColor(26, 26, 26);
+        { The warning's fill is light amber or yellow, or a dark amber
+          or magenta (light appearance, ColorBlindTones): the ink
+          follows how light it is. }
+        stWarn:
+          if ColorLuminance(FillColor) >= 128 then
+            Ink := RGBToColor(26, 26, 26)
+          else
+            Ink := clWhite;
         else
           Ink := clWhite;
       end;

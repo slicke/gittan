@@ -5790,6 +5790,7 @@ begin
   Result.Shade := SidebarShade(FDark);
   Result.Added := DiffTones(FDark).Added;
   Result.Deleted := DiffTones(FDark).Deleted;
+  Result.Warning := DiffTones(FDark).Warning;
   if FDark then
   begin
     Result.Text := Edit.Colors.TextFont;
@@ -5800,7 +5801,6 @@ begin
     Result.Border := RGBToColor(85, 85, 86);
     Result.Raised := RGBToColor(58, 58, 59);
     Result.Accent := RGBToColor(100, 160, 240);
-    Result.Warning := RGBToColor(227, 179, 65);
     Result.Pill := RGBToColor(50, 50, 51);
     Result.PillText := RGBToColor(200, 200, 200);
     Result.NoteInfo := RGBToColor(33, 44, 58);
@@ -5818,7 +5818,6 @@ begin
     Result.Border := RGBToColor(205, 205, 205);
     Result.Raised := RGBToColor(232, 232, 232);
     Result.Accent := RGBToColor(0, 110, 230);
-    Result.Warning := RGBToColor(154, 103, 0);
     Result.Pill := clWhite;
     Result.PillText := RGBToColor(70, 70, 70);
     Result.NoteInfo := RGBToColor(234, 243, 252);
@@ -6005,16 +6004,16 @@ begin
       FLinkColor, P.Deleted);
     FPullPage.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
       RGBToColor(150, 150, 150), RGBToColor(50, 50, 51), RGBToColor(62, 62, 62),
-      FLinkColor, P.Added, RGBToColor(227, 179, 65), P.Deleted);
+      FLinkColor, P.Added, P.Warning, P.Deleted);
     FPullPage.SetCardColor(RGBToColor(40, 40, 41));
     FProjectPage.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
       RGBToColor(150, 150, 150), RGBToColor(50, 50, 51), RGBToColor(62, 62, 62),
-      FLinkColor, P.Added, RGBToColor(227, 179, 65), P.Deleted);
+      FLinkColor, P.Added, P.Warning, P.Deleted);
     FProjectPage.SetCardColor(RGBToColor(40, 40, 41));
     FSubPage.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
       RGBToColor(150, 150, 150), RGBToColor(45, 45, 46), RGBToColor(62, 62, 62),
       RGBToColor(40, 40, 41), FLinkColor, P.Added,
-      RGBToColor(227, 179, 65), P.Deleted);
+      P.Warning, P.Deleted);
   end
   else
   begin
@@ -6039,16 +6038,16 @@ begin
       FLinkColor, P.Deleted);
     FPullPage.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(110, 110, 110), RGBToColor(235, 235, 235), RGBToColor(222, 222, 222),
-      FLinkColor, P.Added, RGBToColor(154, 103, 0), P.Deleted);
+      FLinkColor, P.Added, P.Warning, P.Deleted);
     FPullPage.SetCardColor(RGBToColor(245, 245, 246));
     FProjectPage.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(110, 110, 110), RGBToColor(235, 235, 235), RGBToColor(222, 222, 222),
-      FLinkColor, P.Added, RGBToColor(154, 103, 0), P.Deleted);
+      FLinkColor, P.Added, P.Warning, P.Deleted);
     FProjectPage.SetCardColor(RGBToColor(245, 245, 246));
     FSubPage.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(110, 110, 110), RGBToColor(243, 243, 243), RGBToColor(222, 222, 222),
       RGBToColor(245, 245, 246), FLinkColor, P.Added,
-      RGBToColor(154, 103, 0), P.Deleted);
+      P.Warning, P.Deleted);
   end;
   { The contributors take the graph's lane colors. }
   FRepoPage.SetLaneColors([HistoryColor(0, htSwatch), HistoryColor(1, htSwatch),
@@ -7532,6 +7531,29 @@ const
     ((0, 60, 60), (0, 91, 92), (0, 199, 199)),
     ((68, 39, 65), (104, 57, 100), (220, 143, 213)),
     ((53, 53, 11), (80, 81, 3), (179, 181, 73)));
+  { The same for red-green color blindness (ColorBlindTones): one hue
+    with another lightness, red and green, which the commonest color
+    blindness sees alike, cannot tell commits apart, so these vary the
+    lightness as well and keep every pair of a tone apart under
+    deuteranopia, protanopia and tritanopia (Machado's simulation, CIE
+    Lab distance 11 or more for the rows, 13 for the words and the
+    swatches, where the palette above comes to 0.5 under deuteranopia).
+    The swatch stays at 4.5:1 or more against the background. The diff
+    is blue and orange then, so green may be used here. }
+  HistoryCBLight: THistoryPalette = (
+    ((204, 211, 251), (158, 169, 222), (15, 92, 190)),
+    ((224, 208, 170), (190, 175, 137), (131, 110, 6)),
+    ((248, 195, 214), (220, 152, 178), (210, 56, 132)),
+    ((190, 247, 251), (105, 208, 216), (4, 131, 139)),
+    ((239, 248, 205), (161, 180, 104), (78, 97, 31)),
+    ((222, 251, 230), (195, 226, 205), (8, 103, 58)));
+  HistoryCBDark: THistoryPalette = (
+    ((67, 67, 105), (97, 98, 158), (138, 145, 254)),
+    ((92, 66, 34), (127, 97, 63), (209, 143, 53)),
+    ((31, 27, 61), (57, 50, 100), (194, 180, 255)),
+    ((29, 75, 75), (3, 116, 117), (100, 222, 222)),
+    ((60, 14, 32), (107, 39, 64), (246, 101, 154)),
+    ((44, 31, 0), (76, 53, 0), (220, 188, 138)));
   { A line older than the history (commit -1) in the same lightness. }
   HistoryGreyLight: array[THistoryTone] of byte = (233, 209, 128);
   HistoryGreyDark: array[THistoryTone] of byte = (51, 77, 174);
@@ -7552,7 +7574,12 @@ begin
       C[0] := HistoryGreyLight[ATone];
     Exit(RGBToColor(C[0], C[0], C[0]));
   end;
-  if FDark then
+  if FColorBlind then
+    if FDark then
+      C := HistoryCBDark[AIndex mod Length(HistoryCBDark), ATone]
+    else
+      C := HistoryCBLight[AIndex mod Length(HistoryCBLight), ATone]
+  else if FDark then
     C := HistoryDark[AIndex mod Length(HistoryDark), ATone]
   else
     C := HistoryLight[AIndex mod Length(HistoryLight), ATone];
