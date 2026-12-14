@@ -617,8 +617,13 @@ type
       that row, for Open Commit on GitHub. }
     FForgeEditItem, FForgeCommitItem, FForgeIssueItem: TMenuItem;
     FShowCommitItem, FCopyHashItem: TMenuItem;
+    { The editor menu's items for the code under the mouse: Go to
+      Definition, Code History, Time-lapse and File History, after a
+      separator of their own. }
+    FEditCodeSepItem, FEditDefItem, FEditHistoryItem, FEditTimelapseItem,
+    FEditFileHistoryItem: TMenuItem;
     FPopupEd: TATSynEdit;
-    FPopupRow: integer;
+    FPopupRow, FPopupCol: integer;
     FPopupHash: string;
     { The row's commit as the history view keys it, -1 elsewhere, and
       the first "#123" of the commit's summary, 0 when it has none. }
@@ -1187,6 +1192,11 @@ type
     FPaletteItem: TMenuItem;
     FPalettePopup: TGittanPopupList;
     FPaletteNames: TStringList;
+    { What the palette knows about some actions beside their names
+      (InitPaletteHelp): the handler an action is known by, its note
+      and its keywords. }
+    FPaletteHelpCode: array of CodePointer;
+    FPaletteHelpNote, FPaletteHelpKeys: array of string;
     { The buttons left and right of the palette while it is open. }
     FPaletteLeft, FPaletteRight: TGittanPaletteSide;
     { Back and Forward (umain.nav.inc): the places left, the place shown
@@ -2382,6 +2392,9 @@ type
     procedure MenuOpenCommitOnForgeClick(Sender: TObject);
     procedure MenuOpenIssueOnForgeClick(Sender: TObject);
     procedure MenuShowCommitClick(Sender: TObject);
+    procedure PopupCaret(AKeepSelection: boolean);
+    procedure MenuEditDefClick(Sender: TObject);
+    procedure MenuEditHistoryClick(Sender: TObject);
     procedure MenuBlockKeepClick(Sender: TObject);
     procedure MenuBlockLeaveOutClick(Sender: TObject);
     procedure MenuBlockDiscardClick(Sender: TObject);
@@ -2590,6 +2603,8 @@ type
     function OtherWorktreeBranches(out ABranches: TStringArray; out AError: string): boolean;
     procedure MenuWorktreesClick(Sender: TObject);
     procedure ListPaletteActions(AList: TStringList);
+    procedure InitPaletteHelp;
+    function PaletteHelpOf(AItem: TMenuItem): integer;
     function FindPaletteAction(const APath: string): TMenuItem;
     procedure MenuPaletteClick(Sender: TObject);
     function NavCurrent(out APlace: TGittanPlace): boolean;
@@ -4599,6 +4614,8 @@ const
   rsOpenIssueOnForge = 'Open #%d on %s';
   rsShowCommit = 'Show Comm&it';
   rsCopyHash = 'Copy Commit &Hash';
+  { Go > Code History in the editor menu, where H is Copy Commit Hash's. }
+  rsEditHistory = 'Code Histor&y';
   { The forge's tool and its message. }
   rsForgeFailed = '%s: %s';
   rsFilterFiles = 'Fi&lter Files';

@@ -18,6 +18,8 @@
 
 ### Changed
 
+- The command palette finds an action by the words git and other clients use for it: "stage" finds Leave Out of Commit and Compose Commits, "fixup" or "absorb" Put Change into Its Commit, "annotate" Blame, "log" the commit graph, and "history" Time-lapse too. The actions whose names do not say what they do have a few words about them after the name, and the recent repositories come last in the list, after the actions.
+- A right click on a line of code has Go to Definition, Code History, Time-lapse and File History, for the word, the function or the selected lines under the mouse. Before, they were only in the Go menu and behind View in the file's header.
 - The status bar's Push and Pull buttons say where the commits go or come from, with the upstream in bold: "Click to push them to **origin/main**". One commit is "1 commit", no longer "1 commits".
 - AI > Split into Commits... shows its plan in the Compose Commits dialog instead of a list to pick from, and the agent may now put the blocks of one file in different commits. The plan can be changed before it is used, and Commit All makes every commit of it.
 - In the Commit section, Amend has a row of its own with Compose..., and the menu with Sign Off, Skip Hooks and Co-authors is named More, at the left of the Commit button.
