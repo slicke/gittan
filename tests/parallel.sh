@@ -11,6 +11,10 @@ set -u
 if [ "${1:-}" = --one ]; then
   # One test: $2 is Suite.Test, RUN the run's folder.
   dir=$(mktemp -d "$RUN/t.XXXXXX") || exit 1
+  # FPC's GetTempDir reads TEMP and TMP before TMPDIR: unset, so the
+  # test's folder is the one used. Not set to it, since TestTempDirUtf8
+  # sets TMPDIR and expects it to be read.
+  unset TEMP TMP
   if TMPDIR="$dir/" "$BIN" --suite="$2" --format=plain > "$dir/out" 2>&1 &&
      grep -q '^Number of run tests: 1$' "$dir/out"; then
     : > "$dir/ok"

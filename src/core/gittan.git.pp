@@ -358,6 +358,12 @@ type
     FConflictsOf: string;
     FConflicts: integer;
     FConflictPaths: TStringArray;
+    { Fingerprint's config files, those git reads beyond the repository's
+      and the global one (an include.path's, the system's), listed again
+      only when FConfigFilesOf, the fingerprint up to them, changes. }
+    FConfigFilesOf: string;
+    FConfigFiles: TStringArray;
+    function ConfigFiles: TStringArray;
     function RunGit(const ADir: string; const AArgs: array of string;
       out AOutput: string; const AIndexFile: string = ''): boolean;
     function ResetToWorkTree(const ATarget: string): boolean;
@@ -11085,6 +11091,45 @@ begin
     IncludeTrailingPathDelimiter(Xdg) + 'git' + PathDelim + 'config'];
 end;
 
+{ Every file git reads config from here, by `config --list
+  --show-origin -z` (an origin, a NUL, the key and value, a NUL), as
+  absolute paths, each once. }
+function TGittanRepo.ConfigFiles: TStringArray;
+var
+  Output, Name: string;
+  Parts: TStringArray;
+  Seen: TStringList;
+  i: integer;
+begin
+  Result := nil;
+  if (FRoot = '') or not RunGit(FRoot, ['config', '--list', '--show-origin', '-z'], Output) then
+    Exit;
+  Parts := Output.Split([#0]);
+  Seen := TStringList.Create;
+  try
+    Seen.Sorted := True;
+    Seen.Duplicates := dupIgnore;
+    i := 0;
+    while i < Length(Parts) do
+    begin
+      if Copy(Parts[i], 1, 5) = 'file:' then
+      begin
+        { The repository's own come relative to the work tree, as
+          .git/config. }
+        Name := SetDirSeparators(Copy(Parts[i], 6, MaxInt));
+        if (Name <> '') and (ExtractFileDrive(Name) = '') and (Name[1] <> PathDelim) then
+          Name := IncludeTrailingPathDelimiter(FRoot) + Name;
+        if Name <> '' then
+          Seen.Add(ExpandFileName(Name));
+      end;
+      Inc(i, 2);
+    end;
+    Result := Seen.ToStringArray;
+  finally
+    Seen.Free;
+  end;
+end;
+
 function TGittanRepo.Fingerprint: string;
 const
   FreshSeconds = 3;
@@ -11203,6 +11248,23 @@ begin
       begin
         Result := Result + 'global ' + FormatDateTime('yyyymmddhhnnsszzz', Info.TimeStamp) +
           ' ' + IntToStr(Info.Size) + #10;
+        FindClose(Info);
+      end;
+    { The files those include (include.path, includeIf, which may go by
+      the branch) and the system's: a pushRemote or a remote set in one
+      changes what the snapshot reads with no file above changed. Which
+      files they are is asked of git only when something above moved,
+      not on every poll. }
+    if Result <> FConfigFilesOf then
+    begin
+      FConfigFilesOf := Result;
+      FConfigFiles := ConfigFiles;
+    end;
+    for FileName in FConfigFiles do
+      if StatExact(FileName, Info) then
+      begin
+        Result := Result + 'config file ' + FileName + ' ' +
+          FormatDateTime('yyyymmddhhnnsszzz', Info.TimeStamp) + ' ' + IntToStr(Info.Size) + #10;
         FindClose(Info);
       end;
     for i := 0 to Paths.Count - 1 do
