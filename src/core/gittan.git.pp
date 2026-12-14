@@ -171,6 +171,9 @@ type
     {** The id of the commit HEAD is on; empty before the first commit. }
     Head: string;
     HasUpstream: boolean;
+    {** The upstream's short name (origin/main) while HasUpstream and
+      HEAD is on a branch, '' otherwise or when git cannot tell. }
+    UpstreamName: string;
     Ahead, Behind: integer;
     {** How many commits of DefaultBranch the branch lacks, from
       BehindDefault; 0 on a detached HEAD. }
@@ -9948,6 +9951,8 @@ begin
   if not MergeBase(ASnap.DefaultBranch, ASnap.MergeBase) then
     ASnap.MergeBase := '';
   ASnap.HasUpstream := AheadBehind(ASnap.Ahead, ASnap.Behind);
+  if ASnap.HasUpstream and not ASnap.Detached then
+    ASnap.UpstreamName := Upstream(ASnap.Branch);
   ASnap.DefaultConflicts := -1;
   if not ASnap.Detached then
     ASnap.BehindDefault := BehindDefault(ASnap.Branch, ASnap.DefaultBranch);

@@ -944,6 +944,9 @@ type
       status bar. All read by LoadRepository. }
     FDefaultBranch, FMergeBase: string;
     FHasUpstream: boolean;
+    { The upstream's short name (origin/main) the push and pull hints
+      name, '' when git could not tell. }
+    FUpstreamName: string;
     FAhead, FBehind: integer;
     { The branch was rewritten since it was pushed (the snapshot's
       Rewritten): Force Push is the next step, not Pull. }
@@ -4455,10 +4458,13 @@ resourcestring
   rsShowSummaryHint = 'Show the summary';
   rsShowConflictHint = 'Show the conflicted files';
   rsAheadHint = '%d commits not pushed yet';
+  rsAheadOneHint = '1 commit not pushed yet';
   rsBehindHint = '%d commits not pulled yet';
+  rsBehindOneHint = '1 commit not pulled yet';
   rsInSyncHint = 'Up to date with upstream';
   rsNoUpstreamHint = 'No upstream branch';
   rsNotOnRemoteHint = '%d commits on no remote yet';
+  rsNotOnRemoteOneHint = '1 commit on no remote yet';
   rsGraphHint = 'Click to pull, push or show the commit graph';
   rsOperationStep = '%s · %d of %d';
   rsResolveStep = 'Resolve %d conflicts';
@@ -4466,13 +4472,20 @@ resourcestring
   rsUpToDateStep = 'Up to date';
   rsFetchStepHint = 'Fetch from the remote';
   rsPullStepHint = 'Click to pull them';
+  rsPullFromStepHint = 'Click to pull them from %s';
+  rsPullOneStepHint = 'Click to pull it';
+  rsPullOneFromStepHint = 'Click to pull it from %s';
   rsPushStepHint = 'Click to push them';
+  rsPushToStepHint = 'Click to push them to %s';
+  rsPushOneStepHint = 'Click to push it';
+  rsPushOneToStepHint = 'Click to push it to %s';
   rsPushNewBranchHint = 'Click to push the branch to the remote';
   rsDivergedHint = 'The branch and its upstream have both moved on';
   rsRewrittenHint = 'Rewritten since it was pushed (rebased or amended)';
   rsRewrittenReplacesOne = 'A force push replaces the 1 commit only the upstream has';
   rsRewrittenReplaces = 'A force push replaces the %d commits only the upstream has';
   rsForcePushStepHint = 'Click to force push (with lease)';
+  rsForcePushToStepHint = 'Click to force push to %s (with lease)';
   rsAbortStepHint = 'Abort %s';
   rsSkipStepHint = 'Skip the commit %s stopped at';
   rsCommitGraph = 'Commit &Graph';
@@ -6115,6 +6128,26 @@ begin
   FWindow.FrameChanged(Self);
 end;
 
+{ A count of commits in the status bar's hints: AOne for one, AMany
+  with the count otherwise. }
+function CountHint(ACount: integer; const AOne, AMany: string): string;
+begin
+  if ACount = 1 then
+    Result := AOne
+  else
+    Result := Format(AMany, [ACount]);
+end;
+
+{ What a click on push or pull does, with the upstream it goes to or
+  comes from in bold (ANamed), or APlain when git could not name it. }
+function StepHint(const APlain, ANamed, AUpstream: string): string;
+begin
+  if AUpstream = '' then
+    Result := APlain
+  else
+    Result := Format(ANamed, [HintStrong(AUpstream)]);
+end;
+
 { The status bar shows the repository whenever one is open: its name,
   the branch, the commits ahead and behind, what git is in the middle of,
   the conflicted files, the base, the pull request, the indexing and the
@@ -6170,15 +6203,16 @@ begin
     click does. }
   Sync := '';
   if FHasUpstream and (FAhead > 0) then
-    Sync := Format(rsAheadHint, [FAhead]);
+    Sync := CountHint(FAhead, rsAheadOneHint, rsAheadHint);
   if FHasUpstream and (FBehind > 0) then
-    Sync := Trim(Sync + LineEnding + Format(rsBehindHint, [FBehind]));
+    Sync := Trim(Sync + LineEnding + CountHint(FBehind, rsBehindOneHint, rsBehindHint));
   if Sync = '' then
   begin
     if FHasUpstream then
       Sync := rsInSyncHint
     else if FNotOnRemote > 0 then
-      Sync := rsNoUpstreamHint + LineEnding + Format(rsNotOnRemoteHint, [FNotOnRemote])
+      Sync := rsNoUpstreamHint + LineEnding + CountHint(FNotOnRemote, rsNotOnRemoteOneHint,
+        rsNotOnRemoteHint)
     else
       Sync := rsNoUpstreamHint;
   end;
@@ -6333,7 +6367,7 @@ begin
         Tip := Tip + rsRewrittenReplacesOne
       else
         Tip := Tip + Format(rsRewrittenReplaces, [FBehind]);
-      Tip := Tip + LineEnding + rsForcePushStepHint;
+      Tip := Tip + LineEnding + StepHint(rsForcePushStepHint, rsForcePushToStepHint, FUpstreamName);
       R := StatusButton(rsGitPullItem, HintDown, stNormal, not Busy);
       FStatusSteps[spRight] := stepPull;
     end
@@ -6341,10 +6375,14 @@ begin
     begin
       P := StatusButton(rsGitPullItem, HintDown, stNormal, not Busy);
       FStatusSteps[spPrimary] := stepPull;
-      Tip := HintSync + ' ' + Format(rsBehindHint, [FBehind]);
+      Tip := HintSync + ' ' + CountHint(FBehind, rsBehindOneHint, rsBehindHint);
       if FAhead > 0 then
-        Tip := Tip + LineEnding + Format(rsAheadHint, [FAhead]) + LineEnding + rsDivergedHint;
-      Tip := Tip + LineEnding + rsPullStepHint;
+        Tip := Tip + LineEnding + CountHint(FAhead, rsAheadOneHint, rsAheadHint) + LineEnding +
+          rsDivergedHint;
+      if FBehind = 1 then
+        Tip := Tip + LineEnding + StepHint(rsPullOneStepHint, rsPullOneFromStepHint, FUpstreamName)
+      else
+        Tip := Tip + LineEnding + StepHint(rsPullStepHint, rsPullFromStepHint, FUpstreamName);
       R := StatusButton(rsPushItem, HintUp, stNormal, not Busy and (FAhead > 0));
       FStatusSteps[spRight] := stepPush;
     end
@@ -6352,7 +6390,11 @@ begin
     begin
       P := StatusButton(rsPushItem, HintUp, stNormal, not Busy);
       FStatusSteps[spPrimary] := stepPush;
-      Tip := HintSync + ' ' + Format(rsAheadHint, [FAhead]) + LineEnding + rsPushStepHint;
+      Tip := HintSync + ' ' + CountHint(FAhead, rsAheadOneHint, rsAheadHint) + LineEnding;
+      if FAhead = 1 then
+        Tip := Tip + StepHint(rsPushOneStepHint, rsPushOneToStepHint, FUpstreamName)
+      else
+        Tip := Tip + StepHint(rsPushStepHint, rsPushToStepHint, FUpstreamName);
       R := StatusButton(rsGitPullItem, HintDown, stNormal, not Busy);
       FStatusSteps[spRight] := stepPull;
     end
@@ -8625,6 +8667,7 @@ begin
   FDefaultBranch := ASnap.DefaultBranch;
   FMergeBase := ASnap.MergeBase;
   FHasUpstream := ASnap.HasUpstream;
+  FUpstreamName := ASnap.UpstreamName;
   FAhead := ASnap.Ahead;
   FBehind := ASnap.Behind;
   FRewritten := ASnap.Rewritten;

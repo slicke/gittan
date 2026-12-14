@@ -70,13 +70,15 @@ type
   {** The bar's hint window. A line may start with one of the Hint*
     markers below and a space; the marker is drawn as an icon in its
     color instead. With more than one line the first, the title, is
-    bold. }
+    bold; a part marked with HintStrong is bold on any line. }
   TGittanStatusHint = class(THintWindow)
   private
     FBack, FText, FLine: TColor;
     FTones: array[TGittanStatusTone] of TColor;
     procedure SplitLine(const ALine: string; out AIcon, AText: string);
     procedure DrawIcon(const AIcon: string; X, Y, ASize: integer);
+    function RichWidth(const AText: string; ABold: boolean): integer;
+    procedure DrawRich(X, Y: integer; const AText: string; ABold: boolean);
   protected
     procedure Paint; override;
   public
@@ -287,6 +289,11 @@ const
   HintRedo = '↷';
   HintTerminal = '⌨';
 
+{** AText marked to be drawn bold inside a line of the bar's hint: a
+  name, as the upstream a click pushes to. The marks are control
+  characters, so no name or message can hold them by chance. }
+function HintStrong(const AText: string): string;
+
 {** Draws the icon of the marker AIcon (HintPassed and the others above)
   in AColor, in a square a little smaller than ASize centered on a line
   ASize high at X, Y. The welcome view draws its folders with it too. }
@@ -394,6 +401,71 @@ const
   HintIconGap = 6;
 
 { TGittanStatusHint }
+
+const
+  StrongOn = #2;
+  StrongOff = #3;
+
+function HintStrong(const AText: string): string;
+begin
+  Result := StrongOn + AText + StrongOff;
+end;
+
+{ AText cut where HintStrong's marks are, every other part bold: the
+  first plain (ABold for the title's line), the second marked, and so
+  on. A text without marks is one part. }
+function RichParts(const AText: string): TStringArray;
+var
+  i, Start: integer;
+begin
+  Result := nil;
+  Start := 1;
+  for i := 1 to Length(AText) do
+    if (AText[i] = StrongOn) or (AText[i] = StrongOff) then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := Copy(AText, Start, i - Start);
+      Start := i + 1;
+    end;
+  SetLength(Result, Length(Result) + 1);
+  Result[High(Result)] := Copy(AText, Start, MaxInt);
+end;
+
+function TGittanStatusHint.RichWidth(const AText: string; ABold: boolean): integer;
+var
+  Parts: TStringArray;
+  i: integer;
+begin
+  Result := 0;
+  Parts := RichParts(AText);
+  for i := 0 to High(Parts) do
+  begin
+    if ABold or Odd(i) then
+      Canvas.Font.Style := [fsBold]
+    else
+      Canvas.Font.Style := [];
+    Inc(Result, Canvas.TextWidth(Parts[i]));
+  end;
+  Canvas.Font.Style := [];
+end;
+
+procedure TGittanStatusHint.DrawRich(X, Y: integer; const AText: string; ABold: boolean);
+var
+  Parts: TStringArray;
+  i: integer;
+begin
+  Parts := RichParts(AText);
+  for i := 0 to High(Parts) do
+  begin
+    if ABold or Odd(i) then
+      Canvas.Font.Style := [fsBold]
+    else
+      Canvas.Font.Style := [];
+    Canvas.TextOut(X, Y, Parts[i]);
+    Inc(X, Canvas.TextWidth(Parts[i]));
+  end;
+  Canvas.Font.Style := [];
+end;
 
 procedure TGittanStatusHint.SplitLine(const ALine: string; out AIcon, AText: string);
 const
@@ -714,10 +786,7 @@ begin
     for i := 0 to Lines.Count - 1 do
     begin
       SplitLine(Lines[i], LineIcon, LineText);
-      if (i = 0) and (Lines.Count > 1) then
-        Canvas.Font.Style := [fsBold];
-      H := Canvas.TextWidth(LineText);
-      Canvas.Font.Style := [];
+      H := RichWidth(LineText, (i = 0) and (Lines.Count > 1));
       if LineIcon <> '' then
         Inc(H, LineH + Px(HintIconGap));
       W := Max(W, H);
@@ -756,13 +825,9 @@ begin
         DrawIcon(LineIcon, X, Y, LineH);
         Inc(X, LineH + Px(HintIconGap));
       end;
-      if (i = 0) and (Lines.Count > 1) then
-        Canvas.Font.Style := [fsBold]
-      else
-        Canvas.Font.Style := [];
       Canvas.Font.Color := FText;
       Canvas.Brush.Style := bsClear;
-      Canvas.TextOut(X, Y, LineText);
+      DrawRich(X, Y, LineText, (i = 0) and (Lines.Count > 1));
       Inc(Y, LineH + Px(HintLineGap));
     end;
   finally

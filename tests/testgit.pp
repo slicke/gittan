@@ -1611,10 +1611,13 @@ procedure TGitRepoTest.TestAheadBehind;
 var
   Remote, Branch, Output: string;
   Code, Ahead, Behind: integer;
+  Snap: TGittanRepoSnapshot;
 begin
   MakeHistory;
   AssertTrue(FRepo.Open(FDir));
   AssertFalse(FRepo.AheadBehind(Ahead, Behind));
+  FRepo.Snapshot(Snap);
+  AssertEquals('', Snap.UpstreamName);
   Remote := FDir + '-remote';
   if RunCommandIndir(FDir, 'git', ['init', '-q', '--bare', Remote], Output, Code,
     [poStderrToOutPut]) <> 0 then
@@ -1626,6 +1629,10 @@ begin
     AssertTrue(FRepo.AheadBehind(Ahead, Behind));
     AssertEquals(0, Ahead);
     AssertEquals(0, Behind);
+    { The hints name the upstream a push goes to. }
+    FRepo.Snapshot(Snap);
+    AssertTrue(Snap.HasUpstream);
+    AssertEquals('origin/' + Branch, Snap.UpstreamName);
     WriteFile('a.txt', 'one'#10'two'#10'three'#10'four'#10);
     Commit('ahead one');
     WriteFile('a.txt', 'one'#10'two'#10'three'#10'four'#10'five'#10);

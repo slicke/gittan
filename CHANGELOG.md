@@ -17,6 +17,7 @@
 
 ### Changed
 
+- The status bar's Push and Pull buttons say where the commits go or come from, with the upstream in bold: "Click to push them to **origin/main**". One commit is "1 commit", no longer "1 commits".
 - AI > Split into Commits... shows its plan in the Compose Commits dialog instead of a list to pick from, and the agent may now put the blocks of one file in different commits. The plan can be changed before it is used, and Commit All makes every commit of it.
 - In the Commit section, Amend has a row of its own with Compose..., and the menu with Sign Off, Skip Hooks and Co-authors is named More, at the left of the Commit button.
 - The Commit button is the Commit section's main button: it fills its row in the accent color, as Push does in the status bar, and says how many files it commits ("Commit 2 Files"). While nothing can be committed it is dimmed, its tooltip says what is missing, and a click on it without a message puts the caret in the message field.
