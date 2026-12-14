@@ -694,6 +694,13 @@ begin
         off or its permissions taken back holds for a Gittan started
         meanwhile, and Save merges with what another one wrote. }
       App.Settings.Save;
+      { The merge may have taken another Gittan's switch for color
+        blindness, which the tabs and the forge view were not drawn with. }
+      if ColorBlindTones <> App.Settings.ColorBlind then
+      begin
+        ColorBlindTones := App.Settings.ColorBlind;
+        FWindow.SettingsChanged(F, V.Theme, V.TabSize, False);
+      end;
       if ExtChanged then
         App.Extensions.Reload;
     end
