@@ -952,6 +952,8 @@ type
     { The upstream's short name (origin/main) the push and pull hints
       name, '' when git could not tell. }
     FUpstreamName: string;
+    { Where a push goes (the snapshot's PushName), for the push hints. }
+    FPushName: string;
     FAhead, FBehind: integer;
     { The branch was rewritten since it was pushed (the snapshot's
       Rewritten): Force Push is the next step, not Pull. }
@@ -6384,7 +6386,7 @@ begin
         Tip := Tip + rsRewrittenReplacesOne
       else
         Tip := Tip + Format(rsRewrittenReplaces, [FBehind]);
-      Tip := Tip + LineEnding + StepHint(rsForcePushStepHint, rsForcePushToStepHint, FUpstreamName);
+      Tip := Tip + LineEnding + StepHint(rsForcePushStepHint, rsForcePushToStepHint, FPushName);
       R := StatusButton(rsGitPullItem, HintDown, stNormal, not Busy);
       FStatusSteps[spRight] := stepPull;
     end
@@ -6409,9 +6411,9 @@ begin
       FStatusSteps[spPrimary] := stepPush;
       Tip := HintSync + ' ' + CountHint(FAhead, rsAheadOneHint, rsAheadHint) + LineEnding;
       if FAhead = 1 then
-        Tip := Tip + StepHint(rsPushOneStepHint, rsPushOneToStepHint, FUpstreamName)
+        Tip := Tip + StepHint(rsPushOneStepHint, rsPushOneToStepHint, FPushName)
       else
-        Tip := Tip + StepHint(rsPushStepHint, rsPushToStepHint, FUpstreamName);
+        Tip := Tip + StepHint(rsPushStepHint, rsPushToStepHint, FPushName);
       R := StatusButton(rsGitPullItem, HintDown, stNormal, not Busy);
       FStatusSteps[spRight] := stepPull;
     end
@@ -8685,6 +8687,7 @@ begin
   FMergeBase := ASnap.MergeBase;
   FHasUpstream := ASnap.HasUpstream;
   FUpstreamName := ASnap.UpstreamName;
+  FPushName := ASnap.PushName;
   FAhead := ASnap.Ahead;
   FBehind := ASnap.Behind;
   FRewritten := ASnap.Rewritten;

@@ -2000,7 +2000,9 @@ end;
 { Puts the caret of the editor the menu opened over where it opened,
   since a right click leaves the caret alone and Go to Definition and
   Code History go by it. With AKeepSelection a selection of several rows
-  that holds the row stays, as the piece Code History follows. }
+  that holds the row stays, as the piece Code History follows. The
+  rows are those ChunkRows takes: not the last when the selection ends
+  at its start, so a click there follows the row clicked. }
 procedure TRepoFrame.PopupCaret(AKeepSelection: boolean);
 var
   X1, Y1, X2, Y2: integer;
@@ -2011,6 +2013,8 @@ begin
   if AKeepSelection then
   begin
     FPopupEd.Carets[0].GetRange(X1, Y1, X2, Y2, Sel);
+    if Sel and (X2 = 0) then
+      Dec(Y2);
     if Sel and (Y2 > Y1) and (FPopupRow >= Y1) and (FPopupRow <= Y2) then
       Exit;
   end;

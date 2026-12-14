@@ -1648,8 +1648,11 @@ begin
   UpdateCommitState;
   { A commit of the user's that left nothing to commit gets a check
     mark after "no changes" for a moment; a tree made clean another way
-    (a refresh, a checkout, a stash) gets none. }
-  if Job.Ok and not Moved and not Fixup and (FCommitHeader.Detail = rsCommitNoChanges) then
+    (a refresh, a checkout, a stash) gets none, and neither does one
+    whose status could not be read after it (FStatsOk), whose "no
+    changes" only says that nothing was read. }
+  if Job.Ok and not Moved and not Fixup and FStatsOk and
+    (FCommitHeader.Detail = rsCommitNoChanges) then
     FCommitHeader.Confirm;
   UpdateRemoteItems;
   { Commit Again in the notice would commit here, not move. }

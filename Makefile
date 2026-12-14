@@ -84,8 +84,9 @@ TESTLIB := tests/lib$(if $(CPU),/$(CPU))
 # the FreeBSD leg passes TEST_JOBS=1, its VM has no CI): the other legs
 # read the runner's own output and trace. TEST_ARGS (a --suite, say) and
 # GITTAN_TEST_TRACE (Haiku's leg, whose VM has no CI either) run in one
-# process too.
-TEST_JOBS ?= $(if $(CI)$(TEST_ARGS)$(GITTAN_TEST_TRACE),1,)
+# process whatever TEST_JOBS says, since the parallel run passes neither on.
+TEST_JOBS ?= $(if $(CI),1,)
+TEST_SERIAL := $(if $(filter 1,$(TEST_JOBS))$(TEST_ARGS)$(GITTAN_TEST_TRACE),1,)
 
 # The extension engine (gittan.ext.quickjs) links quickjs-ng and its ABI
 # shim, prebuilt per target in externals/quickjs/prebuilt/<cpu>-<os>, the
@@ -517,7 +518,7 @@ test: qjs-links
 	@mkdir -p $(TESTLIB)
 	$(FPC) $(if $(CPU),-P$(CPU)) -Mobjfpc -Sh -O1 -Fusrc/core -Fusrc/proj -Fuvendor/toml-fp/src -FU$(TESTLIB) -FEtests -Fl$(QJS_DIR) $(QJS_RPATH) tests/gittantests.lpr
 	$(call stage_qjs,tests)
-	@if [ "$(TEST_JOBS)" = 1 ]; then \
+	@if [ -n "$(TEST_SERIAL)" ]; then \
 	  echo "$(TESTBIN) --all --format=plain $(TEST_ARGS)"; \
 	  $(TESTBIN) --all --format=plain $(TEST_ARGS); \
 	else \

@@ -174,6 +174,10 @@ type
     {** The upstream's short name (origin/main) while HasUpstream and
       HEAD is on a branch, '' otherwise or when git cannot tell. }
     UpstreamName: string;
+    {** Where Push and ForcePush send the branch, as PushName gives it
+      (origin/topic for a topic that tracks origin/main), while
+      HasUpstream and HEAD is on a branch; '' otherwise. }
+    PushName: string;
     Ahead, Behind: integer;
     {** How many commits of DefaultBranch the branch lacks, from
       BehindDefault; 0 on a detached HEAD. }
@@ -727,6 +731,16 @@ type
     {** The remote-tracking branch the local branch AName tracks, such as
       origin/main; empty when it tracks none. }
     function Upstream(const AName: string): string;
+    {** Where Push and ForcePush send the branch AName that has an
+      upstream: ARemote, the remote (branch.<name>.pushRemote,
+      remote.pushDefault or the upstream's, PushTarget), and ADest, the
+      branch there (refs/heads/...). False when the branch has no
+      upstream; ARemote is then '', and also when the branch tracks a
+      local one and the repository has no remote. }
+    function PushDestination(const AName: string; out ARemote, ADest: string): boolean;
+    {** PushDestination's remote and branch as one short name, such as
+      origin/topic; '' without one. }
+    function PushName(const AName: string): string;
     {** Splits a remote-tracking branch such as origin/feature/x into the
       remote (origin) and the branch on it (feature/x), by the remotes
       the repository has, so a remote whose name has a slash is found
@@ -7385,9 +7399,44 @@ begin
   end;
 end;
 
+function TGittanRepo.PushDestination(const AName: string; out ARemote, ADest: string): boolean;
+var
+  Remote, Merge: string;
+begin
+  ARemote := '';
+  ADest := '';
+  Remote := ConfigIn(FRoot, 'branch.' + AName + '.remote');
+  Merge := ConfigIn(FRoot, 'branch.' + AName + '.merge');
+  Result := (FRoot <> '') and (AName <> '') and
+    ((Remote = '.') or ((Remote <> '') and (Merge <> '')));
+  if not Result then
+    Exit;
+  { "." is the repository itself (a branch tracking a local one): a push
+    there would move the local branch, not reach a server. The branch
+    goes to the remote under its own name, its upstream kept. }
+  if Remote = '.' then
+  begin
+    Remote := RemoteFor('');
+    Merge := '';
+  end;
+  if Remote <> '' then
+    ARemote := PushTarget(FRoot, AName, Remote, Merge, ADest);
+end;
+
+function TGittanRepo.PushName(const AName: string): string;
+var
+  Remote, Dest: string;
+begin
+  if not PushDestination(AName, Remote, Dest) or (Remote = '') then
+    Exit('');
+  if Copy(Dest, 1, 11) = 'refs/heads/' then
+    Delete(Dest, 1, 11);
+  Result := Remote + '/' + Dest;
+end;
+
 function TGittanRepo.Push(out ARejected: boolean): boolean;
 var
-  Name, Remote, Merge, Dest: string;
+  Name, Remote, Dest: string;
 begin
   ARejected := False;
   Result := False;
@@ -7399,20 +7448,8 @@ begin
     Exit;
   end;
   Name := Trim(Name);
-  Remote := ConfigIn(FRoot, 'branch.' + Name + '.remote');
-  Merge := ConfigIn(FRoot, 'branch.' + Name + '.merge');
-  if (Remote = '.') or ((Remote <> '') and (Merge <> '')) then
+  if PushDestination(Name, Remote, Dest) then
   begin
-    { "." is the repository itself (a branch tracking a local one): a push
-      there would move the local branch, not reach a server. The branch
-      goes to the remote under its own name, its upstream kept. }
-    if Remote = '.' then
-    begin
-      Remote := RemoteFor('');
-      Merge := '';
-    end;
-    if Remote <> '' then
-      Remote := PushTarget(FRoot, Name, Remote, Merge, Dest);
     if Remote = '' then
     begin
       FError := 'The repository has no remote to push to.';
@@ -7465,18 +7502,10 @@ begin
     FError := Format('%s has no upstream to push over.', [Name]);
     Exit;
   end;
-  Remote := Trim(Remote);
-  Merge := Trim(Merge);
   { "." is the repository itself (a branch tracking a local one): the
     force goes to the remote's branch of the same name, never to the
-    local branch tracked. }
-  if Remote = '.' then
-  begin
-    Remote := RemoteFor('');
-    Merge := '';
-  end;
-  if Remote <> '' then
-    Remote := PushTarget(FRoot, Name, Remote, Merge, Dest);
+    local branch tracked (PushDestination). }
+  PushDestination(Name, Remote, Dest);
   if Remote = '' then
   begin
     FError := 'The repository has no remote to push to.';
@@ -9952,7 +9981,10 @@ begin
     ASnap.MergeBase := '';
   ASnap.HasUpstream := AheadBehind(ASnap.Ahead, ASnap.Behind);
   if ASnap.HasUpstream and not ASnap.Detached then
+  begin
     ASnap.UpstreamName := Upstream(ASnap.Branch);
+    ASnap.PushName := PushName(ASnap.Branch);
+  end;
   ASnap.DefaultConflicts := -1;
   if not ASnap.Detached then
     ASnap.BehindDefault := BehindDefault(ASnap.Branch, ASnap.DefaultBranch);
