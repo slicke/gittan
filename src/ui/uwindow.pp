@@ -207,7 +207,10 @@ implementation
 
 {$R *.lfm}
 
-{$IFNDEF DARWIN}
+{ The terminal's view, which the keys of the tabs and of GTK 3's menu
+  leave alone: off macOS, and on GTK 3 also when it is compiled on macOS
+  to check it. }
+{$IF NOT DEFINED(DARWIN) OR DEFINED(LCLGtk3)}
 uses
   gittan.termview;
 {$ENDIF}
