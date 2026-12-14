@@ -111,6 +111,9 @@ procedure FreeApp;
 
 implementation
 
+uses
+  gittan.theme;
+
 var
   TheApp: TGittanApp;
 
@@ -136,6 +139,7 @@ begin
   FSettings := TGittanSettings.Create;
   FSettings.Load;
   SetGitExe(FSettings.GitPath);
+  ColorBlindTones := FSettings.ColorBlind;
   FRepoList := TGittanRepoList.Create(IncludeTrailingPathDelimiter(ConfigDir) +
     RepoListFileName);
   FRepoList.Load;

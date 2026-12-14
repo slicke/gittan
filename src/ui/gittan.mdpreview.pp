@@ -316,17 +316,11 @@ var
   AddedColor, ChangedColor, DeletedColor: TColor;
 begin
   if FDark then
-  begin
-    AddedColor := RGBToColor(63, 185, 80);
-    ChangedColor := RGBToColor(210, 153, 34);
-    DeletedColor := RGBToColor(248, 81, 73);
-  end
+    ChangedColor := RGBToColor(210, 153, 34)
   else
-  begin
-    AddedColor := RGBToColor(26, 127, 55);
     ChangedColor := RGBToColor(154, 103, 0);
-    DeletedColor := RGBToColor(207, 34, 46);
-  end;
+  AddedColor := DiffTones(FDark).Added;
+  DeletedColor := DiffTones(FDark).Deleted;
   Color := FBack;
   Font.Color := FFore;
   StyleSheet.Text :=

@@ -162,6 +162,9 @@ type
     {** The name of the syntax theme (see gittan.syntaxthemes); empty for
       the default. }
     SyntaxTheme: string;
+    {** Show additions in blue and deletions in orange, not green and
+      red, for red-green color blindness (gittan.theme's DiffTones). }
+    ColorBlind: boolean;
     {** Command that opens a file from the context menu, with the path
       appended; empty opens it with the desktop's default application. }
     EditorCommand: string;
@@ -810,6 +813,7 @@ begin
   TabSize := InRangeOrZero(IntOf(O, 'tabSize'), 1, 16);
   WordWrap := BoolOf(O, 'wordWrap', False);
   SyntaxTheme := StrOf(O, 'syntaxTheme');
+  ColorBlind := BoolOf(O, 'colorBlind', False);
   O := ObjOf(FSettingsDoc, 'diff');
   OnlyChanges := BoolOf(O, 'onlyChanges', True);
   ContextLines := Max(0, IntOf(O, 'contextLines', 3));
@@ -901,6 +905,7 @@ begin
   O.Integers['tabSize'] := TabSize;
   O.Booleans['wordWrap'] := WordWrap;
   O.Strings['syntaxTheme'] := SyntaxTheme;
+  O.Booleans['colorBlind'] := ColorBlind;
   O := ChildOf(FSettingsDoc, 'diff');
   O.Booleans['onlyChanges'] := OnlyChanges;
   O.Integers['contextLines'] := ContextLines;

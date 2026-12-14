@@ -118,7 +118,7 @@ implementation
 
 
 uses
-  Math, gittan.theme;
+  Math, BGRABitmap, BGRABitmapTypes, gittan.theme;
 const
   HeaderHeight = 26;
   Pad = 10;
@@ -216,33 +216,38 @@ begin
 end;
 
 { A head over the shoulders, filled in the pen's color: the shoulders
-  are the top half of an ellipse, as a polygon, since Cocoa draws no
-  chord. }
+  are the top half of an ellipse, as a polygon. Drawn antialiased on a
+  bitmap at the screen's pixels, since GDI on Windows smooths no shape
+  and a figure this small came out jagged there. }
 procedure TGittanSectionHeader.DrawPerson(const ARect: TRect);
 const
-  Steps = 12;
+  Steps = 24;
 var
-  Pts: array[0..Steps] of TPoint;
-  W, H, Cx, Head, Body, Rx, Ry, i: integer;
-  A: double;
+  Bmp: TBGRABitmap;
+  Pts: array[0..Steps] of TPointF;
+  Fill: TBGRAPixel;
+  S, Head, Body, Rx, Ry, A: single;
+  i: integer;
 begin
-  W := ARect.Width;
-  H := ARect.Height;
-  Cx := ARect.Left + W div 2;
-  Head := W * 3 div 7;
-  Canvas.Brush.Style := bsSolid;
-  Canvas.Brush.Color := Canvas.Pen.Color;
-  Canvas.Ellipse(Cx - Head div 2, ARect.Top, Cx - Head div 2 + Head, ARect.Top + Head);
-  Body := ARect.Top + Head + Max(1, H div 12);
-  Rx := W div 2;
-  Ry := ARect.Bottom - Body;
-  for i := 0 to Steps do
-  begin
-    A := Pi * i / Steps;
-    Pts[i] := Point(Cx + Round(Rx * Cos(A)), ARect.Bottom - Round(Ry * Sin(A)));
+  S := Max(1, Round(ARect.Width * GetCanvasScaleFactor));
+  Bmp := TBGRABitmap.Create(Round(S), Round(S));
+  try
+    Fill := ColorToBGRA(ColorToRGB(Canvas.Pen.Color));
+    Head := S * 3 / 7;
+    Bmp.FillEllipseAntialias(S / 2, Head / 2, Head / 2, Head / 2, Fill);
+    Body := Head + Max(1, S / 12);
+    Rx := S / 2;
+    Ry := S - Body;
+    for i := 0 to Steps do
+    begin
+      A := Pi * i / Steps;
+      Pts[i] := PointF(S / 2 + Rx * Cos(A), S - Ry * Sin(A));
+    end;
+    Bmp.FillPolyAntialias(Pts, Fill);
+    Bmp.Draw(Canvas, ARect, False);
+  finally
+    Bmp.Free;
   end;
-  Canvas.Polygon(Pts);
-  Canvas.Brush.Style := bsClear;
 end;
 
 procedure TGittanSectionHeader.SetTitle(const AValue: string);

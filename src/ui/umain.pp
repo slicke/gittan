@@ -26,7 +26,7 @@ uses
   {$IFDEF LCLCocoa}gittan.memohint,{$ENDIF}
   {$IFDEF OWNBAR}gittan.owntitlebar,{$ENDIF}
   {$IFDEF LCLWin32}gittan.wintitlebar, gittan.memoscroll,{$ENDIF}
-  {$IFDEF LCLGtk3}gittan.gtktitlebar,{$ENDIF}
+  {$IFDEF LCLGtk3}gittan.gtktitlebar, gittan.gtkmemo,{$ENDIF}
   gittan.symbolindex, gittan.snapshots, gittan.blame, gittan.history, gittan.timelapse, gittan.timelapsebar, gittan.pickaxe, gittan.signing, gittan.trustkeys, gittan.navhistory, gittan.undo, gittan.paletteside,
   gittan.syntaxthemes, gittan.cli, gittan.update, gittan.symbolchanges, gittan.callers,
   gittan.popuplist, gittan.statusbar, gittan.repofiles, gittan.textfile, gittan.sectionheader, gittan.hintbox, gittan.mainbutton,
@@ -1358,6 +1358,8 @@ type
     FStatsOk: boolean;
     FLoadError: string;
     FDark: boolean;
+    { The ColorBlindTones the colors were last applied with. }
+    FColorBlind: boolean;
     { The change view's own line numbers, per editor ([AEd = FEditOld]):
       the text of each row, empty for a row without a number, and the
       bookmark kind that colors it (see SetRowNumbers). }
@@ -2070,6 +2072,8 @@ type
     procedure PreviewSettings(AFont: TFont; ATheme, ATabSize: integer);
     procedure ApplyEditorFont(AFont: TFont);
     procedure EditorMetricsChanged;
+    {** The zoom in the status bar, while it is not 100 %. }
+    procedure ShowZoomStatus;
     procedure ApplyTabSize(ASize: integer);
     function FindForge: boolean;
     procedure ReFindForge;
@@ -4473,6 +4477,8 @@ resourcestring
   rsSkipStepHint = 'Skip the commit %s stopped at';
   rsCommitGraph = 'Commit &Graph';
   rsPosition = 'Ln %d, Col %d';
+  rsZoomStatus = '%d %%';
+  rsZoomStatusHint = 'Zoom: click for actual size (%s)';
   rsPullHintTitle = '#%d %s';
   rsPullHintPassed = '%d checks passed';
   rsPullHintPassedOne = '1 check passed';
@@ -4998,6 +5004,8 @@ begin
   FStatus.OnPartClick := @StatusPartClick;
   FStatus.PartHint[spBranch] := HintSwitch + ' ' + rsSwitchBranchHint;
   FStatus.PartHint[spFiles] := rsShowSummaryHint;
+  FStatus.PartHint[spZoom] := Format(rsZoomStatusHint,
+    [ShortcutLabel(ShortCut(VK_0, [ssModifier]))]);
   FStatus.PartHint[spTerminal] := Format(rsTerminalHint,
     [ShortcutLabel(ShortCut(VK_J, [ssModifier]))]);
 
@@ -5733,16 +5741,8 @@ begin
   AEd.Colors.Init;
   { The strip in the gutter: added lines green, deleted (the "changed"
     state) red, in the summary's colors. }
-  if FDark then
-  begin
-    AEd.Colors.StateAdded := RGBToColor(63, 185, 80);
-    AEd.Colors.StateChanged := RGBToColor(248, 81, 73);
-  end
-  else
-  begin
-    AEd.Colors.StateAdded := RGBToColor(26, 127, 55);
-    AEd.Colors.StateChanged := RGBToColor(207, 34, 46);
-  end;
+  AEd.Colors.StateAdded := DiffTones(FDark).Added;
+  AEd.Colors.StateChanged := DiffTones(FDark).Deleted;
   if FDark then
     with AEd.Colors do
     begin
@@ -5788,6 +5788,8 @@ end;
 function TRepoFrame.Palette: TGittanPalette;
 begin
   Result.Shade := SidebarShade(FDark);
+  Result.Added := DiffTones(FDark).Added;
+  Result.Deleted := DiffTones(FDark).Deleted;
   if FDark then
   begin
     Result.Text := Edit.Colors.TextFont;
@@ -5798,8 +5800,6 @@ begin
     Result.Border := RGBToColor(85, 85, 86);
     Result.Raised := RGBToColor(58, 58, 59);
     Result.Accent := RGBToColor(100, 160, 240);
-    Result.Added := RGBToColor(63, 185, 80);
-    Result.Deleted := RGBToColor(248, 81, 73);
     Result.Warning := RGBToColor(227, 179, 65);
     Result.Pill := RGBToColor(50, 50, 51);
     Result.PillText := RGBToColor(200, 200, 200);
@@ -5818,8 +5818,6 @@ begin
     Result.Border := RGBToColor(205, 205, 205);
     Result.Raised := RGBToColor(232, 232, 232);
     Result.Accent := RGBToColor(0, 110, 230);
-    Result.Added := RGBToColor(26, 127, 55);
-    Result.Deleted := RGBToColor(207, 34, 46);
     Result.Warning := RGBToColor(154, 103, 0);
     Result.Pill := clWhite;
     Result.PillText := RGBToColor(70, 70, 70);
@@ -5898,6 +5896,7 @@ var
   List: TGittanPopupList;
   i: integer;
 begin
+  FColorBlind := ColorBlindTones;
   ApplyEditorColors(Edit);
   ApplyEditorColors(FEditOld);
   App.Lexers.ApplyTheme(FDark, FSyntaxTheme);
@@ -5987,69 +5986,69 @@ begin
   begin
     FSummary.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
       RGBToColor(150, 150, 150), RGBToColor(45, 45, 46), RGBToColor(38, 38, 39),
-      RGBToColor(63, 185, 80), RGBToColor(248, 81, 73), RGBToColor(62, 62, 62));
+      P.Added, P.Deleted, RGBToColor(62, 62, 62));
     FWelcome.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
       RGBToColor(150, 150, 150), RGBToColor(45, 45, 46), RGBToColor(85, 85, 86),
-      RGBToColor(248, 81, 73));
+      P.Deleted);
     FRepoPage.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
       RGBToColor(150, 150, 150), RGBToColor(50, 50, 51), RGBToColor(62, 62, 62),
-      FLinkColor, FLinkColor, RGBToColor(248, 81, 73));
+      FLinkColor, FLinkColor, P.Deleted);
     FRepoPage.SetCardColor(RGBToColor(40, 40, 41));
     FCommandPage.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
       RGBToColor(150, 150, 150), RGBToColor(50, 50, 51), RGBToColor(62, 62, 62),
-      FLinkColor, RGBToColor(63, 185, 80), RGBToColor(248, 81, 73));
+      FLinkColor, P.Added, P.Deleted);
     FCommandPage.SetCardColor(RGBToColor(40, 40, 41));
     FCommandPage.Console.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
       RGBToColor(62, 62, 62));
     FFilesPage.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
       RGBToColor(150, 150, 150), RGBToColor(50, 50, 51), RGBToColor(62, 62, 62),
-      FLinkColor, RGBToColor(248, 81, 73));
+      FLinkColor, P.Deleted);
     FPullPage.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
       RGBToColor(150, 150, 150), RGBToColor(50, 50, 51), RGBToColor(62, 62, 62),
-      FLinkColor, RGBToColor(63, 185, 80), RGBToColor(227, 179, 65), RGBToColor(248, 81, 73));
+      FLinkColor, P.Added, RGBToColor(227, 179, 65), P.Deleted);
     FPullPage.SetCardColor(RGBToColor(40, 40, 41));
     FProjectPage.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
       RGBToColor(150, 150, 150), RGBToColor(50, 50, 51), RGBToColor(62, 62, 62),
-      FLinkColor, RGBToColor(63, 185, 80), RGBToColor(227, 179, 65), RGBToColor(248, 81, 73));
+      FLinkColor, P.Added, RGBToColor(227, 179, 65), P.Deleted);
     FProjectPage.SetCardColor(RGBToColor(40, 40, 41));
     FSubPage.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
       RGBToColor(150, 150, 150), RGBToColor(45, 45, 46), RGBToColor(62, 62, 62),
-      RGBToColor(40, 40, 41), FLinkColor, RGBToColor(63, 185, 80),
-      RGBToColor(227, 179, 65), RGBToColor(248, 81, 73));
+      RGBToColor(40, 40, 41), FLinkColor, P.Added,
+      RGBToColor(227, 179, 65), P.Deleted);
   end
   else
   begin
     FSummary.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(110, 110, 110), RGBToColor(243, 243, 243), RGBToColor(248, 248, 248),
-      RGBToColor(26, 127, 55), RGBToColor(207, 34, 46), RGBToColor(222, 222, 222));
+      P.Added, P.Deleted, RGBToColor(222, 222, 222));
     FWelcome.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(110, 110, 110), RGBToColor(243, 243, 243), RGBToColor(205, 205, 205),
-      RGBToColor(207, 34, 46));
+      P.Deleted);
     FRepoPage.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(110, 110, 110), RGBToColor(235, 235, 235), RGBToColor(222, 222, 222),
-      FLinkColor, FLinkColor, RGBToColor(207, 34, 46));
+      FLinkColor, FLinkColor, P.Deleted);
     FRepoPage.SetCardColor(RGBToColor(245, 245, 246));
     FCommandPage.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(110, 110, 110), RGBToColor(235, 235, 235), RGBToColor(222, 222, 222),
-      FLinkColor, RGBToColor(26, 127, 55), RGBToColor(207, 34, 46));
+      FLinkColor, P.Added, P.Deleted);
     FCommandPage.SetCardColor(RGBToColor(245, 245, 246));
     FCommandPage.Console.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(222, 222, 222));
     FFilesPage.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(110, 110, 110), RGBToColor(235, 235, 235), RGBToColor(222, 222, 222),
-      FLinkColor, RGBToColor(207, 34, 46));
+      FLinkColor, P.Deleted);
     FPullPage.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(110, 110, 110), RGBToColor(235, 235, 235), RGBToColor(222, 222, 222),
-      FLinkColor, RGBToColor(26, 127, 55), RGBToColor(154, 103, 0), RGBToColor(207, 34, 46));
+      FLinkColor, P.Added, RGBToColor(154, 103, 0), P.Deleted);
     FPullPage.SetCardColor(RGBToColor(245, 245, 246));
     FProjectPage.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(110, 110, 110), RGBToColor(235, 235, 235), RGBToColor(222, 222, 222),
-      FLinkColor, RGBToColor(26, 127, 55), RGBToColor(154, 103, 0), RGBToColor(207, 34, 46));
+      FLinkColor, P.Added, RGBToColor(154, 103, 0), P.Deleted);
     FProjectPage.SetCardColor(RGBToColor(245, 245, 246));
     FSubPage.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(110, 110, 110), RGBToColor(243, 243, 243), RGBToColor(222, 222, 222),
-      RGBToColor(245, 245, 246), FLinkColor, RGBToColor(26, 127, 55),
-      RGBToColor(154, 103, 0), RGBToColor(207, 34, 46));
+      RGBToColor(245, 245, 246), FLinkColor, P.Added,
+      RGBToColor(154, 103, 0), P.Deleted);
   end;
   { The contributors take the graph's lane colors. }
   FRepoPage.SetLaneColors([HistoryColor(0, htSwatch), HistoryColor(1, htSwatch),
@@ -7414,6 +7413,8 @@ end;
 
 procedure TRepoFrame.EditCalcBookmarkColor(Sender: TObject; ABookmarkKind: integer;
   var AColor: TColor);
+var
+  T: TDiffTones;
 begin
   { A faint tint of the editor background, so the syntax colors still
     read on top of it; a gap and a filler row take the gutter's shade, a
@@ -7431,10 +7432,11 @@ begin
     AColor := HistoryColor(ABookmarkKind - bmHistoryNew, htWord);
     Exit;
   end;
+  T := DiffTones(FDark);
   if FDark then
     case ABookmarkKind of
-      bmAdded: AColor := RGBToColor(32, 52, 37);
-      bmDeleted: AColor := RGBToColor(66, 38, 38);
+      bmAdded: AColor := T.AddedRow;
+      bmDeleted: AColor := T.DeletedRow;
       bmGap: AColor := RGBToColor(44, 44, 46);
       bmFiller: AColor := RGBToColor(37, 37, 38);
       bmCommit: AColor := RGBToColor(40, 46, 58);
@@ -7443,14 +7445,14 @@ begin
       bmConflictBase: AColor := RGBToColor(46, 46, 48);
       bmConflictTheirs: AColor := RGBToColor(62, 52, 28);
       bmFuzzy: AColor := RGBToColor(62, 52, 28);
-      bmUntranslated: AColor := RGBToColor(66, 38, 38);
-      bmLeftOutAdded: AColor := RGBToColor(38, 43, 39);
-      bmLeftOutDeleted: AColor := RGBToColor(47, 39, 39);
+      bmUntranslated: AColor := T.DeletedRow;
+      bmLeftOutAdded: AColor := T.LeftOutAdded;
+      bmLeftOutDeleted: AColor := T.LeftOutDeleted;
     end
   else
     case ABookmarkKind of
-      bmAdded: AColor := RGBToColor(218, 251, 225);
-      bmDeleted: AColor := RGBToColor(255, 235, 233);
+      bmAdded: AColor := T.AddedRow;
+      bmDeleted: AColor := T.DeletedRow;
       bmGap: AColor := RGBToColor(238, 238, 238);
       bmFiller: AColor := RGBToColor(246, 246, 246);
       bmCommit: AColor := RGBToColor(226, 232, 240);
@@ -7459,9 +7461,9 @@ begin
       bmConflictBase: AColor := RGBToColor(236, 236, 236);
       bmConflictTheirs: AColor := RGBToColor(255, 241, 208);
       bmFuzzy: AColor := RGBToColor(255, 241, 208);
-      bmUntranslated: AColor := RGBToColor(255, 235, 233);
-      bmLeftOutAdded: AColor := RGBToColor(240, 245, 241);
-      bmLeftOutDeleted: AColor := RGBToColor(248, 242, 241);
+      bmUntranslated: AColor := T.DeletedRow;
+      bmLeftOutAdded: AColor := T.LeftOutAdded;
+      bmLeftOutDeleted: AColor := T.LeftOutDeleted;
     end;
 end;
 
@@ -7470,17 +7472,12 @@ end;
   syntax colors to read. }
 function TRepoFrame.WordColor(ATag: integer): TColor;
 begin
-  Result := clNone;
-  if FDark then
-    case ATag of
-      tagWordAdded: Result := RGBToColor(38, 98, 54);
-      tagWordDeleted: Result := RGBToColor(124, 52, 52);
-    end
-  else
-    case ATag of
-      tagWordAdded: Result := RGBToColor(171, 242, 188);
-      tagWordDeleted: Result := RGBToColor(255, 196, 194);
-    end;
+  case ATag of
+    tagWordAdded: Result := DiffTones(FDark).AddedWord;
+    tagWordDeleted: Result := DiffTones(FDark).DeletedWord;
+    else
+      Result := clNone;
+  end;
 end;
 
 { Marks ASpans of row ARow, an added ('+') or deleted ('-') line, through
@@ -8004,6 +8001,21 @@ begin
     FCmdLogView.Font.Size := EditorFontSize(Edit);
     FSearchView.Font.Size := EditorFontSize(Edit);
   end;
+  ShowZoomStatus;
+end;
+
+{ 0 is the editor's own scale, which is 100 % here. }
+procedure TRepoFrame.ShowZoomStatus;
+var
+  Scale: integer;
+begin
+  Scale := Edit.OptScaleFont;
+  if Scale = 0 then
+    Scale := ATEditorScaleFontPercents;
+  if (Scale = 0) or (Scale = 100) then
+    FStatus.SetZoom('')
+  else
+    FStatus.SetZoom(Format(rsZoomStatus, [Scale]));
 end;
 
 { ---------------------------------------------------------------------------

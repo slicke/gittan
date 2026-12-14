@@ -76,6 +76,9 @@ type
     AutoFetchMinutes: integer;
     {** Whether the commit graph fetches its authors' pictures. }
     AuthorPictures: boolean;
+    {** Whether the diff shows blue and orange for red-green color
+      blindness (gittan.theme's DiffTones). }
+    ColorBlind: boolean;
     {** Whether the forge view looks for clones beside the recent
       repositories. }
     CloneSiblings: boolean;
@@ -121,8 +124,9 @@ implementation
 
 uses
   Math, StrUtils, Process, Clipbrd, LCLIntf, LCLType, LCLVersion, InterfaceBase, LCLPlatformDef,
-  ec_SyntAnal, ATSynEdit_Adapter_EControl, ATSynEdit_Globals,
-  gittan.syntaxthemes, gittan.git, gittan.theme, gittan.pathfield,
+  ec_SyntAnal, ATSynEdit_Adapter_EControl, ATSynEdit_Globals, ATStrings, ATStringProc,
+  ATSynEdit_Bookmarks, ATSynEdit_LineParts, ATSynEdit_Markers,
+  gittan.syntaxthemes, gittan.worddiff, gittan.git, gittan.theme, gittan.pathfield,
   gittan.settings, gittan.job;
 
 resourcestring
@@ -173,6 +177,9 @@ resourcestring
   rsChangeFont = '&Change...';
   rsTabWidth = 'Tab width';
   rsSyntaxTheme = 'Syntax theme';
+  rsColorBlind = 'Show changes in blue and orange';
+  rsColorBlindNote = 'For red-green color blindness: added lines in blue, ' +
+    'deleted ones in orange, in place of green and red.';
   rsPreview = 'Preview';
   rsEditorCommand = 'Open in Editor command';
   rsEditorDefault = 'The default application for the file';
@@ -275,6 +282,10 @@ const
 type
   TSample = record
     Caption, Lexer, Text: string;
+    {** A character per line of Text, as a diff marks it: '-' a deleted
+      line, '+' an added one, anything else (or none, past its end) an
+      unchanged one; so the preview shows the diff's colors too. }
+    Marks: string;
   end;
 
 const
@@ -290,6 +301,7 @@ const
       '  Result := 0;' + LineEnding +
       '  InWord := False;' + LineEnding +
       '  for i := 1 to Length(ALine) do' + LineEnding +
+      '    if ALine[i] = '' '' then' + LineEnding +
       '    if ALine[i] in [#9, '' ''] then' + LineEnding +
       '      InWord := False' + LineEnding +
       '    else if not InWord then' + LineEnding +
@@ -297,7 +309,8 @@ const
       '      InWord := True;' + LineEnding +
       '      Inc(Result);' + LineEnding +
       '    end;' + LineEnding +
-      'end;'),
+      'end;';
+     Marks: '         -+'),
     (Caption: 'C++'; Lexer: 'C++'; Text:
       '#include <string>' + LineEnding +
       '#include <vector>' + LineEnding +
@@ -309,17 +322,20 @@ const
       '    std::size_t start = 0;' + LineEnding +
       '    for (std::size_t i = 0; i <= line.size(); ++i) {' + LineEnding +
       '        if (i == line.size() || line[i] == sep) {' + LineEnding +
+      '            parts.push_back(line.substr(start, i));' + LineEnding +
       '            parts.push_back(line.substr(start, i - start));' + LineEnding +
       '            start = i + 1;' + LineEnding +
       '        }' + LineEnding +
       '    }' + LineEnding +
       '    return parts;' + LineEnding +
-      '}'),
+      '}';
+     Marks: '          -+'),
     (Caption: 'JavaScript'; Lexer: 'JavaScript'; Text:
       '// Fetches the open issues and counts them by label.' + LineEnding +
       'async function countLabels(repo) {' + LineEnding +
       '  const response = await fetch(`https://api.github.com/repos/${repo}/issues`);' + LineEnding +
       '  if (!response.ok) {' + LineEnding +
+      '    throw new Error("Request failed");' + LineEnding +
       '    throw new Error("Request failed: " + response.status);' + LineEnding +
       '  }' + LineEnding +
       '  const counts = {};' + LineEnding +
@@ -329,7 +345,8 @@ const
       '    }' + LineEnding +
       '  }' + LineEnding +
       '  return counts;' + LineEnding +
-      '}'),
+      '}';
+     Marks: '    -+'),
     (Caption: 'TypeScript'; Lexer: 'TypeScript'; Text:
       'interface Change {' + LineEnding +
       '  path: string;' + LineEnding +
@@ -338,13 +355,16 @@ const
       '}' + LineEnding +
       '' + LineEnding +
       '/** The changes with the most lines first. */' + LineEnding +
+      'export function largest(changes: Change[]): Change[] {' + LineEnding +
       'export function largest(changes: Change[], count = 5): Change[] {' + LineEnding +
       '  return [...changes]' + LineEnding +
       '    .sort((a, b) => b.added + b.removed - (a.added + a.removed))' + LineEnding +
+      '    .slice(0, 5);' + LineEnding +
       '    .slice(0, count);' + LineEnding +
       '}' + LineEnding +
       '' + LineEnding +
-      'const total: number = largest([]).length;'),
+      'const total: number = largest([]).length;';
+     Marks: '       -+  -+'),
     (Caption: 'Python'; Lexer: 'Python'; Text:
       'import subprocess' + LineEnding +
       'from pathlib import Path' + LineEnding +
@@ -360,7 +380,9 @@ const
       '        # Paths of the files that differ from HEAD.' + LineEnding +
       '        out = subprocess.run(["git", "diff", "--name-only"], cwd=self.root,' + LineEnding +
       '                             capture_output=True, text=True, check=True)' + LineEnding +
-      '        return [line for line in out.stdout.splitlines() if line]')
+      '        return out.stdout.splitlines()' + LineEnding +
+      '        return [line for line in out.stdout.splitlines() if line]';
+     Marks: ' +            -+')
   );
 
 type
@@ -379,7 +401,8 @@ type
     FDarkTimer: TTimer;
     FEditorEdit, FTerminalEdit, FGitEdit, FAgentEdit, FKeyEdit, FModelEdit: TEdit;
     FGitNote, FAgentLabel, FAgentNote, FKeyLabel, FKeyNote, FModelNote: TLabel;
-    FAIBox, FSiblingsBox, FAutoFetchBox, FChangesBox, FChecksBox, FPicturesBox: TCheckBox;
+    FAIBox, FSiblingsBox, FAutoFetchBox, FChangesBox, FChecksBox, FPicturesBox,
+      FColorBlindBox: TCheckBox;
     { The Hosting page's switch, and the block of each registered forge
       (FForges, in their order): its tool's field and the note under it. }
     FHostingBox: TCheckBox;
@@ -508,6 +531,10 @@ type
     procedure SampleClick(Sender: TObject);
     procedure ShowSample;
     procedure StyleSample;
+    procedure MarkSample;
+    procedure SampleBookmarkColor(Sender: TObject; ABookmarkKind: integer;
+      var AColor: TColor);
+    procedure ColorBlindChange(Sender: TObject);
     procedure SetLexer(ALexer: TecSyntAnalyzer);
   protected
     procedure DoShow; override;
@@ -636,6 +663,13 @@ begin
   FillThemes;
   FThemeBox.OnChange := @ThemeChange;
   Place(FThemeBox, 4);
+  FColorBlindBox := TCheckBox.Create(Self);
+  FColorBlindBox.Caption := rsColorBlind;
+  FColorBlindBox.OnChange := @ColorBlindChange;
+  Place(FColorBlindBox, 12);
+  Lbl := AddLabel(rsColorBlindNote, 4);
+  Lbl.Font.Color := clGrayText;
+  Lbl.WordWrap := True;
   { The desktop's appearance may change while the dialog is open; the
     LCL has no event for it, so a timer asks, as the main window's
     does. }
@@ -673,9 +707,7 @@ begin
   i := FSampleEdit.Gutter.FindIndexByTag(ATEditorOptions.GutterTagFolding);
   if i >= 0 then
     FSampleEdit.Gutter[i].Visible := False;
-  i := FSampleEdit.Gutter.FindIndexByTag(ATEditorOptions.GutterTagLineStates);
-  if i >= 0 then
-    FSampleEdit.Gutter[i].Visible := False;
+  FSampleEdit.OnCalcBookmarkColor := @SampleBookmarkColor;
   FSampleEdit.TabStop := False;
   Place(FSampleEdit, 6);
   FAdapter := TATAdapterEControl.Create(Self);
@@ -1484,9 +1516,99 @@ begin
   end;
   FSampleEdit.Font.Assign(FFont);
   FSampleEdit.OptTabSize := FTabEdit.Value;
+  MarkSample;
   Lexer := FAdapter.Lexer;
   FAdapter.Lexer := nil;
   SetLexer(Lexer);
+end;
+
+const
+  { The sample's bookmark kinds and word tags, as the change view's. }
+  SampleAdded = 1;
+  SampleDeleted = 2;
+
+{ The sample's changed lines as the change view shows them: the strip in
+  the gutter, the line's background and the words that differ, in the
+  colors the switch for color blindness picks, so it shows before OK. }
+procedure TSettingsForm.MarkSample;
+var
+  Tones: TDiffTones;
+  Marks: string;
+  Lines: TStringList;
+  Spans: TGittanLineSpans;
+  Part: TATLinePart;
+  Kind, i, j: integer;
+begin
+  Tones := DiffTones(FDark, FColorBlindBox.Checked);
+  FSampleEdit.Colors.StateAdded := Tones.Added;
+  FSampleEdit.Colors.StateChanged := Tones.Deleted;
+  FSampleEdit.Strings.Bookmarks.Clear;
+  FSampleEdit.Attribs.DeleteWithTag(SampleAdded);
+  FSampleEdit.Attribs.DeleteWithTag(SampleDeleted);
+  Marks := Samples[FSample].Marks;
+  Lines := TStringList.Create;
+  try
+    for i := 0 to FSampleEdit.Strings.Count - 1 do
+    begin
+      if (i < Length(Marks)) and (Marks[i + 1] in ['+', '-']) then
+        Lines.Add(Marks[i + 1] + UTF8Encode(FSampleEdit.Strings.Lines[i]))
+      else
+        Lines.Add(' ' + UTF8Encode(FSampleEdit.Strings.Lines[i]));
+      case Lines[i][1] of
+        '+':
+        begin
+          FSampleEdit.Strings.LinesState[i] := TATLineState.Added;
+          FSampleEdit.BookmarkSetForLine_2(i, SampleAdded, '',
+            TATBookmarkAutoDelete.DontDelete, False, 0);
+        end;
+        '-':
+        begin
+          FSampleEdit.Strings.LinesState[i] := TATLineState.Changed;
+          FSampleEdit.BookmarkSetForLine_2(i, SampleDeleted, '',
+            TATBookmarkAutoDelete.DontDelete, False, 0);
+        end;
+        else
+          FSampleEdit.Strings.LinesState[i] := TATLineState.None;
+      end;
+    end;
+    WordDiff(Lines, False, Spans);
+    for i := 0 to High(Spans) do
+    begin
+      if Spans[i] = nil then
+        Continue;
+      InitLinePart(Part);
+      if Lines[i][1] = '+' then
+      begin
+        Kind := SampleAdded;
+        Part.ColorBG := Tones.AddedWord;
+      end
+      else
+      begin
+        Kind := SampleDeleted;
+        Part.ColorBG := Tones.DeletedWord;
+      end;
+      for j := 0 to High(Spans[i]) do
+        FSampleEdit.Attribs.Add(Point(Spans[i][j].Start, i), Point(Spans[i][j].Len, 0),
+          TATMarkerTags.Init(Kind, 0), @Part);
+    end;
+  finally
+    Lines.Free;
+  end;
+  FSampleEdit.Invalidate;
+end;
+
+procedure TSettingsForm.SampleBookmarkColor(Sender: TObject; ABookmarkKind: integer;
+  var AColor: TColor);
+begin
+  case ABookmarkKind of
+    SampleAdded: AColor := DiffTones(FDark, FColorBlindBox.Checked).AddedRow;
+    SampleDeleted: AColor := DiffTones(FDark, FColorBlindBox.Checked).DeletedRow;
+  end;
+end;
+
+procedure TSettingsForm.ColorBlindChange(Sender: TObject);
+begin
+  MarkSample;
 end;
 
 { As TRepoFrame.SetEditorLexer: a change event from line 0 starts the parse. }
@@ -2174,6 +2296,7 @@ begin
     F.FAutoFetchEdit.Value := AValues.AutoFetchMinutes;
     F.AutoFetchChange(nil);
     F.FPicturesBox.Checked := AValues.AuthorPictures;
+    F.FColorBlindBox.Checked := AValues.ColorBlind;
     F.ToolChange(F.FGitEdit);
     for i := 0 to High(F.FForges) do
     begin
@@ -2222,6 +2345,7 @@ begin
       AValues.AutoFetch := F.FAutoFetchBox.Checked;
       AValues.AutoFetchMinutes := F.FAutoFetchEdit.Value;
       AValues.AuthorPictures := F.FPicturesBox.Checked;
+      AValues.ColorBlind := F.FColorBlindBox.Checked;
       SetLength(AValues.ForgePaths, Length(F.FForges));
       for i := 0 to High(F.FForges) do
         AValues.ForgePaths[i] := Trim(F.FForgeEdits[i].Text);

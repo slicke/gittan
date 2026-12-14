@@ -72,6 +72,7 @@ begin
     Edit.OptScaleFont := App.Settings.Zoom;
     FEditOld.OptScaleFont := App.Settings.Zoom;
   end;
+  ShowZoomStatus;
   if App.Settings.TreeWidth > 80 then
     FTreePanel.Width := App.Settings.TreeWidth;
   FSideNav.Collapsed := not App.Settings.NavOpen;
@@ -577,6 +578,7 @@ begin
     V.AutoFetch := App.Settings.AutoFetch;
     V.AutoFetchMinutes := App.Settings.AutoFetchMinutes;
     V.AuthorPictures := App.Settings.AuthorPictures;
+    V.ColorBlind := App.Settings.ColorBlind;
     Forges := RegisteredForges;
     SetLength(V.ForgePaths, Length(Forges));
     for i := 0 to High(Forges) do
@@ -632,6 +634,8 @@ begin
       App.Settings.AutoFetch := V.AutoFetch;
       App.Settings.AutoFetchMinutes := V.AutoFetchMinutes;
       App.Settings.AuthorPictures := V.AuthorPictures;
+      App.Settings.ColorBlind := V.ColorBlind;
+      ColorBlindTones := V.ColorBlind;
       App.Settings.AIEnabled := V.AIEnabled;
       App.Settings.AIAgent := AgentCommands[V.Agent];
       App.Settings.ClaudePath := V.AgentPaths[gaClaude];
@@ -690,6 +694,13 @@ begin
         off or its permissions taken back holds for a Gittan started
         meanwhile, and Save merges with what another one wrote. }
       App.Settings.Save;
+      { The merge may have taken another Gittan's switch for color
+        blindness, which the tabs and the forge view were not drawn with. }
+      if ColorBlindTones <> App.Settings.ColorBlind then
+      begin
+        ColorBlindTones := App.Settings.ColorBlind;
+        FWindow.SettingsChanged(F, V.Theme, V.TabSize, False);
+      end;
       if ExtChanged then
         App.Extensions.Reload;
     end
@@ -712,6 +723,9 @@ procedure TRepoFrame.SettingsChanged(AFont: TFont; ATheme, ATabSize: integer;
   ATools: boolean);
 begin
   PreviewSettings(AFont, ATheme, ATabSize);
+  { Blue and orange for the diff, or green and red again. }
+  if FColorBlind <> ColorBlindTones then
+    ApplyTheme;
   { In every tab, so none asks for a picture once that is turned off. }
   FGraph.AuthorPictures := App.Settings.AuthorPictures;
   FindAI;
@@ -2846,7 +2860,8 @@ end;
   pull, push, fetch and the commit graph; the transport buttons take
   their step (UpdateStatusTransport); the cross after the base ends the
   comparison; the pull request drops its list;
-  the name and the file count go back to the summary; the terminal's
+  the name and the file count go back to the summary; the zoom goes back
+  to actual size; the terminal's
   button shows or hides its panel. }
 procedure TRepoFrame.StatusPartClick(Sender: TObject; APart: TGittanStatusPart;
   const AScreenRect: TRect);
@@ -2868,6 +2883,8 @@ begin
       PullChipClick(AScreenRect);
     spUpdate:
       UpdateDialog;
+    spZoom:
+      MenuZoomResetClick(Sender);
     spTerminal:
       TerminalButtonClick;
     spLeft, spPrimary, spRight:

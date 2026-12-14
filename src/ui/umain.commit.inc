@@ -264,6 +264,12 @@ begin
   else
     SetMemoCorner(FCommitMemo.Handle, '', 0, 0, 0);
   {$ELSE}
+  {$IFDEF LCLGtk3}
+  { On GTK 3 the field shows the subject in bold and what is past the
+    hard limit in the warning color too (gittan.gtkmemo); the length
+    stays in Amend's row. }
+  StyleMemoSubject(FCommitMemo, FRepoConfig.SubjectHard, Over);
+  {$ENDIF}
   FSubjectCount.Visible := Shown;
   if not Shown then
     Exit;
