@@ -72,6 +72,7 @@ begin
     Edit.OptScaleFont := App.Settings.Zoom;
     FEditOld.OptScaleFont := App.Settings.Zoom;
   end;
+  ShowZoomStatus;
   if App.Settings.TreeWidth > 80 then
     FTreePanel.Width := App.Settings.TreeWidth;
   FSideNav.Collapsed := not App.Settings.NavOpen;
@@ -2846,7 +2847,8 @@ end;
   pull, push, fetch and the commit graph; the transport buttons take
   their step (UpdateStatusTransport); the cross after the base ends the
   comparison; the pull request drops its list;
-  the name and the file count go back to the summary; the terminal's
+  the name and the file count go back to the summary; the zoom goes back
+  to actual size; the terminal's
   button shows or hides its panel. }
 procedure TRepoFrame.StatusPartClick(Sender: TObject; APart: TGittanStatusPart;
   const AScreenRect: TRect);
@@ -2868,6 +2870,8 @@ begin
       PullChipClick(AScreenRect);
     spUpdate:
       UpdateDialog;
+    spZoom:
+      MenuZoomResetClick(Sender);
     spTerminal:
       TerminalButtonClick;
     spLeft, spPrimary, spRight:

@@ -2070,6 +2070,8 @@ type
     procedure PreviewSettings(AFont: TFont; ATheme, ATabSize: integer);
     procedure ApplyEditorFont(AFont: TFont);
     procedure EditorMetricsChanged;
+    {** The zoom in the status bar, while it is not 100 %. }
+    procedure ShowZoomStatus;
     procedure ApplyTabSize(ASize: integer);
     function FindForge: boolean;
     procedure ReFindForge;
@@ -4473,6 +4475,8 @@ resourcestring
   rsSkipStepHint = 'Skip the commit %s stopped at';
   rsCommitGraph = 'Commit &Graph';
   rsPosition = 'Ln %d, Col %d';
+  rsZoomStatus = '%d %%';
+  rsZoomStatusHint = 'Zoom: click for actual size (%s)';
   rsPullHintTitle = '#%d %s';
   rsPullHintPassed = '%d checks passed';
   rsPullHintPassedOne = '1 check passed';
@@ -4998,6 +5002,8 @@ begin
   FStatus.OnPartClick := @StatusPartClick;
   FStatus.PartHint[spBranch] := HintSwitch + ' ' + rsSwitchBranchHint;
   FStatus.PartHint[spFiles] := rsShowSummaryHint;
+  FStatus.PartHint[spZoom] := Format(rsZoomStatusHint,
+    [ShortcutLabel(ShortCut(VK_0, [ssModifier]))]);
   FStatus.PartHint[spTerminal] := Format(rsTerminalHint,
     [ShortcutLabel(ShortCut(VK_J, [ssModifier]))]);
 
@@ -8004,6 +8010,21 @@ begin
     FCmdLogView.Font.Size := EditorFontSize(Edit);
     FSearchView.Font.Size := EditorFontSize(Edit);
   end;
+  ShowZoomStatus;
+end;
+
+{ 0 is the editor's own scale, which is 100 % here. }
+procedure TRepoFrame.ShowZoomStatus;
+var
+  Scale: integer;
+begin
+  Scale := Edit.OptScaleFont;
+  if Scale = 0 then
+    Scale := ATEditorScaleFontPercents;
+  if (Scale = 0) or (Scale = 100) then
+    FStatus.SetZoom('')
+  else
+    FStatus.SetZoom(Format(rsZoomStatus, [Scale]));
 end;
 
 { ---------------------------------------------------------------------------

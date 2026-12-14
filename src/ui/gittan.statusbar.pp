@@ -17,7 +17,8 @@ unit gittan.statusbar;
   sliding to and fro on it; when none of the buttons can be clicked
   meanwhile it takes their row and the line has the track's. On the
   right what is shown: a newer Gittan, the pull request, the caret's
-  position and the changed files.
+  position, the editor's zoom when it is not 100 % and the changed
+  files.
 
   The parts give way from the outside in when the window is narrow. It
   paints itself with the palette of the file header, like the other
@@ -39,8 +40,8 @@ type
     counts, or a message or a progress), and the right zone, which ends
     with the terminal's button. }
   TGittanStatusPart = (spNone, spRepo, spBranch, spBase, spBaseClose, spStash, spLeft,
-    spPrimary, spRight, spSync, spMessage, spProgress, spUpdate, spPull, spPosition, spFiles,
-    spTerminal);
+    spPrimary, spRight, spSync, spMessage, spProgress, spUpdate, spPull, spPosition, spZoom,
+    spFiles, spTerminal);
 
   {** How a message or the pull request reads: in the text color, or
     in green, amber or red. }
@@ -87,7 +88,7 @@ type
 
   TGittanStatusBar = class(TCustomControl)
   private
-    FTitle, FBranch, FBase, FPull, FPullNote, FFiles, FPosition, FUpdate: string;
+    FTitle, FBranch, FBase, FPull, FPullNote, FFiles, FPosition, FZoom, FUpdate: string;
     FOperation, FMessage, FProgressText, FProgressIcon: string;
     FPullChecks, FPullOpen, FPullThreads, FStashes: integer;
     FAhead, FBehind, FProgressPos, FProgressTotal, FOperationPos, FOperationTotal: integer;
@@ -185,6 +186,10 @@ type
     procedure SetTerminal(AShown: boolean);
     {** The caret's position ("Ln 12, Col 4"), '' for none. }
     procedure SetPosition(const AText: string);
+    {** The editor's zoom ("180 %"), '' for none: shown only while it is
+      not 100 %, so a zoom left from before is seen; a click (spZoom)
+      sets it back. }
+    procedure SetZoom(const AText: string);
     {** A newer Gittan ("0.14 available", the release's title) as a green
       badge, '' for none. }
     procedure SetUpdate(const AText: string);
@@ -245,7 +250,7 @@ function StatusButton(const ACaption, AIcon: string; ATone: TGittanStatusTone = 
   it is enabled, the base while it has actions. }
 const
   StatusClickable = [spRepo, spBranch, spStash, spLeft, spPrimary, spRight, spSync,
-    spUpdate, spPull, spFiles, spTerminal];
+    spUpdate, spPull, spZoom, spFiles, spTerminal];
 
   {** Markers at the start of a hint line, drawn as icons: a green check,
     a red cross, an amber clock, a globe for a link, two arrows for a
@@ -906,6 +911,11 @@ begin
   Change(FPosition, AText);
 end;
 
+procedure TGittanStatusBar.SetZoom(const AText: string);
+begin
+  Change(FZoom, AText);
+end;
+
 procedure TGittanStatusBar.SetUpdate(const AText: string);
 begin
   Change(FUpdate, AText);
@@ -1171,7 +1181,7 @@ var
   TextH, IconW, X, Y, W, Right, LeftW, MidW, RightW, MidX, MidTop, MidH: integer;
   Row1Y, Row2Y, TrackW, NumW, Avail, Step, TrackLeft, Fill, BusyW, BusyY: integer;
   ShowName, ShowBase, ShowStash, ShowPull, ShowPullNote, ShowFiles, ShowPosition,
-    ShowUpdate, ShowTerm, ShowTrack, TransportShown, TrackNumbers, TrackLine, TrackBusy,
+    ShowZoom, ShowUpdate, ShowTerm, ShowTrack, TransportShown, TrackNumbers, TrackLine, TrackBusy,
     BusyTop: boolean;
   Title, Branch, Base, TrackText, TrackIcon, Behind, Ahead, Checks, Threads: string;
   TrackTone: TGittanStatusTone;
@@ -1435,6 +1445,8 @@ var
       Inc(Result, TermWidth + Px(Gap));
     if ShowFiles and (FFiles <> '') then
       Inc(Result, Canvas.TextWidth(FFiles) + 2 * Px(ChipPadX) + Px(Gap));
+    if ShowZoom and (FZoom <> '') then
+      Inc(Result, Canvas.TextWidth(FZoom) + 2 * Px(ChipPadX) + Px(Gap));
     if ShowPosition and (FPosition <> '') then
       Inc(Result, Canvas.TextWidth(FPosition) + 2 * Px(ChipPadX) + Px(Gap));
     if ShowPull and (FPull <> '') then
@@ -1559,6 +1571,7 @@ begin
   ShowPullNote := True;
   ShowFiles := True;
   ShowPosition := True;
+  ShowZoom := True;
   ShowUpdate := True;
   ShowTerm := True;
 
@@ -1574,6 +1587,7 @@ begin
       3: ShowFiles := False;
       4:
       begin
+        ShowZoom := False;
         ShowStash := False;
         ShowBase := False;
       end;
@@ -1699,7 +1713,7 @@ begin
   LeftW := X;
 
   { Right, from the right edge: the terminal's button, the files, the
-    position, the pull request, the update. }
+    zoom, the position, the pull request, the update. }
   Right := Width - Px(Pad);
   Y := (Height - TextH) div 2;
   if ShowTerm then
@@ -1726,6 +1740,12 @@ begin
   begin
     W := Canvas.TextWidth(FFiles);
     DrawText(spFiles, Right - W - Px(ChipPadX), Y, FFiles, FDim);
+    Dec(Right, W + 2 * Px(ChipPadX) + Px(Gap));
+  end;
+  if ShowZoom and (FZoom <> '') then
+  begin
+    W := Canvas.TextWidth(FZoom);
+    DrawText(spZoom, Right - W - Px(ChipPadX), Y, FZoom, FText);
     Dec(Right, W + 2 * Px(ChipPadX) + Px(Gap));
   end;
   if ShowPosition and (FPosition <> '') then
