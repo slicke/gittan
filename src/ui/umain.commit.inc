@@ -364,6 +364,7 @@ begin
   P := Palette;
   FCommitHeader.SetColors(P.Shade, P.Text, P.Dim, P.Raised, P.Line);
   FCommitHeader.ActionColor := P.Accent;
+  FCommitHeader.ConfirmColor := P.Added;
   FCommitButton.SetColors(P.Shade, P.Accent, P.Text, P.Dim);
   if FDark then
     FCommitNote.Font.Color := RGBToColor(200, 200, 200)
@@ -1642,6 +1643,11 @@ begin
   if Job.Ok and HistoryChanged and (FView = gvHistory) and not IsChangedPath(FHistoryPath) then
     ShowSummary;
   UpdateCommitState;
+  { A commit of the user's that left nothing to commit gets a check
+    mark after "no changes" for a moment; a tree made clean another way
+    (a refresh, a checkout, a stash) gets none. }
+  if Job.Ok and not Moved and not Fixup and (FCommitHeader.Detail = rsCommitNoChanges) then
+    FCommitHeader.Confirm;
   UpdateRemoteItems;
   { Commit Again in the notice would commit here, not move. }
   if not Job.Ok and Moved then
