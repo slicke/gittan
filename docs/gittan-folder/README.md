@@ -7,6 +7,7 @@ A repository can tell Gittan about itself in a folder named `.gittan` at its roo
 | `.gittan/commands.toml` | The repository's commands: buttons on the Commands page and keyboard shortcuts | Yes |
 | `.gittan/commands/*.toml` | More commands, each file a section of its own | Yes |
 | `.gittan/repo.toml` | The kinds of project, the issue tracker, how commit messages are written, the protected branches | Only the issue expression |
+| `.gittan/icon.png` | The repository's picture in the status bar (or `icon.jpg`) | No |
 | `.git/gittan/commands.toml` | Your own commands for this repository, never committed | No |
 
 The Config section at the bottom of the sidebar lists every one of these files, the personal file included, and opens them in the editor. On the Commands page, Edit… or Create… opens a commands file and writes a commented example into it the first time.
@@ -124,3 +125,9 @@ These work like the `bugtraq.url` and `bugtraq.logregex` keys that several git c
 **`[branches] protected`** lists the branches whose changes go through pull requests: names, or patterns where `*` stands for any characters, `/` included, and `?` for one. While one of them is checked out and there is something to commit, the Commit section says so.
 
 The rules in `repo.toml` are the team's, not git's: Gittan points them out but never stops a commit. If they must hold, enforce them on the server as well, for example with branch protection or a check in CI.
+
+## The picture: .gittan/icon.png
+
+A picture at `.gittan/icon.png`, `.gittan/icon.jpg` or `.gittan/icon.jpeg` takes the place of the repository's initial in the tile at the left end of the status bar, with the tile's round corners. A picture that is not square is cut to its middle square. Give it at least 68 pixels a side, so it stays sharp on a Retina screen.
+
+It must be a PNG or JPEG of at most 64 KB and 4096 pixels a side, a file of its own and not a symbolic link. Gittan shows the initial again when the file is gone or cannot be read. If there are several, `icon.png` wins, then `icon.jpg`. A picture runs nothing, so it needs no trust.

@@ -31,7 +31,7 @@ unit gittan.statusbar;
 interface
 
 uses
-  Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, Forms, LCLIntf;
+  Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, Forms, LCLIntf, gittan.avatar;
 
 type
   {** The parts of the bar: the left zone (the tile and name, the
@@ -99,6 +99,8 @@ type
     FPullTone, FMessageTone: TGittanStatusTone;
     FMessageIcon: string;
     FBusy: boolean;
+    { The repository's picture in the tile, nil until one is set. }
+    FTileIcon: TGittanAvatar;
     { The messages of what runs, the latest last; Owner is nil for the
       one ShowBusy shows. }
     FBusies: array of record
@@ -145,6 +147,7 @@ type
       override;
   public
     constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
     {** The name on the left (the repository, or the path of a file opened
       without one), over the branch; '' hides either. The tile before
       them shows the name's initial. }
@@ -158,6 +161,10 @@ type
     {** How many stashes the repository has, shown as a chip with a box
       and the count after the name and the branch; 0 hides it. }
     procedure SetStashes(ACount: integer);
+    {** The repository's picture (.gittan/icon.png), PNG or JPEG bytes,
+      shown in the tile in place of the initial; '' for none, as are
+      bytes that cannot be read. }
+    procedure SetTileIcon(const ABytes: string);
     {** The three transport buttons; see TGittanStatusButton. }
     procedure SetTransport(const ALeft, APrimary, ARight: TGittanStatusButton);
     {** The commits behind and ahead of the upstream on the track's two
@@ -895,6 +902,25 @@ begin
     Invalidate;
   end;
   Change(FBase, ABase);
+end;
+
+destructor TGittanStatusBar.Destroy;
+begin
+  FTileIcon.Free;
+  inherited Destroy;
+end;
+
+procedure TGittanStatusBar.SetTileIcon(const ABytes: string);
+begin
+  if (FTileIcon = nil) and (ABytes = '') then
+    Exit;
+  if FTileIcon = nil then
+  begin
+    FTileIcon := TGittanAvatar.Create;
+    FTileIcon.Radius := Px(TileRadius);
+  end;
+  if FTileIcon.SetData(ABytes) then
+    Invalidate;
 end;
 
 procedure TGittanStatusBar.SetStashes(ACount: integer);
@@ -1705,25 +1731,37 @@ begin
   if LeftW > 0 then
   begin
     FRects[spRepo] := ChipRect(X, (Height - Px(TileSize)) div 2, Px(TileSize), Px(TileSize));
-    Canvas.Pen.Style := psClear;
-    Canvas.Brush.Style := bsSolid;
-    if (FHot = spRepo) and Clickable(spRepo) then
-      Canvas.Brush.Color := MixColor(FBack, FAccent, 0.3)
+    if (FTileIcon <> nil) and FTileIcon.HasImage then
+    begin
+      { The picture in the tile's place; the name beside it still
+        lights up under the mouse. }
+      FTileIcon.Draw(Canvas, X, (Height - Px(TileSize)) div 2, Px(TileSize),
+        GetCanvasScaleFactor);
+      Canvas.Font := Font;
+      Canvas.Font.Style := [];
+    end
     else
-      Canvas.Brush.Color := MixColor(FBack, FAccent, 0.18);
-    Canvas.RoundRect(FRects[spRepo], Px(TileRadius) * 2, Px(TileRadius) * 2);
-    Canvas.Pen.Style := psSolid;
-    Canvas.Brush.Style := bsClear;
-    Canvas.Font.Size := TileFontSize;
-    Canvas.Font.Style := [fsBold];
-    Canvas.Font.Color := FAccent;
-    Title := Initial(ExtractFileName(FTitle));
-    if Title = '' then
-      Title := Initial(FBranch);
-    Canvas.TextOut(X + (Px(TileSize) - Canvas.TextWidth(Title)) div 2,
-      (Height - Canvas.TextHeight(Title)) div 2, Title);
-    Canvas.Font := Font;
-    Canvas.Font.Style := [];
+    begin
+      Canvas.Pen.Style := psClear;
+      Canvas.Brush.Style := bsSolid;
+      if (FHot = spRepo) and Clickable(spRepo) then
+        Canvas.Brush.Color := MixColor(FBack, FAccent, 0.3)
+      else
+        Canvas.Brush.Color := MixColor(FBack, FAccent, 0.18);
+      Canvas.RoundRect(FRects[spRepo], Px(TileRadius) * 2, Px(TileRadius) * 2);
+      Canvas.Pen.Style := psSolid;
+      Canvas.Brush.Style := bsClear;
+      Canvas.Font.Size := TileFontSize;
+      Canvas.Font.Style := [fsBold];
+      Canvas.Font.Color := FAccent;
+      Title := Initial(ExtractFileName(FTitle));
+      if Title = '' then
+        Title := Initial(FBranch);
+      Canvas.TextOut(X + (Px(TileSize) - Canvas.TextWidth(Title)) div 2,
+        (Height - Canvas.TextHeight(Title)) div 2, Title);
+      Canvas.Font := Font;
+      Canvas.Font.Style := [];
+    end;
     Title := Ellipsize(Canvas, FTitle, Px(NameMax));
     Inc(X, Px(TileSize) + Px(TileGap));
     W := X;

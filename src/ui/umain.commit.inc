@@ -903,8 +903,8 @@ begin
     BannerError(rsRepoConfigNotRead, FRepoConfig.Error);
 end;
 
-{ Reads .gittan/repo.toml again, from ApplySnapshot, and passes on what
-  changed: the subject's limits, sign-off's default and the template,
+{ Reads .gittan/repo.toml and the picture again, from ApplySnapshot, and
+  passes on what changed: the subject's limits, sign-off's default and the template,
   which an untouched field takes. The issue tracker and the protected
   branches are read where they are used. }
 procedure TRepoFrame.LoadRepoConfig;
@@ -917,6 +917,9 @@ begin
     FRepoConfig := EmptyRepoConfig
   else
     FRepoConfig := ReadRepoConfig(FRepo.Root);
+  { The picture in the status bar's tile, .gittan/icon.png: the same
+    bytes decode nothing again. }
+  FStatus.SetTileIcon(ReadRepoIcon(FRepo.Root));
   if FRepo.Root = '' then
     Exit;
   NoteRepoConfigError(Old.Error);

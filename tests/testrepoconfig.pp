@@ -11,7 +11,7 @@ interface
 
 uses
   Classes, SysUtils, StrUtils, fpcunit, testregistry, gittan.repoconfig, gittan.textfile,
-  testhelpers;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} testhelpers;
 
 type
   TRepoConfigTest = class(TTestCase)
@@ -32,6 +32,7 @@ type
     procedure TestCheckSubject;
     procedure TestProtected;
     procedure TestTemplateParses;
+    procedure TestReadIcon;
   end;
 
 implementation
@@ -310,6 +311,47 @@ begin
   AssertEquals(6, Length(C.Types));
   AssertTrue(C.SignOff);
   AssertTrue(BranchProtected(C, 'release/1'));
+end;
+
+procedure TRepoConfigTest.TestReadIcon;
+
+  procedure Put(const AName, ABytes: string);
+  var
+    F: TFileStream;
+  begin
+    F := TFileStream.Create(FDir + PathDelim + '.gittan' + PathDelim + AName, fmCreate);
+    try
+      if ABytes <> '' then
+        F.WriteBuffer(ABytes[1], Length(ABytes));
+    finally
+      F.Free;
+    end;
+  end;
+
+var
+  Outside: string;
+begin
+  AssertEquals('no root', '', ReadRepoIcon(''));
+  AssertEquals('no folder', '', ReadRepoIcon(FDir));
+  ForceDirectories(FDir + PathDelim + '.gittan');
+  Put('icon.jpg', 'jpg');
+  AssertEquals('jpg', ReadRepoIcon(FDir));
+  { icon.png comes first. }
+  Put('icon.png', 'png');
+  AssertEquals('png', ReadRepoIcon(FDir));
+  { Too large is none, with no fall back on icon.jpg. }
+  Put('icon.png', StringOfChar('x', MaxRepoIconBytes + 1));
+  AssertEquals('', ReadRepoIcon(FDir));
+  {$IFDEF UNIX}
+  { Through a link it is none. }
+  DeleteFile(FDir + PathDelim + '.gittan' + PathDelim + 'icon.png');
+  Outside := FDir + PathDelim + 'outside.png';
+  Put('../outside.png', 'out');
+  DeleteFile(FDir + PathDelim + '.gittan' + PathDelim + 'icon.jpg');
+  AssertEquals(0, fpSymlink(PChar(Outside), PChar(FDir + PathDelim + '.gittan' + PathDelim +
+    'icon.png')));
+  AssertEquals('link', '', ReadRepoIcon(FDir));
+  {$ENDIF}
 end;
 
 initialization

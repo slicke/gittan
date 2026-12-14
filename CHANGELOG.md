@@ -4,6 +4,7 @@
 
 ### Added
 
+- A picture at `.gittan/icon.png` (or `icon.jpg`) takes the place of the repository's initial in the status bar's tile. It is a PNG or JPEG of at most 64 KB; see the `.gittan` folder's documentation.
 - A commit that leaves nothing to commit gets a short check mark after "no changes" in the Commit section's header, drawn in and faded out. With Reduce motion on (Animation effects off on Windows, animations off on GTK) it shows still for a moment instead.
 - A terminal under the editor on macOS, Linux and Windows (PowerShell): View > Terminal (Cmd+J on macOS, Ctrl+J elsewhere) opens your shell in the repository's folder, with colors, full-screen programs such as vim and less, scrollback, selection and copy and paste. A button at the right end of the status bar shows and hides it.
 - In the terminal, a file's name, a commit's id and a web address are underlined under the mouse, and a click with Cmd (Ctrl on Linux and Windows) opens them: the file in Gittan at the line a compiler, grep or a stack trace wrote after it (`src/a.pp:12:5`, `a.pp(12,5)`), the commit against its parent, the address in the browser. Hyperlinks a program makes itself (`ls --hyperlink`, `gh`) work the same way.
