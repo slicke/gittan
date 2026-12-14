@@ -390,7 +390,9 @@ jobs:
           set -euo pipefail
           # The Makefile builds with gtk3 on Linux and refreshes lexlib/.
           make
-          make test
+          # TEST_JOBS empty: a process per test, one per processor at a
+          # time (tests/parallel.sh), not the one process CI otherwise gets.
+          make test TEST_JOBS=
           mkdir -p dist/Gittan
           cp Gittan dist/Gittan/
           cp -r lexlib dist/Gittan/
@@ -449,7 +451,8 @@ jobs:
           # leg's twenty under Rosetta, one on the arm64 leg, which runs
           # it as Linux and Windows do.
           if [ "$CPU" = x86_64 ]; then export GITTAN_SKIP_GIT_REPO_TESTS=1; fi
-          PATH="$(dirname "$(xcrun --find git)"):$PATH" gmake test CPU="$CPU"
+          # TEST_JOBS empty: the tests in parallel, as on Linux.
+          PATH="$(dirname "$(xcrun --find git)"):$PATH" gmake test CPU="$CPU" TEST_JOBS=
           # The app as it ships (the binary in place of Lazarus's link,
           # lexlib, the extensions' engine, the licenses, signed ad hoc), in
           # dist/macos: a folder of its own for the DMG, since dist/ holds
@@ -1035,7 +1038,7 @@ jobs:
             # test program's processes are listed with their command lines
             # (a git, gpg or ssh-keygen waiting on input names the test) and
             # its threads' kernel stacks, then it is stopped.
-            gmake test &
+            gmake test TEST_JOBS=1 &
             MAKEPID=$!
             WAITED=0
             while kill -0 "$MAKEPID" 2>/dev/null && [ "$WAITED" -lt 600 ]; do

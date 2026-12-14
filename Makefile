@@ -77,6 +77,15 @@ DEBUG_MODE := --bm=Default
 FPC ?= fpc
 TESTBIN := tests/gittantests
 TESTLIB := tests/lib$(if $(CPU),/$(CPU))
+# make test runs each test as a process of its own, TEST_JOBS at a time
+# (tests/parallel.sh; empty is one per processor). TEST_JOBS=1 runs them
+# all in one process, as CI does unless told (CI is set on GitHub's
+# runners, whose Linux and macOS legs pass TEST_JOBS= for parallel ones;
+# the FreeBSD leg passes TEST_JOBS=1, its VM has no CI): the other legs
+# read the runner's own output and trace. TEST_ARGS (a --suite, say) and
+# GITTAN_TEST_TRACE (Haiku's leg, whose VM has no CI either) run in one
+# process too.
+TEST_JOBS ?= $(if $(CI)$(TEST_ARGS)$(GITTAN_TEST_TRACE),1,)
 
 # The extension engine (gittan.ext.quickjs) links quickjs-ng and its ABI
 # shim, prebuilt per target in externals/quickjs/prebuilt/<cpu>-<os>, the
@@ -245,7 +254,7 @@ help:
 	@echo "  debug     Build with debug info (DWARF 2 on macOS)"
 	@echo "  rebuild   Build with every unit recompiled (-B)"
 	@echo "  run       Build, then start Gittan (RUN_ARGS forwards arguments)"
-	@echo "  test      Build and run the unit tests in tests/ (TEST_ARGS forwards options)"
+	@echo "  test      Build and run the unit tests in tests/, in parallel (TEST_JOBS=1 runs them in one process, TEST_ARGS forwards options)"
 	@echo "  lexlib    Copy the lexers from $(LEXERS_SRC) and $(LEXERS_OWN) into $(LEXLIB)/ (part of every build)"
 	@echo "  deps      Register the vendored packages with lazbuild and compile them"
 	@echo "  ide       Install ATSynEdit and ATFlatControls in the Lazarus IDE and rebuild it (also after ATSynEdit, ATFlatControls, EncConv or BGRABitmap moves)"
@@ -508,7 +517,12 @@ test: qjs-links
 	@mkdir -p $(TESTLIB)
 	$(FPC) $(if $(CPU),-P$(CPU)) -Mobjfpc -Sh -O1 -Fusrc/core -Fusrc/proj -Fuvendor/toml-fp/src -FU$(TESTLIB) -FEtests -Fl$(QJS_DIR) $(QJS_RPATH) tests/gittantests.lpr
 	$(call stage_qjs,tests)
-	$(TESTBIN) --all --format=plain $(TEST_ARGS)
+	@if [ "$(TEST_JOBS)" = 1 ]; then \
+	  echo "$(TESTBIN) --all --format=plain $(TEST_ARGS)"; \
+	  $(TESTBIN) --all --format=plain $(TEST_ARGS); \
+	else \
+	  sh tests/parallel.sh $(TESTBIN) $(TEST_JOBS); \
+	fi
 
 .PHONY: qjs-links
 qjs-links:
