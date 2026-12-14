@@ -34,6 +34,7 @@
 - A new symbolic link that git does not track yet shows as the one line git keeps of it, where it leads. It showed the text of the file it leads to, which may lie outside the repository.
 - The editor's zoom is kept for the next start. A zoom applies to every tab, so a tab left at another zoom no longer puts that one back when Gittan closes.
 - The output of a hook shows hidden text, double underline and overline as a terminal does, and a color for the underline no longer turns the text after it dim, italic or underlined.
+- In the Markdown preview a long word breaks inside a table cell where it would run out of it, and a highlighted row no longer covers text that reaches into the next cell. Bold or italic text with code inside it shows as written in the rich editor, not as Markdown source (LazInk updated).
 
 ## 1.1 (build-149, 2026-12-01)
 
