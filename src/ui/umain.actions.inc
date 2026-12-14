@@ -578,6 +578,7 @@ begin
     V.AutoFetch := App.Settings.AutoFetch;
     V.AutoFetchMinutes := App.Settings.AutoFetchMinutes;
     V.AuthorPictures := App.Settings.AuthorPictures;
+    V.ColorBlind := App.Settings.ColorBlind;
     Forges := RegisteredForges;
     SetLength(V.ForgePaths, Length(Forges));
     for i := 0 to High(Forges) do
@@ -633,6 +634,8 @@ begin
       App.Settings.AutoFetch := V.AutoFetch;
       App.Settings.AutoFetchMinutes := V.AutoFetchMinutes;
       App.Settings.AuthorPictures := V.AuthorPictures;
+      App.Settings.ColorBlind := V.ColorBlind;
+      ColorBlindTones := V.ColorBlind;
       App.Settings.AIEnabled := V.AIEnabled;
       App.Settings.AIAgent := AgentCommands[V.Agent];
       App.Settings.ClaudePath := V.AgentPaths[gaClaude];
@@ -713,6 +716,9 @@ procedure TRepoFrame.SettingsChanged(AFont: TFont; ATheme, ATabSize: integer;
   ATools: boolean);
 begin
   PreviewSettings(AFont, ATheme, ATabSize);
+  { Blue and orange for the diff, or green and red again. }
+  if FColorBlind <> ColorBlindTones then
+    ApplyTheme;
   { In every tab, so none asks for a picture once that is turned off. }
   FGraph.AuthorPictures := App.Settings.AuthorPictures;
   FindAI;

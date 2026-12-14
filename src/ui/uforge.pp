@@ -308,7 +308,8 @@ type
       (ApplyForgeState). }
     procedure SettingsChanged;
     {** The settings dialog was closed with OK: the filters and what
-      needs attention as the settings have them now. }
+      needs attention as the settings have them now, and the colors,
+      which follow the diff's (DiffTones). }
     procedure ReloadFilters;
     {** The active account of the forge's tool changed: what the account
       of before had found goes, and the view asks again. }
@@ -930,6 +931,7 @@ end;
 procedure TForgeView.ReloadFilters;
 begin
   LoadFilters;
+  ApplyTheme;
   FPage.FitHeight(FBox.ClientHeight);
 end;
 
