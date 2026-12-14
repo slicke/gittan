@@ -26,7 +26,7 @@ uses
   {$IFDEF LCLCocoa}gittan.memohint,{$ENDIF}
   {$IFDEF OWNBAR}gittan.owntitlebar,{$ENDIF}
   {$IFDEF LCLWin32}gittan.wintitlebar, gittan.memoscroll,{$ENDIF}
-  {$IFDEF LCLGtk3}gittan.gtktitlebar,{$ENDIF}
+  {$IFDEF LCLGtk3}gittan.gtktitlebar, gittan.gtkmemo,{$ENDIF}
   gittan.symbolindex, gittan.snapshots, gittan.blame, gittan.history, gittan.timelapse, gittan.timelapsebar, gittan.pickaxe, gittan.signing, gittan.trustkeys, gittan.navhistory, gittan.undo, gittan.paletteside,
   gittan.syntaxthemes, gittan.cli, gittan.update, gittan.symbolchanges, gittan.callers,
   gittan.popuplist, gittan.statusbar, gittan.repofiles, gittan.textfile, gittan.sectionheader, gittan.hintbox, gittan.mainbutton,
