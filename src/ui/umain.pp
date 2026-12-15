@@ -6153,6 +6153,7 @@ begin
       RGBToColor(245, 245, 246), FLinkColor, P.Added,
       P.Warning, P.Deleted);
   end;
+  FRepoPage.SetWarningColor(P.Warning);
   { The contributors take the graph's lane colors. }
   FRepoPage.SetLaneColors([HistoryColor(0, htSwatch), HistoryColor(1, htSwatch),
     HistoryColor(2, htSwatch), HistoryColor(3, htSwatch), HistoryColor(4, htSwatch),

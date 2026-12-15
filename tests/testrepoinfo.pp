@@ -39,6 +39,7 @@ type
     procedure TearDown; override;
   published
     procedure TestGather;
+    procedure TestGatherMerged;
     procedure TestGatherWorkTree;
     procedure TestGatherEmpty;
     procedure TestGatherNotARepo;
@@ -334,6 +335,9 @@ begin
   AssertEquals('files', 4, Info.Files);
   AssertEquals('local branches', 2, Info.LocalBranches);
   AssertEquals('remote branches', 0, Info.RemoteBranches);
+  AssertEquals('commits of the week', 2, Info.WeekCommits);
+  AssertEquals('merged into', 'main', Info.MergedInto);
+  AssertEquals('merged branches', 1, Info.MergedBranches);
   AssertEquals('tags', 1, Info.Tags);
   AssertEquals('newest tags', 1, Length(Info.NewestTags));
   AssertEquals('v1', Info.NewestTags[0].Name);
@@ -352,6 +356,31 @@ begin
   AssertEquals('code lines', 2, Info.Composition[fcCode].Lines);
   AssertEquals('test files', 1, Info.Composition[fcTest].Files);
   AssertEquals('test lines', 1, Info.Composition[fcTest].Lines);
+end;
+
+procedure TRepoInfoRepoTest.TestGatherMerged;
+var
+  Info: TGittanRepoInfo;
+begin
+  Git(['init', '-q', '-b', 'main']);
+  Put('a.txt', 'one');
+  Git(['add', 'a.txt']);
+  Git(['commit', '-q', '-m', 'first']);
+  Git(['branch', 'done']);
+  Git(['checkout', '-q', '-b', 'open']);
+  Put('a.txt', 'two');
+  Git(['commit', '-q', '-a', '-m', 'second']);
+  { Neither main itself nor a branch with a commit of its own. }
+  Git(['checkout', '-q', '-b', 'current', 'main']);
+  Info := GatherRepoInfo(FDir, 5, 5);
+  AssertEquals('into main', 'main', Info.MergedInto);
+  AssertEquals('only done', 1, Info.MergedBranches);
+  { The remote's default branch goes before the local one. }
+  Git(['remote', 'add', 'origin', 'https://github.com/example/demo.git']);
+  Git(['update-ref', 'refs/remotes/origin/main', 'open']);
+  Info := GatherRepoInfo(FDir, 5, 5);
+  AssertEquals('into origin/main', 'origin/main', Info.MergedInto);
+  AssertEquals('done and open', 2, Info.MergedBranches);
 end;
 
 procedure TRepoInfoRepoTest.TestGatherWorkTree;

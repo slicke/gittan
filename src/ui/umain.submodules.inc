@@ -307,6 +307,7 @@ begin
     FSubTree.OnSelectionChanged := @SubTreeSelectionChanged;
   end;
   SelectShownSubmodule;
+  FRepoPage.SetSubmodulesBehind(Newer);
   if Newer > 0 then
     FSubHeader.Detail := Format(rsSubmodulesNewer, [Length(FSubmodules), Newer])
   else if Length(FSubmodules) > 0 then

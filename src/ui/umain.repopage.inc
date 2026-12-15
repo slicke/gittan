@@ -10,8 +10,8 @@
   (umain.pulls.inc, with gh; the user's own across every repository
   are the window's forge view, uforge, from the globe), and Repository is a
   page about the repository itself (gittan.repopage): its branch and
-  upstream, how many commits since when, branches, tags, tracked files,
-  submodules and the size of its objects, then its remotes, a web
+  upstream, since when and the size of its objects, how many commits,
+  branches, tags, tracked files and submodules, then its remotes, a web
   address among them being a link, and the authors with the most
   commits. The facts are read by a TGittanRepoInfoJob (gittan.repoinfo)
   off the main thread each time the page is shown and after each
@@ -25,9 +25,9 @@
   an author to the commit graph filtered to them. }
 
 const
-  { How many authors and tags the page lists. }
+  { How many authors the page lists, and tags it names. }
   MaxContributors = 8;
-  MaxNewestTags = 3;
+  MaxNewestTags = 1;
 
 procedure TRepoFrame.SetupSideNav;
 begin

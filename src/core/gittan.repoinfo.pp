@@ -64,6 +64,14 @@ type
     Branch, Upstream: string;
     Commits, LocalBranches, RemoteBranches, Tags, Files, Submodules, Authors: integer;
     FirstCommit, LastCommit: TDateTime;
+    {** The commits of HEAD made in the last seven days. }
+    WeekCommits: integer;
+    {** The local branches whose commits are all in MergedInto (the
+      remote's default branch, else a local main or master), without the
+      one checked out and the default branch's own; MergedInto is ''
+      when there is no such branch. A squashed branch does not count. }
+    MergedBranches: integer;
+    MergedInto: string;
     {** The size of the objects, loose and packed, in KiB. }
     SizeKiB: int64;
     Remotes: TGittanRemotes;
@@ -891,6 +899,7 @@ var
   Cat: TGittanFileCategory;
   Seconds: int64;
   Lines, Recount: TStringList;
+  MergedRef, Remote, DefaultName: string;
 
   { Runs git at the root; a failure is kept as the error, the first one. }
   function Run(const AArgs: array of string): boolean;
@@ -917,6 +926,27 @@ begin
     Info.Branch := Repo.Branch;
     if Info.Branch <> '' then
       Info.Upstream := Repo.Upstream(Info.Branch);
+    { What a branch is merged into: the full ref, as a tag may have the
+      same short name. }
+    MergedRef := '';
+    DefaultName := '';
+    Info.MergedInto := Repo.DefaultBranch;
+    if Info.MergedInto <> '' then
+    begin
+      MergedRef := 'refs/remotes/' + Info.MergedInto;
+      if not Repo.SplitRemoteRef(Info.MergedInto, Remote, DefaultName) then
+        DefaultName := '';
+    end
+    else
+    begin
+      if Repo.HasCommit('refs/heads/main') then
+        DefaultName := 'main'
+      else if Repo.HasCommit('refs/heads/master') then
+        DefaultName := 'master';
+      Info.MergedInto := DefaultName;
+      if DefaultName <> '' then
+        MergedRef := 'refs/heads/' + DefaultName;
+    end;
   finally
     Repo.Free;
   end;
@@ -943,11 +973,27 @@ begin
     if Run(['log', '-1', '--format=%ct', 'HEAD']) then
       if TryStrToInt64(Trim(Output), Seconds) then
         Info.LastCommit := UnixToDateTime(Seconds);
+    if Run(['rev-list', '--count', '--since=7.days.ago', 'HEAD']) then
+      Info.WeekCommits := StrToIntDef(Trim(Output), 0);
     if Run(['shortlog', '-sn', 'HEAD']) then
       Info.Contributors := ParseShortlog(Output, AMaxContributors, Info.Authors);
   end;
   if Run(['for-each-ref', '--format=%(refname)', 'refs/heads']) then
     Info.LocalBranches := CountLines(Output);
+  if (MergedRef <> '') and RunGitIn(ARoot, ['for-each-ref', '--format=%(refname)',
+    '--merged=' + MergedRef, 'refs/heads'], Output, Err) then
+  begin
+    Lines := TStringList.Create;
+    try
+      Lines.Text := Output;
+      for Line in Lines do
+        if (Line <> '') and (Line <> 'refs/heads/' + Info.Branch) and
+          (Line <> 'refs/heads/' + DefaultName) then
+          Inc(Info.MergedBranches);
+    finally
+      Lines.Free;
+    end;
+  end;
   if Run(['for-each-ref', '--format=%(refname)', 'refs/remotes']) then
   begin
     { origin/HEAD is a pointer, not a branch. }
