@@ -60,11 +60,20 @@ begin
   UpdateStatus;
 end;
 
+{ The open pull requests the job last read, counted on the sidebar's row;
+  no count while there are none or they are not known. }
+procedure TRepoFrame.UpdatePullCount;
+begin
+  if FSideNav <> nil then
+    FSideNav.SetRowCount(navPulls, Length(FPulls));
+end;
+
 { What the job knows, to the page: the open pull requests, gh's message
   when it failed, whether it is being asked, the branch's own pull
   request and the one compared against. }
 procedure TRepoFrame.UpdatePullPage;
 begin
+  UpdatePullCount;
   if FPullPage = nil then
     Exit;
   FPullPage.SetRepository(ExtractFileName(FRepo.Root), FRepo.Root);

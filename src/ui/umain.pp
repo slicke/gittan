@@ -1685,6 +1685,7 @@ type
     procedure MenuNewPullClick(Sender: TObject);
     procedure NewPullBannerClick(Sender: TObject);
     procedure UpdatePullPage;
+    procedure UpdatePullCount;
     procedure PullPageCompare(Sender: TObject; const APull: TGittanPullRequest);
     procedure PullPageContext(Sender: TObject; const APull: TGittanPullRequest;
       const AScreenPos: TPoint);

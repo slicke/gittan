@@ -18,6 +18,7 @@
 
 ### Changed
 
+- The sidebar's Pull Requests row shows how many pull requests are open in the repository, and the tooltip of the globe at the top right says that it lists yours in every repository.
 - The command palette finds an action by the words git and other clients use for it: "stage" finds Leave Out of Commit and Compose Commits, "fixup" or "absorb" Put Change into Its Commit, "annotate" Blame, "log" the commit graph, and "history" Time-lapse too. The actions whose names do not say what they do have a few words about them after the name, and the recent repositories come last in the list, after the actions.
 - A right click on a line of code has Go to Definition, Code History, Time-lapse and File History, for the word, the function or the selected lines under the mouse. Before, they were only in the Go menu and behind View in the file's header.
 - The status bar's Push and Pull buttons say where the commits go or come from, with the upstream in bold: "Click to push them to **origin/main**". One commit is "1 commit", no longer "1 commits".

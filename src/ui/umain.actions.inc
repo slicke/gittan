@@ -831,6 +831,7 @@ begin
   FPullKey := '';
   FHasPull := False;
   FPulls := nil;
+  UpdatePullCount;
   FPullError := '';
   FReviewPulls := nil;
   FSummary.SetReviewPulls(nil);
