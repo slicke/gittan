@@ -19,6 +19,7 @@
 ### Changed
 
 - The middle of the status bar says how the branch stands in words, "7 ahead of origin/main", in place of the line with a count at each end, and a click on it still lists pull, push, fetch and the commit graph. Push and Pull have the number of commits on the button ("Push 7"), and the round buttons beside them have a faint fill, so they look like buttons.
+- The branch in the status bar hangs under the repository's name by a small elbow, and is a little dimmer than the name until the mouse is over it.
 - The right end of the status bar is calmer: the changed files are left out while there are none, and a merged or closed pull request is dimmed and no longer shows its checks.
 - The marks for changed files are signs instead of letters: a plus for a new file (green when added, gray when untracked), a minus for a deleted one, a dot for a modified, an arrow for a renamed and an exclamation mark for a conflict. They are sharp on a screen at 100 %, and the dots on folders and on the Files page have them too, so a deletion and an addition are no longer told apart by color alone.
 - The Files page can be made larger or smaller: Zoom In, Zoom Out, Actual Size and a pinch on the trackpad change it while it is shown, between 80 and 200 %, and leave the code's size alone.

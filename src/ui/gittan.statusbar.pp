@@ -345,6 +345,13 @@ const
   TileGap = 8;
   { The rows of the left zone. }
   RowGap = 1;
+  { The elbow from the name to the branch under it: where it stands from
+    the left edge of the rows, its height and width, and how far the
+    branch moves in for it. }
+  ElbowLeft = 8;
+  ElbowHeight = 4;
+  ElbowWidth = 6;
+  ElbowIndent = 11;
   { The transport: the side buttons are circles of PrimaryHeight, the
     primary a pill of it. }
   PrimaryHeight = 26;
@@ -1511,7 +1518,11 @@ var
     Canvas.Font.Style := [];
     Row2 := 0;
     if Branch <> '' then
+    begin
       Row2 := IconW + Canvas.TextWidth(Branch) + Px(ChevronWidth) + 2 * Px(ChipPadX);
+      if Block > 0 then
+        Inc(Row2, Px(ElbowIndent));
+    end;
     if ShowBase and (Base <> '') then
     begin
       Inc(Row2, Px(Gap) div 2 + Canvas.TextWidth(Base) + 2 * Px(ChipPadX));
@@ -1806,12 +1817,26 @@ begin
       if not (ShowName and (Title <> '')) then
         Y := (Height - TextH) div 2
       else
+      begin
+        { The branch hangs under the name by a small elbow, its foot level
+          with the middle of the small letters, a little under the row's. }
         Y := Row2Y;
+        W := Y + TextH div 2 + Px(1);
+        Canvas.Pen.Color := MixColor(FBack, FDim, 0.6);
+        Canvas.Line(X + Px(ElbowLeft), W - Px(ElbowHeight), X + Px(ElbowLeft), W);
+        Canvas.Line(X + Px(ElbowLeft), W, X + Px(ElbowLeft) + Px(ElbowWidth), W);
+        W := FRects[spRepo].Right;
+        Inc(X, Px(ElbowIndent));
+      end;
       FRects[spBranch] := ChipRect(X, Y - Px(ChipPadY), IconW + Canvas.TextWidth(Branch) +
         Px(ChevronWidth) + 2 * Px(ChipPadX), TextH + 2 * Px(ChipPadY));
       DrawHot(spBranch);
       DrawStatusIcon(Canvas, HintBranch, X + Px(ChipPadX), Y, TextH, FDim);
-      Canvas.Font.Color := FText;
+      { A little dimmer than the name over it, in full under the mouse. }
+      if FHot = spBranch then
+        Canvas.Font.Color := FText
+      else
+        Canvas.Font.Color := MixColor(FDim, FText, 0.45);
       Canvas.TextOut(X + Px(ChipPadX) + IconW, Y, Branch);
       DrawChevron(Canvas, X + Px(ChipPadX) + IconW + Canvas.TextWidth(Branch) + Px(ChevronWidth) div 2,
         Y + TextH div 2, FDim);
