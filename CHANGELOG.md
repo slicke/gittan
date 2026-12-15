@@ -4,6 +4,7 @@
 
 ### Added
 
+- The Repository page shows the activity: a bar for each week of the last half year with the commits made in it, or since the first commit in a younger repository. The week under the mouse is named with its commits, and a click on it opens the commit graph with that week's commits.
 - A picture at `.gittan/icon.png` (or `icon.jpg`) takes the place of the repository's initial in the status bar's tile. It is a PNG or JPEG of at most 64 KB; see the `.gittan` folder's documentation.
 - A commit that leaves nothing to commit gets a short check mark after "no changes" in the Commit section's header, drawn in and faded out. With Reduce motion on (Animation effects off on Windows, animations off on GTK) it shows still for a moment instead.
 - A terminal under the editor on macOS, Linux and Windows (PowerShell): View > Terminal (Cmd+J on macOS, Ctrl+J elsewhere) opens your shell in the repository's folder, with colors, full-screen programs such as vim and less, scrollback, selection and copy and paste. The button in the corner of the status bar shows and hides it.

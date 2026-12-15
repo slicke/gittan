@@ -19,6 +19,11 @@ unit gittan.repopage;
   the commit graph's lanes that compares their counts. A lone author has
   the disc and the name alone: there is nobody to compare with.
 
+  Between the tiles and those is the activity: a bar per week for the
+  last half year, less for a younger repository, with the months under
+  them. The heading tells the sum, or the week under the mouse, and a
+  click on a week opens the commit graph filtered to it.
+
   On a wide page the composition is at the left and the remotes and the
   authors at the right of it; on a narrow one they follow each other.
 
@@ -41,9 +46,10 @@ uses
 
 type
   {** What a tile or an author's row leads to. }
-  TGittanRepoTarget = (rtCommits, rtBranches, rtTags, rtFiles, rtSubmodules, rtAuthor);
+  TGittanRepoTarget = (rtCommits, rtBranches, rtTags, rtFiles, rtSubmodules, rtAuthor,
+    rtWeek);
   {** A click on a tile or an author's row: the target, the author's name
-    for rtAuthor, and the tile or row in screen coordinates, for a list
+    for rtAuthor or the commit graph's filter for rtWeek, and the tile or row in screen coordinates, for a list
     to drop down from. }
   TGittanRepoTargetEvent = procedure(Sender: TObject; ATarget: TGittanRepoTarget;
     const AName: string; const AScreenRect: TRect) of object;
@@ -81,6 +87,8 @@ type
     procedure PaintRemotes(var Y: integer);
     procedure PaintAuthors(var Y: integer);
     procedure PaintTiles(var Y: integer);
+    function WeekOf(ALink: integer): integer;
+    procedure PaintActivity(var Y: integer);
     procedure PaintContributors(var Y: integer);
     procedure PaintComposition(var Y: integer; AAllLines: int64);
     function LaneColor(AIndex: integer): TColor;
@@ -143,6 +151,11 @@ resourcestring
   rsRemotes = 'Remotes';
   rsContributors = 'Contributors';
   rsComposition = 'Composition';
+  rsActivity = 'Activity';
+  rsActivitySum = '%s in %d weeks';
+  rsWeekOf = 'week of %s · %s';
+  rsOneCommit = '1 commit';
+  rsCommitsCount = '%s commits';
   rsOneFileCount = '1 file';
   rsFilesCount = '%s files';
   rsOneLine = '1 line';
@@ -179,6 +192,7 @@ const
   EditRemotesLink = 'gittan:remotes';
   TileLink = 'gittan:tile:';
   AuthorLink = 'gittan:author:';
+  WeekLink = 'gittan:week:';
   Pad = 24;
   Gap = 12;
   RowHeight = 26;
@@ -202,6 +216,8 @@ const
   { The bar of the composition, and the sections' columns: side by side
     when each gets at least ColumnMinWidth, ColumnGap apart. }
   StackHeight = 10;
+  { The tallest bar of the activity. }
+  ActivityHeight = 56;
   ColumnMinWidth = 400;
   ColumnGap = 32;
 
@@ -345,7 +361,8 @@ begin
   if FHot = AValue then
     Exit;
   FHot := AValue;
-  if AValue < 0 then
+  { A week without commits tells so, but leads nowhere. }
+  if (AValue < 0) or ((WeekOf(AValue) >= 0) and (FInfo.Weeks[WeekOf(AValue)] = 0)) then
     Cursor := crDefault
   else
     Cursor := crHandPoint;
@@ -618,6 +635,107 @@ begin
         FitRight(Details[i], Inner));
   end;
   Inc(Y, Rows * TileH + (Rows - 1) * Px(TileGap));
+end;
+
+{ The week of the link ALink, -1 when it is none of a week. }
+function TGittanRepoPage.WeekOf(ALink: integer): integer;
+begin
+  Result := -1;
+  if (ALink >= 0) and (ALink <= High(FLinkUrls)) and
+    (Copy(FLinkUrls[ALink], 1, Length(WeekLink)) = WeekLink) then
+    Result := StrToIntDef(Copy(FLinkUrls[ALink], Length(WeekLink) + 1, MaxInt), -1);
+  if Result > High(FInfo.Weeks) then
+    Result := -1;
+end;
+
+{ The heading, with the sum or the week under the mouse, then a bar per
+  week as high as its commits against the busiest week's, a stub for a
+  week without any, and each month's name under its first week. }
+procedure TGittanRepoPage.PaintActivity(var Y: integer);
+var
+  n, i, Sum, Most, Hot, X0, X1, BarH, Base, LabelRight, TextH: integer;
+  Detail, Month: string;
+  R: TRect;
+
+  function CommitsText(ACount: integer): string;
+  begin
+    if ACount = 1 then
+      Result := rsOneCommit
+    else
+      Result := Format(rsCommitsCount, [GroupDigits(ACount)]);
+  end;
+
+  function EdgeOf(AWeek: integer): integer;
+  begin
+    Result := FColLeft + (FColRight - FColLeft) * AWeek div n;
+  end;
+
+begin
+  n := Length(FInfo.Weeks);
+  Sum := 0;
+  Most := 0;
+  for i := 0 to n - 1 do
+  begin
+    Inc(Sum, FInfo.Weeks[i]);
+    Most := Max(Most, FInfo.Weeks[i]);
+  end;
+  { The weeks' links come right after those painted before. }
+  Hot := FHot - Length(FLinkRects);
+  if (Hot < 0) or (Hot >= n) then
+    Hot := -1;
+  if Hot >= 0 then
+    Detail := Format(rsWeekOf, [FormatDateTime('d mmm yyyy', FInfo.FirstWeek + 7 * Hot),
+      CommitsText(FInfo.Weeks[Hot])])
+  else
+    Detail := Format(rsActivitySum, [CommitsText(Sum), n]);
+  PaintHeading(Y, rsActivity, Detail);
+  Inc(Y, Px(Gap) div 2);
+  FC.Font := Font;
+  TextH := FC.TextHeight('Xg');
+  Base := Y + Px(ActivityHeight);
+  LabelRight := FColLeft;
+  for i := 0 to n - 1 do
+  begin
+    X0 := EdgeOf(i);
+    X1 := EdgeOf(i + 1);
+    R := Rect(X0, Y, X1, Base);
+    AddLink(R, WeekLink + IntToStr(i));
+    FC.Pen.Style := psClear;
+    FC.Brush.Style := bsSolid;
+    if i = Hot then
+    begin
+      FC.Brush.Color := FHover;
+      FC.FillRect(R);
+    end;
+    R := Rect(X0 + Px(2), Base - Px(2), X1 - Px(2), Base);
+    if FInfo.Weeks[i] = 0 then
+    begin
+      FC.Brush.Color := FLine;
+      FC.FillRect(R);
+    end
+    else
+    begin
+      BarH := Max(Px(4), Round(Px(ActivityHeight) * FInfo.Weeks[i] / Most));
+      R.Top := Base - BarH;
+      FC.Brush.Color := FBar;
+      FC.RoundRect(R, Px(4), Px(4));
+    end;
+    FC.Pen.Style := psSolid;
+    FC.Brush.Style := bsClear;
+    { The first week has its month too, unless the next one's name
+      would run into it. }
+    if (i = 0) or (MonthOf(FInfo.FirstWeek + 7 * i) <> MonthOf(FInfo.FirstWeek + 7 * (i - 1))) then
+    begin
+      Month := FormatDateTime('mmm', FInfo.FirstWeek + 7 * i);
+      if (X0 >= LabelRight) and (X0 + FC.TextWidth(Month) <= FColRight) then
+      begin
+        FC.Font.Color := FDim;
+        FC.TextOut(X0 + Px(2), Base + Px(4), Month);
+        LabelRight := X0 + FC.TextWidth(Month) + Px(Gap);
+      end;
+    end;
+  end;
+  Y := Base + Px(4) + TextH;
 end;
 
 { A row per author: a disc with their initials in their color, the name,
@@ -972,6 +1090,10 @@ begin
   begin
     Inc(Y, Px(Pad));
     PaintTiles(Y);
+    FColLeft := Px(Pad);
+    FColRight := Width - Px(Pad);
+    if Length(FInfo.Weeks) > 0 then
+      PaintActivity(Y);
 
     AllLines := 0;
     for Cat := Low(Cat) to High(Cat) do
@@ -980,8 +1102,6 @@ begin
       right when both get room, else one after the other. }
     ColW := (Width - 2 * Px(Pad) - Px(ColumnGap)) div 2;
     TwoColumns := ColW >= Px(ColumnMinWidth);
-    FColLeft := Px(Pad);
-    FColRight := Width - Px(Pad);
     if TwoColumns then
       FColRight := FColLeft + ColW;
     SectionTop := Y;
@@ -1044,6 +1164,15 @@ begin
   begin
     if Assigned(FOnOpenTarget) then
       FOnOpenTarget(Self, rtAuthor, Copy(FLinkUrls[i], Length(AuthorLink) + 1, MaxInt), R);
+  end
+  else if WeekOf(i) >= 0 then
+  begin
+    { The graph's until takes in its day. }
+    n := WeekOf(i);
+    if Assigned(FOnOpenTarget) and (FInfo.Weeks[n] > 0) then
+      FOnOpenTarget(Self, rtWeek, 'since:' + FormatDateTime('yyyy-mm-dd',
+        FInfo.FirstWeek + 7 * n) + ' until:' + FormatDateTime('yyyy-mm-dd',
+        FInfo.FirstWeek + 7 * n + 6), R);
   end
   else if FLinkUrls[i] = EditRemotesLink then
   begin

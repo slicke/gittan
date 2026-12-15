@@ -27,6 +27,7 @@ type
     procedure TestFileCategory;
     procedure TestParseComposition;
     procedure TestAdjustLineCounts;
+    procedure TestCountWeeks;
   end;
 
   TRepoInfoRepoTest = class(TTestCase)
@@ -301,6 +302,27 @@ begin
   end;
 end;
 
+procedure TRepoInfoTest.TestCountWeeks;
+var
+  Monday: TDateTime;
+  W: TGittanWeekCounts;
+
+  { A local time as git prints it. }
+  function Line(ADays: double): string;
+  begin
+    Result := IntToStr(DateTimeToUnix(LocalTimeToUniversal(Monday + ADays))) + #10;
+  end;
+
+begin
+  Monday := EncodeDate(2026, 11, 30);
+  W := CountWeeks(Line(-0.01) + Line(0.01) + Line(6.99) + 'odd'#10 + Line(7.01) + Line(14.01),
+    Monday, 2);
+  AssertEquals('weeks', 2, Length(W));
+  AssertEquals('Monday to Sunday', 2, W[0]);
+  AssertEquals('the next week', 1, W[1]);
+  AssertEquals('none', 0, CountWeeks('', Monday, 1)[0]);
+end;
+
 procedure TRepoInfoRepoTest.TestGather;
 var
   Info: TGittanRepoInfo;
@@ -336,6 +358,9 @@ begin
   AssertEquals('local branches', 2, Info.LocalBranches);
   AssertEquals('remote branches', 0, Info.RemoteBranches);
   AssertEquals('commits of the week', 2, Info.WeekCommits);
+  AssertEquals('weeks of a new repository', MinActivityWeeks, Length(Info.Weeks));
+  AssertEquals('commits of this week', 2, Info.Weeks[High(Info.Weeks)]);
+  AssertEquals('weeks from a Monday', 1, DayOfTheWeek(Info.FirstWeek));
   AssertEquals('merged into', 'main', Info.MergedInto);
   AssertEquals('merged branches', 1, Info.MergedBranches);
   AssertEquals('tags', 1, Info.Tags);
@@ -433,6 +458,7 @@ begin
   Info := GatherRepoInfo(FDir, 5, 5);
   AssertTrue('ok: ' + Info.Error, Info.Ok);
   AssertEquals('commits', 0, Info.Commits);
+  AssertEquals('weeks', 0, Length(Info.Weeks));
   AssertEquals('authors', 0, Info.Authors);
   AssertEquals('files', 0, Info.Files);
   AssertEquals('tags', 0, Info.Tags);

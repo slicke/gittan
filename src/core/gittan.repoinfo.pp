@@ -55,6 +55,9 @@ type
   {** The files and lines of a repository, or of a change, per category. }
   TGittanComposition = array[TGittanFileCategory] of TGittanCategoryCount;
 
+  {** Commits per week, the oldest week first. }
+  TGittanWeekCounts = array of integer;
+
   {** The facts of a repository. Ok is false when git failed, with the
     message in Error; what was read before the failure is kept. The
     dates are universal time. }
@@ -66,6 +69,12 @@ type
     FirstCommit, LastCommit: TDateTime;
     {** The commits of HEAD made in the last seven days. }
     WeekCommits: integer;
+    {** HEAD's commits per week, from Monday in local time, up to and
+      with the week the facts were read in: the last MaxActivityWeeks,
+      fewer (at least MinActivityWeeks) for a younger repository; empty
+      without a commit. FirstWeek is the Monday of the first one. }
+    Weeks: TGittanWeekCounts;
+    FirstWeek: TDateTime;
     {** The local branches whose commits are all in MergedInto (the
       remote's default branch, else a local main or master), without the
       one checked out and the default branch's own; MergedInto is ''
@@ -83,6 +92,16 @@ type
       counts as a file with no lines. }
     Composition: TGittanComposition;
   end;
+
+const
+  MaxActivityWeeks = 26;
+  MinActivityWeeks = 12;
+
+{** The commits per week from AOutput, a unix time a line (`git log
+  --format=%ct`), in the ACount weeks from the Monday AFirstWeek, local
+  time; those outside them are left out. }
+function CountWeeks(const AOutput: string; AFirstWeek: TDateTime;
+  ACount: integer): TGittanWeekCounts;
 
 {** The remotes from `git remote -v`: one per name, with its fetch URL
   and its push URL, the first of each when there are more. }
@@ -891,8 +910,34 @@ begin
     Result := FormatFloat('0.00', Value, Settings) + ' ' + Units[i];
 end;
 
+function CountWeeks(const AOutput: string; AFirstWeek: TDateTime;
+  ACount: integer): TGittanWeekCounts;
+var
+  Lines: TStringList;
+  Seconds: int64;
+  i, Day: integer;
+begin
+  Result := nil;
+  SetLength(Result, ACount);
+  Lines := TStringList.Create;
+  try
+    Lines.Text := AOutput;
+    for i := 0 to Lines.Count - 1 do
+      if TryStrToInt64(Trim(Lines[i]), Seconds) then
+      begin
+        Day := Trunc(UniversalTimeToLocal(UnixToDateTime(Seconds))) - Trunc(AFirstWeek);
+        if (Day >= 0) and (Day div 7 < ACount) then
+          Inc(Result[Day div 7]);
+      end;
+  finally
+    Lines.Free;
+  end;
+end;
+
 function GatherRepoInfo(const ARoot: string; AMaxContributors, AMaxTags: integer): TGittanRepoInfo;
 var
+  ThisWeek: TDateTime;
+  WeekCount: integer;
   Info: TGittanRepoInfo;
   Repo: TGittanRepo;
   Output, Err, Line, Counts, Head, HeadCounts, Numstat, Flags: string;
@@ -975,6 +1020,16 @@ begin
         Info.LastCommit := UnixToDateTime(Seconds);
     if Run(['rev-list', '--count', '--since=7.days.ago', 'HEAD']) then
       Info.WeekCommits := StrToIntDef(Trim(Output), 0);
+    ThisWeek := StartOfTheWeek(Now);
+    WeekCount := MaxActivityWeeks;
+    if Info.FirstCommit > 0 then
+      WeekCount := EnsureRange((Trunc(ThisWeek) -
+        Trunc(StartOfTheWeek(UniversalTimeToLocal(Info.FirstCommit)))) div 7 + 1,
+        MinActivityWeeks, MaxActivityWeeks);
+    Info.FirstWeek := ThisWeek - 7 * (WeekCount - 1);
+    if Run(['log', '--format=%ct', '--since=' + FormatDateTime('yyyy-mm-dd', Info.FirstWeek) +
+      ' 00:00:00', 'HEAD']) then
+      Info.Weeks := CountWeeks(Output, Info.FirstWeek, WeekCount);
     if Run(['shortlog', '-sn', 'HEAD']) then
       Info.Contributors := ParseShortlog(Output, AMaxContributors, Info.Authors);
   end;

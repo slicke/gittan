@@ -22,7 +22,8 @@
   graph, the branches and the tags to their lists, dropped from the
   tile, the files to the Files page, the
   submodules to a submodule's page (from a list when there are more),
-  an author to the commit graph filtered to them. }
+  an author or a week of the activity to the commit graph filtered to
+  it. }
 
 const
   { How many authors the page lists, and tags it names. }
@@ -123,6 +124,8 @@ begin
           FSubListRows[i] := FSubListPopup.Add(FSubmodules[i].Path, FSubmodules[i].Branch);
         FSubListPopup.Popup(AScreenRect);
       end;
+    rtWeek:
+      ShowCommitGraph(AName);
     rtAuthor:
       { The whole name, as the list counted it. }
       if Pos(' ', AName) > 0 then
