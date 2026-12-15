@@ -31,6 +31,8 @@ type
     procedure TestCommandsPerMode;
     procedure TestSection;
     procedure TestSectionMove;
+    procedure TestBuiltFile;
+    procedure TestIndirect;
   end;
 
 implementation
@@ -448,6 +450,94 @@ begin
       AssertEquals('', Sec.Blocks[i].Rows[1].Cells[5].SinceCommit);
       AssertEquals('no submodule', '', Sec.Blocks[i].Rows[0].Cells[5].Text);
     end;
+end;
+
+procedure TProjLazarusTest.TestBuiltFile;
+var
+  Time: TDateTime;
+  Size: int64;
+  Sec: TGittanProjectSection;
+  C: TFakeContext;
+  i, Lines: integer;
+begin
+  Put('out/app', '12345');
+  Put('tool.exe', '123');
+  AssertEquals('out/app', BuiltFile(FDir, 'out/app', Time, Size));
+  AssertEquals(5, Size);
+  AssertTrue('just written', Abs(Now - Time) < 1 / 24);
+  AssertEquals('out/app', BuiltFile(FDir, 'out\app', Time, Size));
+  AssertEquals('tool.exe', BuiltFile(FDir, 'tool', Time, Size));
+  AssertEquals('a folder is none', '', BuiltFile(FDir, 'out', Time, Size));
+  AssertEquals('', BuiltFile(FDir, 'gone', Time, Size));
+  AssertEquals('', BuiltFile(FDir, '', Time, Size));
+  AssertEquals('not outside the root', '', BuiltFile(FDir + '/out', '../tool.exe', Time, Size));
+  AssertEquals('', BuiltFile(FDir, '\\host\share\app', Time, Size));
+  AssertEquals('', BuiltFile(FDir, 'out/$(TargetOS)', Time, Size));
+  AssertEquals('no pattern', '', BuiltFile(FDir, 'out/*', Time, Size));
+  { Two modes that build the same file have one line. }
+  Put('a.lpi', '<CONFIG><ProjectOptions><BuildModes><Item Name="Default" Default="True"/>' +
+    '<Item Name="Release"><CompilerOptions><Target><Filename Value="out/app"/></Target>' +
+    '</CompilerOptions></Item></BuildModes></ProjectOptions><CompilerOptions><Target>' +
+    '<Filename Value="out/app"/></Target></CompilerOptions></CONFIG>');
+  C := TFakeContext.Create(FDir, '', nil);
+  try
+    Sec := TGittanLazarusKind.Section(C, 'a.lpi');
+  finally
+    C.Free;
+  end;
+  Lines := 0;
+  for i := 0 to High(Sec.Blocks) do
+    if Sec.Blocks[i].Kind = pbLine then
+    begin
+      Inc(Lines);
+      AssertEquals(1, Length(Sec.Blocks[i].Rows));
+      AssertEquals('out/app', Sec.Blocks[i].Rows[0].Cells[0].Text);
+      AssertEquals('1 KB', Sec.Blocks[i].Rows[0].Cells[2].Text);
+    end;
+  AssertEquals(1, Lines);
+end;
+
+procedure TProjLazarusTest.TestIndirect;
+var
+  C: TFakeContext;
+  Sec: TGittanProjectSection;
+  Rows: TGittanProjectRows;
+  i: integer;
+
+  function Lpk(const ARequires: string): string;
+  begin
+    Result := '<CONFIG><Package><RequiredPkgs><Item1><PackageName Value="' + ARequires +
+      '"/></Item1><Item2><PackageName Value="LCL"/></Item2></RequiredPkgs></Package></CONFIG>';
+  end;
+
+begin
+  { one requires two, two requires three, three requires one again and
+    nothing found is left out. }
+  Put('a.lpi', '<CONFIG><ProjectOptions><RequiredPackages><Item><PackageName Value="one"/></Item>' +
+    '</RequiredPackages></ProjectOptions></CONFIG>');
+  Put('one.lpk', Lpk('two'));
+  Put('vendor/a/two.lpk', Lpk('three'));
+  Put('three.lpk', Lpk('ONE'));
+  Put('unused.lpk', Lpk('nowhere'));
+  C := TFakeContext.Create(FDir, '', nil);
+  try
+    Sec := TGittanLazarusKind.Section(C, 'a.lpi');
+  finally
+    C.Free;
+  end;
+  Rows := nil;
+  for i := 0 to High(Sec.Blocks) do
+    if Sec.Blocks[i].Title = 'Packages' then
+      Rows := Sec.Blocks[i].Rows;
+  AssertEquals(4, Length(Rows));
+  AssertEquals('one', Rows[0].Cells[0].Text);
+  AssertEquals('Required by these', Rows[1].Heading);
+  AssertEquals('two', Rows[2].Cells[0].Text);
+  AssertTrue(Rows[2].Cells[0].Style = psDim);
+  AssertEquals('Required by one', Rows[2].Cells[0].Hint);
+  AssertEquals('vendor/a @ 2.1', Rows[2].Cells[2].Text);
+  AssertEquals('three', Rows[3].Cells[0].Text);
+  AssertEquals('Required by two', Rows[3].Cells[0].Hint);
 end;
 
 initialization

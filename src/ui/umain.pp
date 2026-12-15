@@ -1091,6 +1091,10 @@ type
     { What the remotes held when the sections were built
       (SubmoduleInfosKey). }
     FProjectRemotes: string;
+    { When the sections were built (GetTickCount64): they tell how long
+      ago the project was built, and a build outside Gittan brings no
+      snapshot. }
+    FProjectLoaded: QWord;
     { The list of the kinds of project to pick from, under the page's
       chip. }
     FKindsPopup: TGittanPopupList;

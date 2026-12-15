@@ -100,6 +100,13 @@ function IsLazarusPackage(const AName: string): boolean;
   installed when it is not on the PATH. }
 function LazBuildCommand(const ALpi, AMode: string): string;
 
+{** The file a build mode's target ATarget names, from ARoot, when it has
+  been built: ATarget itself, or with .exe. '' when there is none, and
+  for a target with a macro in it or outside the root, which is not
+  looked for (a network path would sign in to its host on Windows). }
+function BuiltFile(const ARoot, ATarget: string; out ATime: TDateTime;
+  out ASize: int64): string;
+
 const
   {** How deep FindLazPackages looks. }
   LazPackageDepth = 5;
@@ -110,7 +117,7 @@ const
 implementation
 
 uses
-  DOM, XMLRead, gittan.textfile, gittan.submodules, gittan.git;
+  DOM, XMLRead, gittan.textfile, gittan.submodules, gittan.git, gittan.reviews;
 
 resourcestring
   rsLpsTracked = '%s is committed. The session file changes every time the project is opened ' +
@@ -155,6 +162,10 @@ resourcestring
   rsNotSearchedHint = 'The repository has too many files to look for packages in all of it.';
   rsSubmoduleAt = '%s @ %s';
   rsMovedHint = '%s moved from %s to %s since %s. Click for the commits.';
+  rsIndirect = 'Required by these';
+  rsRequiredBy = 'Required by %s';
+  rsBuilt = 'built %s';
+  rsNotBuilt = 'not built here';
   rsColSince = 'Since %s';
   rsColRemote = 'Remote';
   rsOneCommit = '1 commit';
@@ -992,27 +1003,229 @@ begin
   Result.Submodule := APath;
 end;
 
+function BuiltFile(const ARoot, ATarget: string; out ATime: TDateTime;
+  out ASize: int64): string;
+var
+  Target: string;
+
+  function Look(const AName: string): boolean;
+  var
+    Info: TSearchRec;
+  begin
+    Result := FindFirst(RootFile(ARoot, AName), faAnyFile or faSymLink, Info) = 0;
+    if not Result then
+      Exit;
+    Result := (Info.Attr and (faDirectory or faSymLink)) = 0;
+    if Result then
+    begin
+      ATime := FileDateToDateTime(Info.Time);
+      ASize := Info.Size;
+    end;
+    FindClose(Info);
+  end;
+
+begin
+  Result := '';
+  ATime := 0;
+  ASize := 0;
+  Target := StringReplace(ATarget, '\', '/', [rfReplaceAll]);
+  { A name with * or ? is a pattern to FindFirst. }
+  if (Target = '') or (Target[1] = '/') or (Pos(':', Target) > 0) or (Pos('$', Target) > 0) or
+    (Pos('*', Target) > 0) or (Pos('?', Target) > 0) or
+    (Pos('/../', '/' + Target + '/') > 0) then
+    Exit;
+  if Look(Target) then
+    Result := Target
+  else if Look(Target + '.exe') then
+    Result := Target + '.exe';
+end;
+
+{ "24 MB", "812 KB". }
+function SizeShown(ABytes: int64): string;
+begin
+  if ABytes < 1024 * 1024 then
+    Result := IntToStr((ABytes + 1023) div 1024) + ' KB'
+  else
+    Result := IntToStr((ABytes + 512 * 1024) div (1024 * 1024)) + ' MB';
+end;
+
+{ A line for each file the modes build, once for one that several do:
+  when it was built and its size. }
+function BuiltBlock(const ARoot: string; const AModes: TLazBuildModes): TGittanProjectBlock;
+var
+  Seen: TStringList;
+  Target, Found: string;
+  Time: TDateTime;
+  Size: int64;
+  i: integer;
+begin
+  Result := ProjectBlock(pbLine);
+  Seen := TStringList.Create;
+  try
+    for i := 0 to High(AModes) do
+    begin
+      Target := AModes[i].Target;
+      { One with a macro is another file for every system. }
+      if (Target = '') or (Pos('$', Target) > 0) or (Seen.IndexOf(Target) >= 0) then
+        Continue;
+      Seen.Add(Target);
+      Found := BuiltFile(ARoot, Target, Time, Size);
+      if Found = '' then
+        AddRow(Result, ProjectRow([ProjectCell(Target, psText), ProjectCell(rsNotBuilt, psDim)]))
+      else
+        AddRow(Result, ProjectRow([ProjectCell(Found, psText),
+          ProjectCell(Format(rsBuilt, [RelativeAge(Time, Now)]), psDim,
+          FormatDateTime('yyyy-mm-dd hh:nn', Time)), ProjectCell(SizeShown(Size), psDim)]));
+    end;
+  finally
+    Seen.Free;
+  end;
+end;
+
+{ The packages in the repository that ADeps' packages require in turn,
+  none of ADeps, each once in the order met, with the first that
+  requires it in Group. Those found nowhere are left out: a package of
+  the IDE that IsLazarusPackage does not know is no news. }
+function IndirectPackages(const ARoot: string; const ADeps: TGittanDependencies;
+  const APackages: TStringArray): TGittanDependencies;
+var
+  Seen: TStringList;
+  Queue: TGittanDependencies;
+  Source, Name: string;
+  Pkg: TLazPackage;
+  i, k: integer;
+begin
+  Result := nil;
+  Queue := Copy(ADeps);
+  Seen := TStringList.Create;
+  try
+    for i := 0 to High(ADeps) do
+      Seen.Add(ADeps[i].Name);
+    i := 0;
+    while i < Length(Queue) do
+    begin
+      Source := PackageFile(Queue[i].Name, APackages);
+      if Source <> '' then
+      begin
+        Pkg := ReadLazPackage(TextOf(ARoot, Source));
+        for k := 0 to High(Pkg.Requires) do
+        begin
+          Name := Pkg.Requires[k];
+          if (Seen.IndexOf(Name) >= 0) or (PackageFile(Name, APackages) = '') then
+            Continue;
+          Seen.Add(Name);
+          SetLength(Queue, Length(Queue) + 1);
+          Queue[High(Queue)] := Default(TGittanDependency);
+          Queue[High(Queue)].Name := Name;
+          Queue[High(Queue)].Group := Queue[i].Name;
+        end;
+      end;
+      Inc(i);
+    end;
+    Result := Copy(Queue, Length(ADeps), Length(Queue) - Length(ADeps));
+  finally
+    Seen.Free;
+  end;
+end;
+
 class function TGittanLazarusKind.Section(AContext: TGittanProjectContext;
   const AManifest: string): TGittanProjectSection;
 var
-  Lpi, Source, SourceHint, Old, Now, Ver, Hint, Moved: string;
+  Lpi, Hint: string;
   Project: TLazProject;
   Line, Modes, Pkgs: TGittanProjectBlock;
   Packages: TStringArray;
   Subs: TGittanSubmodules;
   Deps: TGittanDependencies;
   Changes: TGittanDependencyChanges;
-  Pkg: TLazPackage;
-  Cell, Note, Button, Remote: TGittanProjectCell;
+  Cell, Button: TGittanProjectCell;
   Cells: TGittanProjectCells;
   ModeHint, NameText: string;
   Complete: boolean;
-  i, k, s, n: integer;
+  i, k, n: integer;
 
   procedure AddPart(const AText: string; AStyle: TGittanProjectStyle);
   begin
     if AText <> '' then
       Insert(ProjectCell(AText, AStyle), Cells, Length(Cells));
+  end;
+
+  { A row of the packages' table, for one the project requires or, dimmed
+    and saying by which, one its packages do. }
+  procedure AddPackage(const ADep: TGittanDependency; AIndirect: boolean);
+  var
+    Source, SourceHint, Old, Now, Ver, Hint, Moved: string;
+    Pkg: TLazPackage;
+    Cell, Note, Remote: TGittanProjectCell;
+    NameStyle: TGittanProjectStyle;
+    k, s: integer;
+  begin
+    Source := PackageFile(ADep.Name, Packages);
+    SourceHint := '';
+    Ver := '';
+    Hint := '';
+    Note := ProjectCell('');
+    Remote := ProjectCell('');
+    if Source <> '' then
+    begin
+      Pkg := ReadLazPackage(TextOf(AContext.Root, Source));
+      Ver := Pkg.Version;
+      Hint := Pkg.Description;
+      SourceHint := Source;
+      s := SubmoduleOf(Source, Subs);
+      if s >= 0 then
+      begin
+        Now := Subs[s].Recorded;
+        Source := Format(rsSubmoduleAt, [Subs[s].Path, AContext.Describe(Subs[s].Path, Now)]);
+        SourceHint := SourceHint + LineEnding + Subs[s].Url;
+        Remote := RemoteCell(AContext, Subs[s].Path);
+        if AContext.Since <> '' then
+        begin
+          Old := AContext.GitlinkAt(Subs[s].Path, AContext.Since);
+          if (Old <> '') and (Now <> '') and (Old <> Now) then
+          begin
+            Moved := MovedText(AContext, Subs[s].Path, Old, Now);
+            if Moved <> '' then
+              Moved := ' · ' + Moved;
+            Note := ProjectCell(AContext.Describe(Subs[s].Path, Old) + ' → ' +
+              AContext.Describe(Subs[s].Path, Now) + Moved, psLink, Format(rsMovedHint,
+              [Subs[s].Path, Copy(Old, 1, 7), Copy(Now, 1, 7), AContext.Since]));
+            Note.Submodule := Subs[s].Path;
+            Note.SinceCommit := Old;
+            Inc(n);
+          end;
+        end;
+      end;
+      Cell := ProjectCell(Source, psText, SourceHint);
+    end
+    else if IsLazarusPackage(ADep.Name) then
+      Cell := ProjectCell(rsFromLazarus, psDim)
+    else if not Complete then
+      Cell := ProjectCell(rsNotSearched, psDim, rsNotSearchedHint)
+    else
+      Cell := ProjectCell(rsNotFound, psWarn);
+    for k := 0 to High(Changes) do
+      if Changes[k].Name = ADep.Name then
+        case Changes[k].Kind of
+          dcAdded:
+            Note := ProjectCell(rsAdded, psOk, Format(rsAddedHint, [ADep.Name,
+              AContext.Since]));
+          dcChanged:
+            Note := ProjectCell(VersionOrAny(Changes[k].OldVersion) + ' → ' +
+              VersionOrAny(Changes[k].NewVersion), psText,
+              Format(rsMinChangedHint, [ADep.Name, Changes[k].OldVersion, AContext.Since]));
+          dcRemoved: ;
+        end;
+    NameStyle := psStrong;
+    if AIndirect then
+    begin
+      NameStyle := psDim;
+      if Hint <> '' then
+        Hint := Hint + LineEnding;
+      Hint := Hint + Format(rsRequiredBy, [ADep.Group]);
+    end;
+    AddRow(Pkgs, ProjectRow([ProjectCell(ADep.Name, NameStyle, Hint),
+      ProjectCell(ADep.Version, psDim), Cell, ProjectCell(Ver), Note, Remote]));
   end;
 
 begin
@@ -1084,6 +1297,7 @@ begin
       Modes.Rows[High(Modes.Rows)].Cells[0].Text := NameText + ' · ' + rsDefaultMode;
   end;
   AddBlock(Result, Modes);
+  AddBlock(Result, BuiltBlock(AContext.Root, Project.Modes));
 
   { The packages and where each comes from; the moves since the tag. }
   ReadDependencies(Self, AContext, Deps, Changes);
@@ -1095,72 +1309,19 @@ begin
     Pkgs.Columns[4] := Format(rsColSince, [AContext.Since]);
   n := Length(Changes);
   for i := 0 to High(Deps) do
-  begin
-    Source := PackageFile(Deps[i].Name, Packages);
-    SourceHint := '';
-    Ver := '';
-    Hint := '';
-    Note := ProjectCell('');
-    Remote := ProjectCell('');
-    if Source <> '' then
-    begin
-      Pkg := ReadLazPackage(TextOf(AContext.Root, Source));
-      Ver := Pkg.Version;
-      Hint := Pkg.Description;
-      SourceHint := Source;
-      s := SubmoduleOf(Source, Subs);
-      if s >= 0 then
-      begin
-        Now := Subs[s].Recorded;
-        Source := Format(rsSubmoduleAt, [Subs[s].Path, AContext.Describe(Subs[s].Path, Now)]);
-        SourceHint := SourceHint + LineEnding + Subs[s].Url;
-        Remote := RemoteCell(AContext, Subs[s].Path);
-        if AContext.Since <> '' then
-        begin
-          Old := AContext.GitlinkAt(Subs[s].Path, AContext.Since);
-          if (Old <> '') and (Now <> '') and (Old <> Now) then
-          begin
-            Moved := MovedText(AContext, Subs[s].Path, Old, Now);
-            if Moved <> '' then
-              Moved := ' · ' + Moved;
-            Note := ProjectCell(AContext.Describe(Subs[s].Path, Old) + ' → ' +
-              AContext.Describe(Subs[s].Path, Now) + Moved, psLink, Format(rsMovedHint,
-              [Subs[s].Path, Copy(Old, 1, 7), Copy(Now, 1, 7), AContext.Since]));
-            Note.Submodule := Subs[s].Path;
-            Note.SinceCommit := Old;
-            Inc(n);
-          end;
-        end;
-      end;
-      Cell := ProjectCell(Source, psText, SourceHint);
-    end
-    else if IsLazarusPackage(Deps[i].Name) then
-      Cell := ProjectCell(rsFromLazarus, psDim)
-    else if not Complete then
-      Cell := ProjectCell(rsNotSearched, psDim, rsNotSearchedHint)
-    else
-      Cell := ProjectCell(rsNotFound, psWarn);
-    for k := 0 to High(Changes) do
-      if Changes[k].Name = Deps[i].Name then
-        case Changes[k].Kind of
-          dcAdded:
-            Note := ProjectCell(rsAdded, psOk, Format(rsAddedHint, [Deps[i].Name,
-              AContext.Since]));
-          dcChanged:
-            Note := ProjectCell(VersionOrAny(Changes[k].OldVersion) + ' → ' +
-              VersionOrAny(Changes[k].NewVersion), psText,
-              Format(rsMinChangedHint, [Deps[i].Name, Changes[k].OldVersion, AContext.Since]));
-          dcRemoved: ;
-        end;
-    AddRow(Pkgs, ProjectRow([ProjectCell(Deps[i].Name, psStrong, Hint),
-      ProjectCell(Deps[i].Version, psDim), Cell, ProjectCell(Ver), Note, Remote]));
-  end;
+    AddPackage(Deps[i], False);
   for k := 0 to High(Changes) do
     if Changes[k].Kind = dcRemoved then
       AddRow(Pkgs, ProjectRow([ProjectCell(Changes[k].Name, psDim),
         ProjectCell(Changes[k].OldVersion, psDim), ProjectCell(''), ProjectCell(''),
         ProjectCell(rsRemoved, psError, Format(rsRemovedHint, [Changes[k].Name,
         AContext.Since])), ProjectCell('')]));
+  { What those require in turn, for the ones in the repository. }
+  Deps := IndirectPackages(AContext.Root, Deps, Packages);
+  if Length(Deps) > 0 then
+    AddRow(Pkgs, ProjectHeadingRow(rsIndirect));
+  for i := 0 to High(Deps) do
+    AddPackage(Deps[i], True);
   AddBlock(Result, Pkgs);
   { The changes: the packages added and removed, and the submodules
     moved. Changes holds a changed MinVersion too. }

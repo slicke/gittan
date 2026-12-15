@@ -20,6 +20,7 @@
 ### Changed
 
 - The Project page of a Lazarus project says which packages are behind their remote, and how many commits each one moved since the last tag; a click on a move lists those commits on the submodule's page. The title, version and units are on one line, a column with nothing in it is not shown, and the changes and buttons, for every kind of project, stand beside their row rather than at the window's right edge.
+- The Project page of a Lazarus project says when the program was last built and how large it is, and lists the packages in the repository that the required ones need in turn.
 - Back from a submodule's page returns to the page it was opened from.
 - Fetch in the list under the status bar's "Up to date" says when the remote was last checked, and comes first when there is nothing to pull or push.
 - The tiles on the Repository page say what is going on: the commits of the last week, how many branches are merged into the default branch, the newest tag's age, the lines in all files, and, in amber, how many submodules are behind their remote. A tile that can be clicked has a chevron in its corner. The date of the first commit and the size of the objects moved up beside the path, and a repository with one author no longer shows a bar of 100 % for them.

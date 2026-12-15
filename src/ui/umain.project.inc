@@ -16,6 +16,10 @@
   Commands page does, and Add to .gitignore on a check writes the
   pattern. See spec/project-page.md. }
 
+const
+  { How long the sections are kept for a page shown again, in ms. }
+  ProjectPageKeep = 60000;
+
 procedure TRepoFrame.SetupProjectPage;
 begin
   FProjectPage := TGittanProjectPage.Create(Self);
@@ -59,6 +63,7 @@ begin
     Exit;
   end;
   FProjectRemotes := SubmoduleInfosKey;
+  FProjectLoaded := GetTickCount64;
   Context := TGittanGitProjectContext.Create(FRepo.Root);
   try
     Context.Remotes := FSubInfos;
@@ -88,7 +93,8 @@ begin
   LeaveEditorViews;
   FView := gvProject;
   HideBoxPages;
-  if FProjectStale or (FProjectPage.Root <> FRepo.Root) then
+  if FProjectStale or (FProjectPage.Root <> FRepo.Root) or
+    (GetTickCount64 - FProjectLoaded > ProjectPageKeep) then
     LoadProject;
   FProjectPage.Visible := True;
   FProjectPage.FitHeight(FSummaryBox.ClientHeight);
