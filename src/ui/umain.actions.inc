@@ -3041,8 +3041,10 @@ begin
       UpdateDialog;
     spZoom:
       ShowZoomBox(AScreenRect);
-    spTerminal:
-      TerminalButtonClick;
+    spPanel:
+      PanelButtonClick;
+    spPanelMenu:
+      PanelMenuClick(AScreenRect);
     spLeft, spPrimary, spRight:
       StatusStepClick(FStatusSteps[APart], AScreenRect);
   end;

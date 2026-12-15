@@ -834,6 +834,8 @@ type
       log for it again; forgotten with every snapshot. }
     FBranchCommit: TGittanGraphCommit;
     FSyncPopup: TGittanPopupList;
+    { The views of the panel at the bottom, from the status bar's corner. }
+    FPanelPopup: TGittanPopupList;
     { The header's lexer name drops the lexers, Automatic and Plain
       text first (FSyntaxPopupNames: the lexer of each item after them). }
     FSyntaxPopup: TGittanPopupList;
@@ -1756,7 +1758,9 @@ type
     procedure ReloadProjectAsync(Data: PtrInt);
     procedure MenuProjectClick(Sender: TObject);
     procedure MenuTerminalClick(Sender: TObject);
-    procedure TerminalButtonClick;
+    procedure PanelButtonClick;
+    procedure PanelMenuClick(const AScreenRect: TRect);
+    procedure PanelPopupPick(Sender: TObject; AIndex: integer);
     procedure ShowTerminal(AShow: boolean);
     procedure MenuCmdLogClick(Sender: TObject);
     procedure MenuSearchClick(Sender: TObject);
@@ -3225,7 +3229,9 @@ resourcestring
   rsBottomCmdLog = 'Git Log';
   rsBottomSearch = 'Search';
   rsSearchMenu = 'Find in &Repository...';
-  rsTerminalHint = 'Terminal (%s)';
+  rsPanelHint = 'Panel: the terminal, the Git Log and Search';
+  rsPanelClickHint = 'Click to show or hide it';
+  rsPanelMenuHint = 'Pick what the panel shows';
   rsNavProject = 'Project';
   rsAutomaticKinds = 'Automatic';
   rsProjectKinds = 'Kinds of project';
@@ -5095,8 +5101,8 @@ begin
   FStatus.Align := alBottom;
   FStatus.OnPartClick := @StatusPartClick;
   FStatus.PartHint[spBranch] := HintSwitch + ' ' + rsSwitchBranchHint;
-  FStatus.PartHint[spTerminal] := Format(rsTerminalHint,
-    [ShortcutLabel(ShortCut(VK_J, [ssModifier]))]);
+  FStatus.PartHint[spPanel] := HintPanel + ' ' + rsPanelHint + LineEnding + rsPanelClickHint;
+  FStatus.PartHint[spPanelMenu] := rsPanelMenuHint;
 
   FillTreeIcons(TreeImages);
   FileTree.Options := FileTree.Options + [tvoRightClickSelect];
@@ -5348,6 +5354,9 @@ begin
   FReviewPopup := TGittanPopupList.Create(Self);
   FReviewPopup.Parent := Self;
   FReviewPopup.OnPick := @ReviewPopupPick;
+  FPanelPopup := TGittanPopupList.Create(Self);
+  FPanelPopup.Parent := Self;
+  FPanelPopup.OnPick := @PanelPopupPick;
   FSyncPopup := TGittanPopupList.Create(Self);
   FSyncPopup.Parent := Self;
   FSyncPopup.OnPick := @SyncPopupPick;
@@ -6013,7 +6022,7 @@ begin
   FSymbolBar.SetColors(P.Shade, P.Text, P.Dim, P.Line);
   FTimelapseBar.SetColors(P.Shade, P.Text, P.Dim, P.Line, P.Accent);
   for List in [FBranchPopup, FStashPopup, FUpstreamPopup, FTagPopup, FViewPopup,
-    FSubListPopup, FReflogPopup, FPullPopup, FReviewPopup, FSyncPopup,
+    FSubListPopup, FReflogPopup, FPullPopup, FReviewPopup, FSyncPopup, FPanelPopup,
     FSyntaxPopup, FBasePopup, FConflictPopup, FFindPopup, FCompositionPopup, FWorktreePopup,
     FPalettePopup, FKindsPopup] do
     List.SetColors(P.Popup, P.Text, P.Dim, P.Hover, P.Border, P.Accent);

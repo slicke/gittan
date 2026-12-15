@@ -37,10 +37,10 @@ type
     branch, the base and its cross, the stashes), the transport (the left
     button, the primary one, the right button) over the track (how the
     branch stands, or a message or a progress), and the right zone, which ends
-    with the terminal's button. }
+    with the panel's corner: the arrow of its list and its button. }
   TGittanStatusPart = (spNone, spRepo, spBranch, spBase, spBaseClose, spStash, spLeft,
     spPrimary, spRight, spSync, spMessage, spProgress, spUpdate, spNewPull, spPull, spFiles,
-    spPosition, spZoom, spTerminal);
+    spPosition, spZoom, spPanelMenu, spPanel);
 
   {** How a message or the pull request reads: in the text color, or
     in green, amber or red. }
@@ -94,7 +94,7 @@ type
     FSync, FOperation, FMessage, FProgressText, FProgressIcon: string;
     FPullChecks, FPullOpen, FPullThreads, FStashes: integer;
     FProgressPos, FProgressTotal, FOperationPos, FOperationTotal: integer;
-    FPullDim, FBaseClosable, FTerminal: boolean;
+    FPullDim, FBaseClosable, FPanel: boolean;
     FButtons: array[spLeft..spRight] of TGittanStatusButton;
     FPullTone, FMessageTone: TGittanStatusTone;
     FMessageIcon: string;
@@ -145,6 +145,9 @@ type
     procedure DoAutoAdjustLayout(const AMode: TLayoutAdjustmentPolicy;
       const AXProportion, AYProportion: double); override;
     procedure Paint; override;
+    { A right click on the panel's corner drops its list, elsewhere the
+      bar's own menu. }
+    procedure DoContextPopup(MousePos: TPoint; var Handled: boolean); override;
     procedure MouseMove(Shift: TShiftState; X, Y: integer); override;
     procedure MouseLeave; override;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: integer);
@@ -206,9 +209,9 @@ type
     {** How many changed files there are, after a sheet of paper; '' for
       none. The hint has the words. }
     procedure SetFiles(const AText: string);
-    {** Whether the terminal's panel is shown: its button, at the right
-      end, is then in the accent on a tint of it. }
-    procedure SetTerminal(AShown: boolean);
+    {** Whether the panel at the bottom is shown: its button's icon is then
+      in the accent and its arrow points up. }
+    procedure SetPanel(AShown: boolean);
     {** The caret's position ("Ln 12, Col 4"), '' for none. }
     procedure SetPosition(const AText: string);
     {** The zoom of what is shown ("180 %"), '' for none; ADim for one at
@@ -275,7 +278,8 @@ function StatusButton(const ACaption, AIcon: string; ATone: TGittanStatusTone = 
   it is enabled, the base while it has actions. }
 const
   StatusClickable = [spRepo, spBranch, spStash, spLeft, spPrimary, spRight, spSync,
-    spUpdate, spNewPull, spPull, spZoom, spFiles, spTerminal];
+    spUpdate, spNewPull, spPull, spZoom, spFiles, spPanelMenu,
+    spPanel];
 
   {** Markers at the start of a hint line, drawn as icons: a green check,
     a red cross, an amber clock, a globe for a link, two arrows for a
@@ -287,7 +291,7 @@ const
     warning triangle (conflicts); a sparkle for the agent; a magnifying
     glass for the indexing; an arrow
     bending back to the left (undo) and one bending on to the right
-    (redo); a prompt in a frame for the terminal; a magnifying glass
+    (redo); a window with its lower part filled for the panel; a magnifying glass
     with a plus in it for the zoom; a sheet of paper for the changed
     files. Each is followed by a
     space. }
@@ -314,7 +318,7 @@ const
   HintFile = '📄';
   HintUndo = '↶';
   HintRedo = '↷';
-  HintTerminal = '⌨';
+  HintPanel = '▭';
 
 {** AText marked to be drawn bold inside a line of the bar's hint: a
   name, as the upstream a click pushes to. The marks are control
@@ -332,9 +336,10 @@ procedure DrawStatusIcon(ACanvas: TCanvas; const AIcon: string; X, Y, ASize: int
   summary; the pen is solid and the brush clear again after. }
 procedure FillHover(ACanvas: TCanvas; const ARect: TRect; ARadius: integer; AColor: TColor);
 
-{** The small chevron pointing down, in AColor and centered on CX, CY,
-  that ends a chip dropping a list. }
-procedure DrawChevron(ACanvas: TCanvas; CX, CY: integer; AColor: TColor);
+{** The small chevron pointing down, or up with AUp, in AColor and
+  centered on CX, CY, that ends a chip dropping a list. }
+procedure DrawChevron(ACanvas: TCanvas; CX, CY: integer; AColor: TColor;
+  AUp: boolean = False);
 
 {** The busy line in ARect: the track in ATrack, and a stretch of AFill
   that eases from one end to the other and back, slowest at the ends,
@@ -523,7 +528,7 @@ const
     over a constructor of strings wrong. }
   Markers: array[0..22] of string = (HintPassed, HintFailed, HintPending, HintLink, HintSwitch,
     HintFolder, HintBranch, HintPull, HintComment, HintSync, HintStash, HintFetch, HintDown,
-    HintUp, HintPlay, HintSkip, HintWarn, HintSearch, HintUndo, HintRedo, HintTerminal,
+    HintUp, HintPlay, HintSkip, HintWarn, HintSearch, HintUndo, HintRedo, HintPanel,
     HintZoom, HintFile);
 var
   M: string;
@@ -572,11 +577,14 @@ begin
   ACanvas.Brush.Style := bsClear;
 end;
 
-procedure DrawChevron(ACanvas: TCanvas; CX, CY: integer; AColor: TColor);
+procedure DrawChevron(ACanvas: TCanvas; CX, CY: integer; AColor: TColor; AUp: boolean);
 begin
   ACanvas.Pen.Color := AColor;
   ACanvas.Pen.Width := 1;
-  ACanvas.Polyline([Point(CX - 3, CY - 1), Point(CX, CY + 2), Point(CX + 3, CY - 1)]);
+  if AUp then
+    ACanvas.Polyline([Point(CX - 3, CY + 1), Point(CX, CY - 2), Point(CX + 3, CY + 1)])
+  else
+    ACanvas.Polyline([Point(CX - 3, CY - 1), Point(CX, CY + 2), Point(CX + 3, CY - 1)]);
 end;
 
 procedure DrawStatusIcon(ACanvas: TCanvas; const AIcon: string; X, Y, ASize: integer;
@@ -820,16 +828,16 @@ begin
       ACanvas.Polyline([Point(L + S - 4, CY - 1), Point(L + S - 1, CY + 3),
         Point(L + S + 2, CY - 1)]);
   end
-  else if AIcon = HintTerminal then
+  else if AIcon = HintPanel then
   begin
-    { A frame with a prompt in it: an angle pointing right and a line
-      for the caret after it. }
+    { A window with its lower part filled: the panel. }
     ACanvas.Pen.Color := AColor;
     ACanvas.Pen.Width := 1;
     ACanvas.RoundRect(L - 1, T, L + S + 2, T + S, 4, 4);
-    ACanvas.Polyline([Point(L + 2, CY - S div 5), Point(L + 2 + S div 5, CY),
-      Point(L + 2, CY + S div 5)]);
-    ACanvas.Line(CX + 1, CY + S div 5, L + S - 2, CY + S div 5);
+    ACanvas.Brush.Style := bsSolid;
+    ACanvas.Brush.Color := AColor;
+    ACanvas.FillRect(L + 1, T + S * 3 div 5, L + S, T + S - 2);
+    ACanvas.Brush.Style := bsClear;
   end;
   ACanvas.Pen.Width := 1;
 end;
@@ -1003,11 +1011,11 @@ begin
   Invalidate;
 end;
 
-procedure TGittanStatusBar.SetTerminal(AShown: boolean);
+procedure TGittanStatusBar.SetPanel(AShown: boolean);
 begin
-  if AShown = FTerminal then
+  if AShown = FPanel then
     Exit;
-  FTerminal := AShown;
+  FPanel := AShown;
   Invalidate;
 end;
 
@@ -1423,7 +1431,7 @@ var
   TextH, IconW, X, Y, W, Right, LeftW, MidW, RightW, MidX, MidTop, MidH: integer;
   Row1Y, Row2Y, TrackW, SyncW, Avail, Step, TrackLeft, Fill, BusyW, BusyY: integer;
   ShowName, ShowBase, ShowStash, ShowPull, ShowPullTitle, ShowPullNote, ShowFiles, ShowPosition,
-    ShowZoom, ShowUpdate, ShowTerm, ShowTrack, TransportShown, TrackSync, TrackLine, TrackBusy,
+    ShowZoom, ShowUpdate, ShowPanel, ShowTrack, TransportShown, TrackSync, TrackLine, TrackBusy,
     BusyTop: boolean;
   Title, Branch, Base, TrackText, TrackIcon, Checks, Threads: string;
   TrackTone: TGittanStatusTone;
@@ -1879,18 +1887,48 @@ var
     Result := Max(Result, T);
   end;
 
-  { The terminal's button: its icon alone in a chip. }
-  function TermWidth: integer;
+  { The panel's corner: the arrow that drops its list, then its button,
+    which reaches the bar's end. }
+  function PanelMenuWidth: integer;
   begin
-    Result := TextH - 2 + 2 * Px(ChipPadX);
+    Result := Px(ChevronWidth) + Px(ChipPadX) + Px(ChipPadY);
+  end;
+
+  function PanelWidth: integer;
+  begin
+    Result := PanelMenuWidth + Px(ChipPadY) + TextH - 2 + Px(Pad) + Px(2);
+  end;
+
+  { A shade or two darker than the bar, as it always shows: enough to part
+    the corner from it, less than the fill under the mouse. }
+  function PanelFill: TColor;
+  begin
+    if ColorLuminance(ColorToRGB(FBack)) < 128 then
+      Result := MixColor(FBack, clBlack, 0.16)
+    else
+      Result := MixColor(FBack, clBlack, 0.035);
+  end;
+
+  { The corner's fill, the bar's whole height; lighter under the mouse, as
+    a button. }
+  procedure DrawPanelPart(APart: TGittanStatusPart; ALeft, ARight: integer);
+  begin
+    FRects[APart] := Rect(ALeft, 1, ARight, Height);
+    Canvas.Brush.Style := bsSolid;
+    if FHot = APart then
+      Canvas.Brush.Color := MixColor(PanelFill, FText, 0.1)
+    else
+      Canvas.Brush.Color := PanelFill;
+    Canvas.FillRect(FRects[APart]);
+    Canvas.Brush.Style := bsClear;
   end;
 
   { A thin line parts the work (the pull request, the changed files) from
-    the view (the position, the zoom, the terminal) while both show. }
+    the view (the position, the zoom) while both show. }
   function ShowRule: boolean;
   begin
     Result := ((ShowFiles and (FFiles <> '')) or (ShowPull and (FPull <> '')) or
-      (ShowUpdate and (FUpdate <> ''))) and (ShowTerm or (ShowZoom and (FZoom <> '')) or
+      (ShowUpdate and (FUpdate <> ''))) and ((ShowZoom and (FZoom <> '')) or
       (ShowPosition and (FPosition <> '')));
   end;
 
@@ -1899,8 +1937,9 @@ var
     Result := 0;
     if ShowRule then
       Inc(Result, Px(Gap));
-    if ShowTerm then
-      Inc(Result, TermWidth + Px(Gap));
+    if ShowPanel then
+      { It takes the bar's margin too. }
+      Inc(Result, PanelWidth - Px(Pad) + Px(Gap));
     if ShowFiles and (FFiles <> '') then
       Inc(Result, IconW + Canvas.TextWidth(FFiles) + 2 * Px(ChipPadX) + Px(Gap));
     if ShowZoom and (FZoom <> '') then
@@ -2031,7 +2070,7 @@ begin
   ShowPosition := True;
   ShowZoom := True;
   ShowUpdate := True;
-  ShowTerm := True;
+  ShowPanel := True;
 
   { Giving way, from the outside in. }
   Avail := Width - 2 * Px(Pad);
@@ -2061,7 +2100,7 @@ begin
       9: if not TrackBusy and (TrackSync or TrackLine) then
           ShowTrack := False;
       10: ShowUpdate := False;
-      11: ShowTerm := False;
+      11: ShowPanel := False;
     end;
   end;
   if Needed > Avail then
@@ -2208,29 +2247,27 @@ begin
   end;
   LeftW := X;
 
-  { Right, from the right edge: the terminal's button, the zoom, the
+  { Right, from the right edge: the panel's corner, the zoom, the
     position, a line, the files, the pull request, the update. }
   Right := Width - Px(Pad);
   Y := (Height - TextH) div 2;
-  if ShowTerm then
+  if ShowPanel then
   begin
-    { In the accent on a tint of it while the panel is shown. }
-    W := TermWidth;
-    FRects[spTerminal] := ChipRect(Right - W, Y - Px(ChipPadY), W, TextH + 2 * Px(ChipPadY));
-    if FTerminal then
-    begin
-      if FHot = spTerminal then
-        FillHover(Canvas, FRects[spTerminal], Px(6), MixColor(FBack, FAccent, 0.3))
-      else
-        FillHover(Canvas, FRects[spTerminal], Px(6), MixColor(FBack, FAccent, 0.18));
-      DrawStatusIcon(Canvas, HintTerminal, Right - W + Px(ChipPadX), Y, TextH, FAccent);
-    end
+    { The corner of the window, a darker button; its icon is in the
+      accent and the arrow points up while the panel is shown. The arrow is
+      on its left, so the
+      corner itself is the button's. }
+    X := Width - PanelWidth;
+    W := X + PanelMenuWidth;
+    DrawPanelPart(spPanelMenu, X, W);
+    DrawPanelPart(spPanel, W, Width);
+    DrawChevron(Canvas, X + Px(ChipPadX) + Px(ChevronWidth) div 2, Y + TextH div 2,
+      DimInk(spPanelMenu), FPanel);
+    if FPanel then
+      DrawStatusIcon(Canvas, HintPanel, W + Px(ChipPadY), Y, TextH, FAccent)
     else
-    begin
-      DrawHot(spTerminal);
-      DrawStatusIcon(Canvas, HintTerminal, Right - W + Px(ChipPadX), Y, TextH, DimInk(spTerminal));
-    end;
-    Dec(Right, W + Px(Gap));
+      DrawStatusIcon(Canvas, HintPanel, W + Px(ChipPadY), Y, TextH, DimInk(spPanel));
+    Right := X - Px(Gap);
   end;
   if ShowZoom and (FZoom <> '') then
   begin
@@ -2461,6 +2498,19 @@ begin
   HideHint;
   if Button = mbLeft then
     FPressed := PartAt(X, Y);
+end;
+
+procedure TGittanStatusBar.DoContextPopup(MousePos: TPoint; var Handled: boolean);
+begin
+  if (PartAt(MousePos.X, MousePos.Y) in [spPanel, spPanelMenu]) and
+    Assigned(FOnPartClick) then
+  begin
+    Handled := True;
+    HideHint;
+    FOnPartClick(Self, spPanelMenu, PartScreenRect(spPanelMenu));
+    Exit;
+  end;
+  inherited DoContextPopup(MousePos, Handled);
 end;
 
 function TGittanStatusBar.PartScreenRect(APart: TGittanStatusPart): TRect;
