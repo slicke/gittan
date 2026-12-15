@@ -90,6 +90,7 @@ type
 
   TGittanStatusBar = class(TCustomControl)
   private
+    FZoomDim: boolean;
     FTitle, FBranch, FBase, FPull, FPullNote, FFiles, FPosition, FZoom, FUpdate: string;
     FOperation, FMessage, FProgressText, FProgressIcon: string;
     FPullChecks, FPullOpen, FPullThreads, FStashes: integer;
@@ -195,10 +196,10 @@ type
     procedure SetTerminal(AShown: boolean);
     {** The caret's position ("Ln 12, Col 4"), '' for none. }
     procedure SetPosition(const AText: string);
-    {** The editor's zoom ("180 %"), '' for none: shown only while it is
-      not 100 %, so a zoom left from before is seen; a click (spZoom)
-      sets it back. }
-    procedure SetZoom(const AText: string);
+    {** The zoom of what is shown ("180 %"), '' for none; ADim for one at
+      100 %, so a zoom left from before is seen. A click (spZoom) is for
+      changing it. }
+    procedure SetZoom(const AText: string; ADim: boolean = False);
     {** A newer Gittan ("0.14 available", the release's title) as a green
       badge, '' for none. }
     procedure SetUpdate(const AText: string);
@@ -1002,8 +1003,13 @@ begin
   Change(FPosition, AText);
 end;
 
-procedure TGittanStatusBar.SetZoom(const AText: string);
+procedure TGittanStatusBar.SetZoom(const AText: string; ADim: boolean);
 begin
+  if ADim <> FZoomDim then
+  begin
+    FZoomDim := ADim;
+    Invalidate;
+  end;
   Change(FZoom, AText);
 end;
 
@@ -1855,7 +1861,10 @@ begin
   if ShowZoom and (FZoom <> '') then
   begin
     W := Canvas.TextWidth(FZoom);
-    DrawText(spZoom, Right - W - Px(ChipPadX), Y, FZoom, FText);
+    if FZoomDim then
+      DrawText(spZoom, Right - W - Px(ChipPadX), Y, FZoom, FDim)
+    else
+      DrawText(spZoom, Right - W - Px(ChipPadX), Y, FZoom, FText);
     Dec(Right, W + 2 * Px(ChipPadX) + Px(Gap));
   end;
   if ShowPosition and (FPosition <> '') then

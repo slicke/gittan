@@ -29,7 +29,7 @@ uses
   {$IFDEF LCLGtk3}gittan.gtktitlebar, gittan.gtkmemo,{$ENDIF}
   gittan.symbolindex, gittan.snapshots, gittan.blame, gittan.history, gittan.timelapse, gittan.timelapsebar, gittan.pickaxe, gittan.lastcommits, gittan.signing, gittan.trustkeys, gittan.navhistory, gittan.undo, gittan.paletteside,
   gittan.syntaxthemes, gittan.cli, gittan.update, gittan.symbolchanges, gittan.callers,
-  gittan.popuplist, gittan.statusbar, gittan.repofiles, gittan.textfile, gittan.sectionheader, gittan.hintbox, gittan.mainbutton,
+  gittan.popuplist, gittan.zoombox, gittan.statusbar, gittan.repofiles, gittan.textfile, gittan.sectionheader, gittan.hintbox, gittan.mainbutton,
   gittan.forge, gittan.lfslocks, gittan.askdlg,
   gittan.discard, gittan.keep, gittan.leaveout, gittan.compose, gittan.composedlg, gittan.absorb, gittan.hoverpills, gittan.submodules, gittan.reviews, gittan.imagediff, gittan.graph,
   fpjson, gittan.ext.engine, gittan.ext.registry, gittan.ext.api, gittan.ext.loader,
@@ -1358,6 +1358,7 @@ type
     FPinchBase: integer;
     FPinchScale: double;
     FPinchEdit: TATSynEdit;
+    FZoomBox: TGittanZoomBox;
     { The hidden editor that parses another changed file for Go to
       Definition, with its adapter; made on the first lookup. }
     FScratch: TATSynEdit;
@@ -2110,6 +2111,12 @@ type
     procedure EditorMetricsChanged;
     {** The zoom in the status bar, while it is not 100 %. }
     procedure ShowZoomStatus;
+    function EditZoom: integer;
+    function ListZooms: boolean;
+    function ListZoom: integer;
+    procedure SetListZoom(APercent: integer);
+    procedure ShowZoomBox(const AAnchor: TRect);
+    procedure ZoomBoxChange(Sender: TObject; APercent: integer);
     procedure ApplyTabSize(ASize: integer);
     function FindForge: boolean;
     procedure ReFindForge;
@@ -2935,6 +2942,9 @@ type
     {** Another tab zoomed (EditChangeZoom): the editors take its zoom,
       as OptScaleFont (0 for the default). }
     procedure TakeZoom(AScale: integer);
+    {** The lists' zoom in the settings is another: the frame's lists
+      take it. }
+    procedure TakeListZoom;
     procedure ExtSetStatus(const AText: string; ASeconds: integer);
     procedure ExtOpenFile(const APath: string; ALine: integer);
     {** A banner from an extension: an error's, which stays, or a note. }
@@ -4531,7 +4541,7 @@ resourcestring
   rsCommitGraph = 'Commit &Graph';
   rsPosition = 'Ln %d, Col %d';
   rsZoomStatus = '%d %%';
-  rsZoomStatusHint = 'Zoom: click for actual size (%s)';
+  rsZoomStatusHint = 'Zoom: click to change it, %s for actual size';
   rsPullHintTitle = '#%d %s';
   rsPullHintPassed = '%d checks passed';
   rsPullHintPassedOne = '1 check passed';
@@ -4588,6 +4598,11 @@ resourcestring
   rsTreeThreadsDone = ' · review comments, all resolved';
 
 const
+  { How far the editors and the lists zoom, in percent. }
+  MinEditZoom = 60;
+  MaxEditZoom = 400;
+  MinListZoom = 80;
+  MaxListZoom = 200;
   { The rows of the sidebar's pages (umain.repopage.inc). }
   navHome = 0;
   navGraph = 1;
@@ -5221,6 +5236,9 @@ begin
   FGoneBranches := TStringList.Create;
   FLfsLockable := TStringList.Create;
   FLfsLockable.Sorted := True;
+  FZoomBox := TGittanZoomBox.Create(Self);
+  FZoomBox.Parent := Self;
+  FZoomBox.OnChange := @ZoomBoxChange;
   FBranchPopup := TGittanPopupList.Create(Self);
   FBranchPopup.Parent := Self;
   FBranchPopup.FilterHint := rsFilterBranches;
@@ -5980,6 +5998,7 @@ begin
     FSyntaxPopup, FBasePopup, FConflictPopup, FFindPopup, FCompositionPopup, FWorktreePopup,
     FPalettePopup, FKindsPopup] do
     List.SetColors(P.Popup, P.Text, P.Dim, P.Hover, P.Border, P.Accent);
+  FZoomBox.SetColors(P.Popup, P.Text, P.Dim, P.Border, P.Accent);
   FPaletteLeft.SetColors(P.Popup, P.Text, P.Dim, P.Hover, P.Border);
   FPaletteRight.SetColors(P.Popup, P.Text, P.Dim, P.Hover, P.Border);
   FGraph.SetColors(P.Popup, P.Text, P.Dim, P.Hover, P.Border, P.Accent, P.Warning, P.Added,
@@ -6215,6 +6234,7 @@ begin
   else
     Lexer := ShownLexer.LexerName;
   FHeader.SetLexer(Lexer);
+  ShowZoomStatus;
   UpdatePreviewToggle;
   UpdateSyntaxChecks;
   if FRepo.Root = '' then
@@ -8116,17 +8136,32 @@ begin
 end;
 
 { 0 is the editor's own scale, which is 100 % here. }
+function TRepoFrame.EditZoom: integer;
+begin
+  Result := Edit.OptScaleFont;
+  if Result = 0 then
+    Result := ATEditorScaleFontPercents;
+  if Result = 0 then
+    Result := 100;
+end;
+
+{ The zoom of what is shown: the lists' on the Files page, else the
+  editors'. At 100 % it is dimmed, and left out where nothing shown
+  would zoom. }
 procedure TRepoFrame.ShowZoomStatus;
 var
   Scale: integer;
 begin
-  Scale := Edit.OptScaleFont;
-  if Scale = 0 then
-    Scale := ATEditorScaleFontPercents;
-  if (Scale = 0) or (Scale = 100) then
+  if ListZooms then
+    Scale := ListZoom
+  else
+    Scale := EditZoom;
+  if (Scale = 100) and not ListZooms and not Edit.Visible then
     FStatus.SetZoom('')
   else
-    FStatus.SetZoom(Format(rsZoomStatus, [Scale]));
+    FStatus.SetZoom(Format(rsZoomStatus, [Scale]), Scale = 100);
+  if (FZoomBox <> nil) and FZoomBox.Visible then
+    FZoomBox.SetZoom(Scale);
 end;
 
 { ---------------------------------------------------------------------------

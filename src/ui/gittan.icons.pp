@@ -71,13 +71,19 @@ type
     content: a page in the color of its language with a letter or two
     for it (P, C+, JS), else the gray page with a mark for code, a
     configuration, an image or text. A changed file has a dot in the
-    color of its change in the corner, as FolderIcon has. An icon is
-    drawn when the first file that has it is asked for. }
+    color of its change in the corner, as FolderIcon has. The folder is
+    here too, so that a list has its icons at the size it is zoomed to.
+    An icon is drawn when the first file that has it is asked for. }
   TGittanFileIcons = class
   private
     FImages: TImageList;
     { The image of each look and change: Keys[i] is image i's. }
     FKeys: array of integer;
+    FSize: integer;
+    procedure SetSize(AValue: integer);
+    procedure NewList;
+    {** Draws the icon of AKey, the next in the list. }
+    procedure Draw(AKey: integer);
     function IndexOf(ALook: integer; AChanged: boolean; AKind: TGittanChangeKind): integer;
   public
     constructor Create;
@@ -86,6 +92,13 @@ type
     function Icon(const APath: string): integer;
     {** The same with the dot of AKind. }
     function ChangedIcon(const APath: string; AKind: TGittanChangeKind): integer;
+    {** The index of the folder, and of one with the dot of AKind. }
+    function Folder: integer;
+    function ChangedFolder(AKind: TGittanChangeKind): integer;
+    {** The icons' size at 96 DPI, 16 at first. A change draws them again
+      at the new size, sharp on a HiDPI screen too, in another Images;
+      their indexes stay. }
+    property Size: integer read FSize write SetSize;
     property Images: TImageList read FImages;
   end;
 
@@ -438,6 +451,7 @@ const
     (Mark: 'Q'; Color: $C77E22; Exts: '.sql '));
   { The looks after the languages: the gray pages, by their mark. }
   MarkLook = Length(Languages);
+  FolderLook = MarkLook + Ord(High(TFileMark)) + 1;
   { Files that are not text, which get the plain page, not code's. }
   PlainExts: array[0..22] of string = ('.pdf', '.zip', '.gz', '.xz', '.bz2', '.tar', '.7z',
     '.dll', '.so', '.dylib', '.a', '.o', '.exe', '.res', '.ttf', '.otf', '.woff', '.woff2',
@@ -506,8 +520,8 @@ end;
 constructor TGittanFileIcons.Create;
 begin
   inherited Create;
-  FImages := TImageList.Create(nil);
-  PrepareList(FImages);
+  FSize := IconSizes[0];
+  NewList;
 end;
 
 destructor TGittanFileIcons.Destroy;
@@ -516,11 +530,60 @@ begin
   inherited Destroy;
 end;
 
+{ The list's icon i is IconSizes[i] larger or smaller by FSize. }
+procedure TGittanFileIcons.NewList;
+var
+  Sizes: array[0..High(IconSizes)] of integer;
+  i: integer;
+begin
+  FreeAndNil(FImages);
+  FImages := TImageList.Create(nil);
+  for i := 0 to High(Sizes) do
+    Sizes[i] := IconSizes[i] * FSize div IconSizes[0];
+  FImages.Width := FSize;
+  FImages.Height := FSize;
+  FImages.RegisterResolutions(Sizes);
+  FImages.Scaled := True;
+end;
+
+procedure TGittanFileIcons.SetSize(AValue: integer);
+var
+  i: integer;
+begin
+  if (AValue = FSize) or (AValue < 4) then
+    Exit;
+  FSize := AValue;
+  NewList;
+  for i := 0 to High(FKeys) do
+    Draw(FKeys[i]);
+end;
+
+procedure TGittanFileIcons.Draw(AKey: integer);
+var
+  Set_: TIconSet;
+  Look, Change, Pixels, i: integer;
+begin
+  Look := AKey div (KindCount + 1);
+  Change := AKey mod (KindCount + 1) - 1;
+  for i := 0 to High(IconSizes) do
+  begin
+    Pixels := IconSizes[i] * FSize div IconSizes[0];
+    if Look = FolderLook then
+      Set_[i] := DrawFolder(Pixels)
+    else if Look < MarkLook then
+      Set_[i] := DrawLanguage(Pixels, Languages[Look])
+    else
+      Set_[i] := DrawFile(Pixels, TFileMark(Look - MarkLook));
+    if Change >= 0 then
+      AddDot(Set_[i], TGittanChangeKind(Change), Look <> FolderLook);
+  end;
+  AddIcon(FImages, Set_);
+end;
+
 function TGittanFileIcons.IndexOf(ALook: integer; AChanged: boolean;
   AKind: TGittanChangeKind): integer;
 var
-  Set_: TIconSet;
-  Key, i: integer;
+  Key: integer;
 begin
   Key := ALook * (KindCount + 1);
   if AChanged then
@@ -528,19 +591,20 @@ begin
   for Result := 0 to High(FKeys) do
     if FKeys[Result] = Key then
       Exit;
-  for i := 0 to High(IconSizes) do
-  begin
-    if ALook < MarkLook then
-      Set_[i] := DrawLanguage(IconSizes[i], Languages[ALook])
-    else
-      Set_[i] := DrawFile(IconSizes[i], TFileMark(ALook - MarkLook));
-    if AChanged then
-      AddDot(Set_[i], AKind, True);
-  end;
-  AddIcon(FImages, Set_);
+  Draw(Key);
   Result := Length(FKeys);
   SetLength(FKeys, Result + 1);
   FKeys[Result] := Key;
+end;
+
+function TGittanFileIcons.Folder: integer;
+begin
+  Result := IndexOf(FolderLook, False, ckModified);
+end;
+
+function TGittanFileIcons.ChangedFolder(AKind: TGittanChangeKind): integer;
+begin
+  Result := IndexOf(FolderLook, True, AKind);
 end;
 
 function TGittanFileIcons.Icon(const APath: string): integer;

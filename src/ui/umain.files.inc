@@ -21,7 +21,7 @@ begin
   FFilesPage := TGittanFilesPage.Create(Self);
   FFilesPage.Parent := FSummaryBox;
   FFilesPage.Visible := False;
-  FFilesPage.SetImages(TreeImages);
+  FFilesPage.Zoom := ListZoom;
   FFilesPage.OnRead := @FilesPageRead;
   FFilesPage.OnOpen := @FilesPageOpen;
   FFilesPage.OnFolderChange := @FilesPageFolderChange;

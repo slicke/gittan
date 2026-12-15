@@ -23,6 +23,10 @@ unit gittan.filespage;
   them over (SetLast). SetChanges marks the entries changed in the work
   tree with a dot on their icon.
 
+  Zoom makes the page larger or smaller, its text, icons and distances
+  alike: every length goes through Zp in place of Px, and the text is
+  in FFont, the control's font at the zoom.
+
   The folders are read as they are opened through OnRead, which the
   owner answers with TGittanRepo.TreeEntries, and kept per commit, so
   going back up reads nothing again. SetCommit shows another commit:
@@ -74,7 +78,7 @@ type
     FCacheDone: array of boolean;
     FLast: TGittanLastCommits;
     { What changed in the work tree, and the icon of each entry: in
-      FImages for a folder or a submodule, in FFileIcons for the rest. }
+      FFileIcons. }
     FFileIcons: TGittanFileIcons;
     FChanges: TGittanFileStats;
     FIcons: array of integer;
@@ -89,7 +93,8 @@ type
       how many are drawn, and the width of the widest name (0: not
       measured yet). }
     FRowsTop, FRowH, FShownRows, FNameCol: integer;
-    FImages: TCustomImageList;
+    FZoom: integer;
+    FFont: TFont;
     FBack, FText, FDim, FHover, FLine, FLink, FErrorColor: TColor;
     FLinkRects: array of TRect;
     FLinkUrls: array of string;
@@ -112,6 +117,10 @@ type
     {** Marks row AIndex, within the rows drawn, for the keys. }
     procedure SelectRow(AIndex: integer);
     {** The text after an entry's name: a submodule's commit, a link. }
+    {** Px at the page's zoom. }
+    function Zp(AValue: integer): integer;
+    procedure UpdateFont;
+    procedure SetZoom(AValue: integer);
     function DetailOf(const AEntry: TGittanTreeEntry): string;
     function LinkAt(X, Y: integer): integer;
     procedure SetHot(AValue: integer);
@@ -150,9 +159,6 @@ type
     procedure SetCommit(const AHash, ACommitName, ASubject: string);
     {** No commit to show: the page says the repository has none yet. }
     procedure ClearCommit;
-    {** The image list the folders draw their icons from, as FillTreeIcons
-      of gittan.icons fills it. }
-    procedure SetImages(AImages: TCustomImageList);
     {** The files that differ from the commit shown in the work tree:
       their rows and those of the folders they are in get a dot in the
       change's color on their icon. Empty for a commit that is not HEAD. }
@@ -178,6 +184,9 @@ type
       sits in, so its background covers the box), and no higher than its
       content needs beyond that. }
     procedure FitHeight(AMin: integer);
+    {** The page's size in percent, 100 at first. What is at the top of
+      the box stays there as it changes. }
+    property Zoom: integer read FZoom write SetZoom;
     {** The full id of the commit shown, empty without one. }
     property Commit: string read FCommit;
     {** What the commit is called on the page. }
@@ -243,6 +252,8 @@ begin
   ControlStyle := ControlStyle + [csOpaque];
   FHot := -1;
   FFileIcons := TGittanFileIcons.Create;
+  FFont := TFont.Create;
+  FZoom := 100;
   FSel := -1;
   TabStop := True;
   Align := alTop;
@@ -251,6 +262,7 @@ end;
 
 destructor TGittanFilesPage.Destroy;
 begin
+  FreeAndNil(FFont);
   FFileIcons.Free;
   inherited Destroy;
 end;
@@ -344,10 +356,42 @@ begin
   Invalidate;
 end;
 
-procedure TGittanFilesPage.SetImages(AImages: TCustomImageList);
+function TGittanFilesPage.Zp(AValue: integer): integer;
 begin
-  FImages := AImages;
-  Invalidate;
+  Result := MulDiv(Px(AValue), FZoom, 100);
+end;
+
+{ The control's font may have no size of its own (0, the system's), so
+  its real height is asked for. }
+procedure TGittanFilesPage.UpdateFont;
+begin
+  FFont.Assign(Font);
+  if FZoom <> 100 then
+    FFont.Height := MulDiv(GetFontData(Font.Reference.Handle).Height, FZoom, 100);
+  FNameCol := 0;
+end;
+
+procedure TGittanFilesPage.SetZoom(AValue: integer);
+var
+  Bar: TControlScrollBar;
+  Top_: integer;
+begin
+  if (AValue = FZoom) or (AValue <= 0) then
+    Exit;
+  Top_ := 0;
+  if Parent is TScrollBox then
+    Top_ := MulDiv(TScrollBox(Parent).VertScrollBar.Position, AValue, FZoom);
+  FZoom := AValue;
+  FFileIcons.Size := MulDiv(IconSize, FZoom, 100);
+  UpdateFont;
+  Layout;
+  if Visible and (Parent is TScrollBox) then
+  begin
+    Bar := TScrollBox(Parent).VertScrollBar;
+    Bar.Position := Top_;
+    if FKeyed then
+      RevealSelected;
+  end;
 end;
 
 procedure TGittanFilesPage.SetChanges(const AChanges: TGittanFileStats);
@@ -364,13 +408,19 @@ procedure TGittanFilesPage.FindIcons;
 var
   Names: TStringList;
   Prefix, Entry: string;
-  Kind, Other: TGittanChangeKind;
+  Kind: TGittanChangeKind;
+  { The worst change in each folder so far, -1 for none. }
+  Kinds: array of integer;
   i, n, Slash: integer;
 begin
+  Kinds := nil;
   SetLength(FIcons, Length(FEntries));
+  SetLength(Kinds, Length(FEntries));
+  for i := 0 to High(Kinds) do
+    Kinds[i] := -1;
   for i := 0 to High(FEntries) do
     if FEntries[i].Kind in [tkFolder, tkSubmodule] then
-      FIcons[i] := iconFolder
+      FIcons[i] := FFileIcons.Folder
     else
       FIcons[i] := FFileIcons.Icon(FEntries[i].Path);
   if (Length(FChanges) = 0) or (Length(FEntries) = 0) then
@@ -400,9 +450,10 @@ begin
       Kind := FChanges[i].Kind;
       if FEntries[n].Kind in [tkFolder, tkSubmodule] then
       begin
-        if FolderIconKind(FIcons[n], Other) then
-          Kind := WorseKind(Kind, Other);
-        FIcons[n] := FolderIcon(Kind);
+        if Kinds[n] >= 0 then
+          Kind := WorseKind(Kind, TGittanChangeKind(Kinds[n]));
+        Kinds[n] := Ord(Kind);
+        FIcons[n] := FFileIcons.ChangedFolder(Kind);
       end
       else if Slash = 0 then
         FIcons[n] := FFileIcons.ChangedIcon(FEntries[n].Path, Kind);
@@ -502,9 +553,9 @@ begin
   if FSel = 0 then
     Bar.Position := 0
   else if RowTop < Bar.Position then
-    Bar.Position := Max(0, RowTop - Px(RowPadY))
+    Bar.Position := Max(0, RowTop - Zp(RowPadY))
   else if RowTop + FRowH > Bar.Position + Room then
-    Bar.Position := RowTop + FRowH - Room + Px(RowPadY);
+    Bar.Position := RowTop + FRowH - Room + Zp(RowPadY);
 end;
 
 function TGittanFilesPage.RowAt(Y: integer): integer;
@@ -525,7 +576,9 @@ end;
 procedure TGittanFilesPage.FontChanged(Sender: TObject);
 begin
   inherited FontChanged(Sender);
-  FNameCol := 0;
+  { The inherited constructor sets the font before there is FFont. }
+  if FFont <> nil then
+    UpdateFont;
 end;
 
 procedure TGittanFilesPage.KeyDown(var Key: word; Shift: TShiftState);
@@ -569,7 +622,7 @@ begin
     VK_APPS:
       if (FSel >= 0) and (FSel <= High(FEntries)) and Assigned(FOnContext) then
         FOnContext(Self, FEntries[FSel],
-          ClientToScreen(Point(Px(Pad + Gap), FRowsTop + (FSel + 1) * FRowH)));
+          ClientToScreen(Point(Zp(Pad + Gap), FRowsTop + (FSel + 1) * FRowH)));
     else
       Exit;
   end;
@@ -613,7 +666,7 @@ var
 begin
   if (Parent = nil) or (Width <= 0) then
     Exit;
-  FC := MeasureCanvas(Font);
+  FC := MeasureCanvas(FFont);
   PaintContent;
   H := Max(FContentHeight, Constraints.MinHeight);
   if Height <> H then
@@ -753,16 +806,16 @@ var
   Path, Crumb: string;
   R: TRect;
 begin
-  Inc(Y, Px(Pad));
-  FC.Font := Font;
+  Inc(Y, Zp(Pad));
+  FC.Font := FFont;
   FC.Brush.Style := bsClear;
   TextH := FC.TextHeight('Xg');
-  Right := Width - Px(Pad);
+  Right := Width - Zp(Pad);
   if FFolder = '' then
     Parts := nil
   else
     Parts := FFolder.Split(['/']);
-  X := Px(Pad);
+  X := Zp(Pad);
   Path := '';
   { The folders on the way that do not fit are left out, after the first
     crumb, and the folder shown always is. }
@@ -788,7 +841,7 @@ begin
   { At the root the crumb would only say the page's title again: the
     divider alone. }
   if Parts = nil then
-    Dec(Y, Px(Pad) div 2)
+    Dec(Y, Zp(Pad) div 2)
   else
   for i := -1 to High(Parts) do
   begin
@@ -834,11 +887,11 @@ begin
   end;
   FC.Font.Style := [];
   if Parts <> nil then
-    Inc(Y, TextH + Px(Gap) div 2);
+    Inc(Y, TextH + Zp(Gap) div 2);
   FC.Pen.Style := psSolid;
   FC.Pen.Color := FLine;
-  FC.Line(Px(Pad), Y, Width - Px(Pad), Y);
-  Inc(Y, Px(Gap) div 2);
+  FC.Line(Zp(Pad), Y, Width - Zp(Pad), Y);
+  Inc(Y, Zp(Gap) div 2);
 end;
 
 { A paragraph in AColor, wrapped to the width. }
@@ -847,18 +900,18 @@ var
   R: TRect;
   Style: TTextStyle;
 begin
-  Inc(Y, Px(Gap) div 2);
-  FC.Font := Font;
+  Inc(Y, Zp(Gap) div 2);
+  FC.Font := FFont;
   FC.Font.Color := AColor;
   FC.Brush.Style := bsClear;
-  R := Rect(Px(Pad), Y, Width - Px(Pad), Y);
+  R := Rect(Zp(Pad), Y, Width - Zp(Pad), Y);
   Style := FC.TextStyle;
   Style.Wordbreak := True;
   Style.SingleLine := False;
   Style.Alignment := taLeftJustify;
   Style.Layout := tlTop;
   DrawText(FC.Handle, PChar(AText), Length(AText), R, DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
-  R.Right := Width - Px(Pad);
+  R.Right := Width - Zp(Pad);
   FC.TextRect(R, R.Left, R.Top, AText, Style);
   Y := R.Bottom;
 end;
@@ -877,43 +930,42 @@ var
   Now_: TDateTime;
   HasLast, Marked: boolean;
   E: TGittanTreeEntry;
-  Images: TCustomImageList;
 begin
-  FC.Font := Font;
+  FC.Font := FFont;
   FC.Brush.Style := bsClear;
   TextH := FC.TextHeight('Xg');
-  FRowH := Max(TextH, Px(IconSize)) + 2 * Px(RowPadY);
+  FRowH := Max(TextH, Zp(IconSize)) + 2 * Zp(RowPadY);
   FRowsTop := Y;
   { The rows that fit under MaxPageHeight, room kept for the line that
     tells how many more there are. }
   FShownRows := Length(FEntries);
-  if Y + FShownRows * FRowH + Px(Pad) > MaxPageHeight then
-    FShownRows := Max(0, (MaxPageHeight - Y - 3 * Px(Pad)) div FRowH - 1);
+  if Y + FShownRows * FRowH + Zp(Pad) > MaxPageHeight then
+    FShownRows := Max(0, (MaxPageHeight - Y - 3 * Zp(Pad)) div FRowH - 1);
   if FNameCol = 0 then
     for i := 0 to FShownRows - 1 do
     begin
       NameW := FC.TextWidth(FEntries[i].Name);
       Detail := DetailOf(FEntries[i]);
       if Detail <> '' then
-        Inc(NameW, Px(Gap) div 2 + FC.TextWidth(Detail));
+        Inc(NameW, Zp(Gap) div 2 + FC.TextWidth(Detail));
       FNameCol := Max(FNameCol, NameW);
     end;
   { The columns, the same for every row. }
-  NameX := Px(Pad) + Px(Gap) + Px(IconSize) + 2;
-  SizeRight := Width - Px(Pad) - Px(Gap) div 2;
-  AgeRight := SizeRight - FC.TextWidth(WidestSize) - Px(Gap);
-  NameEnd := AgeRight - FC.TextWidth(WidestAge) - Px(Gap);
-  if NameEnd - NameX < Min(FNameCol, Px(MinName)) then
+  NameX := Zp(Pad) + Zp(Gap) + Zp(IconSize) + 2;
+  SizeRight := Width - Zp(Pad) - Zp(Gap) div 2;
+  AgeRight := SizeRight - FC.TextWidth(WidestSize) - Zp(Gap);
+  NameEnd := AgeRight - FC.TextWidth(WidestAge) - Zp(Gap);
+  if NameEnd - NameX < Min(FNameCol, Zp(MinName)) then
   begin
     AgeRight := 0;
-    NameEnd := SizeRight - FC.TextWidth(WidestSize) - Px(Gap);
+    NameEnd := SizeRight - FC.TextWidth(WidestSize) - Zp(Gap);
   end;
-  SubjectEnd := NameEnd - Px(Gap);
-  SubjectX := NameX + Min(FNameCol, (NameEnd - NameX) div 2) + 2 * Px(Gap);
-  if (AgeRight = 0) or (SubjectEnd - SubjectX < Px(MinSubject)) then
+  SubjectEnd := NameEnd - Zp(Gap);
+  SubjectX := NameX + Min(FNameCol, (NameEnd - NameX) div 2) + 2 * Zp(Gap);
+  if (AgeRight = 0) or (SubjectEnd - SubjectX < Zp(MinSubject)) then
     SubjectX := 0
   else
-    NameEnd := SubjectX - Px(Gap);
+    NameEnd := SubjectX - Zp(Gap);
   Now_ := LocalTimeToUniversal(Now);
   { Only the rows the paint asks for are drawn; every one is a link. }
   if FC = Canvas then
@@ -923,7 +975,7 @@ begin
   for i := 0 to FShownRows - 1 do
   begin
     E := FEntries[i];
-    R := Rect(Px(Pad), Y, Width - Px(Pad), Y + FRowH);
+    R := Rect(Zp(Pad), Y, Width - Zp(Pad), Y + FRowH);
     if E.Kind = tkFolder then
       AddLink(R, FolderLink + E.Path)
     else
@@ -936,14 +988,10 @@ begin
     else
       Marked := FHot = High(FLinkRects);
     if Marked then
-      FillHover(FC, R, Px(RowRadius), FHover);
-    if E.Kind in [tkFolder, tkSubmodule] then
-      Images := FImages
-    else
-      Images := FFileIcons.Images;
-    if (Images <> nil) and (i <= High(FIcons)) then
-      Images.DrawForPPI(FC, R.Left + Px(Gap) div 2, R.Top + (FRowH - Px(IconSize)) div 2,
-        FIcons[i], IconSize, Screen.PixelsPerInch, GetCanvasScaleFactor);
+      FillHover(FC, R, Zp(RowRadius), FHover);
+    if i <= High(FIcons) then
+      FFileIcons.Images.DrawForPPI(FC, R.Left + Zp(Gap) div 2, R.Top + (FRowH - Zp(IconSize)) div 2,
+        FIcons[i], FFileIcons.Size, Screen.PixelsPerInch, GetCanvasScaleFactor);
     X := NameX;
     Right := NameEnd;
     TextY := R.Top + (FRowH - TextH) div 2;
@@ -966,16 +1014,16 @@ begin
     NameW := Min(FC.TextWidth(E.Name), Max(0, Right - X));
     FC.TextOut(X, TextY, FitTextRight(FC, E.Name, Max(0, Right - X)));
     Detail := DetailOf(E);
-    if (Detail <> '') and (X + NameW + Px(Gap) div 2 < Right) then
+    if (Detail <> '') and (X + NameW + Zp(Gap) div 2 < Right) then
     begin
       FC.Font.Color := FDim;
-      FC.TextOut(X + NameW + Px(Gap) div 2, TextY,
-        FitTextRight(FC, Detail, Right - X - NameW - Px(Gap) div 2));
+      FC.TextOut(X + NameW + Zp(Gap) div 2, TextY,
+        FitTextRight(FC, Detail, Right - X - NameW - Zp(Gap) div 2));
     end;
   end;
   if FShownRows < Length(FEntries) then
   begin
-    Inc(Y, Px(Gap));
+    Inc(Y, Zp(Gap));
     PaintNote(Y, Format(rsMoreEntries, [Length(FEntries) - FShownRows]), FDim);
   end;
 end;
@@ -997,42 +1045,42 @@ begin
   FLinkRects := nil;
   FLinkUrls := nil;
   FShownRows := 0;
-  FC.Font := Font;
+  FC.Font := FFont;
   FC.Brush.Style := bsClear;
   TextH := FC.TextHeight('Xg');
-  Y := Px(Pad);
+  Y := Zp(Pad);
 
   { The name with the page's title after it, the commit under them:
     the branch icon, its name and its subject. }
-  FC.Font.Size := TitleFontSize;
+  FC.Font.Size := MulDiv(TitleFontSize, FZoom, 100);
   FC.Font.Style := [fsBold];
   FC.Font.Color := FText;
   TitleH := FC.TextHeight('Xg');
-  FC.TextOut(Px(Pad), Y, FName);
-  X := Px(Pad) + FC.TextWidth(FName) + Px(Gap);
-  FC.Font := Font;
+  FC.TextOut(Zp(Pad), Y, FName);
+  X := Zp(Pad) + FC.TextWidth(FName) + Zp(Gap);
+  FC.Font := FFont;
   FC.Brush.Style := bsClear;
   FC.Font.Color := FDim;
   FC.TextOut(X, Y + TitleH - TextH - 3, rsPageTitle);
   Inc(Y, TitleH + 2);
   if FHasCommit then
   begin
-    X := Px(Pad);
+    X := Zp(Pad);
     DrawStatusIcon(FC, HintBranch, X, Y, TextH, FDim);
-    Inc(X, TextH + Px(Gap) div 2);
+    Inc(X, TextH + Zp(Gap) div 2);
     Line := FCommitName;
     if FSubject <> '' then
       Line := Line + ' · ' + FSubject;
     FC.Font.Color := FDim;
-    FC.TextOut(X, Y, FitTextRight(FC, Line, Max(0, Width - Px(Pad) - X)));
+    FC.TextOut(X, Y, FitTextRight(FC, Line, Max(0, Width - Zp(Pad) - X)));
   end
   else
-    FC.TextOut(Px(Pad), Y, FitTextLeft(FC, FRoot, Width - 2 * Px(Pad)));
+    FC.TextOut(Zp(Pad), Y, FitTextLeft(FC, FRoot, Width - 2 * Zp(Pad)));
   Inc(Y, TextH);
 
   if not FHasCommit then
   begin
-    Inc(Y, Px(Pad));
+    Inc(Y, Zp(Pad));
     PaintNote(Y, rsNoCommit, FDim);
   end
   else
@@ -1047,7 +1095,7 @@ begin
   end;
 
   { Layout sets the height from this. }
-  FContentHeight := Y + Px(Pad);
+  FContentHeight := Y + Zp(Pad);
 end;
 
 procedure TGittanFilesPage.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: integer);

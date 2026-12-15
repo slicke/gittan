@@ -18,6 +18,8 @@
 
 ### Changed
 
+- The Files page can be made larger or smaller: Zoom In, Zoom Out, Actual Size and a pinch on the trackpad change it while it is shown, between 80 and 200 %, and leave the code's size alone.
+- A click on the percentage in the status bar opens a slider for the zoom, with Actual Size beside it. Before, it set the zoom back at once. The percentage is shown at 100 % too.
 - The Files page shows the last commit that changed each file and folder, with its subject and age, and marks what you have changed since with a dot on its icon, in the color the file tree gives the change. A file's icon has the color and a letter or two of its language (P for Pascal, C+ for C++, JS, Py); configuration, images and text have icons of their own.
 - The Files page can be used from the keyboard: the arrows move over the rows, Return opens one and Backspace goes up a folder. A right click on a row has Open, Show History, Save As..., Copy Path, Reveal in Finder and Open in Editor, and going back from a file returns to its row.
 - The sidebar's Pull Requests row shows how many pull requests are open in the repository, and the tooltip of the globe at the top right says that it lists yours in every repository.

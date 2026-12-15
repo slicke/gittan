@@ -168,6 +168,7 @@ begin
     S.FontName := 'Menlo';
     S.FontSize := 13;
     S.Zoom := 120;
+    S.ListZoom := 150;
     S.WordWrap := True;
     S.OnlyChanges := False;
     S.ContextLines := 5;
@@ -232,6 +233,7 @@ begin
     AssertEquals('Menlo', S.FontName);
     AssertEquals(13, S.FontSize);
     AssertEquals(120, S.Zoom);
+    AssertEquals(150, S.ListZoom);
     AssertTrue(S.WordWrap);
     AssertFalse('off is kept', S.OnlyChanges);
     AssertEquals(5, S.ContextLines);
@@ -698,12 +700,13 @@ begin
     S.Free;
   end;
   { Sizes past what the dialog and the zoom give are the defaults. }
-  Put('settings.json', '{"editor": {"fontSize": 5000, "zoom": 100000, "tabSize": -3}}');
+  Put('settings.json', '{"editor": {"fontSize": 5000, "zoom": 100000, "tabSize": -3}, "lists": {"zoom": 9000}}');
   S := TGittanSettings.Create(FDir);
   try
     S.Load;
     AssertEquals('font size', 0, S.FontSize);
     AssertEquals('zoom', 0, S.Zoom);
+    AssertEquals('list zoom', 0, S.ListZoom);
     AssertEquals('tab size', 0, S.TabSize);
   finally
     S.Free;
