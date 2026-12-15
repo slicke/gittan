@@ -241,6 +241,7 @@ type
     FBehindRef: string;
     FBehindConflicts: integer;
     FBehindConflictPath: string;
+    FBehindNoChanges: boolean;
     FBehindRects: array[0..BehindText] of TRect;
     FBehindHot: integer;
     FOnBehindAction: TGittanBehindActionEvent;
@@ -381,9 +382,11 @@ type
       raise OnBehindAction, and the count, which raises OnBehindClick;
       0 shows none. AConflicts says how many files
       a merge of ARef would leave conflicted, APaths which (0 merges
-      cleanly, -1 says nothing). }
+      cleanly, -1 says nothing). ANoChanges says the commits change
+      nothing, which the row then tells in place of a clean merge, and
+      the count takes no click, since there is nothing to show. }
     procedure SetBehind(ACount: integer; const ARef: string; AConflicts: integer = -1;
-      const APaths: TStringArray = nil);
+      const APaths: TStringArray = nil; ANoChanges: boolean = False);
     {** The color of the notes' links. }
     property LinkColor: TColor read FLink write FLink;
     {** The image list the file badges come from. }
@@ -471,7 +474,7 @@ resourcestring
   rsManyFiles = '%d changed files';
   rsMoreFiles = '%d more in the file tree';
   rsClean = 'Working tree clean';
-  rsCleanVs = 'No changes %s';
+  rsCleanVs = 'No changes · %s';
   rsRecentCommits = 'Recent commits';
   rsNotPushed = '%d not pushed';
   rsNotPulled = '%d not pulled';
@@ -483,6 +486,7 @@ resourcestring
   rsBehindMany = '%d commits behind %s';
   rsBehindRebase = 'Rebase';
   rsBehindMerge = 'Merge';
+  rsBringsNoChanges = 'brings no changes';
   rsMergesCleanly = '✓ merges cleanly';
   rsConflictsIn = '✕ conflicts in %s';
   rsConflictsInMany = '✕ conflicts in %d files';
@@ -646,7 +650,7 @@ begin
 end;
 
 procedure TGittanSummary.SetBehind(ACount: integer; const ARef: string;
-  AConflicts: integer; const APaths: TStringArray);
+  AConflicts: integer; const APaths: TStringArray; ANoChanges: boolean);
 var
   Path: string;
   i: integer;
@@ -657,12 +661,13 @@ begin
   if (AConflicts = 1) and (Length(APaths) = 1) then
     Path := ExtractFileName(APaths[0]);
   if (FBehindCount = ACount) and (FBehindRef = ARef) and (FBehindConflicts = AConflicts) and
-    (FBehindConflictPath = Path) then
+    (FBehindConflictPath = Path) and (FBehindNoChanges = ANoChanges) then
     Exit;
   FBehindCount := ACount;
   FBehindRef := ARef;
   FBehindConflicts := AConflicts;
   FBehindConflictPath := Path;
+  FBehindNoChanges := ANoChanges;
   FBehindHot := -1;
   for i := 0 to High(FBehindRects) do
     FBehindRects[i] := Rect(0, 0, 0, 0);
@@ -677,7 +682,7 @@ begin
   Result := -1;
   if FBehindCount > 0 then
     for i := 0 to High(FBehindRects) do
-      if ((i <> BehindText) or Assigned(FOnBehindClick)) and
+      if ((i <> BehindText) or (Assigned(FOnBehindClick) and not FBehindNoChanges)) and
         PtInRect(FBehindRects[i], Point(X, Y)) then
         Exit(i);
 end;
@@ -717,9 +722,14 @@ begin
     Canvas.Font.Color := FText;
   Canvas.TextOut(X, TextY, Part);
   Inc(X, W + Px(Gap));
-  if FBehindConflicts >= 0 then
+  if FBehindNoChanges or (FBehindConflicts >= 0) then
   begin
-    if FBehindConflicts = 0 then
+    if FBehindNoChanges and (FBehindConflicts <= 0) then
+    begin
+      Part := rsBringsNoChanges;
+      Canvas.Font.Color := FDim;
+    end
+    else if FBehindConflicts = 0 then
     begin
       Part := rsMergesCleanly;
       Canvas.Font.Color := FAdded;

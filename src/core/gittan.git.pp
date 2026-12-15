@@ -189,6 +189,11 @@ type
       tell (older than 2.38, GitHasMergeTree). }
     DefaultConflicts: integer;
     DefaultConflictPaths: TStringArray;
+    {** While BehindDefault is above 0: the commits of DefaultBranch the
+      branch lacks change nothing since the two parted (DefaultBranch
+      against their merge base), as when all there is is the merge of
+      the branch itself. }
+    DefaultNoChanges: boolean;
     {** For a branch without an upstream in a repository with a remote,
       how many of its commits no remote-tracking branch has, from
       NotOnRemotes (0 when all are there); -1 with an upstream, without
@@ -358,6 +363,8 @@ type
     FConflictsOf: string;
     FConflicts: integer;
     FConflictPaths: TStringArray;
+    { DefaultNoChanges of the same two commits. }
+    FNoChanges: boolean;
     { Fingerprint's config files, those git reads beyond the repository's
       and the global one (an include.path's, the system's), listed again
       only when FConfigFilesOf, the fingerprint up to them, changes. }
@@ -9992,7 +9999,7 @@ end;
 function TGittanRepo.Snapshot(out ASnap: TGittanRepoSnapshot): boolean;
 var
   List: TStringList;
-  Pair, DefaultId: string;
+  Pair, DefaultId, Output: string;
 begin
   ASnap := Default(TGittanRepoSnapshot);
   ASnap.Ok := ChangeStats(ASnap.Stats);
@@ -10025,10 +10032,16 @@ begin
     begin
       ASnap.DefaultConflicts := FConflicts;
       ASnap.DefaultConflictPaths := Copy(FConflictPaths);
+      ASnap.DefaultNoChanges := FNoChanges;
     end
     else
     begin
       ASnap.DefaultConflicts := MergeConflicts(DefaultId, ASnap.DefaultConflictPaths, ASnap.Head);
+      { --quiet exits with 1 when there are changes; a failure counts as
+        changes too. }
+      ASnap.DefaultNoChanges := (Pair <> '') and RunGit(FRoot, ['diff', '--quiet',
+        '--no-ext-diff', ASnap.Head + '...' + DefaultId], Output);
+      FNoChanges := ASnap.DefaultNoChanges;
       { A failure (-1) may be git's of the moment, so it is asked again. }
       if ASnap.DefaultConflicts >= 0 then
         FConflictsOf := Pair

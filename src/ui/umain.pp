@@ -8906,7 +8906,7 @@ begin
     finishes first. }
   if FOperation = '' then
     FSummary.SetBehind(ASnap.BehindDefault, FDefaultBranch, ASnap.DefaultConflicts,
-      ASnap.DefaultConflictPaths)
+      ASnap.DefaultConflictPaths, ASnap.DefaultNoChanges)
   else
     FSummary.SetBehind(0, '');
   FSummary.BaseClickable := (BaseActionRef <> '') or (StashOfBase >= 0) or BlameShown;
