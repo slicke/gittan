@@ -3,8 +3,9 @@ unit gittan.icons;
 {** Icons for Gittan's file tree.
 
   The icons are drawn at startup with BGRABitmap instead of being shipped as
-  image files: a folder, and badges per change kind carrying the letter
-  git status uses for it. How full a badge is tells how much of the change
+  image files: a folder, and badges per change kind carrying a sign for it:
+  a plus for a new file, a minus for a deleted one, a dot for a modified,
+  an arrow for a renamed and an exclamation mark for a conflict. How full a badge is tells how much of the change
   is in the index: a tint for none, a tint in a ring for part, a solid
   square for all. Every icon is drawn at each of IconSizes, so it stays
   sharp on a HiDPI screen and at 125 % and 150 %, which the LCL draws at
@@ -39,8 +40,8 @@ function ChangeIcon(AKind: TGittanChangeKind): integer;
   in a ring of the kind's color when only part of it is. }
 function StagedIcon(AKind: TGittanChangeKind; APartly: boolean = False): integer;
 
-{** Image index of the folder icon with a dot in the color of AKind: the
-  most severe change among the files inside the folder. }
+{** Image index of the folder icon with a dot in the color of AKind and
+  its sign: the most severe change among the files inside the folder. }
 function FolderIcon(AKind: TGittanChangeKind): integer;
 
 {** The kind of a folder icon from FolderIcon, false for any other index. }
@@ -108,7 +109,6 @@ uses
   StrUtils, BGRABitmap, BGRABitmapTypes, gittan.imagediff, gittan.repoinfo;
 
 const
-  BadgeLetter: array[TGittanChangeKind] of string = ('M', 'A', 'D', 'R', 'U', '!');
   Severity: array[TGittanChangeKind] of integer = (3, 1, 4, 2, 0, 5);
   KindCount = Ord(High(TGittanChangeKind)) + 1;
 
@@ -233,7 +233,47 @@ begin
   end;
 end;
 
-{ A dot in the kind's color over the lower right corner of AIcon. A
+{ The sign of AKind around the point AX, AY, in the coordinates of
+  BGRABitmap, where a whole number is the middle of a pixel. AUnit is a
+  sixteenth of a badge. It is drawn as shapes and not as a letter, so it
+  is sharp at 16 pixels; AThick, the width of its strokes, is in pixels.
+  An untracked file is a new file too and has the plus, in its gray. }
+procedure DrawSign(ABitmap: TBGRABitmap; AKind: TGittanChangeKind;
+  AX, AY, AUnit, AThick: single; AInk: TBGRAPixel);
+var
+  Half, Arm: single;
+begin
+  Half := AThick / 2;
+  Arm := 4 * AUnit;
+  case AKind of
+    ckAdded, ckUntracked:
+    begin
+      ABitmap.FillRectAntialias(AX - Arm, AY - Half, AX + Arm, AY + Half, AInk);
+      ABitmap.FillRectAntialias(AX - Half, AY - Arm, AX + Half, AY - Half, AInk);
+      ABitmap.FillRectAntialias(AX - Half, AY + Half, AX + Half, AY + Arm, AInk);
+    end;
+    ckDeleted:
+      ABitmap.FillRectAntialias(AX - Arm, AY - Half, AX + Arm, AY + Half, AInk);
+    ckRenamed:
+    begin
+      ABitmap.FillRectAntialias(AX - Arm, AY - Half, AX, AY + Half, AInk);
+      ABitmap.FillPolyAntialias([PointF(AX, AY - Arm),
+        PointF(AX + 4.5 * AUnit, AY), PointF(AX, AY + Arm)], AInk);
+    end;
+    ckConflict:
+    begin
+      ABitmap.FillRectAntialias(AX - Half, AY - 5 * AUnit, AX + Half, AY + AUnit, AInk);
+      ABitmap.FillRectAntialias(AX - Half, AY + 5 * AUnit - AThick, AX + Half,
+        AY + 5 * AUnit, AInk);
+    end;
+    else
+      ABitmap.FillEllipseAntialias(AX, AY, 2.75 * AUnit, 2.75 * AUnit, AInk);
+  end;
+end;
+
+{ A dot in the kind's color over the lower right corner of AIcon, with
+  the kind's sign in white, so that the color is not all that tells them
+  apart; a modified file, the common case, has a smaller, plain dot. A
   transparent ring around the dot keeps it apart from the icon. A small
   one, further out, leaves the letters of a file's icon readable. }
 procedure AddDot(AIcon: TBGRABitmap; AKind: TGittanChangeKind; ASmall: boolean = False);
@@ -241,15 +281,22 @@ var
   s, Middle, Radius: single;
 begin
   s := AIcon.Width / 16;
-  Middle := 12 * s;
-  Radius := 3.5 * s;
+  Middle := 11.5 * s - 0.5;
+  Radius := 4.5 * s;
   if ASmall then
   begin
-    Middle := 13.1 * s;
-    Radius := 2.7 * s;
+    Middle := 12.25 * s - 0.5;
+    Radius := 3.75 * s;
+  end;
+  if AKind = ckModified then
+  begin
+    Middle := Middle + 0.75 * s;
+    Radius := Radius - 0.9 * s;
   end;
   AIcon.EraseEllipseAntialias(Middle, Middle, Radius + s, Radius + s, 255);
   AIcon.FillEllipseAntialias(Middle, Middle, Radius, Radius, BadgeColor(AKind));
+  if AKind <> ckModified then
+    DrawSign(AIcon, AKind, Middle, Middle, Radius * 0.155, Radius * 0.38, BGRAWhite);
 end;
 
 function DrawDottedFolder(ASize: integer; AKind: TGittanChangeKind): TBGRABitmap;
@@ -261,40 +308,40 @@ end;
 type
   TBadgeFill = (bfTint, bfRing, bfSolid);
 
-{ A rounded square with the kind's letter: a translucent tint of the
-  kind's color under the letter in that color (bfTint), the same inside a
-  ring of the color (bfRing), or the color itself under a white letter
+{ A rounded square with the kind's sign: a translucent tint of the
+  kind's color under the sign in that color (bfTint), the same inside a
+  ring of the color (bfRing), or the color itself under a white sign
   (bfSolid). The tint is translucent so it suits a light and a dark tree. }
 function DrawBadge(ASize: integer; AKind: TGittanChangeKind;
   AFill: TBadgeFill): TBGRABitmap;
 var
-  s: single;
-  Color, Tint, Letter: TBGRAPixel;
+  s, Low_, High_, Middle: single;
+  Color, Tint, Ink: TBGRAPixel;
 begin
   Result := TBGRABitmap.Create(ASize, ASize, BGRAPixelTransparent);
   s := ASize / 16;
   Color := BadgeColor(AKind);
   Tint := Color;
   Tint.alpha := 64;
-  Letter := Color;
+  Ink := Color;
+  { The edges lie between two pixels, not through the middle of one. }
+  Low_ := Round(s) - 0.5;
+  High_ := ASize - Round(s) - 0.5;
+  Middle := ASize / 2 - 0.5;
   case AFill of
     bfTint:
-      Result.FillRoundRectAntialias(1 * s, 1 * s, 15 * s, 15 * s, 2.5 * s, 2.5 * s, Tint);
+      Result.FillRoundRectAntialias(Low_, Low_, High_, High_, 3 * s, 3 * s, Tint);
     bfRing:
-      Result.RoundRectAntialias(1.75 * s, 1.75 * s, 14.25 * s, 14.25 * s,
-        2 * s, 2 * s, Color, 1.5 * s, Tint);
+      Result.RoundRectAntialias(Low_ + 0.5 * s, Low_ + 0.5 * s, High_ - 0.5 * s,
+        High_ - 0.5 * s, 2.5 * s, 2.5 * s, Color, s, Tint);
     bfSolid:
     begin
-      Result.FillRoundRectAntialias(1 * s, 1 * s, 15 * s, 15 * s, 2.5 * s, 2.5 * s, Color);
-      Letter := BGRAWhite;
+      Result.FillRoundRectAntialias(Low_, Low_, High_, High_, 3 * s, 3 * s, Color);
+      Ink := BGRAWhite;
     end;
   end;
-  Result.FontName := 'default';
-  Result.FontStyle := [fsBold];
-  Result.FontQuality := fqFineAntialiasing;
-  Result.FontFullHeight := Round(13 * s);
-  Result.TextOut(ASize / 2, (ASize - Result.FontFullHeight) / 2,
-    BadgeLetter[AKind], Letter, taCenter);
+  { An even width puts both edges of a stroke between pixels too. }
+  DrawSign(Result, AKind, Middle, Middle, Round(4 * s) / 4, 2 * Round(s), Ink);
 end;
 
 const

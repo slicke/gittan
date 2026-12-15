@@ -18,6 +18,7 @@
 
 ### Changed
 
+- The marks for changed files are signs instead of letters: a plus for a new file (green when added, gray when untracked), a minus for a deleted one, a dot for a modified, an arrow for a renamed and an exclamation mark for a conflict. They are sharp on a screen at 100 %, and the dots on folders and on the Files page have them too, so a deletion and an addition are no longer told apart by color alone.
 - The Files page can be made larger or smaller: Zoom In, Zoom Out, Actual Size and a pinch on the trackpad change it while it is shown, between 80 and 200 %, and leave the code's size alone.
 - A click on the percentage in the status bar opens a slider for the zoom, with Actual Size beside it. Before, it set the zoom back at once. The percentage is shown at 100 % too.
 - The Files page shows the last commit that changed each file and folder, with its subject and age, and marks what you have changed since with a dot on its icon, in the color the file tree gives the change. A file's icon has the color and a letter or two of its language (P for Pascal, C+ for C++, JS, Py); configuration, images and text have icons of their own.
