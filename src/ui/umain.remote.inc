@@ -367,6 +367,9 @@ begin
     Exit;
   end;
   RefreshRepository;
+  if Job.Ok and (Job.Kind in [rkPush, rkForcePush, rkPull]) then
+    FSyncedAt := Now;
+  UpdateSyncLabel;
   UpdateRemoteItems;
   UpdateCommitState;
   { git was ended, and gives no reason; one that failed on its own as it
@@ -432,6 +435,7 @@ begin
     FAfterFetchRef := '';
   if Job.Ok then
   begin
+    Count := 1;
     if Job.Kind = rkFetch then
       StartLfsLocks;
     case Job.Kind of
@@ -494,6 +498,11 @@ begin
         else
           PushedBanner(Format(rsPushedBranch, [FBranch]), FBranch);
     end;
+    { The user's push or pull brought the two level; a pull that had
+      nothing to bring did not. }
+    if (Job.Kind in [rkPush, rkForcePush, rkPull]) and (Count <> 0) and FHasUpstream and
+      (FAhead = 0) and (FBehind = 0) then
+      FStatus.Celebrate;
     Exit;
   end;
   { A question names no repository: a frame in the background shows its
@@ -927,6 +936,7 @@ end;
   how things are now. It is as silent as the timer's. }
 procedure TRepoFrame.AutoFetchTimerTimer(Sender: TObject);
 begin
+  UpdateSyncLabel;
   StartAutoFetch(False);
 end;
 
@@ -987,6 +997,7 @@ begin
   if Job.Ok and (Job.Root = FRepo.Root) then
   begin
     RefreshRepository;
+    UpdateSyncLabel;
     StartLfsLocks;
   end;
   { A commit started while the action waited: it waits for that too,

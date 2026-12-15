@@ -955,6 +955,10 @@ type
     { Where a push goes (the snapshot's PushName), for the push hints. }
     FPushName: string;
     FAhead, FBehind: integer;
+    { When a push or pull of this session last left the branch known to be
+      as on the remote, which a push does not write to FETCH_HEAD; 0 for
+      none. }
+    FSyncedAt: TDateTime;
     { The branch was rewritten since it was pushed (the snapshot's
       Rewritten): Force Push is the next step, not Pull. }
     FRewritten: boolean;
@@ -1634,6 +1638,7 @@ type
     function StatHint(const AStat: TGittanFileStat): string;
     procedure UpdateStatus;
     procedure UpdateStatusTransport;
+    procedure UpdateSyncLabel;
     {** The checks of a pull request for the status bar: red with the
       failing ones counted, amber with the pending ones, green when all
       passed, or stNormal without checks. }
@@ -4519,6 +4524,8 @@ resourcestring
   rsSyncBehind = '%d behind %s';
   rsSyncBoth = '%d ahead, %d behind %s';
   rsSyncLevel = 'In sync with %s';
+  rsSyncChecked = '%s · checked %s';
+  rsSyncCheckedHint = 'The remote was last checked %s';
   rsSyncUpstream = 'upstream';
   rsGraphHint = 'Click to pull, push or show the commit graph';
   rsOperationStep = '%s · %d of %d';
@@ -6232,8 +6239,8 @@ begin
 end;
 
 { How the branch stands against its upstream AName, '' when git could not
-  name it. }
-function SyncLabel(AAhead, ABehind: integer; AName: string): string;
+  name it; level with it, with AAge, when the remote was last asked. }
+function SyncLabel(AAhead, ABehind: integer; AName: string; const AAge: string): string;
 begin
   if AName = '' then
     AName := rsSyncUpstream;
@@ -6243,8 +6250,53 @@ begin
     Result := Format(rsSyncAhead, [AAhead, AName])
   else if ABehind > 0 then
     Result := Format(rsSyncBehind, [ABehind, AName])
+  else if AAge <> '' then
+    Result := Format(rsSyncChecked, [AName, AAge])
   else
     Result := Format(rsSyncLevel, [AName]);
+end;
+
+{ The row under the transport: how the branch stands against its
+  upstream. Level with it, the row says when the remote was last asked,
+  as the button over it says the rest; the age follows the clock through
+  AutoFetchTimerTimer. }
+procedure TRepoFrame.UpdateSyncLabel;
+var
+  Sync, Age: string;
+begin
+  if FRepo.Root = '' then
+    Exit;
+  Age := '';
+  if FHasUpstream and (FAhead = 0) and (FBehind = 0) then
+    Age := RelativeAge(Max(FRepo.LastFetch, FSyncedAt), Now);
+  if FHasUpstream then
+    FStatus.SetSync(SyncLabel(FAhead, FBehind, FUpstreamName, Age))
+  else if FNotOnRemote > 0 then
+    FStatus.SetSync(CountHint(FNotOnRemote, rsNotOnRemoteOneHint, rsNotOnRemoteHint))
+  else
+    FStatus.SetSync(rsNoUpstreamHint);
+  { The counts, or that there is nothing to push or pull, then what a
+    click does. }
+  Sync := '';
+  if FHasUpstream and (FAhead > 0) then
+    Sync := CountHint(FAhead, rsAheadOneHint, rsAheadHint);
+  if FHasUpstream and (FBehind > 0) then
+    Sync := Trim(Sync + LineEnding + CountHint(FBehind, rsBehindOneHint, rsBehindHint));
+  if Sync = '' then
+  begin
+    if FHasUpstream then
+    begin
+      Sync := rsInSyncHint;
+      if Age <> '' then
+        Sync := Sync + LineEnding + Format(rsSyncCheckedHint, [Age]);
+    end
+    else if FNotOnRemote > 0 then
+      Sync := rsNoUpstreamHint + LineEnding + CountHint(FNotOnRemote, rsNotOnRemoteOneHint,
+        rsNotOnRemoteHint)
+    else
+      Sync := rsNoUpstreamHint;
+  end;
+  FStatus.PartHint[spSync] := HintSync + ' ' + Sync + LineEnding + rsGraphHint;
 end;
 
 { The status bar shows the repository whenever one is open: its name,
@@ -6255,7 +6307,7 @@ end;
   set elsewhere and left alone. }
 procedure TRepoFrame.UpdateStatus;
 var
-  Lexer, Sync, Op: string;
+  Lexer, Op: string;
   Tone: TGittanStatusTone;
   Checks, OpPos, OpTotal: integer;
 begin
@@ -6295,30 +6347,7 @@ begin
   end;
   FStatus.SetRepository(ExtractFileName(FRepo.Root), FBranch);
   FStatus.PartHint[spRepo] := HintFolder + ' ' + FRepo.Root;
-  if FHasUpstream then
-    FStatus.SetSync(SyncLabel(FAhead, FBehind, FUpstreamName))
-  else if FNotOnRemote > 0 then
-    FStatus.SetSync(CountHint(FNotOnRemote, rsNotOnRemoteOneHint, rsNotOnRemoteHint))
-  else
-    FStatus.SetSync(rsNoUpstreamHint);
-  { The counts, or that there is nothing to push or pull, then what a
-    click does. }
-  Sync := '';
-  if FHasUpstream and (FAhead > 0) then
-    Sync := CountHint(FAhead, rsAheadOneHint, rsAheadHint);
-  if FHasUpstream and (FBehind > 0) then
-    Sync := Trim(Sync + LineEnding + CountHint(FBehind, rsBehindOneHint, rsBehindHint));
-  if Sync = '' then
-  begin
-    if FHasUpstream then
-      Sync := rsInSyncHint
-    else if FNotOnRemote > 0 then
-      Sync := rsNoUpstreamHint + LineEnding + CountHint(FNotOnRemote, rsNotOnRemoteOneHint,
-        rsNotOnRemoteHint)
-    else
-      Sync := rsNoUpstreamHint;
-  end;
-  FStatus.PartHint[spSync] := HintSync + ' ' + Sync + LineEnding + rsGraphHint;
+  UpdateSyncLabel;
   FStatus.SetStashes(Length(FStashes));
   if Length(FStashes) = 1 then
     FStatus.PartHint[spStash] := HintStash + ' ' + rsStashHintOne + LineEnding + rsStashListHint
@@ -8529,6 +8558,7 @@ begin
   FLockNoteWas := '';
   FAutoFetchTried := 0;
   FAutoFetchFails := 0;
+  FSyncedAt := 0;
   { The next snapshot is the first of this repository (MarkNews). }
   FSnapHead := '';
   { Nothing is open while the job runs: the views are emptied, so no

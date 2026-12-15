@@ -35,6 +35,13 @@ procedure SmoothCheckDisc(ACanvas: TCanvas; X, Y, ASize: integer;
 procedure SmoothBend(ACanvas: TCanvas; AX, AY, BX, BY, ARadius, AWidth: integer;
   AColor: TColor; AScale: double);
 
+{** Two dots in R that slide together along a line between them, AJoin
+  of the way (0 apart at R's ends, 1 met in its middle), then a check
+  that takes the place of the met dots, ACheck of it drawn; all in AColor
+  (the line in ALine) and faded to AAlpha. }
+procedure SmoothMeet(ACanvas: TCanvas; const R: TRect; AJoin, ACheck, AAlpha: single;
+  AColor, ALine: TColor; AScale: double);
+
 {** A ring of dashes around X, Y. }
 procedure SmoothDashRing(ACanvas: TCanvas; X, Y, ARadius: integer; AWidth: single;
   AColor: TColor; AScale: double);
@@ -156,6 +163,67 @@ begin
     Bmp.LineCap := pecFlat;
     Bmp.JoinStyle := pjsRound;
     Bmp.DrawPolyLineAntialias(Points, Pixel(AColor), AWidth * S);
+    Bmp.Draw(ACanvas, R, False);
+  finally
+    Bmp.Free;
+  end;
+end;
+
+procedure SmoothMeet(ACanvas: TCanvas; const R: TRect; AJoin, ACheck, AAlpha: single;
+  AColor, ALine: TColor; AScale: double);
+var
+  Bmp: TBGRABitmap;
+  S, W, H, Dot, Half, CX, CY, Z, L1, L2, D, F: single;
+  Ink, Track: TBGRAPixel;
+  A, B, C: TPointF;
+begin
+  if R.IsEmpty then
+    Exit;
+  Bmp := NewLayer(R, AScale, S);
+  try
+    W := Bmp.Width;
+    H := Bmp.Height;
+    CX := (W - 1) / 2;
+    CY := (H - 1) / 2;
+    Ink := Pixel(AColor);
+    Track := Pixel(ALine);
+    Ink.alpha := Round(255 * EnsureRange(AAlpha, 0, 1));
+    Track.alpha := Ink.alpha;
+    Bmp.LineCap := pecRound;
+    Bmp.JoinStyle := pjsRound;
+    if ACheck <= 0 then
+    begin
+      Dot := H * 0.2;
+      Half := (CX - Dot) * (1 - EnsureRange(AJoin, 0, 1));
+      if Half > Dot then
+        Bmp.DrawLineAntialias(CX - Half, CY, CX + Half, CY, Track, 1.5 * S);
+      Bmp.FillEllipseAntialias(CX - Half, CY, Dot, Dot, Ink);
+      Bmp.FillEllipseAntialias(CX + Half, CY, Dot, Dot, Ink);
+    end
+    else
+    begin
+      { The check in a square three quarters of the height, its first
+        ACheck of the way from the short stroke's top. }
+      Z := H * 0.75;
+      A := PointF(CX - Z * 0.38, CY + Z * 0.04);
+      B := PointF(CX - Z * 0.10, CY + Z * 0.32);
+      C := PointF(CX + Z * 0.40, CY - Z * 0.28);
+      L1 := Sqrt(Sqr(B.x - A.x) + Sqr(B.y - A.y));
+      L2 := Sqrt(Sqr(C.x - B.x) + Sqr(C.y - B.y));
+      D := (L1 + L2) * EnsureRange(ACheck, 0, 1);
+      if D <= L1 then
+      begin
+        F := D / L1;
+        Bmp.DrawLineAntialias(A.x, A.y, A.x + (B.x - A.x) * F, A.y + (B.y - A.y) * F,
+          Ink, 2 * S);
+      end
+      else
+      begin
+        F := (D - L1) / L2;
+        Bmp.DrawPolyLineAntialias([A, B, PointF(B.x + (C.x - B.x) * F,
+          B.y + (C.y - B.y) * F)], Ink, 2 * S);
+      end;
+    end;
     Bmp.Draw(ACanvas, R, False);
   finally
     Bmp.Free;

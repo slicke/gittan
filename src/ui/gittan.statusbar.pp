@@ -114,6 +114,10 @@ type
     FClickable: set of TGittanStatusPart;
     FHot, FPressed: TGittanStatusPart;
     FTimer, FHintTimer, FBusyTimer: TTimer;
+    { Celebrate's animation: its timer, nil until the first, and when it
+      began. }
+    FMeetTimer: TTimer;
+    FMeetStart: QWord;
     FHintWindow: TGittanStatusHint;
     FBack, FText, FDim, FLine, FHover, FAccent: TColor;
     FTones: array[TGittanStatusTone] of TColor;
@@ -125,6 +129,8 @@ type
     procedure SetHot(AValue: TGittanStatusPart);
     procedure TimerTimer(Sender: TObject);
     procedure BusyTimerTimer(Sender: TObject);
+    procedure MeetTimerTimer(Sender: TObject);
+    procedure DrawMeet(const ARect: TRect; out ATextAlpha: single);
     procedure AddBusy(AOwner: TObject; const AText, AIcon: string);
     procedure DropBusy(AOwner: TObject);
     function ShowLastBusy: boolean;
@@ -172,6 +178,10 @@ type
       chevron after it: a click on it (spSync) lists what can be done
       with the remote. '' for none. }
     procedure SetSync(const AText: string);
+    {** The branch has just come level with its upstream: on the track two
+      dots slide together and become a green check, then SetSync's text
+      fades in. Nothing when the desktop asks for less motion. }
+    procedure Celebrate;
     {** What git is in the middle of ("Rebasing"), on the track in amber
       with the line filled APos of ATotal when ATotal is above 0; '' for
       nothing. }
@@ -327,7 +337,7 @@ procedure DrawBusyTrack(ACanvas: TCanvas; const ARect: TRect; APhase: integer;
 implementation
 
 uses
-  Math, gittan.textfit, gittan.theme, gittan.smooth;
+  Math, gittan.textfit, gittan.theme, gittan.smooth, gittan.motion;
 
 const
   BarHeight = 56;
@@ -366,6 +376,16 @@ const
   { The stretch that slides on the track while something is under way:
     its width as a part of the track. }
   BusyPart = 4;
+  { Celebrate: the room the dots start apart, and the times in ms: the
+    dots sliding together, the check drawn, held and faded out, the text
+    faded in. }
+  MeetWidth = 72;
+  MeetJoin = 520;
+  MeetCheck = 240;
+  MeetHold = 650;
+  MeetFade = 220;
+  MeetText = 260;
+  MeetFrame = 16;
   { The name and the branch are cut to these. }
   NameMax = 220;
   { How the branch stands is cut to this, or to TrackNarrow. }
@@ -965,6 +985,73 @@ begin
   Change(FSync, AText);
 end;
 
+procedure TGittanStatusBar.Celebrate;
+begin
+  if ReduceMotion then
+    Exit;
+  if FMeetTimer = nil then
+  begin
+    FMeetTimer := TTimer.Create(Self);
+    FMeetTimer.Interval := MeetFrame;
+    FMeetTimer.OnTimer := @MeetTimerTimer;
+  end;
+  FMeetStart := GetTickCount64;
+  FMeetTimer.Enabled := True;
+  Invalidate;
+end;
+
+{ Only the track's row moves; its rectangle is from the last Paint, and
+  empty while something else is on the track. }
+procedure TGittanStatusBar.MeetTimerTimer(Sender: TObject);
+begin
+  if GetTickCount64 - FMeetStart >= MeetJoin + MeetCheck + MeetHold + MeetFade + MeetText then
+  begin
+    FMeetTimer.Enabled := False;
+    Invalidate;
+  end
+  else if IsVisible and HandleAllocated and not IsRectEmpty(FRects[spSync]) then
+    InvalidateRect(Handle, @FRects[spSync], False);
+end;
+
+{ Celebrate's dots and check as they are now, centered in ARect, and how
+  far the text has faded in after them. }
+procedure TGittanStatusBar.DrawMeet(const ARect: TRect; out ATextAlpha: single);
+var
+  T: QWord;
+  Join, Check, Alpha: single;
+  W, H: integer;
+begin
+  T := GetTickCount64 - FMeetStart;
+  Join := 1;
+  Check := 0;
+  Alpha := 1;
+  ATextAlpha := 0;
+  if T < MeetJoin then
+  begin
+    Join := (1 - Cos(Pi * T / MeetJoin)) / 2;
+    Alpha := Min(1, T / 120);
+  end
+  else if T < MeetJoin + MeetCheck then
+    Check := Max(0.01, 1 - Sqr(1 - (T - MeetJoin) / MeetCheck))
+  else if T < MeetJoin + MeetCheck + MeetHold then
+    Check := 1
+  else if T < MeetJoin + MeetCheck + MeetHold + MeetFade then
+  begin
+    Check := 1;
+    Alpha := 1 - (T - MeetJoin - MeetCheck - MeetHold) / MeetFade;
+  end
+  else
+  begin
+    ATextAlpha := Min(1, (T - MeetJoin - MeetCheck - MeetHold - MeetFade) / MeetText);
+    Exit;
+  end;
+  W := Min(Px(MeetWidth), ARect.Width);
+  H := ARect.Height;
+  SmoothMeet(Canvas, Bounds(ARect.Left + (ARect.Width - W) div 2, ARect.Top, W, H), Join,
+    Check, Alpha, FTones[stGood], FDim, GetCanvasScaleFactor);
+  Canvas.Brush.Style := bsClear;
+end;
+
 procedure TGittanStatusBar.SetOperation(const AText: string; APos, ATotal: integer);
 begin
   if (FOperation = AText) and (FOperationPos = APos) and (FOperationTotal = ATotal) then
@@ -1294,6 +1381,7 @@ var
   TrackTone: TGittanStatusTone;
   TrackPart: TGittanStatusPart;
   TrackPos, TrackTotal: integer;
+  TextAlpha: single;
 
   { The room the icon before a busy message takes. }
   function TrackIconWidth: integer;
@@ -2009,10 +2097,16 @@ begin
     X := MidX + (MidW - W) div 2;
     FRects[spSync] := ChipRect(X, Y - Px(ChipPadY), W, TextH + 2 * Px(ChipPadY));
     DrawHot(spSync);
-    Canvas.Font.Color := FDim;
-    Canvas.TextOut(X + Px(ChipPadX), Y, TrackText);
-    DrawChevron(Canvas, FRects[spSync].Right - Px(ChipPadX) - Px(ChevronWidth) div 2,
-      Y + TextH div 2, FDim);
+    TextAlpha := 1;
+    if (FMeetTimer <> nil) and FMeetTimer.Enabled then
+      DrawMeet(FRects[spSync], TextAlpha);
+    if TextAlpha > 0 then
+    begin
+      Canvas.Font.Color := MixColor(FBack, FDim, TextAlpha);
+      Canvas.TextOut(X + Px(ChipPadX), Y, TrackText);
+      DrawChevron(Canvas, FRects[spSync].Right - Px(ChipPadX) - Px(ChevronWidth) div 2,
+        Y + TextH div 2, Canvas.Font.Color);
+    end;
   end
   else if TrackBusy then
   begin
