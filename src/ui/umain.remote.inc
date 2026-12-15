@@ -2,7 +2,7 @@
   Fetch, pull and push
   ---------------------------------------------------------------------------
   Repository > Fetch, Pull and Push, and the same in a list that drops up from
-  the status bar's "↑2 ↓5", with the commit graph last. Each runs in a
+  the status bar's "2 ahead, 5 behind origin/main", with the commit graph last. Each runs in a
   thread (gittan.remotejob), one at a time and not while a commit runs;
   the status bar says what is going on meanwhile, and a notice in the
   middle of the form (gittan.notice) shows what git and the hooks write
@@ -1140,7 +1140,7 @@ begin
     StartRemote(rkPush, pmAuto, '', '', True);
 end;
 
-{ The status bar's "↑2 ↓5": pull and push with their counts, fetch,
+{ The status bar's "2 ahead, 5 behind origin/main": pull and push with their counts, fetch,
   and the commit graph, which a click opened before. }
 procedure TRepoFrame.SyncClick(const AScreenRect: TRect);
 

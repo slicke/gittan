@@ -4485,7 +4485,6 @@ resourcestring
   rsRepoDiffTitle = 'Repository diff';
   rsChangedFiles = '%d changed files';
   rsOneChangedFile = '1 changed file';
-  rsNoChanges = 'No changes';
   rsNoLongerChanged = '%s has no changes any more.';
   rsGapLines = '%d unchanged lines';
   rsGapLine = '1 unchanged line';
@@ -4515,6 +4514,12 @@ resourcestring
   rsNoUpstreamHint = 'No upstream branch';
   rsNotOnRemoteHint = '%d commits on no remote yet';
   rsNotOnRemoteOneHint = '1 commit on no remote yet';
+  { Under the status bar's transport: how the branch stands. }
+  rsSyncAhead = '%d ahead of %s';
+  rsSyncBehind = '%d behind %s';
+  rsSyncBoth = '%d ahead, %d behind %s';
+  rsSyncLevel = 'In sync with %s';
+  rsSyncUpstream = 'upstream';
   rsGraphHint = 'Click to pull, push or show the commit graph';
   rsOperationStep = '%s · %d of %d';
   rsResolveStep = 'Resolve %d conflicts';
@@ -6209,6 +6214,39 @@ begin
     Result := Format(ANamed, [HintStrong(AUpstream)]);
 end;
 
+{ A transport button's caption with the commits it moves after it, none
+  for 0. }
+function CountCaption(const ACaption: string; ACount: integer): string;
+begin
+  Result := ACaption;
+  if ACount > 0 then
+    Result := Result + ' ' + IntToStr(ACount);
+end;
+
+{ The count after the icon of a transport's side button, '' for 0. }
+function SideCount(ACount: integer): string;
+begin
+  Result := '';
+  if ACount > 0 then
+    Result := IntToStr(ACount);
+end;
+
+{ How the branch stands against its upstream AName, '' when git could not
+  name it. }
+function SyncLabel(AAhead, ABehind: integer; AName: string): string;
+begin
+  if AName = '' then
+    AName := rsSyncUpstream;
+  if (AAhead > 0) and (ABehind > 0) then
+    Result := Format(rsSyncBoth, [AAhead, ABehind, AName])
+  else if AAhead > 0 then
+    Result := Format(rsSyncAhead, [AAhead, AName])
+  else if ABehind > 0 then
+    Result := Format(rsSyncBehind, [ABehind, AName])
+  else
+    Result := Format(rsSyncLevel, [AName]);
+end;
+
 { The status bar shows the repository whenever one is open: its name,
   the branch, the commits ahead and behind, what git is in the middle of,
   the conflicted files, the base, the pull request, the indexing and the
@@ -6244,7 +6282,7 @@ begin
       FStatus.PartHint[spRepo] := HintFolder + ' ' + Edit.FileName
     else
       FStatus.PartHint[spRepo] := '';
-    FStatus.SetSync(0, 0, False);
+    FStatus.SetSync('');
     FStatus.SetStashes(0);
     FStatus.SetOperation('', 0, 0);
     FStatus.SetTransport(StatusButton('', ''), StatusButton('', ''), StatusButton('', ''));
@@ -6258,9 +6296,11 @@ begin
   FStatus.SetRepository(ExtractFileName(FRepo.Root), FBranch);
   FStatus.PartHint[spRepo] := HintFolder + ' ' + FRepo.Root;
   if FHasUpstream then
-    FStatus.SetSync(FAhead, FBehind, True)
+    FStatus.SetSync(SyncLabel(FAhead, FBehind, FUpstreamName))
+  else if FNotOnRemote > 0 then
+    FStatus.SetSync(CountHint(FNotOnRemote, rsNotOnRemoteOneHint, rsNotOnRemoteHint))
   else
-    FStatus.SetSync(Max(0, FNotOnRemote), 0, True);
+    FStatus.SetSync(rsNoUpstreamHint);
   { The counts, or that there is nothing to push or pull, then what a
     click does. }
   Sync := '';
@@ -6317,7 +6357,8 @@ begin
   if FHasPull then
   begin
     Tone := PullChecks(FPull, Checks);
-    FStatus.SetPull('#' + IntToStr(FPull.Number), PullRequestNote(FPull), Tone, Checks);
+    FStatus.SetPull('#' + IntToStr(FPull.Number), PullRequestNote(FPull), Tone, Checks,
+      FPull.State <> prOpen);
     FStatus.PartHint[spPull] := PullHint(FPull);
     if FShowComments and (FThreadsNumber = FPull.Number) then
       FStatus.SetPullThreads(OpenThreads(FThreads), Length(FThreads))
@@ -6331,7 +6372,7 @@ begin
   end;
   UpdateIndexProgress;
   case FFileCount of
-    0: FStatus.SetFiles(rsNoChanges);
+    0: FStatus.SetFiles('');
     1: FStatus.SetFiles(rsOneChangedFile);
     else
       FStatus.SetFiles(Format(rsChangedFiles, [FFileCount]));
@@ -6351,7 +6392,8 @@ function ExtPullMode(AMode: TGittanPullMode): string; forward;
   commits to pull (also when both sides moved on), Force Push when the
   branch was rewritten since it was pushed (then Pull beside it), Push
   with commits to push or no upstream yet, or Up to date, which does
-  nothing, then Push or Pull as the other one. The buttons rest while a remote job or a
+  nothing, then Push or Pull as the other one. Push and Pull have their
+  count of commits after them. The buttons rest while a remote job or a
   commit runs. The side buttons' captions are their hints. }
 procedure TRepoFrame.UpdateStatusTransport;
 var
@@ -6413,7 +6455,7 @@ begin
     FStatusSteps[spLeft] := stepFetch;
     if not FHasUpstream then
     begin
-      P := StatusButton(rsPushItem, HintUp, stNormal, not Busy);
+      P := StatusButton(CountCaption(rsPushItem, FNotOnRemote), HintUp, stNormal, not Busy);
       FStatusSteps[spPrimary] := stepPush;
       Tip := HintSync + ' ' + rsNoUpstreamHint + LineEnding + rsPushNewBranchHint;
       R := StatusButton(rsGitPullItem, HintDown, stNormal, False);
@@ -6422,7 +6464,7 @@ begin
     else if FRewritten and (FAhead > 0) and (FBehind > 0) then
     begin
       { Pulling would bring the replaced commits back. }
-      P := StatusButton(rsForcePushItem, HintUp, stNormal, not Busy);
+      P := StatusButton(CountCaption(rsForcePushItem, FAhead), HintUp, stNormal, not Busy);
       FStatusSteps[spPrimary] := stepForcePush;
       Tip := HintSync + ' ' + rsRewrittenHint + LineEnding;
       if FBehind = 1 then
@@ -6430,12 +6472,12 @@ begin
       else
         Tip := Tip + Format(rsRewrittenReplaces, [FBehind]);
       Tip := Tip + LineEnding + StepHint(rsForcePushStepHint, rsForcePushToStepHint, FPushName);
-      R := StatusButton(rsGitPullItem, HintDown, stNormal, not Busy);
+      R := StatusButton(rsGitPullItem, HintDown, stNormal, not Busy, SideCount(FBehind));
       FStatusSteps[spRight] := stepPull;
     end
     else if FBehind > 0 then
     begin
-      P := StatusButton(rsGitPullItem, HintDown, stNormal, not Busy);
+      P := StatusButton(CountCaption(rsGitPullItem, FBehind), HintDown, stNormal, not Busy);
       FStatusSteps[spPrimary] := stepPull;
       Tip := HintSync + ' ' + CountHint(FBehind, rsBehindOneHint, rsBehindHint);
       if FAhead > 0 then
@@ -6445,12 +6487,13 @@ begin
         Tip := Tip + LineEnding + StepHint(rsPullOneStepHint, rsPullOneFromStepHint, FUpstreamName)
       else
         Tip := Tip + LineEnding + StepHint(rsPullStepHint, rsPullFromStepHint, FUpstreamName);
-      R := StatusButton(rsPushItem, HintUp, stNormal, not Busy and (FAhead > 0));
+      R := StatusButton(rsPushItem, HintUp, stNormal, not Busy and (FAhead > 0),
+        SideCount(FAhead));
       FStatusSteps[spRight] := stepPush;
     end
     else if FAhead > 0 then
     begin
-      P := StatusButton(rsPushItem, HintUp, stNormal, not Busy);
+      P := StatusButton(CountCaption(rsPushItem, FAhead), HintUp, stNormal, not Busy);
       FStatusSteps[spPrimary] := stepPush;
       Tip := HintSync + ' ' + CountHint(FAhead, rsAheadOneHint, rsAheadHint) + LineEnding;
       if FAhead = 1 then

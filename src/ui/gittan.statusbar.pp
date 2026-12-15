@@ -9,9 +9,8 @@ unit gittan.statusbar;
   with their count. In the middle the next step towards the remote, as
   the player's transport: a button on each side around the primary one,
   which says what to do next (Pull, Push, Resolve, Continue, or that the
-  branch is up to date), over a track line with the commits behind on
-  its left and ahead on its right; the track also carries a passing
-  message, the progress of a long job, or how far a rebase has come; a
+  branch is up to date), over a track that says how the branch stands
+  against its upstream; the track also carries a passing message, the progress of a long job, or how far a rebase has come; a
   message that says something is under way (ShowBusy) is in the accent
   color, after an icon for what runs, over a line with a short stretch
   sliding to and fro on it; when none of the buttons can be clicked
@@ -36,8 +35,8 @@ uses
 type
   {** The parts of the bar: the left zone (the tile and name, the
     branch, the base and its cross, the stashes), the transport (the left
-    button, the primary one, the right button) over the track (the sync
-    counts, or a message or a progress), and the right zone, which ends
+    button, the primary one, the right button) over the track (how the
+    branch stands, or a message or a progress), and the right zone, which ends
     with the terminal's button. }
   TGittanStatusPart = (spNone, spRepo, spBranch, spBase, spBaseClose, spStash, spLeft,
     spPrimary, spRight, spSync, spMessage, spProgress, spUpdate, spPull, spPosition, spZoom,
@@ -92,10 +91,10 @@ type
   private
     FZoomDim: boolean;
     FTitle, FBranch, FBase, FPull, FPullNote, FFiles, FPosition, FZoom, FUpdate: string;
-    FOperation, FMessage, FProgressText, FProgressIcon: string;
+    FSync, FOperation, FMessage, FProgressText, FProgressIcon: string;
     FPullChecks, FPullOpen, FPullThreads, FStashes: integer;
-    FAhead, FBehind, FProgressPos, FProgressTotal, FOperationPos, FOperationTotal: integer;
-    FSyncShown, FBaseClosable, FTerminal: boolean;
+    FProgressPos, FProgressTotal, FOperationPos, FOperationTotal: integer;
+    FPullDim, FBaseClosable, FTerminal: boolean;
     FButtons: array[spLeft..spRight] of TGittanStatusButton;
     FPullTone, FMessageTone: TGittanStatusTone;
     FMessageIcon: string;
@@ -168,11 +167,11 @@ type
     procedure SetTileIcon(const ABytes: string);
     {** The three transport buttons; see TGittanStatusButton. }
     procedure SetTransport(const ALeft, APrimary, ARight: TGittanStatusButton);
-    {** The commits behind and ahead of the upstream on the track's two
-      ends, under the transport. With AShown the track is there even
-      with neither, and a click on it (spSync) lists what can be done
-      with the remote; without AShown there is no track. }
-    procedure SetSync(AAhead, ABehind: integer; AShown: boolean);
+    {** How the branch stands against its upstream ("7 ahead of
+      origin/main"), dimmed on the track under the transport with a
+      chevron after it: a click on it (spSync) lists what can be done
+      with the remote. '' for none. }
+    procedure SetSync(const AText: string);
     {** What git is in the middle of ("Rebasing"), on the track in amber
       with the line filled APos of ATotal when ATotal is above 0; '' for
       nothing. }
@@ -181,9 +180,10 @@ type
       ("Approved", "Draft", '' for none) and its checks: an icon in
       ATone (a check for stGood, a cross for stBad, a clock for stWarn,
       none for stNormal) with AChecks after it when above 0, the failing
-      or pending ones. }
+      or pending ones. ADim dims all of it and leaves the checks out, for
+      one that is merged or closed. }
     procedure SetPull(const ANumber, ANote: string; ATone: TGittanStatusTone;
-      AChecks: integer);
+      AChecks: integer; ADim: boolean = False);
     {** The review threads of the pull request: a speech bubble after the
       checks, in the accent color with AOpen after it while threads are
       open, dimmed when all AAll are resolved or outdated, none without
@@ -225,7 +225,7 @@ type
     procedure EndBusy(AOwner: TObject);
     procedure ClearMessage;
     {** Shows the track line filled APos of ATotal with AText before it,
-      in place of the sync counts, in the accent color after the icon of
+      in place of the branch's standing, in the accent color after the icon of
       the marker AIcon ('' for none); ATotal 0 hides it. The part's hint
       is PartHint[spProgress], or AText while that is empty. }
     procedure SetProgress(const AText: string; APos, ATotal: integer;
@@ -361,6 +361,8 @@ const
   BusyPart = 4;
   { The name and the branch are cut to these. }
   NameMax = 220;
+  { How the branch stands is cut to this, or to TrackNarrow. }
+  SyncMax = 320;
   BranchMax = 200;
 
 function StatusButton(const ACaption, AIcon: string; ATone: TGittanStatusTone;
@@ -951,14 +953,9 @@ begin
   Invalidate;
 end;
 
-procedure TGittanStatusBar.SetSync(AAhead, ABehind: integer; AShown: boolean);
+procedure TGittanStatusBar.SetSync(const AText: string);
 begin
-  if (FAhead = AAhead) and (FBehind = ABehind) and (FSyncShown = AShown) then
-    Exit;
-  FAhead := AAhead;
-  FBehind := ABehind;
-  FSyncShown := AShown;
-  Invalidate;
+  Change(FSync, AText);
 end;
 
 procedure TGittanStatusBar.SetOperation(const AText: string; APos, ATotal: integer);
@@ -972,10 +969,16 @@ begin
 end;
 
 procedure TGittanStatusBar.SetPull(const ANumber, ANote: string;
-  ATone: TGittanStatusTone; AChecks: integer);
+  ATone: TGittanStatusTone; AChecks: integer; ADim: boolean);
 begin
-  if (FPullTone <> ATone) or (FPullChecks <> AChecks) then
+  if ADim then
   begin
+    ATone := stNormal;
+    AChecks := 0;
+  end;
+  if (FPullTone <> ATone) or (FPullChecks <> AChecks) or (FPullDim <> ADim) then
+  begin
+    FPullDim := ADim;
     FPullTone := ATone;
     FPullChecks := AChecks;
     Invalidate;
@@ -1276,11 +1279,11 @@ procedure TGittanStatusBar.Paint;
 var
   P: TGittanStatusPart;
   TextH, IconW, X, Y, W, Right, LeftW, MidW, RightW, MidX, MidTop, MidH: integer;
-  Row1Y, Row2Y, TrackW, NumW, Avail, Step, TrackLeft, Fill, BusyW, BusyY: integer;
+  Row1Y, Row2Y, TrackW, SyncW, Avail, Step, TrackLeft, Fill, BusyW, BusyY: integer;
   ShowName, ShowBase, ShowStash, ShowPull, ShowPullNote, ShowFiles, ShowPosition,
-    ShowZoom, ShowUpdate, ShowTerm, ShowTrack, TransportShown, TrackNumbers, TrackLine, TrackBusy,
+    ShowZoom, ShowUpdate, ShowTerm, ShowTrack, TransportShown, TrackSync, TrackLine, TrackBusy,
     BusyTop: boolean;
-  Title, Branch, Base, TrackText, TrackIcon, Behind, Ahead, Checks, Threads: string;
+  Title, Branch, Base, TrackText, TrackIcon, Checks, Threads: string;
   TrackTone: TGittanStatusTone;
   TrackPart: TGittanStatusPart;
   TrackPos, TrackTotal: integer;
@@ -1391,7 +1394,8 @@ var
   end;
 
   { A side button is a circle with the icon in it, or a pill with its
-    text after the icon, filled under the mouse; the primary a pill
+    text after the icon, on a faint fill while it can be clicked and a
+    stronger one under the mouse; the primary a pill
     filled in its tone with the icon and the caption. }
   procedure DrawButton(APart: TGittanStatusPart; AX, AY: integer);
   var
@@ -1449,15 +1453,22 @@ var
     begin
       if Hot then
       begin
-        if B.Text <> '' then
-          SmoothRoundRect(Canvas, R, Px(PrimaryHeight), FHover, GetCanvasScaleFactor)
-        else
-          SmoothEllipse(Canvas, R, FHover, GetCanvasScaleFactor);
-        Canvas.Brush.Style := bsClear;
+        FillColor := FHover;
         Ink := FText;
       end
       else
+      begin
+        FillColor := MixColor(FBack, FHover, 0.55);
         Ink := FDim;
+      end;
+      if B.Enabled then
+      begin
+        if B.Text <> '' then
+          SmoothRoundRect(Canvas, R, Px(PrimaryHeight), FillColor, GetCanvasScaleFactor)
+        else
+          SmoothEllipse(Canvas, R, FillColor, GetCanvasScaleFactor);
+        Canvas.Brush.Style := bsClear;
+      end;
       if not B.Enabled then
         Ink := MixColor(FBack, FDim, 0.45);
       if B.Text <> '' then
@@ -1523,8 +1534,9 @@ var
         2 * Px(ButtonGap);
     if not ShowTrack then
       Exit;
-    if TrackNumbers then
-      T := 2 * NumW + 2 * Px(Gap) + TrackW
+    if TrackSync then
+      T := Canvas.TextWidth(Ellipsize(Canvas, TrackText, SyncW)) + Px(ChevronWidth) +
+        2 * Px(ChipPadX)
     else
     begin
       T := TrackIconWidth + Canvas.TextWidth(TrackText);
@@ -1599,14 +1611,14 @@ begin
   IconW := TextH - 4 + Px(IconGap);
 
   { What the track carries: a message first, then a progress, then the
-    operation, else the sync counts. }
+    operation, else how the branch stands. }
   Checks := '';
   if FPullChecks > 0 then
     Checks := IntToStr(FPullChecks);
   Threads := '';
   if FPullOpen > 0 then
     Threads := IntToStr(FPullOpen);
-  TrackNumbers := False;
+  TrackSync := False;
   TrackLine := False;
   TrackBusy := False;
   TrackText := '';
@@ -1641,12 +1653,13 @@ begin
     TrackTotal := FOperationTotal;
     TrackTone := stWarn;
   end
-  else if FSyncShown then
+  else if FSync <> '' then
   begin
-    TrackNumbers := True;
+    TrackText := FSync;
+    TrackSync := True;
     TrackPart := spSync;
   end;
-  ShowTrack := TrackNumbers or (TrackText <> '');
+  ShowTrack := TrackText <> '';
   TransportShown := FButtons[spPrimary].Icon <> '';
   { Something under way that leaves none of the buttons to click takes
     their row, with its line on its own under it; one that leaves them
@@ -1661,13 +1674,11 @@ begin
     if BusyTop then
       TransportShown := False;
   end;
-  Behind := '↓' + IntToStr(FBehind);
-  Ahead := '↑' + IntToStr(FAhead);
-  NumW := Max(Canvas.TextWidth(Behind), Canvas.TextWidth(Ahead));
   Title := Ellipsize(Canvas, FTitle, Px(NameMax));
   Branch := Ellipsize(Canvas, FBranch, Px(BranchMax));
   Base := FBase;
   TrackW := Px(TrackWidth);
+  SyncW := Px(SyncMax);
   ShowName := True;
   ShowBase := True;
   ShowStash := True;
@@ -1696,10 +1707,14 @@ begin
         ShowBase := False;
       end;
       5: ShowName := False;
-      6: TrackW := Px(TrackNarrow);
+      6:
+      begin
+        TrackW := Px(TrackNarrow);
+        SyncW := Px(TrackNarrow);
+      end;
       7: ShowPull := False;
       { A busy message keeps its text and its line. }
-      8: if not TrackBusy and (TrackNumbers or TrackLine) then
+      8: if not TrackBusy and (TrackSync or TrackLine) then
           ShowTrack := False;
       9: ShowUpdate := False;
       10: ShowTerm := False;
@@ -1708,7 +1723,7 @@ begin
   if Needed > Avail then
   begin
     { A message is cut to what is left. }
-    if (TrackText <> '') and not TrackLine then
+    if (TrackText <> '') and not TrackLine and not TrackSync then
     begin
       TrackText := Ellipsize(Canvas, TrackText, Max(40, Avail - LeftW - RightW -
         2 * Px(Gap) - TrackIconWidth));
@@ -1886,7 +1901,10 @@ begin
     Inc(X, Px(ChipPadX));
     DrawStatusIcon(Canvas, HintPull, X, Y, TextH, FDim);
     Inc(X, IconW);
-    Canvas.Font.Color := FText;
+    if FPullDim then
+      Canvas.Font.Color := FDim
+    else
+      Canvas.Font.Color := FText;
     Canvas.TextOut(X, Y, FPull);
     Inc(X, Canvas.TextWidth(FPull));
     if ShowPullNote and (FPullNote <> '') then
@@ -1912,7 +1930,7 @@ begin
     if FPullThreads > 0 then
     begin
       Inc(X, Px(Gap) div 2);
-      if FPullOpen > 0 then
+      if (FPullOpen > 0) and not FPullDim then
         Canvas.Font.Color := FAccent
       else
         Canvas.Font.Color := FDim;
@@ -1959,26 +1977,17 @@ begin
     DropGoneHot;
     Exit;
   end;
-  if TrackNumbers then
+  if TrackSync then
   begin
-    W := 2 * NumW + 2 * Px(Gap) + TrackW;
+    TrackText := Ellipsize(Canvas, TrackText, SyncW);
+    W := Canvas.TextWidth(TrackText) + Px(ChevronWidth) + 2 * Px(ChipPadX);
     X := MidX + (MidW - W) div 2;
-    FRects[spSync] := ChipRect(X - Px(ChipPadX), Y - Px(ChipPadY), W + 2 * Px(ChipPadX),
-      TextH + 2 * Px(ChipPadY));
+    FRects[spSync] := ChipRect(X, Y - Px(ChipPadY), W, TextH + 2 * Px(ChipPadY));
     DrawHot(spSync);
-    if FBehind > 0 then
-      Canvas.Font.Color := FText
-    else
-      Canvas.Font.Color := FDim;
-    Canvas.TextOut(X + NumW - Canvas.TextWidth(Behind), Y, Behind);
-    TrackLeft := X + NumW + Px(Gap);
-    if FAhead > 0 then
-      Canvas.Font.Color := FText
-    else
-      Canvas.Font.Color := FDim;
-    Canvas.TextOut(TrackLeft + TrackW + Px(Gap), Y, Ahead);
-    TrackLine := True;
-    TrackTotal := 0;
+    Canvas.Font.Color := FDim;
+    Canvas.TextOut(X + Px(ChipPadX), Y, TrackText);
+    DrawChevron(Canvas, FRects[spSync].Right - Px(ChipPadX) - Px(ChevronWidth) div 2,
+      Y + TextH div 2, FDim);
   end
   else if TrackBusy then
   begin
