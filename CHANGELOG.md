@@ -18,7 +18,7 @@
 
 ### Changed
 
-- A click on "1 commit behind origin/main" under the repository's name shows what those commits change, so you can read it before you press Rebase or Merge. When they change nothing, as when the only one is the merge of your own branch, the row says "brings no changes". The cross beside the comparison in the status bar goes back to your own changes.
+- A click on "1 commit behind origin/main" under the repository's name shows what those commits change, so you can read it before you press Rebase or Merge. When they change nothing, as when the only one is the merge of your own branch, the row is not shown. The cross beside the comparison in the status bar goes back to your own changes.
 - The panel shown while a push, fetch, pull or clone runs draws the edge of Gittan's icon, a little further around as git reports its progress, and fills it when done. While git or a pre-push hook gives no percentage, a light runs around the edge instead. With Reduce motion on, nothing glides or runs.
 - The middle of the status bar says how the branch stands in words, "7 ahead of origin/main", in place of the line with a count at each end, and a click on it still lists pull, push, fetch and the commit graph. With nothing to push or pull it says when the remote was last checked, "origin/main · checked 3 minutes ago", and a push or pull that brings the two level is marked by two dots that meet and become a check mark (not with Reduce motion on). Push and Pull have the number of commits on the button ("Push 7"), and the round buttons beside them have a faint fill, so they look like buttons.
 - The branch in the status bar hangs under the repository's name by a small elbow, and is a little dimmer than the name until the mouse is over it.

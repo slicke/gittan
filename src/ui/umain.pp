@@ -8903,10 +8903,11 @@ begin
   FSummary.SetCommits(ASnap.Recent, FAhead, FBehind, FHasUpstream, FNotOnRemote,
     FRewritten);
   { Not in the middle of a merge or rebase, which the Commit section
-    finishes first. }
-  if FOperation = '' then
+    finishes first, nor when the commits change nothing, as the merge
+    of this very branch. }
+  if (FOperation = '') and not ASnap.DefaultNoChanges then
     FSummary.SetBehind(ASnap.BehindDefault, FDefaultBranch, ASnap.DefaultConflicts,
-      ASnap.DefaultConflictPaths, ASnap.DefaultNoChanges)
+      ASnap.DefaultConflictPaths)
   else
     FSummary.SetBehind(0, '');
   FSummary.BaseClickable := (BaseActionRef <> '') or (StashOfBase >= 0) or BlameShown;
