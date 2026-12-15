@@ -4557,7 +4557,9 @@ resourcestring
   rsCommitGraph = 'Commit &Graph';
   rsPosition = 'Ln %d, Col %d';
   rsZoomStatus = '%d %%';
-  rsZoomStatusHint = 'Zoom: click to change it, %s for actual size';
+  rsZoomCode = 'Code zoom';
+  rsZoomList = 'List zoom';
+  rsZoomStatusHint = 'Click to change it, %s for actual size';
   rsPullHintTitle = '#%d %s';
   rsPullHintPassed = '%d checks passed';
   rsPullHintPassedOne = '1 check passed';
@@ -5094,8 +5096,6 @@ begin
   FStatus.OnPartClick := @StatusPartClick;
   FStatus.PartHint[spBranch] := HintSwitch + ' ' + rsSwitchBranchHint;
   FStatus.PartHint[spFiles] := rsShowSummaryHint;
-  FStatus.PartHint[spZoom] := Format(rsZoomStatusHint,
-    [ShortcutLabel(ShortCut(VK_0, [ssModifier]))]);
   FStatus.PartHint[spTerminal] := Format(rsTerminalHint,
     [ShortcutLabel(ShortCut(VK_J, [ssModifier]))]);
 
@@ -8240,17 +8240,27 @@ begin
 end;
 
 { The zoom of what is shown: the lists' on the Files page, else the
-  editors'. At 100 % it is dimmed, and left out where nothing shown
-  would zoom. }
+  editors', whose size it is also on a page without one; the hint says
+  which. At 100 % it is dimmed. It stays in its place while a repository
+  is open, so the bar's end does not move from page to page. }
 procedure TRepoFrame.ShowZoomStatus;
 var
   Scale: integer;
+  Title: string;
 begin
   if ListZooms then
-    Scale := ListZoom
+  begin
+    Scale := ListZoom;
+    Title := rsZoomList;
+  end
   else
+  begin
     Scale := EditZoom;
-  if (Scale = 100) and not ListZooms and not Edit.Visible then
+    Title := rsZoomCode;
+  end;
+  FStatus.PartHint[spZoom] := HintZoom + ' ' + Title + LineEnding +
+    Format(rsZoomStatusHint, [ShortcutLabel(ShortCut(VK_0, [ssModifier]))]);
+  if (Scale = 100) and (FRepo.Root = '') and not Edit.Visible then
     FStatus.SetZoom('')
   else
     FStatus.SetZoom(Format(rsZoomStatus, [Scale]), Scale = 100);

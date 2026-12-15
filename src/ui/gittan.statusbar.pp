@@ -286,7 +286,8 @@ const
     warning triangle (conflicts); a sparkle for the agent; a magnifying
     glass for the indexing; an arrow
     bending back to the left (undo) and one bending on to the right
-    (redo); a prompt in a frame for the terminal. Each is followed by a
+    (redo); a prompt in a frame for the terminal; a magnifying glass
+    with a plus in it for the zoom. Each is followed by a
     space. }
   HintPassed = '✓';
   HintFailed = '✕';
@@ -307,6 +308,7 @@ const
   HintWarn = '⚠';
   HintSparkle = '✦';
   HintSearch = '🔍';
+  HintZoom = '🔎';
   HintUndo = '↶';
   HintRedo = '↷';
   HintTerminal = '⌨';
@@ -514,9 +516,10 @@ procedure TGittanStatusHint.SplitLine(const ALine: string; out AIcon, AText: str
 const
   { A typed array, not an array constructor: FPC 3.2.2 gets a for-in
     over a constructor of strings wrong. }
-  Markers: array[0..20] of string = (HintPassed, HintFailed, HintPending, HintLink, HintSwitch,
+  Markers: array[0..21] of string = (HintPassed, HintFailed, HintPending, HintLink, HintSwitch,
     HintFolder, HintBranch, HintPull, HintComment, HintSync, HintStash, HintFetch, HintDown,
-    HintUp, HintPlay, HintSkip, HintWarn, HintSearch, HintUndo, HintRedo, HintTerminal);
+    HintUp, HintPlay, HintSkip, HintWarn, HintSearch, HintUndo, HintRedo, HintTerminal,
+    HintZoom);
 var
   M: string;
 begin
@@ -574,7 +577,7 @@ end;
 procedure DrawStatusIcon(ACanvas: TCanvas; const AIcon: string; X, Y, ASize: integer;
   AColor: TColor);
 var
-  S, L, T, CX, CY: integer;
+  S, L, T, M, CX, CY: integer;
 begin
   S := ASize - 4;
   L := X;
@@ -770,6 +773,21 @@ begin
     ACanvas.Ellipse(L, T, L + S * 2 div 3 + 1, T + S * 2 div 3 + 1);
     ACanvas.Pen.Width := 2;
     ACanvas.Line(L + S * 2 div 3 - 1, T + S * 2 div 3 - 1, L + S - 1, T + S - 1);
+  end
+  else if AIcon = HintZoom then
+  begin
+    { The magnifying glass with a plus in it, so it does not read as a
+      search: the lens larger than that one's and an odd number of points
+      across, which gives the plus a middle. }
+    M := (S * 3 div 4) or 1;
+    ACanvas.Pen.Color := AColor;
+    ACanvas.Pen.Width := 1;
+    ACanvas.Ellipse(L, T, L + M, T + M);
+    ACanvas.Line(L + M div 2 - M div 5, T + M div 2, L + M div 2 + M div 5 + 1, T + M div 2);
+    ACanvas.Line(L + M div 2, T + M div 2 - M div 5, L + M div 2, T + M div 2 + M div 5 + 1);
+    ACanvas.Pen.Width := 2;
+    ACanvas.Line(L + M - 1, T + M - 1, L + S, T + S);
+    ACanvas.Pen.Width := 1;
   end
   else if (AIcon = HintUndo) or (AIcon = HintRedo) then
   begin
@@ -1837,7 +1855,7 @@ var
     if ShowFiles and (FFiles <> '') then
       Inc(Result, Canvas.TextWidth(FFiles) + 2 * Px(ChipPadX) + Px(Gap));
     if ShowZoom and (FZoom <> '') then
-      Inc(Result, Canvas.TextWidth(FZoom) + 2 * Px(ChipPadX) + Px(Gap));
+      Inc(Result, IconW + Canvas.TextWidth(FZoom) + 2 * Px(ChipPadX) + Px(Gap));
     if ShowPosition and (FPosition <> '') then
       Inc(Result, Canvas.TextWidth(FPosition) + 2 * Px(ChipPadX) + Px(Gap));
     if ShowPull and (FPull <> '') then
@@ -2160,16 +2178,20 @@ begin
   end;
   if ShowZoom and (FZoom <> '') then
   begin
-    W := Canvas.TextWidth(FZoom);
     { As the branch: a little dimmer than the text, in full under the
       mouse. }
+    W := IconW + Canvas.TextWidth(FZoom) + 2 * Px(ChipPadX);
+    FRects[spZoom] := ChipRect(Right - W, Y - Px(ChipPadY), W, TextH + 2 * Px(ChipPadY));
+    DrawHot(spZoom);
+    DrawStatusIcon(Canvas, HintZoom, Right - W + Px(ChipPadX), Y, TextH, FDim);
     if FHot = spZoom then
-      DrawText(spZoom, Right - W - Px(ChipPadX), Y, FZoom, FText)
+      Canvas.Font.Color := FText
     else if FZoomDim then
-      DrawText(spZoom, Right - W - Px(ChipPadX), Y, FZoom, FDim)
+      Canvas.Font.Color := FDim
     else
-      DrawText(spZoom, Right - W - Px(ChipPadX), Y, FZoom, MixColor(FDim, FText, 0.45));
-    Dec(Right, W + 2 * Px(ChipPadX) + Px(Gap));
+      Canvas.Font.Color := MixColor(FDim, FText, 0.45);
+    Canvas.TextOut(Right - W + Px(ChipPadX) + IconW, Y, FZoom);
+    Dec(Right, W + Px(Gap));
   end;
   if ShowPosition and (FPosition <> '') then
   begin
