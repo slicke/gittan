@@ -293,6 +293,8 @@ begin
     Exit;
   FNotice.DetailFont.Assign(Edit.Font);
   FNotice.Popup(RemoteNoticeTitle, FRemoteJob.Progress, True);
+  if not FNoticeHook then
+    FNotice.Progress := TransferProgress(FRemoteJob.Progress);
   if FPushStop then
     FNotice.SetButtons([rsStopAction]);
 end;
@@ -324,7 +326,12 @@ begin
     end;
   end;
   if FNotice.Visible then
+  begin
     FNotice.Detail := Job.Progress;
+    { A hook's own output says nothing of the push. }
+    if not FNoticeHook then
+      FNotice.Progress := TransferProgress(Job.Progress);
+  end;
 end;
 
 { The tree, the counts and the graph follow at once; then what came of
@@ -352,7 +359,10 @@ begin
   FBlameZombies.Add(Job);
   Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
   FNoticeTimer.Enabled := False;
-  FNotice.Close;
+  if Job.Ok then
+    FNotice.Finish
+  else
+    FNotice.Close;
   FStatus.ShowMessage('', stNormal, 0);
   { Create Pull Request waits only for the push it started, so any
     other job, those that end below too, drops it. }
