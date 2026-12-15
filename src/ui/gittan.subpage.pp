@@ -60,6 +60,9 @@ type
     FHot: integer;
     FUrlHot: boolean;
     FContentHeight: integer;
+    { The canvas the content is painted on: the control's in Paint, a
+      measuring one in Layout. }
+    FC: TCanvas;
     FOnOpenUrl: TGittanOpenUrlEvent;
     FOnCopyCommit: TGittanCopyCommitEvent;
     procedure AddCard(const ATitle, ADetail: string; ATone: TGittanSubTone);
@@ -78,8 +81,11 @@ type
     procedure SetUrlHot(AValue: boolean);
     procedure PaintCard(var Y: integer; AIndex: integer);
     procedure PaintRow(AIndex, ATop, ALabelWidth: integer);
+    procedure PaintContent;
+    procedure Layout;
   protected
     procedure Paint; override;
+    procedure Resize; override;
     procedure MouseMove(Shift: TShiftState; X, Y: integer); override;
     procedure MouseLeave; override;
     procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: integer);
@@ -112,7 +118,7 @@ type
 implementation
 
 uses
-  Math, LazUTF8, gittan.repoinfo, gittan.statusbar, gittan.theme;
+  Math, LazUTF8, gittan.repoinfo, gittan.statusbar, gittan.textfit, gittan.theme;
 
 resourcestring
   rsSubPageDefaultBranch = 'the remote''s default branch';
@@ -221,7 +227,29 @@ end;
 procedure TGittanSubPage.FitHeight(AMin: integer);
 begin
   Constraints.MinHeight := AMin;
-  Height := Max(FContentHeight, AMin);
+  Layout;
+end;
+
+{ Measures the content and sets the height before it is painted: a
+  change of it in Paint leaves the scroll box shifted on Cocoa. }
+procedure TGittanSubPage.Layout;
+var
+  H: integer;
+begin
+  if (Parent = nil) or (Width <= 0) then
+    Exit;
+  FC := MeasureCanvas(Font);
+  PaintContent;
+  H := Max(FContentHeight, Constraints.MinHeight);
+  if Height <> H then
+    Height := H;
+  Invalidate;
+end;
+
+procedure TGittanSubPage.Resize;
+begin
+  inherited Resize;
+  Layout;
 end;
 
 procedure TGittanSubPage.AddCard(const ATitle, ADetail: string; ATone: TGittanSubTone);
@@ -430,6 +458,7 @@ begin
   AddList(rsSubPageOutgoing, AInfo.Outgoing, AInfo.Ahead, stnWarn);
   if FHot > High(FRows) then
     FHot := -1;
+  Layout;
   Invalidate;
 end;
 
@@ -451,10 +480,10 @@ var
   n: integer;
 begin
   Result := AText;
-  if Canvas.TextWidth(Result) <= AMaxWidth then
+  if FC.TextWidth(Result) <= AMaxWidth then
     Exit;
   n := UTF8Length(AText);
-  while (n > 0) and (Canvas.TextWidth(UTF8Copy(AText, 1, n) + '…') > AMaxWidth) do
+  while (n > 0) and (FC.TextWidth(UTF8Copy(AText, 1, n) + '…') > AMaxWidth) do
     Dec(n);
   Result := TrimRight(UTF8Copy(AText, 1, n)) + '…';
 end;
@@ -464,11 +493,11 @@ function TGittanSubPage.LabelWidth: integer;
 var
   i: integer;
 begin
-  Canvas.Font := Font;
+  FC.Font := Font;
   Result := 0;
   for i := 0 to High(FRows) do
     if FRows[i].Kind = srLabeled then
-      Result := Max(Result, Canvas.TextWidth(FRows[i].Caption));
+      Result := Max(Result, FC.TextWidth(FRows[i].Caption));
   Inc(Result, Px(IconSize) + Px(Gap) div 2 + 2 + Px(Gap) * 2);
 end;
 
@@ -481,7 +510,7 @@ begin
   n := 7;
   for i := 0 to High(FRows) do
     n := Max(n, Length(FRows[i].Commit.Short));
-  Result := Canvas.TextWidth(StringOfChar('0', n));
+  Result := FC.TextWidth(StringOfChar('0', n));
 end;
 
 function TGittanSubPage.RowAt(Y: integer): integer;
@@ -518,33 +547,33 @@ var
   TitleH, BodyH, CardH, TextX, DiscY: integer;
   R: TRect;
 begin
-  Canvas.Font := Font;
-  BodyH := Canvas.TextHeight('Xg');
-  Canvas.Font.Size := CardTitleSize;
-  Canvas.Font.Style := [fsBold];
-  TitleH := Canvas.TextHeight('Xg');
+  FC.Font := Font;
+  BodyH := FC.TextHeight('Xg');
+  FC.Font.Size := CardTitleSize;
+  FC.Font.Style := [fsBold];
+  TitleH := FC.TextHeight('Xg');
   CardH := Px(CardPadY) * 2 + TitleH;
   if FCards[AIndex].Detail <> '' then
     Inc(CardH, BodyH + 2);
   R := Rect(Px(Pad), Y, Width - Px(Pad), Y + CardH);
-  Canvas.Pen.Style := psClear;
-  Canvas.Brush.Style := bsSolid;
-  Canvas.Brush.Color := FCard;
-  Canvas.RoundRect(R, Px(CardRadius), Px(CardRadius));
+  FC.Pen.Style := psClear;
+  FC.Brush.Style := bsSolid;
+  FC.Brush.Color := FCard;
+  FC.RoundRect(R, Px(CardRadius), Px(CardRadius));
   { The disc, ringed in a lighter shade of the tone while asking. }
   DiscY := Y + Px(CardPadY) + (TitleH - Px(DiscSize)) div 2;
-  Canvas.Brush.Color := ToneColor(FCards[AIndex].Tone);
-  Canvas.Ellipse(R.Left + Px(CardPadX), DiscY, R.Left + Px(CardPadX) + Px(DiscSize), DiscY + Px(DiscSize));
-  Canvas.Pen.Style := psSolid;
-  Canvas.Brush.Style := bsClear;
+  FC.Brush.Color := ToneColor(FCards[AIndex].Tone);
+  FC.Ellipse(R.Left + Px(CardPadX), DiscY, R.Left + Px(CardPadX) + Px(DiscSize), DiscY + Px(DiscSize));
+  FC.Pen.Style := psSolid;
+  FC.Brush.Style := bsClear;
   TextX := R.Left + Px(CardPadX) + Px(DiscSize) + Px(Gap);
-  Canvas.Font.Color := FText;
-  Canvas.TextOut(TextX, Y + Px(CardPadY), FitRight(FCards[AIndex].Title, R.Right - Px(CardPadX) - TextX));
+  FC.Font.Color := FText;
+  FC.TextOut(TextX, Y + Px(CardPadY), FitRight(FCards[AIndex].Title, R.Right - Px(CardPadX) - TextX));
   if FCards[AIndex].Detail <> '' then
   begin
-    Canvas.Font := Font;
-    Canvas.Font.Color := FDim;
-    Canvas.TextOut(TextX, Y + Px(CardPadY) + TitleH + 2,
+    FC.Font := Font;
+    FC.Font.Color := FDim;
+    FC.TextOut(TextX, Y + Px(CardPadY) + TitleH + 2,
       FitRight(FCards[AIndex].Detail, R.Right - Px(CardPadX) - TextX));
   end;
   Inc(Y, CardH);
@@ -561,90 +590,90 @@ var
   Meta: string;
 begin
   Row := FRows[AIndex];
-  Canvas.Font := Font;
-  Canvas.Brush.Style := bsClear;
-  TextH := Canvas.TextHeight('Xg');
+  FC.Font := Font;
+  FC.Brush.Style := bsClear;
+  TextH := FC.TextHeight('Xg');
   TextY := ATop + (Px(RowHeight) - TextH) div 2;
   CenterX := Px(Pad) + Px(IconSize) div 2;
   CenterY := ATop + Px(RowHeight) div 2;
   case Row.Kind of
     srHeading:
       begin
-        Canvas.Font.Style := [fsBold];
-        Canvas.Font.Color := FDim;
+        FC.Font.Style := [fsBold];
+        FC.Font.Color := FDim;
         TextY := ATop + Px(RowHeight) - TextH - 6;
-        Canvas.TextOut(Px(Pad), TextY, Row.Caption);
-        Canvas.Pen.Color := FLine;
-        Canvas.Line(Px(Pad), ATop + Px(RowHeight) - 1, Width - Px(Pad), ATop + Px(RowHeight) - 1);
+        FC.TextOut(Px(Pad), TextY, Row.Caption);
+        FC.Pen.Color := FLine;
+        FC.Line(Px(Pad), ATop + Px(RowHeight) - 1, Width - Px(Pad), ATop + Px(RowHeight) - 1);
         Exit;
       end;
     srMore:
       begin
-        Canvas.Font.Color := FDim;
-        Canvas.TextOut(Px(Pad) + Px(IconSize) + Px(Gap) div 2 + 2, TextY, Row.Text);
+        FC.Font.Color := FDim;
+        FC.TextOut(Px(Pad) + Px(IconSize) + Px(Gap) div 2 + 2, TextY, Row.Text);
         Exit;
       end;
   end;
   if AIndex = FHot then
   begin
-    Canvas.Pen.Style := psClear;
-    Canvas.Brush.Style := bsSolid;
-    Canvas.Brush.Color := FHover;
-    Canvas.RoundRect(Px(Pad) div 2, ATop, Width - Px(Pad) div 2, ATop + Px(RowHeight), 8, 8);
-    Canvas.Pen.Style := psSolid;
-    Canvas.Brush.Style := bsClear;
+    FC.Pen.Style := psClear;
+    FC.Brush.Style := bsSolid;
+    FC.Brush.Color := FHover;
+    FC.RoundRect(Px(Pad) div 2, ATop, Width - Px(Pad) div 2, ATop + Px(RowHeight), 8, 8);
+    FC.Pen.Style := psSolid;
+    FC.Brush.Style := bsClear;
   end;
   { The dot: filled in the tone's color, a ring when the tone is none. }
   if Row.Kind = srCommit then
   begin
-    Canvas.Pen.Width := 2;
-    Canvas.Pen.Color := FLine;
+    FC.Pen.Width := 2;
+    FC.Pen.Color := FLine;
     if not Row.First then
-      Canvas.Line(CenterX, ATop, CenterX, CenterY);
+      FC.Line(CenterX, ATop, CenterX, CenterY);
     if not Row.Last then
-      Canvas.Line(CenterX, CenterY, CenterX, ATop + Px(RowHeight));
+      FC.Line(CenterX, CenterY, CenterX, ATop + Px(RowHeight));
   end;
-  Canvas.Pen.Width := 2;
-  Canvas.Brush.Style := bsSolid;
+  FC.Pen.Width := 2;
+  FC.Brush.Style := bsSolid;
   if Row.Tone = stnNone then
   begin
-    Canvas.Pen.Color := FDim;
+    FC.Pen.Color := FDim;
     if AIndex = FHot then
-      Canvas.Brush.Color := FHover
+      FC.Brush.Color := FHover
     else
-      Canvas.Brush.Color := FBack;
+      FC.Brush.Color := FBack;
   end
   else
   begin
-    Canvas.Pen.Color := ToneColor(Row.Tone);
-    Canvas.Brush.Color := ToneColor(Row.Tone);
+    FC.Pen.Color := ToneColor(Row.Tone);
+    FC.Brush.Color := ToneColor(Row.Tone);
   end;
-  Canvas.Ellipse(CenterX - Px(DotSize) div 2 - 1, CenterY - Px(DotSize) div 2 - 1,
+  FC.Ellipse(CenterX - Px(DotSize) div 2 - 1, CenterY - Px(DotSize) div 2 - 1,
     CenterX + Px(DotSize) div 2 + 1, CenterY + Px(DotSize) div 2 + 1);
-  Canvas.Pen.Width := 1;
-  Canvas.Brush.Style := bsClear;
+  FC.Pen.Width := 1;
+  FC.Brush.Style := bsClear;
 
   X := Px(Pad) + Px(IconSize) + Px(Gap) div 2 + 2;
   if Row.Kind = srLabeled then
   begin
-    Canvas.Font.Color := FDim;
-    Canvas.TextOut(X, TextY, Row.Caption);
+    FC.Font.Color := FDim;
+    FC.TextOut(X, TextY, Row.Caption);
     X := Px(Pad) + ALabelWidth;
   end;
   Right := Width - Px(Pad);
   if Row.Commit.Hash = '' then
   begin
-    Canvas.Font.Color := FDim;
-    Canvas.TextOut(X, TextY, FitRight(Row.Text, Right - X));
+    FC.Font.Color := FDim;
+    FC.TextOut(X, TextY, FitRight(Row.Text, Right - X));
     Exit;
   end;
   { The short id at the right, in the link color under the mouse, since
     a click copies it. }
   if AIndex = FHot then
-    Canvas.Font.Color := FLink
+    FC.Font.Color := FLink
   else
-    Canvas.Font.Color := FDim;
-  Canvas.TextOut(Right - Canvas.TextWidth(Row.Commit.Short), TextY, Row.Commit.Short);
+    FC.Font.Color := FDim;
+  FC.TextOut(Right - FC.TextWidth(Row.Commit.Short), TextY, Row.Commit.Short);
   Dec(Right, IdWidth + Px(Gap) + Px(Gap) div 2);
   Meta := Row.Commit.Author;
   if Row.Commit.Date <> '' then
@@ -655,80 +684,86 @@ begin
   end;
   { The subject keeps room for a few words: the author goes first, then
     the date. }
-  if Right - Canvas.TextWidth(Meta) - Px(Gap) - X < Px(SubjectRoom) then
+  if Right - FC.TextWidth(Meta) - Px(Gap) - X < Px(SubjectRoom) then
     Meta := Row.Commit.Date;
-  if Right - Canvas.TextWidth(Meta) - Px(Gap) - X < Px(SubjectRoom) div 2 then
+  if Right - FC.TextWidth(Meta) - Px(Gap) - X < Px(SubjectRoom) div 2 then
     Meta := '';
   if Meta <> '' then
   begin
-    MetaW := Canvas.TextWidth(Meta);
-    Canvas.Font.Color := FDim;
-    Canvas.TextOut(Right - MetaW, TextY, Meta);
+    MetaW := FC.TextWidth(Meta);
+    FC.Font.Color := FDim;
+    FC.TextOut(Right - MetaW, TextY, Meta);
     Dec(Right, MetaW + Px(Gap) + Px(Gap) div 2);
   end;
-  Canvas.Font.Color := FText;
-  Canvas.TextOut(X, TextY, FitRight(Row.Commit.Subject, Right - X));
+  FC.Font.Color := FText;
+  FC.TextOut(X, TextY, FitRight(Row.Commit.Subject, Right - X));
 end;
 
 procedure TGittanSubPage.Paint;
+begin
+  FC := Canvas;
+  PaintContent;
+end;
+
+procedure TGittanSubPage.PaintContent;
 var
   Y, X, TextH, TitleH, IconW, i, LabelW: integer;
   Shown: string;
 begin
-  Canvas.Brush.Style := bsSolid;
-  Canvas.Brush.Color := FBack;
-  Canvas.FillRect(ClientRect);
-  Canvas.Font := Font;
-  Canvas.Brush.Style := bsClear;
-  TextH := Canvas.TextHeight('Xg');
+  FC.Brush.Style := bsSolid;
+  FC.Brush.Color := FBack;
+  FC.FillRect(ClientRect);
+  FC.Font := Font;
+  FC.Brush.Style := bsClear;
+  TextH := FC.TextHeight('Xg');
   Y := Px(Pad);
 
   { The name, then where it comes from: the URL with a globe when it is
     a web address, else a folder, and the branch it follows. }
-  Canvas.Font.Size := TitleFontSize;
-  Canvas.Font.Style := [fsBold];
-  Canvas.Font.Color := FText;
-  TitleH := Canvas.TextHeight('Xg');
-  Canvas.TextOut(Px(Pad), Y, FName);
+  FC.Font.Size := TitleFontSize;
+  FC.Font.Style := [fsBold];
+  FC.Font.Color := FText;
+  TitleH := FC.TextHeight('Xg');
+  FC.TextOut(Px(Pad), Y, FName);
   Inc(Y, TitleH + 4);
-  Canvas.Font := Font;
-  Canvas.Brush.Style := bsClear;
+  FC.Font := Font;
+  FC.Brush.Style := bsClear;
   IconW := TextH - 4 + 5;
   X := Px(Pad);
   FUrlRect := Rect(0, 0, 0, 0);
   if FUrl <> '' then
   begin
     if FWeb <> '' then
-      DrawStatusIcon(Canvas, HintLink, X, Y, TextH, FDim)
+      DrawStatusIcon(FC, HintLink, X, Y, TextH, FDim)
     else
-      DrawStatusIcon(Canvas, HintFolder, X, Y, TextH, FDim);
-    Canvas.Pen.Width := 1;
-    Canvas.Brush.Style := bsClear;
+      DrawStatusIcon(FC, HintFolder, X, Y, TextH, FDim);
+    FC.Pen.Width := 1;
+    FC.Brush.Style := bsClear;
     Inc(X, IconW);
     Shown := FitRight(FUrl, Max(80, (Width - 2 * Px(Pad)) * 2 div 3));
     if FWeb <> '' then
     begin
-      FUrlRect := Rect(X, Y, X + Canvas.TextWidth(Shown), Y + TextH);
-      Canvas.Font.Color := FLink;
+      FUrlRect := Rect(X, Y, X + FC.TextWidth(Shown), Y + TextH);
+      FC.Font.Color := FLink;
       if FUrlHot then
-        Canvas.Font.Style := [fsUnderline];
+        FC.Font.Style := [fsUnderline];
     end
     else
-      Canvas.Font.Color := FText;
-    Canvas.TextOut(X, Y, Shown);
-    Canvas.Font.Style := [];
-    Inc(X, Canvas.TextWidth(Shown) + Px(Gap) * 2);
+      FC.Font.Color := FText;
+    FC.TextOut(X, Y, Shown);
+    FC.Font.Style := [];
+    Inc(X, FC.TextWidth(Shown) + Px(Gap) * 2);
   end;
-  if X + IconW + Canvas.TextWidth(FBranchText) > Width - Px(Pad) then
+  if X + IconW + FC.TextWidth(FBranchText) > Width - Px(Pad) then
   begin
     Inc(Y, TextH + 6);
     X := Px(Pad);
   end;
-  DrawStatusIcon(Canvas, HintBranch, X, Y, TextH, FDim);
-  Canvas.Pen.Width := 1;
-  Canvas.Brush.Style := bsClear;
-  Canvas.Font.Color := FDim;
-  Canvas.TextOut(X + IconW, Y, FitRight(FBranchText, Width - Px(Pad) - X - IconW));
+  DrawStatusIcon(FC, HintBranch, X, Y, TextH, FDim);
+  FC.Pen.Width := 1;
+  FC.Brush.Style := bsClear;
+  FC.Font.Color := FDim;
+  FC.TextOut(X + IconW, Y, FitRight(FBranchText, Width - Px(Pad) - X - IconW));
   Inc(Y, TextH + Px(Pad));
 
   for i := 0 to High(FCards) do
@@ -751,13 +786,7 @@ begin
       Inc(Y, 4);
   end;
 
-  { FitHeight sizes the page from the paint before, which a new width
-    may have changed: tiles wrapped into fewer rows leave it too tall.
-    The height follows what was painted, up or down; it does not depend
-    on the height, so this paint is the last. }
   FContentHeight := Y + Px(Pad);
-  if Height <> Max(FContentHeight, Constraints.MinHeight) then
-    Height := Max(FContentHeight, Constraints.MinHeight);
 end;
 
 procedure TGittanSubPage.MouseMove(Shift: TShiftState; X, Y: integer);

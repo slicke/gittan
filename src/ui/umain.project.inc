@@ -25,6 +25,7 @@ begin
   FProjectPage.OnIgnore := @ProjectPageIgnore;
   FProjectPage.OnRunCommand := @ProjectPageRun;
   FProjectPage.OnPickKinds := @ProjectPagePickKinds;
+  FProjectPage.OnShowSubmodule := @ProjectPageShowSubmodule;
   FKindsPopup := TGittanPopupList.Create(Self);
   FKindsPopup.Parent := Self;
   FKindsPopup.OnPick := @KindsPopupPick;
@@ -57,8 +58,10 @@ begin
     FProjectPage.SetRepository('', '');
     Exit;
   end;
+  FProjectRemotes := SubmoduleInfosKey;
   Context := TGittanGitProjectContext.Create(FRepo.Root);
   try
+    Context.Remotes := FSubInfos;
     Sections := ProjectSections(FRepoProjects, Context);
   finally
     Context.Free;
@@ -107,6 +110,31 @@ procedure TRepoFrame.ProjectPageOpenUrl(Sender: TObject; const AText: string);
 begin
   if IsWebUrl(AText) then
     OpenURL(Trim(AText));
+end;
+
+{ A submodule's cell: its page, with the commits it moved by since
+  ASince when the cell told a move. }
+procedure TRepoFrame.ProjectPageShowSubmodule(Sender: TObject; const APath, ASince: string);
+var
+  i: integer;
+begin
+  i := SubmoduleAt(APath);
+  if i >= 0 then
+    ShowSubmodule(i, ASince);
+end;
+
+{ After a round of submodule jobs: the page tells what the remotes hold,
+  so it is built again when that changed, now if it shows. }
+procedure TRepoFrame.ProjectRemotesDone;
+begin
+  if FProjectRemotes = SubmoduleInfosKey then
+    Exit;
+  FProjectStale := True;
+  if (FView = gvProject) and not FProjectReloadQueued then
+  begin
+    FProjectReloadQueued := True;
+    Application.QueueAsyncCall(@ReloadProjectAsync, 0);
+  end;
 end;
 
 { A button of a section: its command runs as a command of the Commands

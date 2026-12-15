@@ -294,7 +294,17 @@ type
     function GitlinkAt(const APath, ARef: string): string; override;
     function Describe(const APath, ACommit: string): string; override;
     function ReadAt(const APath: string): string; override;
+    function CountMoved(const APath, AOld, ATo: string; out AAdded, ARemoved: integer): boolean;
+      override;
   end;
+
+function TFakeContext.CountMoved(const APath, AOld, ATo: string;
+  out AAdded, ARemoved: integer): boolean;
+begin
+  AAdded := 8;
+  ARemoved := 0;
+  Result := (APath = 'vendor/a') and (AOld = 'aaaaaaaaaa') and (ATo = 'bbbbbbbbbb');
+end;
 
 function TFakeContext.Submodules: TGittanSubmodules;
 begin
@@ -356,7 +366,9 @@ begin
   finally
     C.Free;
   end;
-  AssertEquals('Trndi.lpi · 23.0.0.248 · 3 build modes · 4 packages', Sec.Detail);
+  AssertEquals('Trndi.lpi', Sec.Detail);
+  AssertTrue('the title, the version and so on', Sec.Blocks[0].Kind = pbLine);
+  AssertEquals('version 23.0.0.248', Sec.Blocks[0].Rows[0].Cells[1].Text);
   { mypkg and ghostpkg added, the version of atsynedit asked for, oldpkg
     removed, and the submodule moved. }
   AssertEquals('5 changed since v1', Sec.State);
@@ -399,6 +411,7 @@ procedure TProjLazarusTest.TestSectionMove;
 var
   C: TFakeContext;
   Sec: TGittanProjectSection;
+  Infos: TGittanSubmoduleInfos;
   i: integer;
 begin
   { The same packages as at the tag: the move alone is the change. }
@@ -408,6 +421,12 @@ begin
   Put('vendor/a/atsynedit_package.lpk', '<CONFIG/>');
   Put('oldpkg.lpk', '<CONFIG/>');
   C := TFakeContext.Create(FDir, 'v1', nil);
+  SetLength(Infos, 1);
+  Infos[0] := Default(TGittanSubmoduleInfo);
+  Infos[0].Path := 'vendor/a';
+  Infos[0].State := smBehind;
+  Infos[0].Behind := 3;
+  C.Remotes := Infos;
   try
     Sec := TGittanLazarusKind.Section(C, 'a.lpi');
   finally
@@ -417,8 +436,17 @@ begin
   for i := 0 to High(Sec.Blocks) do
     if Sec.Blocks[i].Title = 'Packages' then
     begin
-      AssertEquals('2.0 → 2.1', Sec.Blocks[i].Rows[1].Cells[4].Text);
+      AssertEquals('Since v1', Sec.Blocks[i].Columns[4]);
+      AssertEquals('2.0 → 2.1 · 8 commits', Sec.Blocks[i].Rows[1].Cells[4].Text);
       AssertTrue(Sec.Blocks[i].Rows[1].Cells[4].Style = psLink);
+      AssertEquals('vendor/a', Sec.Blocks[i].Rows[1].Cells[4].Submodule);
+      AssertEquals('aaaaaaaaaa', Sec.Blocks[i].Rows[1].Cells[4].SinceCommit);
+      { What the remote holds, from the context. }
+      AssertEquals('3 behind', Sec.Blocks[i].Rows[1].Cells[5].Text);
+      AssertTrue(Sec.Blocks[i].Rows[1].Cells[5].Style = psWarn);
+      AssertEquals('vendor/a', Sec.Blocks[i].Rows[1].Cells[5].Submodule);
+      AssertEquals('', Sec.Blocks[i].Rows[1].Cells[5].SinceCommit);
+      AssertEquals('no submodule', '', Sec.Blocks[i].Rows[0].Cells[5].Text);
     end;
 end;
 

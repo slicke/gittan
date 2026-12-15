@@ -19,6 +19,8 @@
 
 ### Changed
 
+- The Project page of a Lazarus project says which packages are behind their remote, and how many commits each one moved since the last tag; a click on a move lists those commits on the submodule's page. The title, version and units are on one line, a column with nothing in it is not shown, and the changes and buttons, for every kind of project, stand beside their row rather than at the window's right edge.
+- Back from a submodule's page returns to the page it was opened from.
 - Fetch in the list under the status bar's "Up to date" says when the remote was last checked, and comes first when there is nothing to pull or push.
 - The tiles on the Repository page say what is going on: the commits of the last week, how many branches are merged into the default branch, the newest tag's age, the lines in all files, and, in amber, how many submodules are behind their remote. A tile that can be clicked has a chevron in its corner. The date of the first commit and the size of the objects moved up beside the path, and a repository with one author no longer shows a bar of 100 % for them.
 - The composition on the Repository page is one bar split between code, tests, documentation and configuration, with their files, lines and shares close together under it. In a wide window the remotes and the contributors are beside it instead of under it.
@@ -49,6 +51,7 @@
 
 ### Fixed
 
+- A submodule's page is no longer shown scrolled past its title on macOS after a longer one.
 - Two review comments at the top of a file, or two on one line from a pull request and an AI review, no longer paint over each other.
 - A new symbolic link that git does not track yet shows as the one line git keeps of it, where it leads. It showed the text of the file it leads to, which may lie outside the repository.
 - The editor's zoom is kept for the next start. A zoom applies to every tab, so a tab left at another zoom no longer puts that one back when Gittan closes.

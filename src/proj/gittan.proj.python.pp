@@ -513,7 +513,6 @@ begin
     if Std.Blocks[i].Kind <> pbChecks then
       AddBlock(Result, Std.Blocks[i]);
   Scripts := ProjectBlock(pbTable, rsScripts);
-  Scripts.RightLast := True;
   for i := 0 to High(Info.Scripts) do
     AddRow(Scripts, ProjectRow([ProjectCell(Info.Scripts[i].Name, psStrong),
       ProjectCell(Info.Scripts[i].Target, psDim), RunButton(Info.Scripts[i].Name)]));

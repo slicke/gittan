@@ -372,7 +372,6 @@ begin
   AddBlock(Result, Facts);
   { The binaries, each with a button that runs it. }
   Bins := ProjectBlock(pbTable, rsBinaries);
-  Bins.RightLast := True;
   for i := 0 to High(Info.Binaries) do
     AddRow(Bins, ProjectRow([ProjectCell(Info.Binaries[i], psStrong), ProjectNameButton(Info.Binaries[i],
       rsRunBin, 'run:' + Info.Binaries[i], 'cargo run --bin ' + ShellName(Info.Binaries[i]))]));
@@ -385,7 +384,6 @@ begin
     if Info.Features[i].Name = 'default' then
       Default := Info.Features[i].Enables;
   Feats := ProjectBlock(pbTable, rsFeatures);
-  Feats.RightLast := True;
   for i := 0 to High(Info.Features) do
   begin
     if Info.Features[i].Name = 'default' then

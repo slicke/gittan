@@ -384,6 +384,15 @@ begin
     #0 + BoolToStr(AInfo.Initialized, True);
 end;
 
+function TRepoFrame.SubmoduleInfosKey: string;
+var
+  i: integer;
+begin
+  Result := '';
+  for i := 0 to High(FSubInfos) do
+    Result := Result + FSubInfos[i].Path + #0 + SubmoduleInfoKey(FSubInfos[i]) + #1;
+end;
+
 procedure TRepoFrame.SubmoduleJobDone(Sender: TObject);
 var
   Job: TGittanSubmoduleJob;
@@ -408,13 +417,14 @@ begin
       if Node <> nil then
         Node.Text := SubmoduleRowText(i);
       if (FView = gvSubmodule) and (FSubShown = FSubmodules[i].Path) and not Same then
-        ShowSubmodule(i);
+        ShowSubmodule(i, FSubSince);
       Break;
     end;
   { The count of newer ones in the header. }
   if FSubJobs.Count = 0 then
   begin
     FillSubmoduleTree;
+    ProjectRemotesDone;
     FSubTimer.Enabled := True;
   end;
 end;
@@ -436,9 +446,12 @@ end;
 { Shows submodule AIndex on its page in the summary's box, under the
   file header, which names it, with an Open pill that opens it as a
   repository of its own when it is checked out and an Update pill while
-  it is not checked out at the recorded commit. The page keeps its
+  it is not checked out at the recorded commit. With ASince, a commit of
+  the submodule (the one at the last tag, from the Project page), the
+  page tells how the recorded commit differs from that one instead of
+  how the submodule moved in the changes shown. The page keeps its
   scroll position while it shows the same submodule. }
-procedure TRepoFrame.ShowSubmodule(AIndex: integer);
+procedure TRepoFrame.ShowSubmodule(AIndex: integer; const ASince: string);
 var
   Sub: TGittanSubmodule;
   Info: TGittanSubmoduleInfo;
@@ -462,7 +475,11 @@ begin
   Change := Default(TGittanSubmoduleChange);
   if AIndex <= High(FSubChanges) then
     Change := FSubChanges[AIndex];
-  Same := (FView = gvSubmodule) and FSubPage.Visible and (FSubPage.Path = Sub.Path);
+  if ASince <> '' then
+    Change := CompareSubmoduleCommits(FRepo.Root, Sub, ASince, Sub.Recorded);
+  Same := (FView = gvSubmodule) and FSubPage.Visible and (FSubPage.Path = Sub.Path) and
+    (FSubSince = ASince);
+  FSubSince := ASince;
   LeaveEditorViews;
   FSummary.Notice := '';
   FCurrentPath := '';
@@ -532,7 +549,7 @@ begin
   for i := 0 to High(FSubmodules) do
     if FSubmodules[i].Path = FSubShown then
     begin
-      ShowSubmodule(i);
+      ShowSubmodule(i, FSubSince);
       Exit;
     end;
   ShowSummary;

@@ -856,10 +856,13 @@ type
     FSubHeader: TGittanSectionHeader;
     FSubTree: TTreeView;
     FSubmodules: TGittanSubmodules;
-    FSubInfos: array of TGittanSubmoduleInfo;
+    FSubInfos: TGittanSubmoduleInfos;
     FSubChanges: array of TGittanSubmoduleChange;
     FSubJobs: TList;
     FSubKey, FSubShown: string;
+    { The commit the shown submodule is compared from, '' for how it
+      moved in the changes shown. }
+    FSubSince: string;
     { Asks the remotes again SubmodulePoll ms after the last job of a
       round finished; off while no repository is open. }
     FSubTimer: TTimer;
@@ -1085,6 +1088,9 @@ type
     end;
     FTermLinkNext: integer;
     FProjectStale, FProjectReloadQueued: boolean;
+    { What the remotes held when the sections were built
+      (SubmoduleInfosKey). }
+    FProjectRemotes: string;
     { The list of the kinds of project to pick from, under the page's
       chip. }
     FKindsPopup: TGittanPopupList;
@@ -1789,6 +1795,8 @@ type
     procedure ProjectPageOpenUrl(Sender: TObject; const AText: string);
     procedure ProjectPageIgnore(Sender: TObject; const ACheck: TGittanProjectCheck);
     procedure ProjectPageRun(Sender: TObject; const AProject, AName, ACommand: string);
+    procedure ProjectPageShowSubmodule(Sender: TObject; const APath, ASince: string);
+    procedure ProjectRemotesDone;
     procedure ProjectPagePickKinds(Sender: TObject; const AScreenRect: TRect);
     procedure KindsPopupPick(Sender: TObject; AIndex: integer);
     function ProjectKindNames: string;
@@ -2837,7 +2845,9 @@ type
     procedure AbandonSubmoduleJobs;
     procedure SubmoduleJobDone(Sender: TObject);
     procedure SubTreeSelectionChanged(Sender: TObject);
-    procedure ShowSubmodule(AIndex: integer);
+    procedure ShowSubmodule(AIndex: integer; const ASince: string = '');
+    { What the jobs found, to tell whether it changed. }
+    function SubmoduleInfosKey: string;
     procedure OpenShownSubmodule;
     procedure RestoreSubmodule;
     function CanSubmoduleAction: boolean;
@@ -8591,6 +8601,7 @@ begin
   FSubInfos := nil;
   FSubKey := '';
   FSubShown := '';
+  FSubSince := '';
   { Its failures are not this one's. }
   FBanner.Clear;
   FLfsChecked := '';
