@@ -354,6 +354,8 @@ const
   Gap = 10;
   ChipPadX = 6;
   ChipPadY = 2;
+  { How far the fill under the mouse reaches past a part's sides. }
+  HotPad = 3;
   ChevronWidth = 12;
   { Between an icon and its text. }
   IconGap = 5;
@@ -1438,16 +1440,45 @@ var
       Result := IconW;
   end;
 
+  { Darker than the bar: much so on a dark one, a shade on a light one,
+    where the text is dark. }
+  function HotFill: TColor;
+  begin
+    if ColorLuminance(ColorToRGB(FBack)) < 128 then
+      Result := MixColor(FBack, clBlack, 0.6)
+    else
+      Result := MixColor(FBack, clBlack, 0.1);
+  end;
+
   function ChipRect(AX, AY, AWidth, AHeight: integer): TRect;
   begin
     Result := Rect(AX, AY, AX + AWidth, AY + AHeight);
   end;
 
-  { The fill under the mouse, for a part that answers a click. }
+  { The fill under the mouse, for a part that answers a click: a pill as
+    the primary button's, darker than the bar, reaching a little past the
+    part so the round ends leave its text room. A part of two rows has
+    the corners of one. }
   procedure DrawHot(APart: TGittanStatusPart);
+  var
+    R: TRect;
+  begin
+    if (FHot <> APart) or not Clickable(APart) then
+      Exit;
+    R := FRects[APart];
+    InflateRect(R, Px(HotPad), 0);
+    SmoothRoundRect(Canvas, R, Min(R.Height, TextH + 2 * Px(ChipPadY)), HotFill,
+      GetCanvasScaleFactor);
+    Canvas.Brush.Style := bsClear;
+  end;
+
+  { A dimmed part's color: in full on the fill under the mouse. }
+  function DimInk(APart: TGittanStatusPart): TColor;
   begin
     if (FHot = APart) and Clickable(APart) then
-      FillHover(Canvas, FRects[APart], Px(6), FHover);
+      Result := FText
+    else
+      Result := FDim;
   end;
 
   function BadgeWidth(const S: string): integer;
@@ -1483,6 +1514,8 @@ var
     FRects[APart] := ChipRect(AX - Px(ChipPadX), AY - Px(ChipPadY), Canvas.TextWidth(S) +
       2 * Px(ChipPadX), TextH + 2 * Px(ChipPadY));
     DrawHot(APart);
+    if (FHot = APart) and Clickable(APart) then
+      AColor := FText;
     Canvas.Font.Color := AColor;
     Canvas.TextOut(AX, AY, S);
   end;
@@ -1500,7 +1533,7 @@ var
     begin
       Canvas.Pen.Style := psClear;
       Canvas.Brush.Style := bsSolid;
-      Canvas.Brush.Color := FHover;
+      Canvas.Brush.Color := HotFill;
       Canvas.Ellipse(R);
       Canvas.Pen.Style := psSolid;
       Canvas.Brush.Style := bsClear;
@@ -1748,12 +1781,12 @@ var
         FRects[spPull] := Rect(X1 - Px(ChipPadX), Row2Y, X1 + PullRow2Width + Px(ChipPadX),
           Row2Y + TextH + Px(ChipPadY));
         DrawHot(spPull);
-        Canvas.Font.Color := FDim;
+        Canvas.Font.Color := DimInk(spPull);
         Canvas.TextOut(X1, Row2Y, OldPull);
         PullMarks(X1 + Canvas.TextWidth(OldPull), Row2Y, Px(Gap) div 2, True);
       end;
       DrawHot(spNewPull);
-      DrawStatusIcon(Canvas, HintPull, AX + Px(ChipPadX), Y1, TextH, FDim);
+      DrawStatusIcon(Canvas, HintPull, AX + Px(ChipPadX), Y1, TextH, DimInk(spNewPull));
       Canvas.Font.Color := FText;
       Canvas.TextOut(X1, Y1, FNewPull);
       Exit;
@@ -1764,10 +1797,10 @@ var
     else
       FRects[spPull] := ChipRect(AX, Y1 - Px(ChipPadY), AWidth, TextH + 2 * Px(ChipPadY));
     DrawHot(spPull);
-    DrawStatusIcon(Canvas, HintPull, AX + Px(ChipPadX), Y1, TextH, FDim);
+    DrawStatusIcon(Canvas, HintPull, AX + Px(ChipPadX), Y1, TextH, DimInk(spPull));
     if FPullDim then
     begin
-      Canvas.Font.Color := FDim;
+      Canvas.Font.Color := DimInk(spPull);
       Canvas.TextOut(X1, Y1, OldPull);
       PullMarks(X1 + Canvas.TextWidth(OldPull), Y1, Px(Gap) div 2, True);
       Exit;
@@ -1784,7 +1817,7 @@ var
       PullMarks(X1 + Canvas.TextWidth(FPull + PullTitle), Y1, Px(Gap) div 2, True)
     else
     begin
-      Canvas.Font.Color := FDim;
+      Canvas.Font.Color := DimInk(spPull);
       Canvas.TextOut(X1, Row2Y, FPullNote);
       PullMarks(X1 + Canvas.TextWidth(FPullNote), Row2Y, Px(Gap) div 2, True);
     end;
@@ -2122,16 +2155,23 @@ begin
           with the middle of the small letters, a little under the row's. }
         Y := Row2Y;
         W := Y + TextH div 2 + Px(1);
-        Canvas.Pen.Color := MixColor(FBack, FDim, 0.6);
-        Canvas.Line(X + Px(ElbowLeft), W - Px(ElbowHeight), X + Px(ElbowLeft), W);
-        Canvas.Line(X + Px(ElbowLeft), W, X + Px(ElbowLeft) + Px(ElbowWidth), W);
+        { The fill under the mouse takes its place. }
+        if FHot <> spBranch then
+        begin
+          Canvas.Pen.Color := MixColor(FBack, FDim, 0.6);
+          Canvas.Line(X + Px(ElbowLeft), W - Px(ElbowHeight), X + Px(ElbowLeft), W);
+          Canvas.Line(X + Px(ElbowLeft), W, X + Px(ElbowLeft) + Px(ElbowWidth), W);
+        end;
         W := FRects[spRepo].Right;
         Inc(X, Px(ElbowIndent));
       end;
       FRects[spBranch] := ChipRect(X, Y - Px(ChipPadY), IconW + Canvas.TextWidth(Branch) +
         Px(ChevronWidth) + 2 * Px(ChipPadX), TextH + 2 * Px(ChipPadY));
+      { Not over the foot of the name's letters. }
+      if Y = Row2Y then
+        FRects[spBranch].Top := Y;
       DrawHot(spBranch);
-      DrawStatusIcon(Canvas, HintBranch, X + Px(ChipPadX), Y, TextH, FDim);
+      DrawStatusIcon(Canvas, HintBranch, X + Px(ChipPadX), Y, TextH, DimInk(spBranch));
       { A little dimmer than the name over it, in full under the mouse. }
       if FHot = spBranch then
         Canvas.Font.Color := FText
@@ -2139,7 +2179,7 @@ begin
         Canvas.Font.Color := MixColor(FDim, FText, 0.45);
       Canvas.TextOut(X + Px(ChipPadX) + IconW, Y, Branch);
       DrawChevron(Canvas, X + Px(ChipPadX) + IconW + Canvas.TextWidth(Branch) + Px(ChevronWidth) div 2,
-        Y + TextH div 2, FDim);
+        Y + TextH div 2, DimInk(spBranch));
       W := Max(W, FRects[spBranch].Right);
       if ShowBase and (Base <> '') then
       begin
@@ -2160,8 +2200,8 @@ begin
       FRects[spStash] := ChipRect(X, Y - Px(ChipPadY), IconW +
         Canvas.TextWidth(IntToStr(FStashes)) + 2 * Px(ChipPadX), TextH + 2 * Px(ChipPadY));
       DrawHot(spStash);
-      DrawStatusIcon(Canvas, HintStash, X + Px(ChipPadX), Y, TextH, FDim);
-      Canvas.Font.Color := FDim;
+      DrawStatusIcon(Canvas, HintStash, X + Px(ChipPadX), Y, TextH, DimInk(spStash));
+      Canvas.Font.Color := DimInk(spStash);
       Canvas.TextOut(X + Px(ChipPadX) + IconW, Y, IntToStr(FStashes));
       X := FRects[spStash].Right;
     end;
@@ -2188,7 +2228,7 @@ begin
     else
     begin
       DrawHot(spTerminal);
-      DrawStatusIcon(Canvas, HintTerminal, Right - W + Px(ChipPadX), Y, TextH, FDim);
+      DrawStatusIcon(Canvas, HintTerminal, Right - W + Px(ChipPadX), Y, TextH, DimInk(spTerminal));
     end;
     Dec(Right, W + Px(Gap));
   end;
@@ -2199,7 +2239,7 @@ begin
     W := IconW + Canvas.TextWidth(FZoom) + 2 * Px(ChipPadX);
     FRects[spZoom] := ChipRect(Right - W, Y - Px(ChipPadY), W, TextH + 2 * Px(ChipPadY));
     DrawHot(spZoom);
-    DrawStatusIcon(Canvas, HintZoom, Right - W + Px(ChipPadX), Y, TextH, FDim);
+    DrawStatusIcon(Canvas, HintZoom, Right - W + Px(ChipPadX), Y, TextH, DimInk(spZoom));
     if FHot = spZoom then
       Canvas.Font.Color := FText
     else if FZoomDim then
@@ -2226,8 +2266,8 @@ begin
     W := IconW + Canvas.TextWidth(FFiles) + 2 * Px(ChipPadX);
     FRects[spFiles] := ChipRect(Right - W, Y - Px(ChipPadY), W, TextH + 2 * Px(ChipPadY));
     DrawHot(spFiles);
-    DrawStatusIcon(Canvas, HintFile, Right - W + Px(ChipPadX), Y, TextH, FDim);
-    Canvas.Font.Color := FDim;
+    DrawStatusIcon(Canvas, HintFile, Right - W + Px(ChipPadX), Y, TextH, DimInk(spFiles));
+    Canvas.Font.Color := DimInk(spFiles);
     Canvas.TextOut(Right - W + Px(ChipPadX) + IconW, Y, FFiles);
     Dec(Right, W + Px(Gap));
   end;
@@ -2286,7 +2326,7 @@ begin
       DrawMeet(FRects[spSync], TextAlpha);
     if TextAlpha > 0 then
     begin
-      Canvas.Font.Color := MixColor(FBack, FDim, TextAlpha);
+      Canvas.Font.Color := MixColor(FBack, DimInk(spSync), TextAlpha);
       Canvas.TextOut(X + Px(ChipPadX), Y, TrackText);
       DrawChevron(Canvas, FRects[spSync].Right - Px(ChipPadX) - Px(ChevronWidth) div 2,
         Y + TextH div 2, Canvas.Font.Color);
