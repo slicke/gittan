@@ -39,8 +39,8 @@ type
     branch stands, or a message or a progress), and the right zone, which ends
     with the terminal's button. }
   TGittanStatusPart = (spNone, spRepo, spBranch, spBase, spBaseClose, spStash, spLeft,
-    spPrimary, spRight, spSync, spMessage, spProgress, spUpdate, spPull, spPosition, spZoom,
-    spFiles, spTerminal);
+    spPrimary, spRight, spSync, spMessage, spProgress, spUpdate, spNewPull, spPull, spFiles,
+    spPosition, spZoom, spTerminal);
 
   {** How a message or the pull request reads: in the text color, or
     in green, amber or red. }
@@ -90,7 +90,7 @@ type
   TGittanStatusBar = class(TCustomControl)
   private
     FZoomDim: boolean;
-    FTitle, FBranch, FBase, FPull, FPullNote, FFiles, FPosition, FZoom, FUpdate: string;
+    FTitle, FBranch, FBase, FPull, FPullTitle, FNewPull, FPullNote, FFiles, FPosition, FZoom, FUpdate: string;
     FSync, FOperation, FMessage, FProgressText, FProgressIcon: string;
     FPullChecks, FPullOpen, FPullThreads, FStashes: integer;
     FProgressPos, FProgressTotal, FOperationPos, FOperationTotal: integer;
@@ -186,14 +186,18 @@ type
       with the line filled APos of ATotal when ATotal is above 0; '' for
       nothing. }
     procedure SetOperation(const AText: string; APos, ATotal: integer);
-    {** The pull request: its number ("#12", '' for none), its state
+    {** The pull request: its number ("#12", '' for none) and title over a
+      dimmer row with the rest, its state
       ("Approved", "Draft", '' for none) and its checks: an icon in
       ATone (a check for stGood, a cross for stBad, a clock for stWarn,
       none for stNormal) with AChecks after it when above 0, the failing
-      or pending ones. ADim dims all of it and leaves the checks out, for
-      one that is merged or closed. }
-    procedure SetPull(const ANumber, ANote: string; ATone: TGittanStatusTone;
+      or pending ones. ADim dims all of it, on one row without the title
+      and the checks, for one that is merged or closed. }
+    procedure SetPull(const ANumber, ATitle, ANote: string; ATone: TGittanStatusTone;
       AChecks: integer; ADim: boolean = False);
+    {** AText, a step to take (spNewPull), over the pull request, which is
+      merged or closed, as the branch has gone on since; '' for none. }
+    procedure SetNewPull(const AText: string);
     {** The review threads of the pull request: a speech bubble after the
       checks, in the accent color with AOpen after it while threads are
       open, dimmed when all AAll are resolved or outdated, none without
@@ -270,7 +274,7 @@ function StatusButton(const ACaption, AIcon: string; ATone: TGittanStatusTone = 
   it is enabled, the base while it has actions. }
 const
   StatusClickable = [spRepo, spBranch, spStash, spLeft, spPrimary, spRight, spSync,
-    spUpdate, spPull, spZoom, spFiles, spTerminal];
+    spUpdate, spNewPull, spPull, spZoom, spFiles, spTerminal];
 
   {** Markers at the start of a hint line, drawn as icons: a green check,
     a red cross, an amber clock, a globe for a link, two arrows for a
@@ -391,6 +395,8 @@ const
   { How the branch stands is cut to this, or to TrackNarrow. }
   SyncMax = 320;
   BranchMax = 200;
+  { And the pull request's title to this. }
+  PullTitleMax = 190;
 
 function StatusButton(const ACaption, AIcon: string; ATone: TGittanStatusTone;
   AEnabled: boolean; const AText: string): TGittanStatusButton;
@@ -1062,7 +1068,7 @@ begin
   Invalidate;
 end;
 
-procedure TGittanStatusBar.SetPull(const ANumber, ANote: string;
+procedure TGittanStatusBar.SetPull(const ANumber, ATitle, ANote: string;
   ATone: TGittanStatusTone; AChecks: integer; ADim: boolean);
 begin
   if ADim then
@@ -1078,7 +1084,13 @@ begin
     Invalidate;
   end;
   Change(FPull, ANumber);
+  Change(FPullTitle, ATitle);
   Change(FPullNote, ANote);
+end;
+
+procedure TGittanStatusBar.SetNewPull(const AText: string);
+begin
+  Change(FNewPull, AText);
 end;
 
 procedure TGittanStatusBar.SetPullThreads(AOpen, AAll: integer);
@@ -1374,7 +1386,7 @@ var
   P: TGittanStatusPart;
   TextH, IconW, X, Y, W, Right, LeftW, MidW, RightW, MidX, MidTop, MidH: integer;
   Row1Y, Row2Y, TrackW, SyncW, Avail, Step, TrackLeft, Fill, BusyW, BusyY: integer;
-  ShowName, ShowBase, ShowStash, ShowPull, ShowPullNote, ShowFiles, ShowPosition,
+  ShowName, ShowBase, ShowStash, ShowPull, ShowPullTitle, ShowPullNote, ShowFiles, ShowPosition,
     ShowZoom, ShowUpdate, ShowTerm, ShowTrack, TransportShown, TrackSync, TrackLine, TrackBusy,
     BusyTop: boolean;
   Title, Branch, Base, TrackText, TrackIcon, Checks, Threads: string;
@@ -1579,16 +1591,169 @@ var
     end;
   end;
 
+  { The pull request's title as it is shown, with the space before it. }
+  function PullTitle: string;
+  begin
+    Result := '';
+    if ShowPullTitle and not FPullDim and (FPullTitle <> '') then
+      Result := ' ' + Ellipsize(Canvas, FPullTitle, Px(PullTitleMax));
+  end;
+
+  { Its state, checks and review threads are on a row of their own under
+    the number while it has a state and there is room for them, else the
+    marks end the first row, where a check alone looked lost; one merged
+    or closed has such a row only under the step that follows it. }
+  function PullRows: boolean;
+  begin
+    if FNewPull <> '' then
+      Result := ShowPullNote
+    else
+      Result := ShowPullNote and not FPullDim and (FPullNote <> '');
+  end;
+
+  { The checks, an icon in their tone with the count of the failing or
+    pending ones, and the threads, a speech bubble with the count of the
+    open ones, from AX on row AY, AGap before the first; where they end.
+    Without ADraw they are only measured. }
+  function PullMarks(AX, AY, AGap: integer; ADraw: boolean): integer;
+  begin
+    Result := AX;
+    if FPullTone <> stNormal then
+    begin
+      Inc(Result, AGap);
+      AGap := Px(Gap) div 2;
+      if ADraw then
+        case FPullTone of
+          stGood: DrawStatusIcon(Canvas, HintPassed, Result, AY, TextH, FTones[stGood]);
+          stBad: DrawStatusIcon(Canvas, HintFailed, Result, AY, TextH, FTones[stBad]);
+          stWarn: DrawStatusIcon(Canvas, HintPending, Result, AY, TextH, FTones[stWarn]);
+        end;
+      Inc(Result, IconW - Px(IconGap));
+      if Checks <> '' then
+      begin
+        Inc(Result, Px(2));
+        Canvas.Font.Color := FTones[FPullTone];
+        if ADraw then
+          Canvas.TextOut(Result, AY, Checks);
+        Inc(Result, Canvas.TextWidth(Checks));
+      end;
+    end;
+    if FPullThreads > 0 then
+    begin
+      Inc(Result, AGap);
+      if (FPullOpen > 0) and not FPullDim then
+        Canvas.Font.Color := FAccent
+      else
+        Canvas.Font.Color := FDim;
+      if ADraw then
+        DrawStatusIcon(Canvas, HintComment, Result, AY, TextH, Canvas.Font.Color);
+      Inc(Result, IconW - Px(IconGap));
+      if Threads <> '' then
+      begin
+        Inc(Result, Px(2));
+        if ADraw then
+          Canvas.TextOut(Result, AY, Threads);
+        Inc(Result, Canvas.TextWidth(Threads));
+      end;
+    end;
+  end;
+
+  { The number of one merged or closed, with its state. }
+  function OldPull: string;
+  begin
+    Result := FPull;
+    if ShowPullNote and (FPullNote <> '') then
+      Result := Result + ' ' + FPullNote;
+  end;
+
+  { The second row, after the icon's room. }
+  function PullRow2Width: integer;
+  begin
+    if FNewPull <> '' then
+      Exit(PullMarks(Canvas.TextWidth(OldPull), 0, Px(Gap) div 2, False));
+    Result := PullMarks(Canvas.TextWidth(FPullNote), 0, Px(Gap) div 2, False);
+  end;
+
   function PullWidth: integer;
   begin
-    Result := IconW + Canvas.TextWidth(FPull);
-    if ShowPullNote and (FPullNote <> '') then
-      Inc(Result, Px(Gap) div 2 + Canvas.TextWidth(FPullNote));
-    if FPullTone <> stNormal then
-      Inc(Result, Px(Gap) div 2 + IconW - Px(IconGap) + Canvas.TextWidth(Checks));
-    if FPullThreads > 0 then
-      Inc(Result, Px(Gap) div 2 + IconW - Px(IconGap) + Canvas.TextWidth(Threads));
-    Inc(Result, 2 * Px(ChipPadX));
+    if FNewPull <> '' then
+      Result := Canvas.TextWidth(FNewPull)
+    else if FPullDim then
+      Result := PullMarks(Canvas.TextWidth(OldPull), 0, Px(Gap) div 2, False)
+    else
+    begin
+      Result := Canvas.TextWidth(FPull + PullTitle);
+      if not PullRows then
+        Result := PullMarks(Result, 0, Px(Gap) div 2, False);
+    end;
+    if PullRows then
+      Result := Max(Result, PullRow2Width);
+    Inc(Result, IconW + 2 * Px(ChipPadX));
+  end;
+
+  { The pull request in AWidth from AX: the step that follows one merged
+    or closed, or the number and the title, over the row of the rest. }
+  procedure DrawPull(AX, AWidth: integer);
+  var
+    Y1, X1: integer;
+  begin
+    X1 := AX + Px(ChipPadX) + IconW;
+    if PullRows then
+      Y1 := Row1Y
+    else
+      Y1 := (Height - TextH) div 2;
+    if FNewPull <> '' then
+    begin
+      { Two parts, as the name and the branch are. }
+      FRects[spNewPull] := ChipRect(AX, Y1 - Px(ChipPadY), IconW + Canvas.TextWidth(FNewPull) +
+        2 * Px(ChipPadX), TextH + 2 * Px(ChipPadY));
+      if PullRows then
+      begin
+        { The rows lie closer than their chips are high. }
+        FRects[spNewPull].Bottom := Row2Y - 1;
+        FRects[spPull] := Rect(X1 - Px(ChipPadX), Row2Y, X1 + PullRow2Width + Px(ChipPadX),
+          Row2Y + TextH + Px(ChipPadY));
+        DrawHot(spPull);
+        Canvas.Font.Color := FDim;
+        Canvas.TextOut(X1, Row2Y, OldPull);
+        PullMarks(X1 + Canvas.TextWidth(OldPull), Row2Y, Px(Gap) div 2, True);
+      end;
+      DrawHot(spNewPull);
+      DrawStatusIcon(Canvas, HintPull, AX + Px(ChipPadX), Y1, TextH, FDim);
+      Canvas.Font.Color := FText;
+      Canvas.TextOut(X1, Y1, FNewPull);
+      Exit;
+    end;
+    if PullRows then
+      FRects[spPull] := ChipRect(AX, Row1Y - Px(ChipPadY), AWidth, Row2Y - Row1Y + TextH +
+        2 * Px(ChipPadY))
+    else
+      FRects[spPull] := ChipRect(AX, Y1 - Px(ChipPadY), AWidth, TextH + 2 * Px(ChipPadY));
+    DrawHot(spPull);
+    DrawStatusIcon(Canvas, HintPull, AX + Px(ChipPadX), Y1, TextH, FDim);
+    if FPullDim then
+    begin
+      Canvas.Font.Color := FDim;
+      Canvas.TextOut(X1, Y1, OldPull);
+      PullMarks(X1 + Canvas.TextWidth(OldPull), Y1, Px(Gap) div 2, True);
+      Exit;
+    end;
+    { The number steps back for the title. }
+    if PullTitle <> '' then
+      Canvas.Font.Color := FDim
+    else
+      Canvas.Font.Color := FText;
+    Canvas.TextOut(X1, Y1, FPull);
+    Canvas.Font.Color := FText;
+    Canvas.TextOut(X1 + Canvas.TextWidth(FPull), Y1, PullTitle);
+    if not PullRows then
+      PullMarks(X1 + Canvas.TextWidth(FPull + PullTitle), Y1, Px(Gap) div 2, True)
+    else
+    begin
+      Canvas.Font.Color := FDim;
+      Canvas.TextOut(X1, Row2Y, FPullNote);
+      PullMarks(X1 + Canvas.TextWidth(FPullNote), Row2Y, Px(Gap) div 2, True);
+    end;
   end;
 
   { The width of the left zone with the parts shown now. }
@@ -1653,9 +1818,20 @@ var
     Result := TextH - 2 + 2 * Px(ChipPadX);
   end;
 
+  { A thin line parts the work (the pull request, the changed files) from
+    the view (the position, the zoom, the terminal) while both show. }
+  function ShowRule: boolean;
+  begin
+    Result := ((ShowFiles and (FFiles <> '')) or (ShowPull and (FPull <> '')) or
+      (ShowUpdate and (FUpdate <> ''))) and (ShowTerm or (ShowZoom and (FZoom <> '')) or
+      (ShowPosition and (FPosition <> '')));
+  end;
+
   function RightWidth: integer;
   begin
     Result := 0;
+    if ShowRule then
+      Inc(Result, Px(Gap));
     if ShowTerm then
       Inc(Result, TermWidth + Px(Gap));
     if ShowFiles and (FFiles <> '') then
@@ -1782,6 +1958,7 @@ begin
   ShowBase := True;
   ShowStash := True;
   ShowPull := True;
+  ShowPullTitle := True;
   ShowPullNote := True;
   ShowFiles := True;
   ShowPosition := True;
@@ -1792,31 +1969,32 @@ begin
   { Giving way, from the outside in. }
   Avail := Width - 2 * Px(Pad);
   Step := 0;
-  while (Needed > Avail) and (Step < 10) do
+  while (Needed > Avail) and (Step < 11) do
   begin
     Inc(Step);
     case Step of
       1: ShowPosition := False;
-      2: ShowPullNote := False;
-      3: ShowFiles := False;
-      4:
+      2: ShowPullTitle := False;
+      3: ShowPullNote := False;
+      4: ShowFiles := False;
+      5:
       begin
         ShowZoom := False;
         ShowStash := False;
         ShowBase := False;
       end;
-      5: ShowName := False;
-      6:
+      6: ShowName := False;
+      7:
       begin
         TrackW := Px(TrackNarrow);
         SyncW := Px(TrackNarrow);
       end;
-      7: ShowPull := False;
+      8: ShowPull := False;
       { A busy message keeps its text and its line. }
-      8: if not TrackBusy and (TrackSync or TrackLine) then
+      9: if not TrackBusy and (TrackSync or TrackLine) then
           ShowTrack := False;
-      9: ShowUpdate := False;
-      10: ShowTerm := False;
+      10: ShowUpdate := False;
+      11: ShowTerm := False;
     end;
   end;
   if Needed > Avail then
@@ -1956,8 +2134,8 @@ begin
   end;
   LeftW := X;
 
-  { Right, from the right edge: the terminal's button, the files, the
-    zoom, the position, the pull request, the update. }
+  { Right, from the right edge: the terminal's button, the zoom, the
+    position, a line, the files, the pull request, the update. }
   Right := Width - Px(Pad);
   Y := (Height - TextH) div 2;
   if ShowTerm then
@@ -1980,19 +2158,17 @@ begin
     end;
     Dec(Right, W + Px(Gap));
   end;
-  if ShowFiles and (FFiles <> '') then
-  begin
-    W := Canvas.TextWidth(FFiles);
-    DrawText(spFiles, Right - W - Px(ChipPadX), Y, FFiles, FDim);
-    Dec(Right, W + 2 * Px(ChipPadX) + Px(Gap));
-  end;
   if ShowZoom and (FZoom <> '') then
   begin
     W := Canvas.TextWidth(FZoom);
-    if FZoomDim then
+    { As the branch: a little dimmer than the text, in full under the
+      mouse. }
+    if FHot = spZoom then
+      DrawText(spZoom, Right - W - Px(ChipPadX), Y, FZoom, FText)
+    else if FZoomDim then
       DrawText(spZoom, Right - W - Px(ChipPadX), Y, FZoom, FDim)
     else
-      DrawText(spZoom, Right - W - Px(ChipPadX), Y, FZoom, FText);
+      DrawText(spZoom, Right - W - Px(ChipPadX), Y, FZoom, MixColor(FDim, FText, 0.45));
     Dec(Right, W + 2 * Px(ChipPadX) + Px(Gap));
   end;
   if ShowPosition and (FPosition <> '') then
@@ -2001,56 +2177,22 @@ begin
     DrawText(spPosition, Right - W - Px(ChipPadX), Y, FPosition, FDim);
     Dec(Right, W + 2 * Px(ChipPadX) + Px(Gap));
   end;
+  if ShowRule then
+  begin
+    Canvas.Pen.Color := MixColor(FBack, FDim, 0.35);
+    Canvas.Line(Right, Y - Px(ChipPadY), Right, Y + TextH + Px(ChipPadY));
+    Dec(Right, Px(Gap));
+  end;
+  if ShowFiles and (FFiles <> '') then
+  begin
+    W := Canvas.TextWidth(FFiles);
+    DrawText(spFiles, Right - W - Px(ChipPadX), Y, FFiles, FDim);
+    Dec(Right, W + 2 * Px(ChipPadX) + Px(Gap));
+  end;
   if ShowPull and (FPull <> '') then
   begin
-    { The pull request icon, the number, the state dimmed, then the
-      checks as an icon in their tone with the count of the failing or
-      pending ones, and the review threads as a speech bubble with the
-      count of the open ones. }
     W := PullWidth;
-    X := Right - W;
-    FRects[spPull] := ChipRect(X, Y - Px(ChipPadY), W, TextH + 2 * Px(ChipPadY));
-    DrawHot(spPull);
-    Inc(X, Px(ChipPadX));
-    DrawStatusIcon(Canvas, HintPull, X, Y, TextH, FDim);
-    Inc(X, IconW);
-    if FPullDim then
-      Canvas.Font.Color := FDim
-    else
-      Canvas.Font.Color := FText;
-    Canvas.TextOut(X, Y, FPull);
-    Inc(X, Canvas.TextWidth(FPull));
-    if ShowPullNote and (FPullNote <> '') then
-    begin
-      Inc(X, Px(Gap) div 2);
-      Canvas.Font.Color := FDim;
-      Canvas.TextOut(X, Y, FPullNote);
-      Inc(X, Canvas.TextWidth(FPullNote));
-    end;
-    if FPullTone <> stNormal then
-    begin
-      Inc(X, Px(Gap) div 2);
-      case FPullTone of
-        stGood: DrawStatusIcon(Canvas, HintPassed, X, Y, TextH, FTones[stGood]);
-        stBad: DrawStatusIcon(Canvas, HintFailed, X, Y, TextH, FTones[stBad]);
-        stWarn: DrawStatusIcon(Canvas, HintPending, X, Y, TextH, FTones[stWarn]);
-      end;
-      Inc(X, IconW - Px(IconGap));
-      Canvas.Font.Color := FTones[FPullTone];
-      Canvas.TextOut(X, Y, Checks);
-      Inc(X, Canvas.TextWidth(Checks));
-    end;
-    if FPullThreads > 0 then
-    begin
-      Inc(X, Px(Gap) div 2);
-      if (FPullOpen > 0) and not FPullDim then
-        Canvas.Font.Color := FAccent
-      else
-        Canvas.Font.Color := FDim;
-      DrawStatusIcon(Canvas, HintComment, X, Y, TextH, Canvas.Font.Color);
-      Inc(X, IconW - Px(IconGap));
-      Canvas.TextOut(X, Y, Threads);
-    end;
+    DrawPull(Right - W, W);
     Dec(Right, W + Px(Gap));
   end;
   if ShowUpdate and (FUpdate <> '') then

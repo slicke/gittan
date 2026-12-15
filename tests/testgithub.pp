@@ -42,7 +42,7 @@ implementation
 
 const
   OnePull = '{"author":{"id":"U_1","is_bot":false,"login":"ada","name":"Ada"},' +
-    '"baseRefName":"main","headRefName":"fix/thing","isDraft":false,"number":12,' +
+    '"baseRefName":"main","headRefName":"fix/thing","headRefOid":"abc123","isDraft":false,"number":12,' +
     '"reviewDecision":"APPROVED","state":"OPEN","title":"Fix the thing",' +
     '"url":"https://github.com/owner/repo/pull/12",' +
     '"createdAt":"2026-10-20T12:34:56Z","updatedAt":"2026-10-22T08:00:00Z",' +
@@ -296,6 +296,7 @@ begin
   AssertEquals('https://github.com/owner/repo/pull/12', Pull.Url);
   AssertEquals('owner/repo', Pull.Repo);
   AssertEquals('fix/thing', Pull.HeadRef);
+  AssertEquals('abc123', Pull.HeadOid);
   AssertEquals('main', Pull.BaseRef);
   AssertEquals('ada', Pull.Author);
   AssertFalse(Pull.IsDraft);

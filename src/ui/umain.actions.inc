@@ -3029,6 +3029,12 @@ begin
       SyncClick(AScreenRect);
     spStash:
       ShowStashList(AScreenRect);
+    spNewPull:
+      { Not while a push or a commit runs: the old one's list then. }
+      if CanCreatePull(FBranch) then
+        CreatePull(FBranch)
+      else
+        PullChipClick(AScreenRect);
     spPull:
       PullChipClick(AScreenRect);
     spUpdate:

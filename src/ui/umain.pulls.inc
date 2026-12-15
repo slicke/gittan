@@ -345,6 +345,31 @@ begin
   end;
 end;
 
+{ The commits of the current branch that its merged or closed pull
+  request did not have and the default branch lacks, for the status bar;
+  0 also when that cannot be told (the pull request's head is not here)
+  or the branch is the default one. git is asked once for each HEAD, as
+  UpdateStatus runs often. }
+function TRepoFrame.CommitsSincePull: integer;
+var
+  Key, Remote, Default: string;
+begin
+  Result := 0;
+  if not FHasPull or (FPull.State = prOpen) or (FPull.HeadOid = '') or (FSnapHead = '') or
+    (FOperation <> '') then
+    Exit;
+  if (FDefaultBranch <> '') and FRepo.SplitRemoteRef(FDefaultBranch, Remote, Default) and
+    (FBranch = Default) then
+    Exit;
+  Key := FRepo.Root + #0 + FSnapHead + #0 + FPull.HeadOid + #0 + FDefaultBranch;
+  if Key <> FSincePullKey then
+  begin
+    FSincePullKey := Key;
+    FSincePull := FRepo.CountCommitsBesides(FPull.HeadOid, FSnapHead, FDefaultBranch);
+  end;
+  Result := Max(0, FSincePull);
+end;
+
 procedure TRepoFrame.CreatePull(const ABranch: string);
 var
   Up, Remote, RemoteBranch: string;

@@ -64,6 +64,9 @@ type
   TGittanPullRequest = record
     Number: integer;
     Repo, Title, Url, HeadRef, BaseRef, Author: string;
+    { The commit at its head, '' when the forge gave none; for a merged
+      one the last it was merged with. }
+    HeadOid: string;
     State: TGittanPullState;
     ReviewDecision: TGittanReviewDecision;
     IsDraft: boolean;

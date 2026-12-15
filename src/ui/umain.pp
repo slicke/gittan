@@ -959,6 +959,9 @@ type
       as on the remote, which a push does not write to FETCH_HEAD; 0 for
       none. }
     FSyncedAt: TDateTime;
+    { What CommitsSincePull last counted, and what for. }
+    FSincePull: integer;
+    FSincePullKey: string;
     { The branch was rewritten since it was pushed (the snapshot's
       Rewritten): Force Push is the next step, not Pull. }
     FRewritten: boolean;
@@ -1639,6 +1642,7 @@ type
     procedure UpdateStatus;
     procedure UpdateStatusTransport;
     procedure UpdateSyncLabel;
+    function CommitsSincePull: integer;
     {** The checks of a pull request for the status bar: red with the
       failing ones counted, amber with the pending ones, green when all
       passed, or stNormal without checks. }
@@ -4696,6 +4700,10 @@ const
   rsNewPullItem = 'Create &Pull Request...';
   rsNewPullAction = 'Create Pull Request';
   rsNewPullTitle = 'Create Pull Request';
+  rsNewPullStep = 'New pull request';
+  rsNewPullSince = '%d commits since #%d';
+  rsNewPullSinceOne = '1 commit since #%d';
+  rsNewPullStepHint = 'Click to open one on %s';
   rsNewPullPush = '%s is not on %s yet. Push it there first, then open the pull request ' +
     'on %s?';
   rsNewPullAhead = '%d commit(s) of %s are not pushed yet. Push them first, so the pull ' +
@@ -6309,7 +6317,7 @@ procedure TRepoFrame.UpdateStatus;
 var
   Lexer, Op: string;
   Tone: TGittanStatusTone;
-  Checks, OpPos, OpTotal: integer;
+  Checks, OpPos, OpTotal, Since: integer;
 begin
   if FView = gvImage then
     Lexer := ImageFormatName(FCurrentPath)
@@ -6339,7 +6347,8 @@ begin
     FStatus.SetOperation('', 0, 0);
     FStatus.SetTransport(StatusButton('', ''), StatusButton('', ''), StatusButton('', ''));
     FStatus.SetBase('');
-    FStatus.SetPull('', '', stNormal, 0);
+    FStatus.SetPull('', '', '', stNormal, 0);
+    FStatus.SetNewPull('');
     FStatus.SetPullThreads(0, 0);
     FStatus.SetFiles('');
     FStatus.SetProgress('', 0, 0);
@@ -6386,8 +6395,20 @@ begin
   if FHasPull then
   begin
     Tone := PullChecks(FPull, Checks);
-    FStatus.SetPull('#' + IntToStr(FPull.Number), PullRequestNote(FPull), Tone, Checks,
-      FPull.State <> prOpen);
+    FStatus.SetPull('#' + IntToStr(FPull.Number), FPull.Title, PullRequestNote(FPull),
+      Tone, Checks, FPull.State <> prOpen);
+    { The branch went on after it was merged: another one is next. }
+    Since := CommitsSincePull;
+    if Since > 0 then
+    begin
+      FStatus.SetNewPull(rsNewPullStep);
+      FStatus.PartHint[spNewPull] := HintPull + ' ' + CountHint(Since,
+        Format(rsNewPullSinceOne, [FPull.Number]),
+        Format(rsNewPullSince, [Since, FPull.Number])) + LineEnding + HintLink + ' ' +
+        Format(rsNewPullStepHint, [ForgeName]);
+    end
+    else
+      FStatus.SetNewPull('');
     FStatus.PartHint[spPull] := PullHint(FPull);
     if FShowComments and (FThreadsNumber = FPull.Number) then
       FStatus.SetPullThreads(OpenThreads(FThreads), Length(FThreads))
@@ -6396,7 +6417,8 @@ begin
   end
   else
   begin
-    FStatus.SetPull('', '', stNormal, 0);
+    FStatus.SetPull('', '', '', stNormal, 0);
+    FStatus.SetNewPull('');
     FStatus.SetPullThreads(0, 0);
   end;
   UpdateIndexProgress;

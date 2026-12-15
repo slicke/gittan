@@ -600,6 +600,10 @@ type
     {** How many commits AFrom..ATo holds (those ATo reaches and AFrom
       does not), -1 when git cannot tell. }
     function CountCommits(const AFrom, ATo: string): integer;
+    {** CountCommits without those ABesides reaches either ('' for none):
+      what a branch has of its own since AFrom, when the default branch
+      has been merged into it or it was started anew from there. }
+    function CountCommitsBesides(const AFrom, ATo, ABesides: string): integer;
     {** The name the repository commits under (`git config user.name`,
       the repository's own setting before the global one), empty when
       none is set. }
@@ -4179,6 +4183,20 @@ begin
   if (FRoot = '') or (AFrom = '') or (ATo = '') or
     not RunGit(FRoot, ['rev-list', '--count', AFrom + '..' + ATo], Output) or
     not TryStrToInt(Trim(Output), Result) then
+    Result := -1;
+end;
+
+function TGittanRepo.CountCommitsBesides(const AFrom, ATo, ABesides: string): integer;
+var
+  Output: string;
+  Args: array of string;
+begin
+  if (FRoot = '') or (AFrom = '') or (ATo = '') then
+    Exit(-1);
+  Args := ['rev-list', '--count', ATo, '^' + AFrom];
+  if ABesides <> '' then
+    Args := Concat(Args, ['^' + ABesides]);
+  if not RunGit(FRoot, Args, Output) or not TryStrToInt(Trim(Output), Result) then
     Result := -1;
 end;
 

@@ -1614,6 +1614,10 @@ begin
   AssertEquals(2, FRepo.CountCommits(First, 'HEAD'));
   AssertEquals(0, FRepo.CountCommits('HEAD', First));
   AssertEquals(-1, FRepo.CountCommits('no-such-ref', 'HEAD'));
+  AssertEquals('besides none', 2, FRepo.CountCommitsBesides(First, 'HEAD', ''));
+  AssertEquals('besides one', 1, FRepo.CountCommitsBesides(First, 'HEAD', 'HEAD~1'));
+  AssertEquals('all there', 0, FRepo.CountCommitsBesides(First, 'HEAD', 'HEAD'));
+  AssertEquals('unknown', -1, FRepo.CountCommitsBesides('no-such-ref', 'HEAD', ''));
 end;
 
 procedure TGitRepoTest.TestAheadBehind;
