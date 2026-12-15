@@ -77,6 +77,16 @@ DEBUG_MODE := --bm=Default
 FPC ?= fpc
 TESTBIN := tests/gittantests
 TESTLIB := tests/lib$(if $(CPU),/$(CPU))
+# make test runs each test as a process of its own, TEST_JOBS at a time
+# (tests/parallel.sh; empty is one per processor). TEST_JOBS=1 runs them
+# all in one process, as CI does unless told (CI is set on GitHub's
+# runners, whose Linux and macOS legs pass TEST_JOBS= for parallel ones;
+# the FreeBSD leg passes TEST_JOBS=1, its VM has no CI): the other legs
+# read the runner's own output and trace. TEST_ARGS (a --suite, say) and
+# GITTAN_TEST_TRACE (Haiku's leg, whose VM has no CI either) run in one
+# process whatever TEST_JOBS says, since the parallel run passes neither on.
+TEST_JOBS ?= $(if $(CI),1,)
+TEST_SERIAL := $(if $(filter 1,$(TEST_JOBS))$(TEST_ARGS)$(GITTAN_TEST_TRACE),1,)
 
 # The extension engine (gittan.ext.quickjs) links quickjs-ng and its ABI
 # shim, prebuilt per target in externals/quickjs/prebuilt/<cpu>-<os>, the
@@ -235,7 +245,7 @@ define bundle_icon
 endef
 endif
 
-.PHONY: all build debug rebuild run clean help lexlib icons wordmark dialogicon test deps ide vendor-check outdated desktop packages version
+.PHONY: all build debug rebuild run clean help lexlib icons wordmark dialogicon test deps ide vendor-check outdated desktop packages app version
 
 all: build
 
@@ -245,7 +255,7 @@ help:
 	@echo "  debug     Build with debug info (DWARF 2 on macOS)"
 	@echo "  rebuild   Build with every unit recompiled (-B)"
 	@echo "  run       Build, then start Gittan (RUN_ARGS forwards arguments)"
-	@echo "  test      Build and run the unit tests in tests/ (TEST_ARGS forwards options)"
+	@echo "  test      Build and run the unit tests in tests/, in parallel (TEST_JOBS=1 runs them in one process, TEST_ARGS forwards options)"
 	@echo "  lexlib    Copy the lexers from $(LEXERS_SRC) and $(LEXERS_OWN) into $(LEXLIB)/ (part of every build)"
 	@echo "  deps      Register the vendored packages with lazbuild and compile them"
 	@echo "  ide       Install ATSynEdit and ATFlatControls in the Lazarus IDE and rebuild it (also after ATSynEdit, ATFlatControls, EncConv or BGRABitmap moves)"
@@ -255,6 +265,7 @@ help:
 	@echo "  desktop   Install app.gittan.Gittan.desktop and the icons for ./Gittan in ~/.local/share (Linux)"
 	@echo "  version   Print the version, $(APP_VERSION) (Major.Minor from $(LPI), GITTAN_BUILD)"
 	@echo "  packages  Build the Linux .deb and .rpm into pkg/ (needs fpm and rpmbuild)"
+	@echo "  app       Build $(APP), the macOS app as it ships: binary, lexers and libraries inside, signed ad hoc"
 	@echo "  icons     Pack Gittan.icns and Gittan.ico from ICON_MAC_SRC=$(ICON_MAC_SRC) and ICON_PNG_DIR=$(ICON_PNG_DIR) (macOS only)"
 	@echo "  clean     Remove lib/, $(LEXLIB)/, the test build and the binary"
 	@echo "Current: WIDGETSET=$(WIDGETSET) CPU=$(or $(CPU),native) LAZBUILD=$(LAZBUILD)"
@@ -465,6 +476,38 @@ packages: build
 	$(FPM) $(FPM_FLAGS) -t rpm -a $(PKG_ARCH) --directories /usr/share/gittan \
 	  --depends 'git >= 2.30' --depends 'libgtk-3.so.0()(64bit)' .
 
+# The macOS app as it ships: Lazarus's bundle links Contents/MacOS/Gittan to
+# ../../../Gittan and has no lexers, so it runs only where it was built.
+# `make app` copies it to $(APP_DIR) with the binary in the link's place,
+# stripped (FPC's -Xs leaves the symbols in on macOS: 27 MB to 12 MB with
+# the smart linking of the Release mode), lexlib in Contents/Resources, where
+# gittan.lexers looks for it, the extensions' engine and its shim beside the
+# binary, whose rpath is @loader_path, and the licenses. Apple Silicon
+# refuses unsigned code, so it is signed ad hoc: the dylibs each first, since
+# --deep leaves loose dylibs in Contents/MacOS alone. $(APP_DIR) is a folder
+# of its own because the workflow packs it into the .dmg, and dist/ holds the
+# Linux and Windows files.
+APP_DIR := dist/macos
+APP := $(APP_DIR)/$(BUNDLE)
+
+app: build
+	@set -e; \
+	if [ "$$(uname -s)" != Darwin ]; then echo "make app is for macOS" >&2; exit 1; fi; \
+	rm -rf "$(APP)"; mkdir -p "$(APP_DIR)"; \
+	cp -R "$(BUNDLE)" "$(APP_DIR)/"; \
+	rm -f "$(APP)/Contents/MacOS/Gittan"; \
+	cp Gittan "$(APP)/Contents/MacOS/Gittan"; \
+	strip "$(APP)/Contents/MacOS/Gittan"; \
+	cp -R $(LEXLIB) "$(APP)/Contents/Resources/"; \
+	cp $(addprefix $(QJS_DIR)/,$(QJS_LIBS)) "$(APP)/Contents/MacOS/"; \
+	cp externals/quickjs/LICENSE.quickjs-ng "$(APP)/Contents/Resources/"; \
+	cp LICENSE "$(APP)/Contents/Resources/LICENSE.gittan"; \
+	cp NOTICE "$(APP)/Contents/Resources/"; \
+	codesign --force --sign - "$(APP)"/Contents/MacOS/*.dylib; \
+	codesign --force --deep --sign - "$(APP)"; \
+	codesign --verify --deep --strict "$(APP)"; \
+	echo "wrote $(APP)"
+
 version:
 	@echo $(APP_VERSION)
 
@@ -475,7 +518,12 @@ test: qjs-links
 	@mkdir -p $(TESTLIB)
 	$(FPC) $(if $(CPU),-P$(CPU)) -Mobjfpc -Sh -O1 -Fusrc/core -Fusrc/proj -Fuvendor/toml-fp/src -FU$(TESTLIB) -FEtests -Fl$(QJS_DIR) $(QJS_RPATH) tests/gittantests.lpr
 	$(call stage_qjs,tests)
-	$(TESTBIN) --all --format=plain $(TEST_ARGS)
+	@if [ -n "$(TEST_SERIAL)" ]; then \
+	  echo "$(TESTBIN) --all --format=plain $(TEST_ARGS)"; \
+	  $(TESTBIN) --all --format=plain $(TEST_ARGS); \
+	else \
+	  sh tests/parallel.sh $(TESTBIN) $(TEST_JOBS); \
+	fi
 
 .PHONY: qjs-links
 qjs-links:
@@ -485,6 +533,6 @@ qjs-links:
 	fi
 
 clean:
-	rm -rf lib $(LEXLIB) pkg Gittan Gittan.app Gittan.exe tests/lib $(TESTBIN) $(TESTBIN).exe \
+	rm -rf lib $(LEXLIB) pkg $(APP_DIR) Gittan Gittan.app Gittan.exe tests/lib $(TESTBIN) $(TESTBIN).exe \
 	  libqjs.* libtqshim.* tqshim.dll tests/libqjs.* tests/libtqshim.* tests/tqshim.dll \
 	  $(wildcard externals/quickjs/prebuilt/*/libqjs.so externals/quickjs/prebuilt/*/libqjs.so.0)

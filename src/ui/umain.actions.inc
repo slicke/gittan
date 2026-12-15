@@ -1444,6 +1444,13 @@ begin
   FShowCommitItem := AddItem(FEditPopup, rsShowCommit, @MenuShowCommitClick);
   FCopyHashItem := AddItem(FEditPopup, rsCopyHash, @MenuCopyHashClick);
   FWhyEditItem := AddItem(FEditPopup, rsWhyMenu, @MenuWhyEditClick);
+  { What the Go menu does at the caret, here for the place the menu
+    opened on (EditPopupPopup shows them over a file's code). }
+  FEditCodeSepItem := AddItem(FEditPopup, '-', nil);
+  FEditDefItem := AddItem(FEditPopup, rsGoToDefinition, @MenuEditDefClick);
+  FEditHistoryItem := AddItem(FEditPopup, rsEditHistory, @MenuEditHistoryClick);
+  FEditTimelapseItem := AddItem(FEditPopup, rsTimelapse, @MenuTimelapseClick);
+  FEditFileHistoryItem := AddItem(FEditPopup, rsGoFileHistory, @MenuGoFileHistoryClick);
   AddForgeItem(FEditPopup, '', nil);
   FForgeEditItem := AddForgeItem(FEditPopup, rsOpenOnForge, @MenuOpenLineOnForgeClick);
   AddForgeItem(FEditPopup, rsCopyForgeUrl, @MenuCopyLineForgeUrlClick);
@@ -1890,6 +1897,7 @@ begin
   P := FPopupEd.ScreenToClient(FEditPopup.PopupPoint);
   P := FPopupEd.ClientPosToCaretPos(ATPoint(P.X, P.Y), Details);
   FPopupRow := P.Y;
+  FPopupCol := Max(0, P.X);
   if (P.Y < 0) or Details.BelowAllText then
     FPopupRow := -1;
   FPopupHash := '';
@@ -1918,6 +1926,14 @@ begin
     FWhyEditItem.Caption := rsWhyMenu;
   FWhyEditItem.Enabled := (FWhyJob <> nil) or ((FPopupEd = Edit) and (FPopupRow >= 0) and
     (FEditPath = ''));
+  { Over the code of a file of the repository: the definition of the
+    word, the history of the lines, and the file's. }
+  FEditDefItem.Visible := (FView in [gvChanges, gvFile]) and (FPopupRow >= 0);
+  FEditHistoryItem.Visible := FEditDefItem.Visible and (FRepo.Root <> '') and
+    (ShownRelPath <> '');
+  FEditTimelapseItem.Visible := FEditHistoryItem.Visible;
+  FEditFileHistoryItem.Visible := FEditHistoryItem.Visible and (FCurrentPath <> '');
+  FEditCodeSepItem.Visible := FEditDefItem.Visible;
   { The change under the mouse, as DiscardAt finds it for the pills. }
   FPopupBlock := -1;
   FPopupKeep := -1;
@@ -1979,6 +1995,51 @@ begin
   SetHotDiscard(Edit, -1, -1, -1);
   if FPopupBlock >= 0 then
     DiscardBlockAt(FPopupBlock);
+end;
+
+{ Puts the caret of the editor the menu opened over where it opened,
+  since a right click leaves the caret alone and Go to Definition and
+  Code History go by it. With AKeepSelection a selection of several rows
+  that holds the row stays, as the piece Code History follows. The
+  rows are those ChunkRows takes: not the last when the selection ends
+  at its start, so a click there follows the row clicked. }
+procedure TRepoFrame.PopupCaret(AKeepSelection: boolean);
+var
+  X1, Y1, X2, Y2: integer;
+  Sel: boolean;
+begin
+  if (FPopupEd = nil) or (FPopupRow < 0) or (FPopupEd.Carets.Count = 0) then
+    Exit;
+  if AKeepSelection then
+  begin
+    FPopupEd.Carets[0].GetRange(X1, Y1, X2, Y2, Sel);
+    if Sel and (X2 = 0) then
+      Dec(Y2);
+    if Sel and (Y2 > Y1) and (FPopupRow >= Y1) and (FPopupRow <= Y2) then
+      Exit;
+  end;
+  FPopupEd.DoCaretSingle(FPopupCol, FPopupRow);
+  FPopupEd.Update;
+end;
+
+{ Go to Definition for the word the menu opened on. }
+procedure TRepoFrame.MenuEditDefClick(Sender: TObject);
+begin
+  if (FPopupEd = nil) or (FPopupRow < 0) then
+    Exit;
+  PopupCaret(False);
+  GoToDefinition(FPopupEd);
+end;
+
+{ Code History for the selected rows when the menu opened on them, else
+  for the function the menu opened in. The history follows the new
+  side's rows, so over the old side's editor it goes by the caret, as
+  Go > Code History does. }
+procedure TRepoFrame.MenuEditHistoryClick(Sender: TObject);
+begin
+  if FPopupEd = Edit then
+    PopupCaret(True);
+  MenuHistoryClick(Sender);
 end;
 
 { The commit the row's blame or history gives, shown against its

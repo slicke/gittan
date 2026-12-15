@@ -1375,7 +1375,7 @@ begin
     Result.Line := RGBToColor(62, 62, 62);
     Result.Link := RGBToColor(78, 161, 255);
     Result.Ok := DiffTones(True).Added;
-    Result.Warn := RGBToColor(227, 179, 65);
+    Result.Warn := DiffTones(True).Warning;
     Result.Error := DiffTones(True).Deleted;
     Result.Card := RGBToColor(40, 40, 41);
   end
@@ -1388,7 +1388,7 @@ begin
     Result.Line := RGBToColor(222, 222, 222);
     Result.Link := RGBToColor(0, 102, 204);
     Result.Ok := DiffTones(False).Added;
-    Result.Warn := RGBToColor(154, 103, 0);
+    Result.Warn := DiffTones(False).Warning;
     Result.Error := DiffTones(False).Deleted;
     Result.Card := RGBToColor(245, 245, 246);
   end;

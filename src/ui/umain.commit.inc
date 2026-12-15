@@ -364,6 +364,7 @@ begin
   P := Palette;
   FCommitHeader.SetColors(P.Shade, P.Text, P.Dim, P.Raised, P.Line);
   FCommitHeader.ActionColor := P.Accent;
+  FCommitHeader.ConfirmColor := P.Added;
   FCommitButton.SetColors(P.Shade, P.Accent, P.Text, P.Dim);
   if FDark then
     FCommitNote.Font.Color := RGBToColor(200, 200, 200)
@@ -902,8 +903,8 @@ begin
     BannerError(rsRepoConfigNotRead, FRepoConfig.Error);
 end;
 
-{ Reads .gittan/repo.toml again, from ApplySnapshot, and passes on what
-  changed: the subject's limits, sign-off's default and the template,
+{ Reads .gittan/repo.toml and the picture again, from ApplySnapshot, and
+  passes on what changed: the subject's limits, sign-off's default and the template,
   which an untouched field takes. The issue tracker and the protected
   branches are read where they are used. }
 procedure TRepoFrame.LoadRepoConfig;
@@ -916,6 +917,9 @@ begin
     FRepoConfig := EmptyRepoConfig
   else
     FRepoConfig := ReadRepoConfig(FRepo.Root);
+  { The picture in the status bar's tile, .gittan/icon.png: the same
+    bytes decode nothing again. }
+  FStatus.SetTileIcon(ReadRepoIcon(FRepo.Root));
   if FRepo.Root = '' then
     Exit;
   NoteRepoConfigError(Old.Error);
@@ -1642,6 +1646,14 @@ begin
   if Job.Ok and HistoryChanged and (FView = gvHistory) and not IsChangedPath(FHistoryPath) then
     ShowSummary;
   UpdateCommitState;
+  { A commit of the user's that left nothing to commit gets a check
+    mark after "no changes" for a moment; a tree made clean another way
+    (a refresh, a checkout, a stash) gets none, and neither does one
+    whose status could not be read after it (FStatsOk), whose "no
+    changes" only says that nothing was read. }
+  if Job.Ok and not Moved and not Fixup and FStatsOk and
+    (FCommitHeader.Detail = rsCommitNoChanges) then
+    FCommitHeader.Confirm;
   UpdateRemoteItems;
   { Commit Again in the notice would commit here, not move. }
   if not Job.Ok and Moved then

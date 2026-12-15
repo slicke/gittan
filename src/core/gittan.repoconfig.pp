@@ -25,6 +25,11 @@ const
   RepoConfigFile = 'repo.toml';
   {** The file as a path relative to the root, with "/". }
   RepoConfigPath = '.gittan/' + RepoConfigFile;
+  {** The repository's picture inside .gittan, the first of these that
+    is there: the status bar's tile shows it in place of the initial. }
+  RepoIconFiles: array[0..2] of string = ('icon.png', 'icon.jpg', 'icon.jpeg');
+  {** The largest picture read, in bytes; a larger one is none. }
+  MaxRepoIconBytes = 64 * 1024;
   {** The longest message kept of a file that cannot be read, in bytes. }
   MaxErrorText = 200;
   {** The subject's length past which its count shows. }
@@ -73,6 +78,13 @@ function ParseRepoConfig(const AText: string): TGittanRepoConfig;
   defaults, without a file. A file that cannot be read gives its error. }
 function ReadRepoConfig(const ARoot: string): TGittanRepoConfig;
 
+{** The bytes of the repository at ARoot's picture (RepoIconFiles), ''
+  without one: a plain file of at most
+  MaxRepoIconBytes. Whether they are a PNG or JPEG that can be drawn is
+  the caller's to check (PictureFits). Neither the file nor .gittan may
+  be a symbolic link. }
+function ReadRepoIcon(const ARoot: string): RawByteString;
+
 {** The config with nothing set: the defaults. }
 function EmptyRepoConfig: TGittanRepoConfig;
 
@@ -104,7 +116,7 @@ function RepoConfigTemplate: string;
 implementation
 
 uses
-  TOML.Types, TOML.Parser, gittan.textfile;
+  TOML.Types, TOML.Parser, gittan.textfile, gittan.repofiles;
 
 function ShortError(const AText: string): string;
 var
@@ -287,6 +299,30 @@ begin
       Result.Protected := StringsOf(Value);
   finally
     Doc.Free;
+  end;
+end;
+
+function ReadRepoIcon(const ARoot: string): RawByteString;
+var
+  Name, FileName: string;
+begin
+  Result := '';
+  if ARoot = '' then
+    Exit;
+  for Name in RepoIconFiles do
+  begin
+    FileName := IncludeTrailingPathDelimiter(ARoot) + '.gittan' + PathDelim + Name;
+    if FileExists(FileName) then
+    begin
+      { The first there is the one, also when it cannot be read: a
+        broken icon.png does not fall back on an old icon.jpg. One
+        reached through a link (to a file outside, as a clone may
+        commit) is none, as for the files the Config section edits. }
+      if not ReachedWithoutLink(ARoot, '.gittan/' + Name) or
+        not ReadPlainFileBytes(FileName, MaxRepoIconBytes, Result) then
+        Result := '';
+      Exit;
+    end;
   end;
 end;
 

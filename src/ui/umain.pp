@@ -617,8 +617,13 @@ type
       that row, for Open Commit on GitHub. }
     FForgeEditItem, FForgeCommitItem, FForgeIssueItem: TMenuItem;
     FShowCommitItem, FCopyHashItem: TMenuItem;
+    { The editor menu's items for the code under the mouse: Go to
+      Definition, Code History, Time-lapse and File History, after a
+      separator of their own. }
+    FEditCodeSepItem, FEditDefItem, FEditHistoryItem, FEditTimelapseItem,
+    FEditFileHistoryItem: TMenuItem;
     FPopupEd: TATSynEdit;
-    FPopupRow: integer;
+    FPopupRow, FPopupCol: integer;
     FPopupHash: string;
     { The row's commit as the history view keys it, -1 elsewhere, and
       the first "#123" of the commit's summary, 0 when it has none. }
@@ -944,6 +949,11 @@ type
       status bar. All read by LoadRepository. }
     FDefaultBranch, FMergeBase: string;
     FHasUpstream: boolean;
+    { The upstream's short name (origin/main) the push and pull hints
+      name, '' when git could not tell. }
+    FUpstreamName: string;
+    { Where a push goes (the snapshot's PushName), for the push hints. }
+    FPushName: string;
     FAhead, FBehind: integer;
     { The branch was rewritten since it was pushed (the snapshot's
       Rewritten): Force Push is the next step, not Pull. }
@@ -1184,6 +1194,11 @@ type
     FPaletteItem: TMenuItem;
     FPalettePopup: TGittanPopupList;
     FPaletteNames: TStringList;
+    { What the palette knows about some actions beside their names
+      (InitPaletteHelp): the handler an action is known by, its note
+      and its keywords. }
+    FPaletteHelpCode: array of CodePointer;
+    FPaletteHelpNote, FPaletteHelpKeys: array of string;
     { The buttons left and right of the palette while it is open. }
     FPaletteLeft, FPaletteRight: TGittanPaletteSide;
     { Back and Forward (umain.nav.inc): the places left, the place shown
@@ -2379,6 +2394,9 @@ type
     procedure MenuOpenCommitOnForgeClick(Sender: TObject);
     procedure MenuOpenIssueOnForgeClick(Sender: TObject);
     procedure MenuShowCommitClick(Sender: TObject);
+    procedure PopupCaret(AKeepSelection: boolean);
+    procedure MenuEditDefClick(Sender: TObject);
+    procedure MenuEditHistoryClick(Sender: TObject);
     procedure MenuBlockKeepClick(Sender: TObject);
     procedure MenuBlockLeaveOutClick(Sender: TObject);
     procedure MenuBlockDiscardClick(Sender: TObject);
@@ -2587,6 +2605,8 @@ type
     function OtherWorktreeBranches(out ABranches: TStringArray; out AError: string): boolean;
     procedure MenuWorktreesClick(Sender: TObject);
     procedure ListPaletteActions(AList: TStringList);
+    procedure InitPaletteHelp;
+    function PaletteHelpOf(AItem: TMenuItem): integer;
     function FindPaletteAction(const APath: string): TMenuItem;
     procedure MenuPaletteClick(Sender: TObject);
     function NavCurrent(out APlace: TGittanPlace): boolean;
@@ -4455,10 +4475,13 @@ resourcestring
   rsShowSummaryHint = 'Show the summary';
   rsShowConflictHint = 'Show the conflicted files';
   rsAheadHint = '%d commits not pushed yet';
+  rsAheadOneHint = '1 commit not pushed yet';
   rsBehindHint = '%d commits not pulled yet';
+  rsBehindOneHint = '1 commit not pulled yet';
   rsInSyncHint = 'Up to date with upstream';
   rsNoUpstreamHint = 'No upstream branch';
   rsNotOnRemoteHint = '%d commits on no remote yet';
+  rsNotOnRemoteOneHint = '1 commit on no remote yet';
   rsGraphHint = 'Click to pull, push or show the commit graph';
   rsOperationStep = '%s · %d of %d';
   rsResolveStep = 'Resolve %d conflicts';
@@ -4466,13 +4489,20 @@ resourcestring
   rsUpToDateStep = 'Up to date';
   rsFetchStepHint = 'Fetch from the remote';
   rsPullStepHint = 'Click to pull them';
+  rsPullFromStepHint = 'Click to pull them from %s';
+  rsPullOneStepHint = 'Click to pull it';
+  rsPullOneFromStepHint = 'Click to pull it from %s';
   rsPushStepHint = 'Click to push them';
+  rsPushToStepHint = 'Click to push them to %s';
+  rsPushOneStepHint = 'Click to push it';
+  rsPushOneToStepHint = 'Click to push it to %s';
   rsPushNewBranchHint = 'Click to push the branch to the remote';
   rsDivergedHint = 'The branch and its upstream have both moved on';
   rsRewrittenHint = 'Rewritten since it was pushed (rebased or amended)';
   rsRewrittenReplacesOne = 'A force push replaces the 1 commit only the upstream has';
   rsRewrittenReplaces = 'A force push replaces the %d commits only the upstream has';
   rsForcePushStepHint = 'Click to force push (with lease)';
+  rsForcePushToStepHint = 'Click to force push to %s (with lease)';
   rsAbortStepHint = 'Abort %s';
   rsSkipStepHint = 'Skip the commit %s stopped at';
   rsCommitGraph = 'Commit &Graph';
@@ -4586,6 +4616,8 @@ const
   rsOpenIssueOnForge = 'Open #%d on %s';
   rsShowCommit = 'Show Comm&it';
   rsCopyHash = 'Copy Commit &Hash';
+  { Go > Code History in the editor menu, where H is Copy Commit Hash's. }
+  rsEditHistory = 'Code Histor&y';
   { The forge's tool and its message. }
   rsForgeFailed = '%s: %s';
   rsFilterFiles = 'Fi&lter Files';
@@ -5790,6 +5822,7 @@ begin
   Result.Shade := SidebarShade(FDark);
   Result.Added := DiffTones(FDark).Added;
   Result.Deleted := DiffTones(FDark).Deleted;
+  Result.Warning := DiffTones(FDark).Warning;
   if FDark then
   begin
     Result.Text := Edit.Colors.TextFont;
@@ -5800,7 +5833,6 @@ begin
     Result.Border := RGBToColor(85, 85, 86);
     Result.Raised := RGBToColor(58, 58, 59);
     Result.Accent := RGBToColor(100, 160, 240);
-    Result.Warning := RGBToColor(227, 179, 65);
     Result.Pill := RGBToColor(50, 50, 51);
     Result.PillText := RGBToColor(200, 200, 200);
     Result.NoteInfo := RGBToColor(33, 44, 58);
@@ -5818,7 +5850,6 @@ begin
     Result.Border := RGBToColor(205, 205, 205);
     Result.Raised := RGBToColor(232, 232, 232);
     Result.Accent := RGBToColor(0, 110, 230);
-    Result.Warning := RGBToColor(154, 103, 0);
     Result.Pill := clWhite;
     Result.PillText := RGBToColor(70, 70, 70);
     Result.NoteInfo := RGBToColor(234, 243, 252);
@@ -6005,16 +6036,16 @@ begin
       FLinkColor, P.Deleted);
     FPullPage.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
       RGBToColor(150, 150, 150), RGBToColor(50, 50, 51), RGBToColor(62, 62, 62),
-      FLinkColor, P.Added, RGBToColor(227, 179, 65), P.Deleted);
+      FLinkColor, P.Added, P.Warning, P.Deleted);
     FPullPage.SetCardColor(RGBToColor(40, 40, 41));
     FProjectPage.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
       RGBToColor(150, 150, 150), RGBToColor(50, 50, 51), RGBToColor(62, 62, 62),
-      FLinkColor, P.Added, RGBToColor(227, 179, 65), P.Deleted);
+      FLinkColor, P.Added, P.Warning, P.Deleted);
     FProjectPage.SetCardColor(RGBToColor(40, 40, 41));
     FSubPage.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
       RGBToColor(150, 150, 150), RGBToColor(45, 45, 46), RGBToColor(62, 62, 62),
       RGBToColor(40, 40, 41), FLinkColor, P.Added,
-      RGBToColor(227, 179, 65), P.Deleted);
+      P.Warning, P.Deleted);
   end
   else
   begin
@@ -6039,16 +6070,16 @@ begin
       FLinkColor, P.Deleted);
     FPullPage.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(110, 110, 110), RGBToColor(235, 235, 235), RGBToColor(222, 222, 222),
-      FLinkColor, P.Added, RGBToColor(154, 103, 0), P.Deleted);
+      FLinkColor, P.Added, P.Warning, P.Deleted);
     FPullPage.SetCardColor(RGBToColor(245, 245, 246));
     FProjectPage.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(110, 110, 110), RGBToColor(235, 235, 235), RGBToColor(222, 222, 222),
-      FLinkColor, P.Added, RGBToColor(154, 103, 0), P.Deleted);
+      FLinkColor, P.Added, P.Warning, P.Deleted);
     FProjectPage.SetCardColor(RGBToColor(245, 245, 246));
     FSubPage.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(110, 110, 110), RGBToColor(243, 243, 243), RGBToColor(222, 222, 222),
       RGBToColor(245, 245, 246), FLinkColor, P.Added,
-      RGBToColor(154, 103, 0), P.Deleted);
+      P.Warning, P.Deleted);
   end;
   { The contributors take the graph's lane colors. }
   FRepoPage.SetLaneColors([HistoryColor(0, htSwatch), HistoryColor(1, htSwatch),
@@ -6116,6 +6147,26 @@ begin
   FWindow.FrameChanged(Self);
 end;
 
+{ A count of commits in the status bar's hints: AOne for one, AMany
+  with the count otherwise. }
+function CountHint(ACount: integer; const AOne, AMany: string): string;
+begin
+  if ACount = 1 then
+    Result := AOne
+  else
+    Result := Format(AMany, [ACount]);
+end;
+
+{ What a click on push or pull does, with the upstream it goes to or
+  comes from in bold (ANamed), or APlain when git could not name it. }
+function StepHint(const APlain, ANamed, AUpstream: string): string;
+begin
+  if AUpstream = '' then
+    Result := APlain
+  else
+    Result := Format(ANamed, [HintStrong(AUpstream)]);
+end;
+
 { The status bar shows the repository whenever one is open: its name,
   the branch, the commits ahead and behind, what git is in the middle of,
   the conflicted files, the base, the pull request, the indexing and the
@@ -6171,15 +6222,16 @@ begin
     click does. }
   Sync := '';
   if FHasUpstream and (FAhead > 0) then
-    Sync := Format(rsAheadHint, [FAhead]);
+    Sync := CountHint(FAhead, rsAheadOneHint, rsAheadHint);
   if FHasUpstream and (FBehind > 0) then
-    Sync := Trim(Sync + LineEnding + Format(rsBehindHint, [FBehind]));
+    Sync := Trim(Sync + LineEnding + CountHint(FBehind, rsBehindOneHint, rsBehindHint));
   if Sync = '' then
   begin
     if FHasUpstream then
       Sync := rsInSyncHint
     else if FNotOnRemote > 0 then
-      Sync := rsNoUpstreamHint + LineEnding + Format(rsNotOnRemoteHint, [FNotOnRemote])
+      Sync := rsNoUpstreamHint + LineEnding + CountHint(FNotOnRemote, rsNotOnRemoteOneHint,
+        rsNotOnRemoteHint)
     else
       Sync := rsNoUpstreamHint;
   end;
@@ -6334,7 +6386,7 @@ begin
         Tip := Tip + rsRewrittenReplacesOne
       else
         Tip := Tip + Format(rsRewrittenReplaces, [FBehind]);
-      Tip := Tip + LineEnding + rsForcePushStepHint;
+      Tip := Tip + LineEnding + StepHint(rsForcePushStepHint, rsForcePushToStepHint, FPushName);
       R := StatusButton(rsGitPullItem, HintDown, stNormal, not Busy);
       FStatusSteps[spRight] := stepPull;
     end
@@ -6342,10 +6394,14 @@ begin
     begin
       P := StatusButton(rsGitPullItem, HintDown, stNormal, not Busy);
       FStatusSteps[spPrimary] := stepPull;
-      Tip := HintSync + ' ' + Format(rsBehindHint, [FBehind]);
+      Tip := HintSync + ' ' + CountHint(FBehind, rsBehindOneHint, rsBehindHint);
       if FAhead > 0 then
-        Tip := Tip + LineEnding + Format(rsAheadHint, [FAhead]) + LineEnding + rsDivergedHint;
-      Tip := Tip + LineEnding + rsPullStepHint;
+        Tip := Tip + LineEnding + CountHint(FAhead, rsAheadOneHint, rsAheadHint) + LineEnding +
+          rsDivergedHint;
+      if FBehind = 1 then
+        Tip := Tip + LineEnding + StepHint(rsPullOneStepHint, rsPullOneFromStepHint, FUpstreamName)
+      else
+        Tip := Tip + LineEnding + StepHint(rsPullStepHint, rsPullFromStepHint, FUpstreamName);
       R := StatusButton(rsPushItem, HintUp, stNormal, not Busy and (FAhead > 0));
       FStatusSteps[spRight] := stepPush;
     end
@@ -6353,7 +6409,11 @@ begin
     begin
       P := StatusButton(rsPushItem, HintUp, stNormal, not Busy);
       FStatusSteps[spPrimary] := stepPush;
-      Tip := HintSync + ' ' + Format(rsAheadHint, [FAhead]) + LineEnding + rsPushStepHint;
+      Tip := HintSync + ' ' + CountHint(FAhead, rsAheadOneHint, rsAheadHint) + LineEnding;
+      if FAhead = 1 then
+        Tip := Tip + StepHint(rsPushOneStepHint, rsPushOneToStepHint, FPushName)
+      else
+        Tip := Tip + StepHint(rsPushStepHint, rsPushToStepHint, FPushName);
       R := StatusButton(rsGitPullItem, HintDown, stNormal, not Busy);
       FStatusSteps[spRight] := stepPull;
     end
@@ -7532,6 +7592,29 @@ const
     ((0, 60, 60), (0, 91, 92), (0, 199, 199)),
     ((68, 39, 65), (104, 57, 100), (220, 143, 213)),
     ((53, 53, 11), (80, 81, 3), (179, 181, 73)));
+  { The same for red-green color blindness (ColorBlindTones): one hue
+    with another lightness, red and green, which the commonest color
+    blindness sees alike, cannot tell commits apart, so these vary the
+    lightness as well and keep every pair of a tone apart under
+    deuteranopia, protanopia and tritanopia (Machado's simulation, CIE
+    Lab distance 11 or more for the rows, 13 for the words and the
+    swatches, where the palette above comes to 0.5 under deuteranopia).
+    The swatch stays at 4.5:1 or more against the background. The diff
+    is blue and orange then, so green may be used here. }
+  HistoryCBLight: THistoryPalette = (
+    ((204, 211, 251), (158, 169, 222), (15, 92, 190)),
+    ((224, 208, 170), (190, 175, 137), (131, 110, 6)),
+    ((248, 195, 214), (220, 152, 178), (210, 56, 132)),
+    ((190, 247, 251), (105, 208, 216), (4, 131, 139)),
+    ((239, 248, 205), (161, 180, 104), (78, 97, 31)),
+    ((222, 251, 230), (195, 226, 205), (8, 103, 58)));
+  HistoryCBDark: THistoryPalette = (
+    ((67, 67, 105), (97, 98, 158), (138, 145, 254)),
+    ((92, 66, 34), (127, 97, 63), (209, 143, 53)),
+    ((31, 27, 61), (57, 50, 100), (194, 180, 255)),
+    ((29, 75, 75), (3, 116, 117), (100, 222, 222)),
+    ((60, 14, 32), (107, 39, 64), (246, 101, 154)),
+    ((44, 31, 0), (76, 53, 0), (220, 188, 138)));
   { A line older than the history (commit -1) in the same lightness. }
   HistoryGreyLight: array[THistoryTone] of byte = (233, 209, 128);
   HistoryGreyDark: array[THistoryTone] of byte = (51, 77, 174);
@@ -7552,7 +7635,12 @@ begin
       C[0] := HistoryGreyLight[ATone];
     Exit(RGBToColor(C[0], C[0], C[0]));
   end;
-  if FDark then
+  if FColorBlind then
+    if FDark then
+      C := HistoryCBDark[AIndex mod Length(HistoryCBDark), ATone]
+    else
+      C := HistoryCBLight[AIndex mod Length(HistoryCBLight), ATone]
+  else if FDark then
     C := HistoryDark[AIndex mod Length(HistoryDark), ATone]
   else
     C := HistoryLight[AIndex mod Length(HistoryLight), ATone];
@@ -8598,6 +8686,8 @@ begin
   FDefaultBranch := ASnap.DefaultBranch;
   FMergeBase := ASnap.MergeBase;
   FHasUpstream := ASnap.HasUpstream;
+  FUpstreamName := ASnap.UpstreamName;
+  FPushName := ASnap.PushName;
   FAhead := ASnap.Ahead;
   FBehind := ASnap.Behind;
   FRewritten := ASnap.Rewritten;

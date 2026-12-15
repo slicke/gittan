@@ -7,7 +7,10 @@ unit gittan.avatar;
   bytes are PNG or JPEG, read with BGRABitmap; the disc is resampled to
   the pixels asked for and cut round with a mask, kept until the size
   changes; bytes PictureFits refuses (no PNG or JPEG, or too large a
-  side) are no picture. See spec/github.md. }
+  side) are no picture. See spec/github.md. With Radius it draws a
+  square with round corners instead: the repository's picture in the
+  status bar's tile (.gittan/icon.png). A picture that is not square is
+  cut to its middle square, not stretched. }
 
 {$mode objfpc}{$H+}
 
@@ -24,6 +27,8 @@ type
   private
     FData: string;
     FImage, FDisc: TBGRABitmap;
+    FRadius: integer;
+    procedure SetRadius(AValue: integer);
   public
     destructor Destroy; override;
     {** The picture's bytes, '' for none; the same bytes keep what was
@@ -35,6 +40,9 @@ type
       ATop on ACanvas, in ASize * AScale pixels (the canvas's scale
       factor). Nothing without a picture. }
     procedure Draw(ACanvas: TCanvas; ALeft, ATop, ASize: integer; AScale: double);
+    {** The corners' radius in the units of Draw's ASize; 0 (the
+      default) for a disc. }
+    property Radius: integer read FRadius write SetRadius;
   end;
 
 implementation
@@ -77,6 +85,14 @@ begin
   end;
 end;
 
+procedure TGittanAvatar.SetRadius(AValue: integer);
+begin
+  if FRadius = AValue then
+    Exit;
+  FRadius := AValue;
+  FreeAndNil(FDisc);
+end;
+
 function TGittanAvatar.HasImage: boolean;
 begin
   Result := FImage <> nil;
@@ -84,8 +100,9 @@ end;
 
 procedure TGittanAvatar.Draw(ACanvas: TCanvas; ALeft, ATop, ASize: integer; AScale: double);
 var
-  Pixels: integer;
-  Mask: TBGRABitmap;
+  Pixels, Side: integer;
+  Mask, Square: TBGRABitmap;
+  R: single;
 begin
   if FImage = nil then
     Exit;
@@ -93,12 +110,29 @@ begin
   if (FDisc = nil) or (FDisc.Width <> Pixels) then
   begin
     FreeAndNil(FDisc);
-    FImage.ResampleFilter := rfBestQuality;
-    FDisc := FImage.Resample(Pixels, Pixels, rmFineResample) as TBGRABitmap;
+    Side := Min(FImage.Width, FImage.Height);
+    if FImage.Width = FImage.Height then
+      Square := FImage
+    else
+      Square := FImage.GetPart(Bounds((FImage.Width - Side) div 2,
+        (FImage.Height - Side) div 2, Side, Side)) as TBGRABitmap;
+    try
+      Square.ResampleFilter := rfBestQuality;
+      FDisc := Square.Resample(Pixels, Pixels, rmFineResample) as TBGRABitmap;
+    finally
+      if Square <> FImage then
+        Square.Free;
+    end;
     Mask := TBGRABitmap.Create(Pixels, Pixels, BGRAPixelTransparent);
     try
-      Mask.FillEllipseAntialias((Pixels - 1) / 2, (Pixels - 1) / 2, Pixels / 2, Pixels / 2,
-        BGRAWhite);
+      if FRadius > 0 then
+      begin
+        R := FRadius * AScale;
+        Mask.FillRoundRectAntialias(0, 0, Pixels - 1, Pixels - 1, R, R, BGRAWhite);
+      end
+      else
+        Mask.FillEllipseAntialias((Pixels - 1) / 2, (Pixels - 1) / 2, Pixels / 2, Pixels / 2,
+          BGRAWhite);
       FDisc.ApplyMask(Mask);
     finally
       Mask.Free;

@@ -41,6 +41,9 @@ type
 
   TGittanPopupItem = record
     Caption, Detail: string;
+    { What SetExtra gave: a line about the item, and words it is found
+      by. }
+    Note, Keywords: string;
     Header, Checked: boolean;
     Tag: PtrInt;
   end;
@@ -114,6 +117,11 @@ type
       current choice; ATag is the caller's, for TagOf. }
     function Add(const ACaption: string; const ADetail: string = '';
       AChecked: boolean = False; ATag: PtrInt = 0): integer;
+    {** Gives the item at AIndex a note, a few words about it shown
+      dimmed after its caption where the row has room, and keywords,
+      which are not shown. The filter looks in both as it does in the
+      caption, so an item is found by a word its caption lacks. }
+    procedure SetExtra(AIndex: integer; const ANote, AKeywords: string);
     {** The tag the item at AIndex was added with, -1 for a header or an
       index out of range. }
     function TagOf(AIndex: integer): PtrInt;
@@ -174,6 +182,8 @@ const
   CaptionShare = 55;
   MinWidth = 220;
   MaxWidth = 440;
+  { The least room after a caption that its note is shown in. }
+  MinNoteWidth = 80;
   { The width of a list PopupCentered shows. }
   CenteredWidth = 600;
   { Room left of the text for the scroll bar, which overlays on macOS
@@ -269,9 +279,19 @@ begin
   SetLength(FItems, Result + 1);
   FItems[Result].Caption := ACaption;
   FItems[Result].Detail := ADetail;
+  FItems[Result].Note := '';
+  FItems[Result].Keywords := '';
   FItems[Result].Header := False;
   FItems[Result].Checked := AChecked;
   FItems[Result].Tag := ATag;
+end;
+
+procedure TGittanPopupList.SetExtra(AIndex: integer; const ANote, AKeywords: string);
+begin
+  if (AIndex < 0) or (AIndex > High(FItems)) or FItems[AIndex].Header then
+    Exit;
+  FItems[AIndex].Note := ANote;
+  FItems[AIndex].Keywords := AKeywords;
 end;
 
 function TGittanPopupList.TagOf(AIndex: integer): PtrInt;
@@ -353,11 +373,12 @@ begin
   Result := True;
 end;
 
-{ The rows that match the filter (every word of it in the caption,
-  ignoring case); the headers are left out while there is a filter, since their
-  groups are broken up. The current row is the checked item when it is
-  shown, else the first pickable one; in a list PopupCentered shows,
-  where several may be checked, always the first. }
+{ The rows that match the filter (every word of it in the caption, the
+  note or the keywords, ignoring case); the headers are left out while
+  there is a filter, since their groups are broken up. The current row
+  is the checked item when it is shown, else the first pickable one; in
+  a list PopupCentered shows, where several may be checked, always the
+  first. }
 procedure TGittanPopupList.Fill;
 var
   Filter: string;
@@ -374,7 +395,8 @@ begin
   begin
     if Filter <> '' then
     begin
-      if FItems[i].Header or not MatchesWords(FItems[i].Caption, Filter) then
+      if FItems[i].Header or not MatchesWords(FItems[i].Caption + ' ' +
+        FItems[i].Note + ' ' + FItems[i].Keywords, Filter) then
         Continue;
     end;
     FShown[Count] := i;
@@ -650,10 +672,13 @@ end;
   left margin where the check marks go) and the detail dimmed on the
   right. When the two do not fit, the detail is cut first, until the
   caption has CaptionShare of the row (a tag's name before its commit's
-  subject); then both lose their end. }
+  subject); then both lose their end. The note comes dimmed after a
+  caption shown whole, cut to the room left before the detail, and is
+  left out when that room is less than MinNoteWidth. }
 procedure TGittanPopupList.PaintRows(ACanvas: TCanvas);
 var
-  i, X, Y, TextY, LineHeight, Room, Avail, CaptionWidth, DetailWidth, CenterY: integer;
+  i, X, Y, TextY, LineHeight, Room, Avail, CaptionWidth, DetailWidth, CenterY,
+    NoteRoom: integer;
   Item: TGittanPopupItem;
   Shown, Detail: string;
 begin
@@ -724,6 +749,16 @@ begin
     end;
     Shown := FitTextRight(ACanvas, Item.Caption, Room);
     ACanvas.TextOut(X, TextY, Shown);
+    if (Item.Note <> '') and not Item.Header and (Shown = Item.Caption) then
+    begin
+      NoteRoom := Room - ACanvas.TextWidth(Shown) - Px(Gap);
+      if NoteRoom >= Px(MinNoteWidth) then
+      begin
+        ACanvas.Font.Color := FDim;
+        ACanvas.TextOut(X + ACanvas.TextWidth(Shown) + Px(Gap), TextY,
+          FitTextRight(ACanvas, Item.Note, NoteRoom));
+      end;
+    end;
     if Detail <> '' then
     begin
       ACanvas.Font.Color := FDim;

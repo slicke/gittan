@@ -171,6 +171,13 @@ type
     {** The id of the commit HEAD is on; empty before the first commit. }
     Head: string;
     HasUpstream: boolean;
+    {** The upstream's short name (origin/main) while HasUpstream and
+      HEAD is on a branch, '' otherwise or when git cannot tell. }
+    UpstreamName: string;
+    {** Where Push and ForcePush send the branch, as PushName gives it
+      (origin/topic for a topic that tracks origin/main), while
+      HasUpstream and HEAD is on a branch; '' otherwise. }
+    PushName: string;
     Ahead, Behind: integer;
     {** How many commits of DefaultBranch the branch lacks, from
       BehindDefault; 0 on a detached HEAD. }
@@ -351,6 +358,12 @@ type
     FConflictsOf: string;
     FConflicts: integer;
     FConflictPaths: TStringArray;
+    { Fingerprint's config files, those git reads beyond the repository's
+      and the global one (an include.path's, the system's), listed again
+      only when FConfigFilesOf, the fingerprint up to them, changes. }
+    FConfigFilesOf: string;
+    FConfigFiles: TStringArray;
+    function ConfigFiles: TStringArray;
     function RunGit(const ADir: string; const AArgs: array of string;
       out AOutput: string; const AIndexFile: string = ''): boolean;
     function ResetToWorkTree(const ATarget: string): boolean;
@@ -724,6 +737,16 @@ type
     {** The remote-tracking branch the local branch AName tracks, such as
       origin/main; empty when it tracks none. }
     function Upstream(const AName: string): string;
+    {** Where Push and ForcePush send the branch AName that has an
+      upstream: ARemote, the remote (branch.<name>.pushRemote,
+      remote.pushDefault or the upstream's, PushTarget), and ADest, the
+      branch there (refs/heads/...). False when the branch has no
+      upstream; ARemote is then '', and also when the branch tracks a
+      local one and the repository has no remote. }
+    function PushDestination(const AName: string; out ARemote, ADest: string): boolean;
+    {** PushDestination's remote and branch as one short name, such as
+      origin/topic; '' without one. }
+    function PushName(const AName: string): string;
     {** Splits a remote-tracking branch such as origin/feature/x into the
       remote (origin) and the branch on it (feature/x), by the remotes
       the repository has, so a remote whose name has a slash is found
@@ -7382,9 +7405,44 @@ begin
   end;
 end;
 
+function TGittanRepo.PushDestination(const AName: string; out ARemote, ADest: string): boolean;
+var
+  Remote, Merge: string;
+begin
+  ARemote := '';
+  ADest := '';
+  Remote := ConfigIn(FRoot, 'branch.' + AName + '.remote');
+  Merge := ConfigIn(FRoot, 'branch.' + AName + '.merge');
+  Result := (FRoot <> '') and (AName <> '') and
+    ((Remote = '.') or ((Remote <> '') and (Merge <> '')));
+  if not Result then
+    Exit;
+  { "." is the repository itself (a branch tracking a local one): a push
+    there would move the local branch, not reach a server. The branch
+    goes to the remote under its own name, its upstream kept. }
+  if Remote = '.' then
+  begin
+    Remote := RemoteFor('');
+    Merge := '';
+  end;
+  if Remote <> '' then
+    ARemote := PushTarget(FRoot, AName, Remote, Merge, ADest);
+end;
+
+function TGittanRepo.PushName(const AName: string): string;
+var
+  Remote, Dest: string;
+begin
+  if not PushDestination(AName, Remote, Dest) or (Remote = '') then
+    Exit('');
+  if Copy(Dest, 1, 11) = 'refs/heads/' then
+    Delete(Dest, 1, 11);
+  Result := Remote + '/' + Dest;
+end;
+
 function TGittanRepo.Push(out ARejected: boolean): boolean;
 var
-  Name, Remote, Merge, Dest: string;
+  Name, Remote, Dest: string;
 begin
   ARejected := False;
   Result := False;
@@ -7396,20 +7454,8 @@ begin
     Exit;
   end;
   Name := Trim(Name);
-  Remote := ConfigIn(FRoot, 'branch.' + Name + '.remote');
-  Merge := ConfigIn(FRoot, 'branch.' + Name + '.merge');
-  if (Remote = '.') or ((Remote <> '') and (Merge <> '')) then
+  if PushDestination(Name, Remote, Dest) then
   begin
-    { "." is the repository itself (a branch tracking a local one): a push
-      there would move the local branch, not reach a server. The branch
-      goes to the remote under its own name, its upstream kept. }
-    if Remote = '.' then
-    begin
-      Remote := RemoteFor('');
-      Merge := '';
-    end;
-    if Remote <> '' then
-      Remote := PushTarget(FRoot, Name, Remote, Merge, Dest);
     if Remote = '' then
     begin
       FError := 'The repository has no remote to push to.';
@@ -7462,18 +7508,10 @@ begin
     FError := Format('%s has no upstream to push over.', [Name]);
     Exit;
   end;
-  Remote := Trim(Remote);
-  Merge := Trim(Merge);
   { "." is the repository itself (a branch tracking a local one): the
     force goes to the remote's branch of the same name, never to the
-    local branch tracked. }
-  if Remote = '.' then
-  begin
-    Remote := RemoteFor('');
-    Merge := '';
-  end;
-  if Remote <> '' then
-    Remote := PushTarget(FRoot, Name, Remote, Merge, Dest);
+    local branch tracked (PushDestination). }
+  PushDestination(Name, Remote, Dest);
   if Remote = '' then
   begin
     FError := 'The repository has no remote to push to.';
@@ -9948,6 +9986,11 @@ begin
   if not MergeBase(ASnap.DefaultBranch, ASnap.MergeBase) then
     ASnap.MergeBase := '';
   ASnap.HasUpstream := AheadBehind(ASnap.Ahead, ASnap.Behind);
+  if ASnap.HasUpstream and not ASnap.Detached then
+  begin
+    ASnap.UpstreamName := Upstream(ASnap.Branch);
+    ASnap.PushName := PushName(ASnap.Branch);
+  end;
   ASnap.DefaultConflicts := -1;
   if not ASnap.Detached then
     ASnap.BehindDefault := BehindDefault(ASnap.Branch, ASnap.DefaultBranch);
@@ -11048,6 +11091,45 @@ begin
     IncludeTrailingPathDelimiter(Xdg) + 'git' + PathDelim + 'config'];
 end;
 
+{ Every file git reads config from here, by `config --list
+  --show-origin -z` (an origin, a NUL, the key and value, a NUL), as
+  absolute paths, each once. }
+function TGittanRepo.ConfigFiles: TStringArray;
+var
+  Output, Name: string;
+  Parts: TStringArray;
+  Seen: TStringList;
+  i: integer;
+begin
+  Result := nil;
+  if (FRoot = '') or not RunGit(FRoot, ['config', '--list', '--show-origin', '-z'], Output) then
+    Exit;
+  Parts := Output.Split([#0]);
+  Seen := TStringList.Create;
+  try
+    Seen.Sorted := True;
+    Seen.Duplicates := dupIgnore;
+    i := 0;
+    while i < Length(Parts) do
+    begin
+      if Copy(Parts[i], 1, 5) = 'file:' then
+      begin
+        { The repository's own come relative to the work tree, as
+          .git/config. }
+        Name := SetDirSeparators(Copy(Parts[i], 6, MaxInt));
+        if (Name <> '') and (ExtractFileDrive(Name) = '') and (Name[1] <> PathDelim) then
+          Name := IncludeTrailingPathDelimiter(FRoot) + Name;
+        if Name <> '' then
+          Seen.Add(ExpandFileName(Name));
+      end;
+      Inc(i, 2);
+    end;
+    Result := Seen.ToStringArray;
+  finally
+    Seen.Free;
+  end;
+end;
+
 function TGittanRepo.Fingerprint: string;
 const
   FreshSeconds = 3;
@@ -11166,6 +11248,23 @@ begin
       begin
         Result := Result + 'global ' + FormatDateTime('yyyymmddhhnnsszzz', Info.TimeStamp) +
           ' ' + IntToStr(Info.Size) + #10;
+        FindClose(Info);
+      end;
+    { The files those include (include.path, includeIf, which may go by
+      the branch) and the system's: a pushRemote or a remote set in one
+      changes what the snapshot reads with no file above changed. Which
+      files they are is asked of git only when something above moved,
+      not on every poll. }
+    if Result <> FConfigFilesOf then
+    begin
+      FConfigFilesOf := Result;
+      FConfigFiles := ConfigFiles;
+    end;
+    for FileName in FConfigFiles do
+      if StatExact(FileName, Info) then
+      begin
+        Result := Result + 'config file ' + FileName + ' ' +
+          FormatDateTime('yyyymmddhhnnsszzz', Info.TimeStamp) + ' ' + IntToStr(Info.Size) + #10;
         FindClose(Info);
       end;
     for i := 0 to Paths.Count - 1 do

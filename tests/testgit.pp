@@ -795,6 +795,15 @@ begin
   Git(['remote', 'add', 'origin', 'https://github.com/o/r.git']);
   B := FRepo.Fingerprint;
   AssertTrue('a remote added seen', A <> B);
+  { A file the config includes, changed alone: the push goes elsewhere
+    with no file of the repository's changed. }
+  WriteFile('.git/include.cfg', '[branch "main"]'#10#9'pushRemote = origin'#10);
+  Git(['config', 'include.path', 'include.cfg']);
+  A := FRepo.Fingerprint;
+  AssertEquals('stable with an include', A, FRepo.Fingerprint);
+  WriteFile('.git/include.cfg', '[branch "main"]'#10#9'pushRemote = backup-remote'#10);
+  B := FRepo.Fingerprint;
+  AssertTrue('an included file changed seen', A <> B);
   { Between two commits the files on disk count not, the repository's
     own settings do, and the personal commands file in .git, which no
     status lists. }
@@ -1611,10 +1620,13 @@ procedure TGitRepoTest.TestAheadBehind;
 var
   Remote, Branch, Output: string;
   Code, Ahead, Behind: integer;
+  Snap: TGittanRepoSnapshot;
 begin
   MakeHistory;
   AssertTrue(FRepo.Open(FDir));
   AssertFalse(FRepo.AheadBehind(Ahead, Behind));
+  FRepo.Snapshot(Snap);
+  AssertEquals('', Snap.UpstreamName);
   Remote := FDir + '-remote';
   if RunCommandIndir(FDir, 'git', ['init', '-q', '--bare', Remote], Output, Code,
     [poStderrToOutPut]) <> 0 then
@@ -1626,6 +1638,23 @@ begin
     AssertTrue(FRepo.AheadBehind(Ahead, Behind));
     AssertEquals(0, Ahead);
     AssertEquals(0, Behind);
+    { The hints name the upstream a push goes to. }
+    FRepo.Snapshot(Snap);
+    AssertTrue(Snap.HasUpstream);
+    AssertEquals('origin/' + Branch, Snap.UpstreamName);
+    AssertEquals('the push goes to the upstream', 'origin/' + Branch, Snap.PushName);
+    { A branch made from the upstream is pushed under its own name, and
+      the push hints name that, not the upstream. }
+    Git(['checkout', '-q', '-b', 'topic', '--track', 'origin/' + Branch]);
+    FRepo.Snapshot(Snap);
+    AssertEquals('origin/' + Branch, Snap.UpstreamName);
+    AssertEquals('own name', 'origin/topic', Snap.PushName);
+    Git(['config', 'push.default', 'upstream']);
+    FRepo.Snapshot(Snap);
+    AssertEquals('push.default upstream', 'origin/' + Branch, Snap.PushName);
+    Git(['config', '--unset', 'push.default']);
+    Git(['checkout', '-q', Branch]);
+    Git(['branch', '-q', '-D', 'topic']);
     WriteFile('a.txt', 'one'#10'two'#10'three'#10'four'#10);
     Commit('ahead one');
     WriteFile('a.txt', 'one'#10'two'#10'three'#10'four'#10'five'#10);

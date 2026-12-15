@@ -4,6 +4,8 @@
 
 ### Added
 
+- A picture at `.gittan/icon.png` (or `icon.jpg`) takes the place of the repository's initial in the status bar's tile. It is a PNG or JPEG of at most 64 KB; see the `.gittan` folder's documentation.
+- A commit that leaves nothing to commit gets a short check mark after "no changes" in the Commit section's header, drawn in and faded out. With Reduce motion on (Animation effects off on Windows, animations off on GTK) it shows still for a moment instead.
 - A terminal under the editor on macOS, Linux and Windows (PowerShell): View > Terminal (Cmd+J on macOS, Ctrl+J elsewhere) opens your shell in the repository's folder, with colors, full-screen programs such as vim and less, scrollback, selection and copy and paste. A button at the right end of the status bar shows and hides it.
 - In the terminal, a file's name, a commit's id and a web address are underlined under the mouse, and a click with Cmd (Ctrl on Linux and Windows) opens them: the file in Gittan at the line a compiler, grep or a stack trace wrote after it (`src/a.pp:12:5`, `a.pp(12,5)`), the commit against its parent, the address in the browser. Hyperlinks a program makes itself (`ls --hyperlink`, `gh`) work the same way.
 - View > Git Log lists every git and gh command Gittan runs in the repository, in a tab beside the terminal: when it ran, how long it took and the command as you would type it, with a red dot when it did not end with 0. A click on a row shows where it ran, its exit code and what it wrote; Copy copies the command, with every setting Gittan gave it, to run it yourself. A password in an address is hidden.
@@ -16,6 +18,9 @@
 
 ### Changed
 
+- The command palette finds an action by the words git and other clients use for it: "stage" finds Leave Out of Commit and Compose Commits, "fixup" or "absorb" Put Change into Its Commit, "annotate" Blame, "log" the commit graph, and "history" Time-lapse too. The actions whose names do not say what they do have a few words about them after the name, and the recent repositories come last in the list, after the actions.
+- A right click on a line of code has Go to Definition, Code History, Time-lapse and File History, for the word, the function or the selected lines under the mouse. Before, they were only in the Go menu and behind View in the file's header.
+- The status bar's Push and Pull buttons say where the commits go or come from, with the upstream in bold: "Click to push them to **origin/main**". One commit is "1 commit", no longer "1 commits".
 - AI > Split into Commits... shows its plan in the Compose Commits dialog instead of a list to pick from, and the agent may now put the blocks of one file in different commits. The plan can be changed before it is used, and Commit All makes every commit of it.
 - In the Commit section, Amend has a row of its own with Compose..., and the menu with Sign Off, Skip Hooks and Co-authors is named More, at the left of the Commit button.
 - The Commit button is the Commit section's main button: it fills its row in the accent color, as Push does in the status bar, and says how many files it commits ("Commit 2 Files"). While nothing can be committed it is dimmed, its tooltip says what is missing, and a click on it without a message puts the caret in the message field.
@@ -31,6 +36,7 @@
 - A new symbolic link that git does not track yet shows as the one line git keeps of it, where it leads. It showed the text of the file it leads to, which may lie outside the repository.
 - The editor's zoom is kept for the next start. A zoom applies to every tab, so a tab left at another zoom no longer puts that one back when Gittan closes.
 - The output of a hook shows hidden text, double underline and overline as a terminal does, and a color for the underline no longer turns the text after it dim, italic or underlined.
+- In the Markdown preview a long word breaks inside a table cell where it would run out of it, and a highlighted row no longer covers text that reaches into the next cell. Bold or italic text with code inside it shows as written in the rich editor, not as Markdown source (LazInk updated).
 
 ## 1.1 (build-149, 2026-12-01)
 

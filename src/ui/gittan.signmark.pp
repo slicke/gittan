@@ -27,7 +27,8 @@ function SignatureColor(const ASignature: TGittanSignature; AOk, ADim, AError: T
 {** A shield ASize high at ALeft, ATop, filled with AColor for a
   verified or bad signature, outlined for one not vouched for, with a
   check mark in ABack across a filled one when ACheck is set (the
-  verified one). }
+  verified one) and a cross when it is not (the bad one), so the two
+  differ in more than their color. }
 procedure PaintShield(ACanvas: TCanvas; ALeft, ATop, ASize: integer; AColor, ABack: TColor;
   AFilled, ACheck: boolean);
 
@@ -180,6 +181,16 @@ begin
     ACanvas.Pen.Color := ABack;
     ACanvas.Pen.Width := 2;
     ACanvas.Polyline(Check);
+    ACanvas.Pen.Width := 1;
+  end
+  else if AFilled then
+  begin
+    ACanvas.Pen.Color := ABack;
+    ACanvas.Pen.Width := 2;
+    ACanvas.Line(ALeft + (W * 30) div 100, ATop + (H * 25) div 100,
+      ALeft + (W * 70) div 100, ATop + (H * 60) div 100);
+    ACanvas.Line(ALeft + (W * 70) div 100, ATop + (H * 25) div 100,
+      ALeft + (W * 30) div 100, ATop + (H * 60) div 100);
     ACanvas.Pen.Width := 1;
   end;
   ACanvas.Brush.Style := bsClear;

@@ -16,14 +16,17 @@ unit gittan.sectionheader;
   underlined under the mouse, whose click raises OnAction instead: the
   Commit section's AI. Before the action it can show a person
   (PersonShown), dim and in the text color under the mouse, whose click
-  raises OnPerson: the Commit section's name and e-mail. }
+  raises OnPerson: the Commit section's name and e-mail. After the
+  detail it can show a check mark for a moment (Confirm), drawn in
+  stroke by stroke and faded out again: the Commit section's after a
+  commit that left nothing to commit. }
 
 {$mode objfpc}{$H+}
 
 interface
 
 uses
-  Classes, SysUtils, Types, Controls, Graphics, ImgList;
+  Classes, SysUtils, Types, Controls, Graphics, ImgList, ExtCtrls;
 
 type
 
@@ -51,6 +54,17 @@ type
     { The person as last painted, empty without one. }
     FPersonRect: TRect;
     FOnPerson: TNotifyEvent;
+    { Confirm's check mark: the timer that moves it, when it began, and
+      whether it stands still (ReduceMotion); none while the timer is
+      nil or off. }
+    FConfirmTimer: TTimer;
+    FConfirmStart: QWord;
+    FConfirmStill: boolean;
+    FConfirmColor: TColor;
+    procedure ConfirmTick(Sender: TObject);
+    procedure StopConfirm;
+    function Confirming: boolean;
+    procedure DrawConfirm(const ARect: TRect; AStroke, AAlpha: single);
     procedure SetPersonShown(AValue: boolean);
     function OverPerson(X, Y: integer): boolean;
     procedure DrawPerson(const ARect: TRect);
@@ -109,6 +123,12 @@ type
     property PersonHint: string read FPersonHint write FPersonHint;
     {** A click on the person, which leaves Expanded alone. }
     property OnPerson: TNotifyEvent read FOnPerson write FOnPerson;
+    {** Shows a check mark after the detail for a moment: drawn in and
+      faded out, or still and then gone while the desktop asks for less
+      motion (ReduceMotion). A new detail takes it away. }
+    procedure Confirm;
+    {** The check mark's color. }
+    property ConfirmColor: TColor read FConfirmColor write FConfirmColor;
     {** As the mouse comes in, before any hint shows: time to set
       PersonHint. }
     property OnMouseEnter;
@@ -118,13 +138,21 @@ implementation
 
 
 uses
-  Math, BGRABitmap, BGRABitmapTypes, gittan.theme;
+  Math, BGRABitmap, BGRABitmapTypes, gittan.theme, gittan.motion;
 const
   HeaderHeight = 26;
   Pad = 10;
   ChevronSize = 4;
   Gap = 8;
   PersonSize = 14;
+  ConfirmSize = 12;
+  { Confirm's times in ms: the stroke drawn in, the mark held, faded
+    out; a still mark stays ConfirmStill. }
+  ConfirmDraw = 260;
+  ConfirmHold = 1500;
+  ConfirmFade = 450;
+  ConfirmStill = 2000;
+  ConfirmFrame = 16;
 
 { TGittanSectionHeader }
 
@@ -137,6 +165,7 @@ begin
   FCheckIndex := -1;
   FActionEnabled := True;
   FActionColor := clHighlight;
+  FConfirmColor := clHighlight;
   ShowHint := True;
   SetColors(clBtnFace, clWindowText, clGrayText, clBtnFace, clBtnShadow);
 end;
@@ -250,6 +279,87 @@ begin
   end;
 end;
 
+procedure TGittanSectionHeader.Confirm;
+begin
+  if FConfirmTimer = nil then
+  begin
+    FConfirmTimer := TTimer.Create(Self);
+    FConfirmTimer.OnTimer := @ConfirmTick;
+  end;
+  FConfirmStill := ReduceMotion;
+  FConfirmStart := GetTickCount64;
+  if FConfirmStill then
+    FConfirmTimer.Interval := ConfirmStill
+  else
+    FConfirmTimer.Interval := ConfirmFrame;
+  FConfirmTimer.Enabled := False;
+  FConfirmTimer.Enabled := True;
+  Invalidate;
+end;
+
+function TGittanSectionHeader.Confirming: boolean;
+begin
+  Result := (FConfirmTimer <> nil) and FConfirmTimer.Enabled;
+end;
+
+procedure TGittanSectionHeader.StopConfirm;
+begin
+  if not Confirming then
+    Exit;
+  FConfirmTimer.Enabled := False;
+  Invalidate;
+end;
+
+procedure TGittanSectionHeader.ConfirmTick(Sender: TObject);
+begin
+  if FConfirmStill or (GetTickCount64 - FConfirmStart >=
+    ConfirmDraw + ConfirmHold + ConfirmFade) then
+    StopConfirm
+  else
+    Invalidate;
+end;
+
+{ The check mark, its first AStroke (0 to 1) of the way from the short
+  stroke's top to the long one's, at AAlpha; antialiased on a bitmap at
+  the screen's pixels, as the person. }
+procedure TGittanSectionHeader.DrawConfirm(const ARect: TRect; AStroke, AAlpha: single);
+var
+  Bmp: TBGRABitmap;
+  Pen: TBGRAPixel;
+  S, L1, L2, D, F: single;
+  A, B, C: TPointF;
+begin
+  S := Max(1, Round(ARect.Width * GetCanvasScaleFactor));
+  Bmp := TBGRABitmap.Create(Round(S), Round(S));
+  try
+    Pen := ColorToBGRA(ColorToRGB(FConfirmColor));
+    Pen.alpha := Round(255 * EnsureRange(AAlpha, 0, 1));
+    A := PointF(S * 0.14, S * 0.54);
+    B := PointF(S * 0.40, S * 0.80);
+    C := PointF(S * 0.88, S * 0.24);
+    L1 := Sqrt(Sqr(B.x - A.x) + Sqr(B.y - A.y));
+    L2 := Sqrt(Sqr(C.x - B.x) + Sqr(C.y - B.y));
+    D := (L1 + L2) * EnsureRange(AStroke, 0, 1);
+    Bmp.LineCap := pecRound;
+    Bmp.JoinStyle := pjsRound;
+    if D <= L1 then
+    begin
+      F := D / L1;
+      Bmp.DrawPolyLineAntialias([A, PointF(A.x + (B.x - A.x) * F, A.y + (B.y - A.y) * F)],
+        Pen, S / 7);
+    end
+    else
+    begin
+      F := (D - L1) / L2;
+      Bmp.DrawPolyLineAntialias([A, B, PointF(B.x + (C.x - B.x) * F,
+        B.y + (C.y - B.y) * F)], Pen, S / 7);
+    end;
+    Bmp.Draw(Canvas, ARect, False);
+  finally
+    Bmp.Free;
+  end;
+end;
+
 procedure TGittanSectionHeader.SetTitle(const AValue: string);
 begin
   if FTitle = AValue then
@@ -263,6 +373,7 @@ begin
   if FDetail = AValue then
     Exit;
   FDetail := AValue;
+  StopConfirm;
   Invalidate;
 end;
 
@@ -277,6 +388,7 @@ end;
 procedure TGittanSectionHeader.Paint;
 var
   X, Y, TextY: integer;
+  T, Stroke, Alpha: single;
 begin
   Canvas.Brush.Style := bsSolid;
   if FHot then
@@ -323,7 +435,26 @@ begin
     Inc(X, FCheckImages.Width + Px(Gap) div 2);
   end;
   if FDetail <> '' then
+  begin
     Canvas.TextOut(X, TextY, FDetail);
+    Inc(X, Canvas.TextWidth(FDetail) + Px(Gap) div 2);
+  end;
+  { Confirm's mark: the stroke eased in, held, then faded. }
+  if Confirming then
+  begin
+    Stroke := 1;
+    Alpha := 1;
+    if not FConfirmStill then
+    begin
+      T := GetTickCount64 - FConfirmStart;
+      if T < ConfirmDraw then
+        Stroke := 1 - Sqr(1 - T / ConfirmDraw)
+      else if T > ConfirmDraw + ConfirmHold then
+        Alpha := 1 - (T - ConfirmDraw - ConfirmHold) / ConfirmFade;
+    end;
+    DrawConfirm(Bounds(X, (Height - Px(ConfirmSize)) div 2, Px(ConfirmSize),
+      Px(ConfirmSize)), Stroke, Alpha);
+  end;
   { The action at the right end, as a link. }
   FActionRect := Rect(0, 0, 0, 0);
   if FAction <> '' then

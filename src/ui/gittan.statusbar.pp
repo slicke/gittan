@@ -31,7 +31,7 @@ unit gittan.statusbar;
 interface
 
 uses
-  Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, Forms, LCLIntf;
+  Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, Forms, LCLIntf, gittan.avatar;
 
 type
   {** The parts of the bar: the left zone (the tile and name, the
@@ -70,13 +70,15 @@ type
   {** The bar's hint window. A line may start with one of the Hint*
     markers below and a space; the marker is drawn as an icon in its
     color instead. With more than one line the first, the title, is
-    bold. }
+    bold; a part marked with HintStrong is bold on any line. }
   TGittanStatusHint = class(THintWindow)
   private
     FBack, FText, FLine: TColor;
     FTones: array[TGittanStatusTone] of TColor;
     procedure SplitLine(const ALine: string; out AIcon, AText: string);
     procedure DrawIcon(const AIcon: string; X, Y, ASize: integer);
+    function RichWidth(const AText: string; ABold: boolean): integer;
+    procedure DrawRich(X, Y: integer; const AText: string; ABold: boolean);
   protected
     procedure Paint; override;
   public
@@ -97,6 +99,8 @@ type
     FPullTone, FMessageTone: TGittanStatusTone;
     FMessageIcon: string;
     FBusy: boolean;
+    { The repository's picture in the tile, nil until one is set. }
+    FTileIcon: TGittanAvatar;
     { The messages of what runs, the latest last; Owner is nil for the
       one ShowBusy shows. }
     FBusies: array of record
@@ -143,6 +147,7 @@ type
       override;
   public
     constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
     {** The name on the left (the repository, or the path of a file opened
       without one), over the branch; '' hides either. The tile before
       them shows the name's initial. }
@@ -156,6 +161,10 @@ type
     {** How many stashes the repository has, shown as a chip with a box
       and the count after the name and the branch; 0 hides it. }
     procedure SetStashes(ACount: integer);
+    {** The repository's picture (.gittan/icon.png), PNG or JPEG bytes,
+      shown in the tile in place of the initial; '' for none, as are
+      bytes that cannot be read. }
+    procedure SetTileIcon(const ABytes: string);
     {** The three transport buttons; see TGittanStatusButton. }
     procedure SetTransport(const ALeft, APrimary, ARight: TGittanStatusButton);
     {** The commits behind and ahead of the upstream on the track's two
@@ -287,6 +296,11 @@ const
   HintRedo = '↷';
   HintTerminal = '⌨';
 
+{** AText marked to be drawn bold inside a line of the bar's hint: a
+  name, as the upstream a click pushes to. The marks are control
+  characters, so no name or message can hold them by chance. }
+function HintStrong(const AText: string): string;
+
 {** Draws the icon of the marker AIcon (HintPassed and the others above)
   in AColor, in a square a little smaller than ASize centered on a line
   ASize high at X, Y. The welcome view draws its folders with it too. }
@@ -394,6 +408,71 @@ const
   HintIconGap = 6;
 
 { TGittanStatusHint }
+
+const
+  StrongOn = #2;
+  StrongOff = #3;
+
+function HintStrong(const AText: string): string;
+begin
+  Result := StrongOn + AText + StrongOff;
+end;
+
+{ AText cut where HintStrong's marks are, every other part bold: the
+  first plain (ABold for the title's line), the second marked, and so
+  on. A text without marks is one part. }
+function RichParts(const AText: string): TStringArray;
+var
+  i, Start: integer;
+begin
+  Result := nil;
+  Start := 1;
+  for i := 1 to Length(AText) do
+    if (AText[i] = StrongOn) or (AText[i] = StrongOff) then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := Copy(AText, Start, i - Start);
+      Start := i + 1;
+    end;
+  SetLength(Result, Length(Result) + 1);
+  Result[High(Result)] := Copy(AText, Start, MaxInt);
+end;
+
+function TGittanStatusHint.RichWidth(const AText: string; ABold: boolean): integer;
+var
+  Parts: TStringArray;
+  i: integer;
+begin
+  Result := 0;
+  Parts := RichParts(AText);
+  for i := 0 to High(Parts) do
+  begin
+    if ABold or Odd(i) then
+      Canvas.Font.Style := [fsBold]
+    else
+      Canvas.Font.Style := [];
+    Inc(Result, Canvas.TextWidth(Parts[i]));
+  end;
+  Canvas.Font.Style := [];
+end;
+
+procedure TGittanStatusHint.DrawRich(X, Y: integer; const AText: string; ABold: boolean);
+var
+  Parts: TStringArray;
+  i: integer;
+begin
+  Parts := RichParts(AText);
+  for i := 0 to High(Parts) do
+  begin
+    if ABold or Odd(i) then
+      Canvas.Font.Style := [fsBold]
+    else
+      Canvas.Font.Style := [];
+    Canvas.TextOut(X, Y, Parts[i]);
+    Inc(X, Canvas.TextWidth(Parts[i]));
+  end;
+  Canvas.Font.Style := [];
+end;
 
 procedure TGittanStatusHint.SplitLine(const ALine: string; out AIcon, AText: string);
 const
@@ -714,10 +793,7 @@ begin
     for i := 0 to Lines.Count - 1 do
     begin
       SplitLine(Lines[i], LineIcon, LineText);
-      if (i = 0) and (Lines.Count > 1) then
-        Canvas.Font.Style := [fsBold];
-      H := Canvas.TextWidth(LineText);
-      Canvas.Font.Style := [];
+      H := RichWidth(LineText, (i = 0) and (Lines.Count > 1));
       if LineIcon <> '' then
         Inc(H, LineH + Px(HintIconGap));
       W := Max(W, H);
@@ -756,13 +832,9 @@ begin
         DrawIcon(LineIcon, X, Y, LineH);
         Inc(X, LineH + Px(HintIconGap));
       end;
-      if (i = 0) and (Lines.Count > 1) then
-        Canvas.Font.Style := [fsBold]
-      else
-        Canvas.Font.Style := [];
       Canvas.Font.Color := FText;
       Canvas.Brush.Style := bsClear;
-      Canvas.TextOut(X, Y, LineText);
+      DrawRich(X, Y, LineText, (i = 0) and (Lines.Count > 1));
       Inc(Y, LineH + Px(HintLineGap));
     end;
   finally
@@ -830,6 +902,25 @@ begin
     Invalidate;
   end;
   Change(FBase, ABase);
+end;
+
+destructor TGittanStatusBar.Destroy;
+begin
+  FTileIcon.Free;
+  inherited Destroy;
+end;
+
+procedure TGittanStatusBar.SetTileIcon(const ABytes: string);
+begin
+  if (FTileIcon = nil) and (ABytes = '') then
+    Exit;
+  if FTileIcon = nil then
+  begin
+    FTileIcon := TGittanAvatar.Create;
+    FTileIcon.Radius := Px(TileRadius);
+  end;
+  if FTileIcon.SetData(ABytes) then
+    Invalidate;
 end;
 
 procedure TGittanStatusBar.SetStashes(ACount: integer);
@@ -1324,7 +1415,14 @@ var
         FillColor := MixColor(FBack, FillColor, 0.5);
       case B.Tone of
         stGood: Ink := FDim;
-        stWarn: Ink := RGBToColor(26, 26, 26);
+        { The warning's fill is light amber or yellow, or a dark amber
+          or magenta (light appearance, ColorBlindTones): the ink
+          follows how light it is. }
+        stWarn:
+          if ColorLuminance(FillColor) >= 128 then
+            Ink := RGBToColor(26, 26, 26)
+          else
+            Ink := clWhite;
         else
           Ink := clWhite;
       end;
@@ -1633,25 +1731,37 @@ begin
   if LeftW > 0 then
   begin
     FRects[spRepo] := ChipRect(X, (Height - Px(TileSize)) div 2, Px(TileSize), Px(TileSize));
-    Canvas.Pen.Style := psClear;
-    Canvas.Brush.Style := bsSolid;
-    if (FHot = spRepo) and Clickable(spRepo) then
-      Canvas.Brush.Color := MixColor(FBack, FAccent, 0.3)
+    if (FTileIcon <> nil) and FTileIcon.HasImage then
+    begin
+      { The picture in the tile's place; the name beside it still
+        lights up under the mouse. }
+      FTileIcon.Draw(Canvas, X, (Height - Px(TileSize)) div 2, Px(TileSize),
+        GetCanvasScaleFactor);
+      Canvas.Font := Font;
+      Canvas.Font.Style := [];
+    end
     else
-      Canvas.Brush.Color := MixColor(FBack, FAccent, 0.18);
-    Canvas.RoundRect(FRects[spRepo], Px(TileRadius) * 2, Px(TileRadius) * 2);
-    Canvas.Pen.Style := psSolid;
-    Canvas.Brush.Style := bsClear;
-    Canvas.Font.Size := TileFontSize;
-    Canvas.Font.Style := [fsBold];
-    Canvas.Font.Color := FAccent;
-    Title := Initial(ExtractFileName(FTitle));
-    if Title = '' then
-      Title := Initial(FBranch);
-    Canvas.TextOut(X + (Px(TileSize) - Canvas.TextWidth(Title)) div 2,
-      (Height - Canvas.TextHeight(Title)) div 2, Title);
-    Canvas.Font := Font;
-    Canvas.Font.Style := [];
+    begin
+      Canvas.Pen.Style := psClear;
+      Canvas.Brush.Style := bsSolid;
+      if (FHot = spRepo) and Clickable(spRepo) then
+        Canvas.Brush.Color := MixColor(FBack, FAccent, 0.3)
+      else
+        Canvas.Brush.Color := MixColor(FBack, FAccent, 0.18);
+      Canvas.RoundRect(FRects[spRepo], Px(TileRadius) * 2, Px(TileRadius) * 2);
+      Canvas.Pen.Style := psSolid;
+      Canvas.Brush.Style := bsClear;
+      Canvas.Font.Size := TileFontSize;
+      Canvas.Font.Style := [fsBold];
+      Canvas.Font.Color := FAccent;
+      Title := Initial(ExtractFileName(FTitle));
+      if Title = '' then
+        Title := Initial(FBranch);
+      Canvas.TextOut(X + (Px(TileSize) - Canvas.TextWidth(Title)) div 2,
+        (Height - Canvas.TextHeight(Title)) div 2, Title);
+      Canvas.Font := Font;
+      Canvas.Font.Style := [];
+    end;
     Title := Ellipsize(Canvas, FTitle, Px(NameMax));
     Inc(X, Px(TileSize) + Px(TileGap));
     W := X;
