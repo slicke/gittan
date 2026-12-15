@@ -179,6 +179,7 @@ begin
   AbandonHistoryJob;
   AbandonTimelapseJob;
   AbandonChangeJob;
+  AbandonLastCommits;
   AbandonSignJob;
   AbandonSearchJob;
   if FTrustJob <> nil then

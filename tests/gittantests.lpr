@@ -20,7 +20,7 @@ uses
   testreviews, testgraph, testaskpass, testpofile, testcommitjob, testrepoinfo, testrebase, testcommitstats, testwatch, testjob, testterminal, {$IFNDEF HAIKU}testpty,{$ENDIF} testtermscreen, testtermlinks, testcmdlog, testreposearch, testhttp,
   testtextfile, testrepocommands, testproject, testmanifest, testprojlazarus, testprojnode,
   testprojrust, testprojgo, testprojpython, testsha256, testai, testagentcli, testopenai, testforge,
-  testlfslocks, testworktrees, testgitflow, testrepolist, testpickaxe, testnavhistory, testtimelapse, testundo, testmerge, testtabnames,
+  testlfslocks, testworktrees, testgitflow, testrepolist, testpickaxe, testlastcommits, testnavhistory, testtimelapse, testundo, testmerge, testtabnames,
   testextperm, testextmodules, testextquickjs, testextengine, testextloader, testextapi, testextviews,
   testissuelinks, testabsorb, testbatch, testrepoconfig, testsigning, testtrustkeys, testauthorpictures;
 

@@ -27,7 +27,7 @@ uses
   {$IFDEF OWNBAR}gittan.owntitlebar,{$ENDIF}
   {$IFDEF LCLWin32}gittan.wintitlebar, gittan.memoscroll,{$ENDIF}
   {$IFDEF LCLGtk3}gittan.gtktitlebar, gittan.gtkmemo,{$ENDIF}
-  gittan.symbolindex, gittan.snapshots, gittan.blame, gittan.history, gittan.timelapse, gittan.timelapsebar, gittan.pickaxe, gittan.signing, gittan.trustkeys, gittan.navhistory, gittan.undo, gittan.paletteside,
+  gittan.symbolindex, gittan.snapshots, gittan.blame, gittan.history, gittan.timelapse, gittan.timelapsebar, gittan.pickaxe, gittan.lastcommits, gittan.signing, gittan.trustkeys, gittan.navhistory, gittan.undo, gittan.paletteside,
   gittan.syntaxthemes, gittan.cli, gittan.update, gittan.symbolchanges, gittan.callers,
   gittan.popuplist, gittan.statusbar, gittan.repofiles, gittan.textfile, gittan.sectionheader, gittan.hintbox, gittan.mainbutton,
   gittan.forge, gittan.lfslocks, gittan.askdlg,
@@ -1095,6 +1095,13 @@ type
       commit and what the page calls it. }
     FFilesPage: TGittanFilesPage;
     FFilesHead: boolean;
+    { The last commits of its rows being read, and those found so far. }
+    FLastCommitsJob: TGittanLastCommitsJob;
+    FFilesLast: TGittanLastCommits;
+    { The menu of a row, and the entry it is about. }
+    FFilesPopup: TPopupMenu;
+    FFilesSaveItem, FFilesRevealItem, FFilesEditorItem: TMenuItem;
+    FFilesEntry: TGittanTreeEntry;
     FBlobPath, FBlobCommit, FBlobName: string;
     { The Pull Requests page, in the box too, and its View menu item,
       both there only with gh (umain.pulls.inc). }
@@ -1717,6 +1724,19 @@ type
       out AList: TGittanTreeEntries; out AError: string): boolean;
     procedure FilesPageOpen(Sender: TObject; const AEntry: TGittanTreeEntry);
     procedure FilesPageFolderChange(Sender: TObject);
+    function NewFilesItem(const ACaption: string; AClick: TNotifyEvent): TMenuItem;
+    procedure FilesPageContext(Sender: TObject; const AEntry: TGittanTreeEntry;
+      const APos: TPoint);
+    procedure MenuFilesOpenClick(Sender: TObject);
+    procedure MenuFilesSaveClick(Sender: TObject);
+    procedure FilesPageWantLast(Sender: TObject);
+    procedure StartLastCommits(ABatch: integer; const ACommit, AFolder: string;
+      const ANames: TStringArray);
+    procedure LastCommitsDone(Sender: TObject);
+    procedure AbandonLastCommits;
+    procedure MarkFilesPage;
+    function ReadCommitFile(const APath, ACommit: string; out AData: RawByteString): boolean;
+    procedure SaveCommitFile(const APath, ACommit: string);
     procedure ShowBlob(const APath: string);
     function BlobData(out AData: RawByteString): boolean;
     procedure OpenBlobOutside;
@@ -3215,6 +3235,8 @@ resourcestring
   rsBlobSaveAs = 'Save As…';
   rsBlobReadFailed = 'Could not read %s: %s';
   rsBlobWriteFailed = 'Could not write %s: %s';
+  rsFilesOpen = '&Open';
+  rsFilesSaveAs = '&Save As...';
   rsFilesSubmoduleUnknown = '%s is not among the submodules of this work tree';
   rsNavFiles = 'Files';
   rsNavHide = 'Hide navigation';

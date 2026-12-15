@@ -16,7 +16,7 @@ unit gittan.icons;
 interface
 
 uses
-  Classes, SysUtils, Graphics, ImgList, gittan.git;
+  Classes, SysUtils, Controls, Graphics, ImgList, gittan.git;
 
 const
   {** Image index of the folder icon. }
@@ -66,10 +66,33 @@ procedure FillTreeIcons(AImages: TCustomImageList);
   and a dark tree alike. }
 procedure FillCheckIcons(AImages: TCustomImageList);
 
+type
+  {** The icons of files by what they are, for a list of a folder's
+    content: a page in the color of its language with a letter or two
+    for it (P, C+, JS), else the gray page with a mark for code, a
+    configuration, an image or text. A changed file has a dot in the
+    color of its change in the corner, as FolderIcon has. An icon is
+    drawn when the first file that has it is asked for. }
+  TGittanFileIcons = class
+  private
+    FImages: TImageList;
+    { The image of each look and change: Keys[i] is image i's. }
+    FKeys: array of integer;
+    function IndexOf(ALook: integer; AChanged: boolean; AKind: TGittanChangeKind): integer;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    {** The image index in Images of the file at APath, by its name. }
+    function Icon(const APath: string): integer;
+    {** The same with the dot of AKind. }
+    function ChangedIcon(const APath: string; AKind: TGittanChangeKind): integer;
+    property Images: TImageList read FImages;
+  end;
+
 implementation
 
 uses
-  BGRABitmap, BGRABitmapTypes;
+  StrUtils, BGRABitmap, BGRABitmapTypes, gittan.imagediff, gittan.repoinfo;
 
 const
   BadgeLetter: array[TGittanChangeKind] of string = ('M', 'A', 'D', 'R', 'U', '!');
@@ -144,12 +167,17 @@ begin
   Result.FillRoundRectAntialias(1 * s, 4 * s, 15 * s, 13 * s, 1.5 * s, 1.5 * s, Color);
 end;
 
-{ A plain file: a page with its top right corner folded, in a gray a
-  shade lighter than the folder, with two faint lines of text. }
-function DrawFile(ASize: integer): TBGRABitmap;
+type
+  TFileMark = (fmText, fmCode, fmConfig, fmImage);
+
+{ A file: a page with its top right corner folded, in a gray a shade
+  lighter than the folder, with a faint mark of what is in it: two lines
+  of text, the angle brackets of code, the two sliders of a
+  configuration, or the hills and the sun of an image. }
+function DrawFile(ASize: integer; AMark: TFileMark = fmText): TBGRABitmap;
 var
   s: single;
-  Color: TBGRAPixel;
+  Color, Ink: TBGRAPixel;
 begin
   Result := TBGRABitmap.Create(ASize, ASize, BGRAPixelTransparent);
   s := ASize / 16;
@@ -159,20 +187,62 @@ begin
   Result.FillPolyAntialias([PointF(9.5 * s, 1 * s), PointF(9.5 * s, 4.5 * s),
     PointF(13 * s, 4.5 * s)], BGRA($6E, $7C, $8E));
   Result.LineCap := pecRound;
-  Result.DrawLineAntialias(5 * s, 8 * s, 11 * s, 8 * s, BGRA(255, 255, 255, 170), 1.2 * s);
-  Result.DrawLineAntialias(5 * s, 11 * s, 9.5 * s, 11 * s, BGRA(255, 255, 255, 170), 1.2 * s);
+  Result.JoinStyle := pjsRound;
+  Ink := BGRA(255, 255, 255, 170);
+  if AMark in [fmCode, fmImage] then
+    Ink.alpha := 220;
+  case AMark of
+    fmText:
+    begin
+      Result.DrawLineAntialias(5 * s, 8 * s, 11 * s, 8 * s, Ink, 1.2 * s);
+      Result.DrawLineAntialias(5 * s, 11 * s, 9.5 * s, 11 * s, Ink, 1.2 * s);
+    end;
+    fmCode:
+    begin
+      Result.DrawPolyLineAntialias([PointF(6.8 * s, 7.4 * s), PointF(4.8 * s, 9.7 * s),
+        PointF(6.8 * s, 12 * s)], Ink, 1.2 * s);
+      Result.DrawPolyLineAntialias([PointF(9.2 * s, 7.4 * s), PointF(11.2 * s, 9.7 * s),
+        PointF(9.2 * s, 12 * s)], Ink, 1.2 * s);
+    end;
+    fmConfig:
+    begin
+      Result.DrawLineAntialias(5 * s, 8 * s, 11 * s, 8 * s, Ink, 1 * s);
+      Result.DrawLineAntialias(5 * s, 11.5 * s, 11 * s, 11.5 * s, Ink, 1 * s);
+      Result.FillEllipseAntialias(9.4 * s, 8 * s, 1.4 * s, 1.4 * s, BGRAWhite);
+      Result.FillEllipseAntialias(6.6 * s, 11.5 * s, 1.4 * s, 1.4 * s, BGRAWhite);
+    end;
+    fmImage:
+    begin
+      Result.FillPolyAntialias([PointF(4.4 * s, 13 * s), PointF(7.2 * s, 8.6 * s),
+        PointF(8.8 * s, 11 * s), PointF(9.8 * s, 9.8 * s), PointF(11.8 * s, 13 * s)], Ink);
+      Result.FillEllipseAntialias(6 * s, 5.8 * s, 1.2 * s, 1.2 * s, Ink);
+    end;
+  end;
 end;
 
-{ The folder with a dot in the kind's color over its lower right corner.
-  A transparent ring around the dot keeps it apart from the folder. }
-function DrawDottedFolder(ASize: integer; AKind: TGittanChangeKind): TBGRABitmap;
+{ A dot in the kind's color over the lower right corner of AIcon. A
+  transparent ring around the dot keeps it apart from the icon. A small
+  one, further out, leaves the letters of a file's icon readable. }
+procedure AddDot(AIcon: TBGRABitmap; AKind: TGittanChangeKind; ASmall: boolean = False);
 var
-  s: single;
+  s, Middle, Radius: single;
+begin
+  s := AIcon.Width / 16;
+  Middle := 12 * s;
+  Radius := 3.5 * s;
+  if ASmall then
+  begin
+    Middle := 13.1 * s;
+    Radius := 2.7 * s;
+  end;
+  AIcon.EraseEllipseAntialias(Middle, Middle, Radius + s, Radius + s, 255);
+  AIcon.FillEllipseAntialias(Middle, Middle, Radius, Radius, BadgeColor(AKind));
+end;
+
+function DrawDottedFolder(ASize: integer; AKind: TGittanChangeKind): TBGRABitmap;
 begin
   Result := DrawFolder(ASize);
-  s := ASize / 16;
-  Result.EraseEllipseAntialias(12 * s, 12 * s, 4.5 * s, 4.5 * s, 255);
-  Result.FillEllipseAntialias(12 * s, 12 * s, 3.5 * s, 3.5 * s, BadgeColor(AKind));
+  AddDot(Result, AKind);
 end;
 
 type
@@ -325,6 +395,162 @@ begin
       Set_[i] := DrawCheck(IconSizes[i], Mark);
     AddIcon(AImages, Set_);
   end;
+end;
+
+{ ---------------------------------------------------------------------------
+  TGittanFileIcons
+  --------------------------------------------------------------------------- }
+
+type
+  TLanguage = record
+    Mark: string;
+    { As $RRGGBB: near the color GitHub gives the language, a little
+      muted. }
+    Color: cardinal;
+    { Each with a space after it. }
+    Exts: string;
+  end;
+
+const
+  Languages: array[0..22] of TLanguage = (
+    (Mark: 'P'; Color: $B4BE3F; Exts: '.pas .pp .inc .lpr .dpr .dpk .lfm .dfm '),
+    (Mark: 'C'; Color: $6B7480; Exts: '.c .h '),
+    (Mark: 'C+'; Color: $D9527E; Exts: '.cc .cpp .cxx .hh .hpp .hxx '),
+    (Mark: 'C#'; Color: $3F9A4A; Exts: '.cs '),
+    (Mark: 'OC'; Color: $4A86E0; Exts: '.m .mm '),
+    (Mark: 'JS'; Color: $E5CF4B; Exts: '.js .mjs .cjs .jsx '),
+    (Mark: 'TS'; Color: $3A78B8; Exts: '.ts .mts .cts .tsx '),
+    (Mark: 'Py'; Color: $3E74A6; Exts: '.py .pyw .pyi '),
+    (Mark: 'Rs'; Color: $C98562; Exts: '.rs '),
+    (Mark: 'Go'; Color: $2BA3C4; Exts: '.go '),
+    (Mark: 'J'; Color: $B5762B; Exts: '.java '),
+    (Mark: 'K'; Color: $9A72E0; Exts: '.kt .kts '),
+    (Mark: 'S'; Color: $E2664A; Exts: '.swift '),
+    (Mark: 'Rb'; Color: $A0322F; Exts: '.rb '),
+    (Mark: 'ph'; Color: $6570A8; Exts: '.php '),
+    (Mark: 'Lu'; Color: $3C46A0; Exts: '.lua '),
+    (Mark: 'D'; Color: $22A39B; Exts: '.dart '),
+    (Mark: 'V'; Color: $45A779; Exts: '.vue '),
+    (Mark: 'H'; Color: $D65A38; Exts: '.html .htm '),
+    (Mark: '#'; Color: $7A55A8; Exts: '.css .scss .sass .less '),
+    (Mark: '$'; Color: $5F9E3A; Exts: '.sh .bash .zsh .fish '),
+    (Mark: 'PS'; Color: $2F6FB0; Exts: '.ps1 .psm1 .psd1 '),
+    (Mark: 'Q'; Color: $C77E22; Exts: '.sql '));
+  { The looks after the languages: the gray pages, by their mark. }
+  MarkLook = Length(Languages);
+  { Files that are not text, which get the plain page, not code's. }
+  PlainExts: array[0..22] of string = ('.pdf', '.zip', '.gz', '.xz', '.bz2', '.tar', '.7z',
+    '.dll', '.so', '.dylib', '.a', '.o', '.exe', '.res', '.ttf', '.otf', '.woff', '.woff2',
+    '.mp3', '.mp4', '.mov', '.wav', '.jar');
+  ImageExts: array[0..1] of string = ('.svg', '.icns');
+
+{ The look of the file at APath: the index of its language, or MarkLook
+  and the mark of its gray page. }
+function LookOf(const APath: string): integer;
+var
+  Ext: string;
+  Mark: TFileMark;
+begin
+  Ext := LowerCase(ExtractFileExt(APath));
+  if Ext <> '' then
+    for Result := 0 to High(Languages) do
+      if Pos(Ext + ' ', Languages[Result].Exts) > 0 then
+        Exit;
+  if IsImagePath(APath) or MatchStr(Ext, ImageExts) then
+    Mark := fmImage
+  else
+    case FileCategory(APath) of
+      fcConfig: Mark := fmConfig;
+      fcDocs: Mark := fmText;
+      else
+        { A name with no extension (LICENSE) says nothing. }
+        if (Ext = '') or MatchStr(Ext, PlainExts) then
+          Mark := fmText
+        else
+          Mark := fmCode;
+    end;
+  Result := MarkLook + Ord(Mark);
+end;
+
+{ The page of a language, a little wider than the gray one to have room
+  for the mark, which is white, or dark on a light color. }
+function DrawLanguage(ASize: integer; const ALanguage: TLanguage): TBGRABitmap;
+var
+  s: single;
+  Color, Ink: TBGRAPixel;
+  Wide: integer;
+begin
+  Result := TBGRABitmap.Create(ASize, ASize, BGRAPixelTransparent);
+  s := ASize / 16;
+  Color := BGRA((ALanguage.Color shr 16) and $FF, (ALanguage.Color shr 8) and $FF,
+    ALanguage.Color and $FF);
+  Result.FillPolyAntialias([PointF(2 * s, 1 * s), PointF(10.5 * s, 1 * s),
+    PointF(14 * s, 4.5 * s), PointF(14 * s, 15 * s), PointF(2 * s, 15 * s)], Color);
+  Result.FillPolyAntialias([PointF(10.5 * s, 1 * s), PointF(10.5 * s, 4.5 * s),
+    PointF(14 * s, 4.5 * s)], BGRA(Color.red * 2 div 3, Color.green * 2 div 3,
+    Color.blue * 2 div 3));
+  Ink := BGRAWhite;
+  if Color.red * 299 + Color.green * 587 + Color.blue * 114 > 160000 then
+    Ink := BGRA($26, $28, $20);
+  Result.FontName := 'default';
+  Result.FontStyle := [fsBold];
+  Result.FontQuality := fqFineAntialiasing;
+  Result.FontFullHeight := Round(11 * s);
+  { Two wide letters are made smaller, to stay on the page. }
+  Wide := Result.TextSize(ALanguage.Mark).cx;
+  if Wide > 11 * s then
+    Result.FontFullHeight := Trunc(Result.FontFullHeight * 11 * s / Wide);
+  Result.TextOut(7.6 * s, 8.6 * s - Result.FontFullHeight / 2, ALanguage.Mark, Ink, taCenter);
+end;
+
+constructor TGittanFileIcons.Create;
+begin
+  inherited Create;
+  FImages := TImageList.Create(nil);
+  PrepareList(FImages);
+end;
+
+destructor TGittanFileIcons.Destroy;
+begin
+  FImages.Free;
+  inherited Destroy;
+end;
+
+function TGittanFileIcons.IndexOf(ALook: integer; AChanged: boolean;
+  AKind: TGittanChangeKind): integer;
+var
+  Set_: TIconSet;
+  Key, i: integer;
+begin
+  Key := ALook * (KindCount + 1);
+  if AChanged then
+    Inc(Key, 1 + Ord(AKind));
+  for Result := 0 to High(FKeys) do
+    if FKeys[Result] = Key then
+      Exit;
+  for i := 0 to High(IconSizes) do
+  begin
+    if ALook < MarkLook then
+      Set_[i] := DrawLanguage(IconSizes[i], Languages[ALook])
+    else
+      Set_[i] := DrawFile(IconSizes[i], TFileMark(ALook - MarkLook));
+    if AChanged then
+      AddDot(Set_[i], AKind, True);
+  end;
+  AddIcon(FImages, Set_);
+  Result := Length(FKeys);
+  SetLength(FKeys, Result + 1);
+  FKeys[Result] := Key;
+end;
+
+function TGittanFileIcons.Icon(const APath: string): integer;
+begin
+  Result := IndexOf(LookOf(APath), False, ckModified);
+end;
+
+function TGittanFileIcons.ChangedIcon(const APath: string; AKind: TGittanChangeKind): integer;
+begin
+  Result := IndexOf(LookOf(APath), True, AKind);
 end;
 
 end.
