@@ -29,6 +29,11 @@ uses
   Classes, SysUtils, Types, Controls, Graphics, ImgList, InkDraw, gittan.git, gittan.icons,
   gittan.reviews, gittan.statusbar, gittan.forge, gittan.issuelinks, gittan.signing;
 
+const
+  {** The index of the count among the parts of the row of a branch behind
+    the default branch, after Rebase (0) and Merge (1). }
+  BehindText = 2;
+
 type
   TGittanSelectFileEvent = procedure(Sender: TObject; const APath: string) of object;
   {** A right click on a file's row, with the mouse position in screen
@@ -226,8 +231,9 @@ type
     FActionLinkHot: boolean;
     FOnAction: TNotifyEvent;
     { How many commits of FBehindRef (the default branch) the branch
-      lacks, 0 for no row; the row's Rebase and Merge pills as last
-      painted, and the one under the mouse, -1 for none. FBehindConflicts
+      lacks, 0 for no row; the row's Rebase and Merge pills and its
+      count (BehindText) as last painted, and the one under the mouse,
+      -1 for none. FBehindConflicts
       is how many files a merge of it would leave conflicted (0 merges
       cleanly, -1 unknown) and FBehindConflictPath the one when it is
       one. }
@@ -235,9 +241,10 @@ type
     FBehindRef: string;
     FBehindConflicts: integer;
     FBehindConflictPath: string;
-    FBehindRects: array[0..1] of TRect;
+    FBehindRects: array[0..BehindText] of TRect;
     FBehindHot: integer;
     FOnBehindAction: TGittanBehindActionEvent;
+    FOnBehindClick: TNotifyEvent;
     procedure SetSyncHot(AValue: boolean);
     procedure SetTotalsHot(AValue: boolean);
     procedure SetActionLinkHot(AValue: boolean);
@@ -371,7 +378,8 @@ type
     procedure SetUpstreamGone(AGone: boolean);
     {** Shows a row under the header saying the branch lacks ACount
       commits of ARef, the default branch, with Rebase and Merge, which
-      raise OnBehindAction; 0 shows none. AConflicts says how many files
+      raise OnBehindAction, and the count, which raises OnBehindClick;
+      0 shows none. AConflicts says how many files
       a merge of ARef would leave conflicted, APaths which (0 merges
       cleanly, -1 says nothing). }
     procedure SetBehind(ACount: integer; const ARef: string; AConflicts: integer = -1;
@@ -418,6 +426,8 @@ type
     property OnAction: TNotifyEvent read FOnAction write FOnAction;
     {** A click on Rebase or Merge in the row of SetBehind. }
     property OnBehindAction: TGittanBehindActionEvent read FOnBehindAction write FOnBehindAction;
+    {** A click on the count in the row of SetBehind. }
+    property OnBehindClick: TNotifyEvent read FOnBehindClick write FOnBehindClick;
     {** A click on a commit's row. }
     property OnSelectCommit: TGittanSelectCommitEvent read FOnSelectCommit write FOnSelectCommit;
     {** The forge the notes are on, by name, for their links. }
@@ -639,6 +649,7 @@ procedure TGittanSummary.SetBehind(ACount: integer; const ARef: string;
   AConflicts: integer; const APaths: TStringArray);
 var
   Path: string;
+  i: integer;
 begin
   if ARef = '' then
     ACount := 0;
@@ -653,8 +664,8 @@ begin
   FBehindConflicts := AConflicts;
   FBehindConflictPath := Path;
   FBehindHot := -1;
-  FBehindRects[0] := Rect(0, 0, 0, 0);
-  FBehindRects[1] := Rect(0, 0, 0, 0);
+  for i := 0 to High(FBehindRects) do
+    FBehindRects[i] := Rect(0, 0, 0, 0);
   UpdateHeight;
   Invalidate;
 end;
@@ -665,8 +676,9 @@ var
 begin
   Result := -1;
   if FBehindCount > 0 then
-    for i := 0 to 1 do
-      if PtInRect(FBehindRects[i], Point(X, Y)) then
+    for i := 0 to High(FBehindRects) do
+      if ((i <> BehindText) or Assigned(FOnBehindClick)) and
+        PtInRect(FBehindRects[i], Point(X, Y)) then
         Exit(i);
 end;
 
@@ -679,8 +691,8 @@ begin
 end;
 
 { "↓ 12 commits behind origin/main" and the Rebase and Merge pills, as a
-  row's pill is drawn, in the row above the files. Y is advanced past
-  it. }
+  row's pill is drawn, in the row above the files. The count takes the
+  link color under the mouse. Y is advanced past it. }
 procedure TGittanSummary.PaintBehind(var Y: integer);
 var
   X, TextY, BodyHeight, W, i: integer;
@@ -696,9 +708,15 @@ begin
     Part := Format(rsBehindOne, [FBehindRef])
   else
     Part := Format(rsBehindMany, [FBehindCount, FBehindRef]);
-  Canvas.Font.Color := FText;
-  Canvas.TextOut(X, TextY, '↓ ' + Part);
-  Inc(X, Canvas.TextWidth('↓ ' + Part) + Px(Gap));
+  Part := '↓ ' + Part;
+  W := Canvas.TextWidth(Part);
+  FBehindRects[BehindText] := Rect(X, TextY, X + W, TextY + BodyHeight);
+  if FBehindHot = BehindText then
+    Canvas.Font.Color := FLink
+  else
+    Canvas.Font.Color := FText;
+  Canvas.TextOut(X, TextY, Part);
+  Inc(X, W + Px(Gap));
   if FBehindConflicts >= 0 then
   begin
     if FBehindConflicts = 0 then
@@ -2730,8 +2748,7 @@ begin
   SetTrustHot(TrustShown and PtInRect(FTrustRect, Point(X, Y)));
   SetStepHot(StepAt(X, Y));
   SetCardLinkHot(CardLinkAt(X, Y));
-  if Assigned(FOnBehindAction) then
-    SetBehindHot(BehindAt(X, Y));
+  SetBehindHot(BehindAt(X, Y));
   UpdateCursor;
 end;
 
@@ -2833,6 +2850,11 @@ begin
     FOnTotalsClick(Self, Rect(ClientToScreen(FTotalsRect.TopLeft).X,
       ClientToScreen(FTotalsRect.TopLeft).Y, ClientToScreen(FTotalsRect.BottomRight).X,
       ClientToScreen(FTotalsRect.BottomRight).Y));
+    Exit;
+  end;
+  if (Button = mbLeft) and (BehindAt(X, Y) = BehindText) then
+  begin
+    FOnBehindClick(Self);
     Exit;
   end;
   if (Button = mbLeft) and Assigned(FOnBehindAction) and (BehindAt(X, Y) >= 0) then

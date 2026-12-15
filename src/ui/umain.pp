@@ -2585,6 +2585,7 @@ type
       the default branch: a fetch, then the rebase's question or the
       merge (AfterFetch). }
     procedure SummaryBehindAction(Sender: TObject; ARebase: boolean);
+    procedure SummaryBehindClick(Sender: TObject);
     {** Runs the rebase or merge SummaryBehindAction waits with, after a
       fetch that went through, when the branch is still the one it was
       for. }
@@ -5242,6 +5243,7 @@ begin
   FSummary.OnAction := @MenuSummarizeClick;
   FSummary.ShowHint := True;
   FSummary.OnBehindAction := @SummaryBehindAction;
+  FSummary.OnBehindClick := @SummaryBehindClick;
   FSummary.OnOpenUrl := @SummaryOpenUrl;
   FSummary.OnIssueClick := @SummaryIssueClick;
   FSummary.OnFileExists := @RepoFileExists;
