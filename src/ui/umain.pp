@@ -4537,6 +4537,8 @@ resourcestring
   rsSyncLevel = 'In sync with %s';
   rsSyncChecked = '%s · checked %s';
   rsSyncCheckedHint = 'The remote was last checked %s';
+  { On Fetch in the list the row drops. }
+  rsFetchCheckedDetail = 'checked %s';
   rsSyncUpstream = 'upstream';
   rsGraphHint = 'Click to pull, push or show the commit graph';
   rsOperationStep = '%s · %d of %d';

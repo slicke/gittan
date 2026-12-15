@@ -1162,7 +1162,9 @@ begin
 end;
 
 { The status bar's "2 ahead, 5 behind origin/main": pull and push with their counts, fetch,
-  and the commit graph, which a click opened before. }
+  and the commit graph, which a click opened before. Fetch says when the
+  remote was last asked, and comes first when the branch is level with
+  its upstream, as there is nothing known to pull or push then. }
 procedure TRepoFrame.SyncClick(const AScreenRect: TRect);
 
   procedure AddAction(AAction: integer; const ACaption, ADetail: string);
@@ -1170,8 +1172,19 @@ procedure TRepoFrame.SyncClick(const AScreenRect: TRect);
     FSyncPopup.Add(ACaption, ADetail, False, AAction);
   end;
 
+  procedure AddFetch;
+  var
+    Age: string;
+  begin
+    Age := RelativeAge(Max(FRepo.LastFetch, FSyncedAt), Now);
+    if Age <> '' then
+      Age := Format(rsFetchCheckedDetail, [Age]);
+    AddAction(saFetch, rsFetchItem, Age);
+  end;
+
 var
   Detail: string;
+  Level: boolean;
 begin
   if FRepo.Root = '' then
     Exit;
@@ -1180,6 +1193,9 @@ begin
     job or a commit runs, nor between Commit All's commits. }
   if (FRemoteJob = nil) and (FCommitJob = nil) and not FComposing then
   begin
+    Level := FHasUpstream and (FAhead = 0) and (FBehind = 0);
+    if Level then
+      AddFetch;
     Detail := '';
     if FHasUpstream and (FBehind > 0) then
       Detail := '↓' + IntToStr(FBehind);
@@ -1193,7 +1209,8 @@ begin
     { Diverged, as after a rebase of pushed commits. }
     if FHasUpstream and (FAhead > 0) and (FBehind > 0) then
       AddAction(saForcePush, rsForcePushItem, Format(rsForcePushDetail, [FBehind]));
-    AddAction(saFetch, rsFetchItem, '');
+    if not Level then
+      AddFetch;
   end;
   AddAction(saGraph, rsCommitGraphItem, '');
   FSyncPopup.Popup(AScreenRect);

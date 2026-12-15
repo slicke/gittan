@@ -19,6 +19,7 @@
 
 ### Changed
 
+- Fetch in the list under the status bar's "Up to date" says when the remote was last checked, and comes first when there is nothing to pull or push.
 - The tiles on the Repository page say what is going on: the commits of the last week, how many branches are merged into the default branch, the newest tag's age, the lines in all files, and, in amber, how many submodules are behind their remote. A tile that can be clicked has a chevron in its corner. The date of the first commit and the size of the objects moved up beside the path, and a repository with one author no longer shows a bar of 100 % for them.
 - The composition on the Repository page is one bar split between code, tests, documentation and configuration, with their files, lines and shares close together under it. In a wide window the remotes and the contributors are beside it instead of under it.
 - A click on "1 commit behind origin/main" under the repository's name shows what those commits change, so you can read it before you press Rebase or Merge. When they change nothing, as when the only one is the merge of your own branch, the row is not shown. The cross beside the comparison in the status bar goes back to your own changes.
