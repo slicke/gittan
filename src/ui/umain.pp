@@ -5095,7 +5095,6 @@ begin
   FStatus.Align := alBottom;
   FStatus.OnPartClick := @StatusPartClick;
   FStatus.PartHint[spBranch] := HintSwitch + ' ' + rsSwitchBranchHint;
-  FStatus.PartHint[spFiles] := rsShowSummaryHint;
   FStatus.PartHint[spTerminal] := Format(rsTerminalHint,
     [ShortcutLabel(ShortCut(VK_J, [ssModifier]))]);
 
@@ -6238,7 +6237,8 @@ begin
     Result := Result + ' ' + IntToStr(ACount);
 end;
 
-{ The count after the icon of a transport's side button, '' for 0. }
+{ The count after the icon of a transport's side button or of the changed
+  files, '' for 0. }
 function SideCount(ACount: integer): string;
 begin
   Result := '';
@@ -6422,12 +6422,10 @@ begin
     FStatus.SetPullThreads(0, 0);
   end;
   UpdateIndexProgress;
-  case FFileCount of
-    0: FStatus.SetFiles('');
-    1: FStatus.SetFiles(rsOneChangedFile);
-    else
-      FStatus.SetFiles(Format(rsChangedFiles, [FFileCount]));
-  end;
+  { The count alone after its icon; the hint says what of. }
+  FStatus.SetFiles(SideCount(FFileCount));
+  FStatus.PartHint[spFiles] := HintFile + ' ' + CountHint(FFileCount, rsOneChangedFile,
+    rsChangedFiles) + LineEnding + rsShowSummaryHint;
 end;
 
 function OperationNoun(const AOperation: string): string; forward;

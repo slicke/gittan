@@ -203,7 +203,8 @@ type
       open, dimmed when all AAll are resolved or outdated, none without
       threads. }
     procedure SetPullThreads(AOpen, AAll: integer);
-    {** The changed files ("3 changed files"), '' for none. }
+    {** How many changed files there are, after a sheet of paper; '' for
+      none. The hint has the words. }
     procedure SetFiles(const AText: string);
     {** Whether the terminal's panel is shown: its button, at the right
       end, is then in the accent on a tint of it. }
@@ -287,7 +288,8 @@ const
     glass for the indexing; an arrow
     bending back to the left (undo) and one bending on to the right
     (redo); a prompt in a frame for the terminal; a magnifying glass
-    with a plus in it for the zoom. Each is followed by a
+    with a plus in it for the zoom; a sheet of paper for the changed
+    files. Each is followed by a
     space. }
   HintPassed = '✓';
   HintFailed = '✕';
@@ -309,6 +311,7 @@ const
   HintSparkle = '✦';
   HintSearch = '🔍';
   HintZoom = '🔎';
+  HintFile = '📄';
   HintUndo = '↶';
   HintRedo = '↷';
   HintTerminal = '⌨';
@@ -516,10 +519,10 @@ procedure TGittanStatusHint.SplitLine(const ALine: string; out AIcon, AText: str
 const
   { A typed array, not an array constructor: FPC 3.2.2 gets a for-in
     over a constructor of strings wrong. }
-  Markers: array[0..21] of string = (HintPassed, HintFailed, HintPending, HintLink, HintSwitch,
+  Markers: array[0..22] of string = (HintPassed, HintFailed, HintPending, HintLink, HintSwitch,
     HintFolder, HintBranch, HintPull, HintComment, HintSync, HintStash, HintFetch, HintDown,
     HintUp, HintPlay, HintSkip, HintWarn, HintSearch, HintUndo, HintRedo, HintTerminal,
-    HintZoom);
+    HintZoom, HintFile);
 var
   M: string;
 begin
@@ -577,7 +580,7 @@ end;
 procedure DrawStatusIcon(ACanvas: TCanvas; const AIcon: string; X, Y, ASize: integer;
   AColor: TColor);
 var
-  S, L, T, M, CX, CY: integer;
+  S, L, T, M, W, CX, CY: integer;
 begin
   S := ASize - 4;
   L := X;
@@ -773,6 +776,19 @@ begin
     ACanvas.Ellipse(L, T, L + S * 2 div 3 + 1, T + S * 2 div 3 + 1);
     ACanvas.Pen.Width := 2;
     ACanvas.Line(L + S * 2 div 3 - 1, T + S * 2 div 3 - 1, L + S - 1, T + S - 1);
+  end
+  else if AIcon = HintFile then
+  begin
+    { A sheet with its upper right corner folded, as the sidebar's
+      Changes has. }
+    M := S div 3;
+    CX := L + S div 2 - S * 2 div 5;
+    W := S * 4 div 5;
+    ACanvas.Pen.Color := AColor;
+    ACanvas.Pen.Width := 1;
+    ACanvas.Polyline([Point(CX + W - M, T), Point(CX, T), Point(CX, T + S - 1),
+      Point(CX + W, T + S - 1), Point(CX + W, T + M), Point(CX + W - M, T),
+      Point(CX + W - M, T + M), Point(CX + W, T + M)]);
   end
   else if AIcon = HintZoom then
   begin
@@ -1853,7 +1869,7 @@ var
     if ShowTerm then
       Inc(Result, TermWidth + Px(Gap));
     if ShowFiles and (FFiles <> '') then
-      Inc(Result, Canvas.TextWidth(FFiles) + 2 * Px(ChipPadX) + Px(Gap));
+      Inc(Result, IconW + Canvas.TextWidth(FFiles) + 2 * Px(ChipPadX) + Px(Gap));
     if ShowZoom and (FZoom <> '') then
       Inc(Result, IconW + Canvas.TextWidth(FZoom) + 2 * Px(ChipPadX) + Px(Gap));
     if ShowPosition and (FPosition <> '') then
@@ -2207,9 +2223,13 @@ begin
   end;
   if ShowFiles and (FFiles <> '') then
   begin
-    W := Canvas.TextWidth(FFiles);
-    DrawText(spFiles, Right - W - Px(ChipPadX), Y, FFiles, FDim);
-    Dec(Right, W + 2 * Px(ChipPadX) + Px(Gap));
+    W := IconW + Canvas.TextWidth(FFiles) + 2 * Px(ChipPadX);
+    FRects[spFiles] := ChipRect(Right - W, Y - Px(ChipPadY), W, TextH + 2 * Px(ChipPadY));
+    DrawHot(spFiles);
+    DrawStatusIcon(Canvas, HintFile, Right - W + Px(ChipPadX), Y, TextH, FDim);
+    Canvas.Font.Color := FDim;
+    Canvas.TextOut(Right - W + Px(ChipPadX) + IconW, Y, FFiles);
+    Dec(Right, W + Px(Gap));
   end;
   if ShowPull and (FPull <> '') then
   begin
