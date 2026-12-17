@@ -103,6 +103,10 @@ const
 function CountWeeks(const AOutput: string; AFirstWeek: TDateTime;
   ACount: integer): TGittanWeekCounts;
 
+{** The commits in AOutput, as CountWeeks reads it, made at the unix time
+  ASince or later. }
+function CountSince(const AOutput: string; ASince: int64): integer;
+
 {** The remotes from `git remote -v`: one per name, with its fetch URL
   and its push URL, the first of each when there are more. }
 function ParseRemotes(const AOutput: string): TGittanRemotes;
@@ -934,6 +938,24 @@ begin
   end;
 end;
 
+function CountSince(const AOutput: string; ASince: int64): integer;
+var
+  Lines: TStringList;
+  Seconds: int64;
+  i: integer;
+begin
+  Result := 0;
+  Lines := TStringList.Create;
+  try
+    Lines.Text := AOutput;
+    for i := 0 to Lines.Count - 1 do
+      if TryStrToInt64(Trim(Lines[i]), Seconds) and (Seconds >= ASince) then
+        Inc(Result);
+  finally
+    Lines.Free;
+  end;
+end;
+
 function GatherRepoInfo(const ARoot: string; AMaxContributors, AMaxTags: integer): TGittanRepoInfo;
 var
   ThisWeek: TDateTime;
@@ -1018,8 +1040,6 @@ begin
     if Run(['log', '-1', '--format=%ct', 'HEAD']) then
       if TryStrToInt64(Trim(Output), Seconds) then
         Info.LastCommit := UnixToDateTime(Seconds);
-    if Run(['rev-list', '--count', '--since=7.days.ago', 'HEAD']) then
-      Info.WeekCommits := StrToIntDef(Trim(Output), 0);
     ThisWeek := StartOfTheWeek(Now);
     WeekCount := MaxActivityWeeks;
     if Info.FirstCommit > 0 then
@@ -1027,9 +1047,14 @@ begin
         Trunc(StartOfTheWeek(UniversalTimeToLocal(Info.FirstCommit)))) div 7 + 1,
         MinActivityWeeks, MaxActivityWeeks);
     Info.FirstWeek := ThisWeek - 7 * (WeekCount - 1);
-    if Run(['log', '--format=%ct', '--since=' + FormatDateTime('yyyy-mm-dd', Info.FirstWeek) +
-      ' 00:00:00', 'HEAD']) then
+    { Every commit's time, filtered here: --since does not go past a
+      commit with an older date to the newer ones under it, and
+      --since-as-filter came in git 2.37. }
+    if Run(['log', '--format=%ct', 'HEAD']) then
+    begin
+      Info.WeekCommits := CountSince(Output, DateTimeToUnix(Now, False) - 7 * SecsPerDay);
       Info.Weeks := CountWeeks(Output, Info.FirstWeek, WeekCount);
+    end;
     if Run(['shortlog', '-sn', 'HEAD']) then
       Info.Contributors := ParseShortlog(Output, AMaxContributors, Info.Authors);
   end;

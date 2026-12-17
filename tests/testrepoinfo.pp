@@ -28,6 +28,7 @@ type
     procedure TestParseComposition;
     procedure TestAdjustLineCounts;
     procedure TestCountWeeks;
+    procedure TestCountSince;
   end;
 
   TRepoInfoRepoTest = class(TTestCase)
@@ -40,6 +41,7 @@ type
     procedure TearDown; override;
   published
     procedure TestGather;
+    procedure TestGatherOldDate;
     procedure TestGatherMerged;
     procedure TestGatherWorkTree;
     procedure TestGatherEmpty;
@@ -323,6 +325,12 @@ begin
   AssertEquals('none', 0, CountWeeks('', Monday, 1)[0]);
 end;
 
+procedure TRepoInfoTest.TestCountSince;
+begin
+  AssertEquals('an older one between', 2, CountSince('300'#10'99'#10'odd'#10'100'#10, 100));
+  AssertEquals('none', 0, CountSince('', 100));
+end;
+
 procedure TRepoInfoRepoTest.TestGather;
 var
   Info: TGittanRepoInfo;
@@ -381,6 +389,29 @@ begin
   AssertEquals('code lines', 2, Info.Composition[fcCode].Lines);
   AssertEquals('test files', 1, Info.Composition[fcTest].Files);
   AssertEquals('test lines', 1, Info.Composition[fcTest].Lines);
+end;
+
+procedure TRepoInfoRepoTest.TestGatherOldDate;
+var
+  Info: TGittanRepoInfo;
+begin
+  Git(['init', '-q', '-b', 'main']);
+  Git(['commit', '-q', '--allow-empty', '-m', 'first']);
+  Put('a.txt', 'one');
+  Git(['add', 'a.txt']);
+  Git(['commit', '-q', '-m', 'old', '--date=2001-02-03T04:05:06Z']);
+  Git(['rebase', '-q', '--force-rebase', '--committer-date-is-author-date', 'HEAD~1']);
+  { With the old commit at HEAD, then under a new one: the first commit
+    is counted past it. }
+  Info := GatherRepoInfo(FDir, 5, 5);
+  AssertEquals('old date', 2001, YearOf(Info.LastCommit));
+  AssertEquals('week, old HEAD', 1, Info.WeekCommits);
+  AssertEquals('this week, old HEAD', 1, Info.Weeks[High(Info.Weeks)]);
+  Git(['commit', '-q', '--allow-empty', '-m', 'third']);
+  Info := GatherRepoInfo(FDir, 5, 5);
+  AssertEquals('commits', 3, Info.Commits);
+  AssertEquals('week', 2, Info.WeekCommits);
+  AssertEquals('this week', 2, Info.Weeks[High(Info.Weeks)]);
 end;
 
 procedure TRepoInfoRepoTest.TestGatherMerged;
