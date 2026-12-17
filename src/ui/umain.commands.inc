@@ -211,6 +211,8 @@ begin
     Exit;
   CommandJobOutput(Job);
   FCommandJob := nil;
+  { It may have built the project, which the Project page tells. }
+  FProjectStale := True;
   FBlameZombies.Add(Job);
   Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
   FCommandPage.Console.FollowEnd := False;

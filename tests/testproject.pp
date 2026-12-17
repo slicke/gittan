@@ -601,7 +601,7 @@ begin
   AssertTrue(Ch[3].Kind = dcRemoved);
   AssertEquals('Cargo.toml · 0.2.0 · 3 dependencies', Sec.Detail);
   AssertEquals('4 changed since v0.1.0', Sec.State);
-  AssertTrue(Sec.StateStyle = psLink);
+  AssertTrue('no link: there is nothing to open', Sec.StateStyle = psText);
   AssertEquals('the table alone: no checks', 1, Length(Sec.Blocks));
   { serde, anyhow, removed rand, the Development heading, criterion. }
   AssertEquals(5, Length(Sec.Blocks[0].Rows));

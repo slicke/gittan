@@ -27,6 +27,8 @@ type
     procedure TestFileCategory;
     procedure TestParseComposition;
     procedure TestAdjustLineCounts;
+    procedure TestCountWeeks;
+    procedure TestCountSince;
   end;
 
   TRepoInfoRepoTest = class(TTestCase)
@@ -39,6 +41,8 @@ type
     procedure TearDown; override;
   published
     procedure TestGather;
+    procedure TestGatherOldDate;
+    procedure TestGatherMerged;
     procedure TestGatherWorkTree;
     procedure TestGatherEmpty;
     procedure TestGatherNotARepo;
@@ -300,6 +304,33 @@ begin
   end;
 end;
 
+procedure TRepoInfoTest.TestCountWeeks;
+var
+  Monday: TDateTime;
+  W: TGittanWeekCounts;
+
+  { A local time as git prints it. }
+  function Line(ADays: double): string;
+  begin
+    Result := IntToStr(DateTimeToUnix(LocalTimeToUniversal(Monday + ADays))) + #10;
+  end;
+
+begin
+  Monday := EncodeDate(2026, 11, 30);
+  W := CountWeeks(Line(-0.01) + Line(0.01) + Line(6.99) + 'odd'#10 + Line(7.01) + Line(14.01),
+    Monday, 2);
+  AssertEquals('weeks', 2, Length(W));
+  AssertEquals('Monday to Sunday', 2, W[0]);
+  AssertEquals('the next week', 1, W[1]);
+  AssertEquals('none', 0, CountWeeks('', Monday, 1)[0]);
+end;
+
+procedure TRepoInfoTest.TestCountSince;
+begin
+  AssertEquals('an older one between', 2, CountSince('300'#10'99'#10'odd'#10'100'#10, 100));
+  AssertEquals('none', 0, CountSince('', 100));
+end;
+
 procedure TRepoInfoRepoTest.TestGather;
 var
   Info: TGittanRepoInfo;
@@ -334,6 +365,12 @@ begin
   AssertEquals('files', 4, Info.Files);
   AssertEquals('local branches', 2, Info.LocalBranches);
   AssertEquals('remote branches', 0, Info.RemoteBranches);
+  AssertEquals('commits of the week', 2, Info.WeekCommits);
+  AssertEquals('weeks of a new repository', MinActivityWeeks, Length(Info.Weeks));
+  AssertEquals('commits of this week', 2, Info.Weeks[High(Info.Weeks)]);
+  AssertEquals('weeks from a Monday', 1, DayOfTheWeek(Info.FirstWeek));
+  AssertEquals('merged into', 'main', Info.MergedInto);
+  AssertEquals('merged branches', 1, Info.MergedBranches);
   AssertEquals('tags', 1, Info.Tags);
   AssertEquals('newest tags', 1, Length(Info.NewestTags));
   AssertEquals('v1', Info.NewestTags[0].Name);
@@ -352,6 +389,54 @@ begin
   AssertEquals('code lines', 2, Info.Composition[fcCode].Lines);
   AssertEquals('test files', 1, Info.Composition[fcTest].Files);
   AssertEquals('test lines', 1, Info.Composition[fcTest].Lines);
+end;
+
+procedure TRepoInfoRepoTest.TestGatherOldDate;
+var
+  Info: TGittanRepoInfo;
+begin
+  Git(['init', '-q', '-b', 'main']);
+  Git(['commit', '-q', '--allow-empty', '-m', 'first']);
+  Put('a.txt', 'one');
+  Git(['add', 'a.txt']);
+  Git(['commit', '-q', '-m', 'old', '--date=2001-02-03T04:05:06Z']);
+  Git(['rebase', '-q', '--force-rebase', '--committer-date-is-author-date', 'HEAD~1']);
+  { With the old commit at HEAD, then under a new one: the first commit
+    is counted past it. }
+  Info := GatherRepoInfo(FDir, 5, 5);
+  AssertEquals('old date', 2001, YearOf(Info.LastCommit));
+  AssertEquals('week, old HEAD', 1, Info.WeekCommits);
+  AssertEquals('this week, old HEAD', 1, Info.Weeks[High(Info.Weeks)]);
+  Git(['commit', '-q', '--allow-empty', '-m', 'third']);
+  Info := GatherRepoInfo(FDir, 5, 5);
+  AssertEquals('commits', 3, Info.Commits);
+  AssertEquals('week', 2, Info.WeekCommits);
+  AssertEquals('this week', 2, Info.Weeks[High(Info.Weeks)]);
+end;
+
+procedure TRepoInfoRepoTest.TestGatherMerged;
+var
+  Info: TGittanRepoInfo;
+begin
+  Git(['init', '-q', '-b', 'main']);
+  Put('a.txt', 'one');
+  Git(['add', 'a.txt']);
+  Git(['commit', '-q', '-m', 'first']);
+  Git(['branch', 'done']);
+  Git(['checkout', '-q', '-b', 'open']);
+  Put('a.txt', 'two');
+  Git(['commit', '-q', '-a', '-m', 'second']);
+  { Neither main itself nor a branch with a commit of its own. }
+  Git(['checkout', '-q', '-b', 'current', 'main']);
+  Info := GatherRepoInfo(FDir, 5, 5);
+  AssertEquals('into main', 'main', Info.MergedInto);
+  AssertEquals('only done', 1, Info.MergedBranches);
+  { The remote's default branch goes before the local one. }
+  Git(['remote', 'add', 'origin', 'https://github.com/example/demo.git']);
+  Git(['update-ref', 'refs/remotes/origin/main', 'open']);
+  Info := GatherRepoInfo(FDir, 5, 5);
+  AssertEquals('into origin/main', 'origin/main', Info.MergedInto);
+  AssertEquals('done and open', 2, Info.MergedBranches);
 end;
 
 procedure TRepoInfoRepoTest.TestGatherWorkTree;
@@ -404,6 +489,7 @@ begin
   Info := GatherRepoInfo(FDir, 5, 5);
   AssertTrue('ok: ' + Info.Error, Info.Ok);
   AssertEquals('commits', 0, Info.Commits);
+  AssertEquals('weeks', 0, Length(Info.Weeks));
   AssertEquals('authors', 0, Info.Authors);
   AssertEquals('files', 0, Info.Files);
   AssertEquals('tags', 0, Info.Tags);

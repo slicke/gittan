@@ -167,6 +167,7 @@ type
     procedure TestMoveAndRemove;
     procedure TestRebaseOnto;
     procedure TestBehindDefault;
+    procedure TestBehindNoChanges;
     procedure TestMergeConflicts;
     procedure TestUpstreamInReflog;
     procedure TestRebaseOntoConflicts;
@@ -1614,6 +1615,10 @@ begin
   AssertEquals(2, FRepo.CountCommits(First, 'HEAD'));
   AssertEquals(0, FRepo.CountCommits('HEAD', First));
   AssertEquals(-1, FRepo.CountCommits('no-such-ref', 'HEAD'));
+  AssertEquals('besides none', 2, FRepo.CountCommitsBesides(First, 'HEAD', ''));
+  AssertEquals('besides one', 1, FRepo.CountCommitsBesides(First, 'HEAD', 'HEAD~1'));
+  AssertEquals('all there', 0, FRepo.CountCommitsBesides(First, 'HEAD', 'HEAD'));
+  AssertEquals('unknown', -1, FRepo.CountCommitsBesides('no-such-ref', 'HEAD', ''));
 end;
 
 procedure TGitRepoTest.TestAheadBehind;
@@ -5294,6 +5299,7 @@ begin
     AssertEquals('merges cleanly', 0, Snap.DefaultConflicts)
   else
     AssertEquals('git older than 2.38', -1, Snap.DefaultConflicts);
+  AssertFalse('two files are new', Snap.DefaultNoChanges);
   AssertEquals('side is on no remote', 1, Snap.NotOnRemote);
   AssertEquals(1, FRepo.NotOnRemotes);
   AssertTrue('its commit is not pushed', Snap.Recent[0].Unpushed);
@@ -5309,6 +5315,44 @@ begin
   AssertTrue(FRepo.Snapshot(Snap));
   AssertEquals('detached', 0, Snap.BehindDefault);
   AssertEquals('detached', -1, Snap.NotOnRemote);
+end;
+
+{ The branch was merged into the default branch with a merge commit and
+  went on: it lacks that commit, which changes nothing. }
+procedure TGitRepoTest.TestBehindNoChanges;
+var
+  Main: string;
+  Snap: TGittanRepoSnapshot;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Main := FRepo.Branch;
+  Git(['remote', 'add', 'origin', 'https://example.invalid/repo.git']);
+  Git(['checkout', '-q', '-b', 'side']);
+  WriteFile('b.txt', 'b'#10);
+  Commit('side');
+  Git(['checkout', '-q', Main]);
+  Git(['merge', '-q', '--no-ff', '-m', 'merge side', 'side']);
+  Git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+  Git(['checkout', '-q', 'side']);
+  WriteFile('c.txt', 'c'#10);
+  Commit('side goes on');
+  AssertTrue(FRepo.Snapshot(Snap));
+  AssertEquals(1, Snap.BehindDefault);
+  AssertTrue('only the merge', Snap.DefaultNoChanges);
+  AssertTrue(FRepo.Snapshot(Snap));
+  AssertTrue('kept for the next snapshot', Snap.DefaultNoChanges);
+
+  Git(['checkout', '-q', Main]);
+  WriteFile('d.txt', 'd'#10);
+  Commit('main goes on');
+  Git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+  Git(['checkout', '-q', 'side']);
+  AssertTrue(FRepo.Snapshot(Snap));
+  AssertEquals(2, Snap.BehindDefault);
+  AssertFalse('a file is new', Snap.DefaultNoChanges);
 end;
 
 { A merge in memory finds the files both sides changed, and touches

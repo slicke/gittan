@@ -334,6 +334,13 @@ var
 begin
   if FRepo.Root = '' then
     Exit;
+  { A submodule is no place: Back from it is the page it was opened
+    from, which is still the one noted. }
+  if not AForward and (FView = gvSubmodule) and not FGraph.Visible and FNavValid then
+  begin
+    NavReturn;
+    Exit;
+  end;
   NavSync;
   if not FNavValid then
     Exit;

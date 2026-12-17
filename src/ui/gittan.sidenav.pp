@@ -63,6 +63,7 @@ type
     FIcons: array of TGittanNavIcon;
     FSmall: array of boolean;
     FHidden: array of boolean;
+    FCounts: array of integer;
     FHeading: string;
     FLarge: boolean;
     FRowHeight, FIconSize, FIconGap: integer;
@@ -109,6 +110,9 @@ type
     procedure SetRowVisible(AIndex: integer; AVisible: boolean);
     {** Names a row anew, for a row named after a forge. }
     procedure SetRowCaption(AIndex: integer; const ACaption: string);
+    {** Shows ACount dimmed at the right end of a row, for a row whose page
+      lists that many things; 0 shows none. }
+    procedure SetRowCount(AIndex, ACount: integer);
     {** The palette: the background, the text, the dim icons and
       heading, the tint under the mouse, the fill of the selected row
       and the line under the heading. }
@@ -341,6 +345,8 @@ begin
   FSmall[Result] := ASmall;
   SetLength(FHidden, Result + 1);
   FHidden[Result] := False;
+  SetLength(FCounts, Result + 1);
+  FCounts[Result] := 0;
   FitHeight;
   Invalidate;
 end;
@@ -362,6 +368,14 @@ begin
   if (AIndex < 0) or (AIndex > High(FCaptions)) or (FCaptions[AIndex] = ACaption) then
     Exit;
   FCaptions[AIndex] := ACaption;
+  Invalidate;
+end;
+
+procedure TGittanSideNav.SetRowCount(AIndex, ACount: integer);
+begin
+  if (AIndex < 0) or (AIndex > High(FCounts)) or (FCounts[AIndex] = ACount) then
+    Exit;
+  FCounts[AIndex] := ACount;
   Invalidate;
 end;
 
@@ -670,8 +684,9 @@ end;
 
 procedure TGittanSideNav.Paint;
 var
-  i, TextH, TextY, Y, Icon, Gap, PenW: integer;
+  i, TextH, TextY, TextX, TextRight, Y, Icon, Gap, PenW: integer;
   R: TRect;
+  Count: string;
 begin
   Canvas.Brush.Style := bsSolid;
   Canvas.Brush.Color := FBack;
@@ -737,12 +752,26 @@ begin
     else
       DrawIcon(FIcons[i], R.Left + Px(PadX), R.Top + (R.Height - Icon) div 2, Icon, FDim, PenW);
     Canvas.Pen.Width := 1;
+    TextX := R.Left + Px(PadX) + Icon + Gap;
+    TextRight := R.Right - Px(PadX);
+    if FCounts[i] > 0 then
+    begin
+      Count := IntToStr(FCounts[i]);
+      Canvas.Font.Style := [];
+      Canvas.Font.Color := FDim;
+      Dec(TextRight, Canvas.TextWidth(Count));
+      Canvas.TextOut(TextRight, TextY, Count);
+      Dec(TextRight, Gap);
+    end;
     Canvas.Font.Color := FText;
     if i = FSelected then
       Canvas.Font.Style := [fsBold]
     else
       Canvas.Font.Style := [];
-    Canvas.TextOut(R.Left + Px(PadX) + Icon + Gap, TextY, FCaptions[i]);
+    if FCounts[i] > 0 then
+      Canvas.TextOut(TextX, TextY, FitTextRight(Canvas, FCaptions[i], TextRight - TextX))
+    else
+      Canvas.TextOut(TextX, TextY, FCaptions[i]);
   end;
   if FToggle then
   begin

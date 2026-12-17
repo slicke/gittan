@@ -189,6 +189,11 @@ type
       tell (older than 2.38, GitHasMergeTree). }
     DefaultConflicts: integer;
     DefaultConflictPaths: TStringArray;
+    {** While BehindDefault is above 0: the commits of DefaultBranch the
+      branch lacks change nothing since the two parted (DefaultBranch
+      against their merge base), as when all there is is the merge of
+      the branch itself. }
+    DefaultNoChanges: boolean;
     {** For a branch without an upstream in a repository with a remote,
       how many of its commits no remote-tracking branch has, from
       NotOnRemotes (0 when all are there); -1 with an upstream, without
@@ -358,6 +363,8 @@ type
     FConflictsOf: string;
     FConflicts: integer;
     FConflictPaths: TStringArray;
+    { DefaultNoChanges of the same two commits. }
+    FNoChanges: boolean;
     { Fingerprint's config files, those git reads beyond the repository's
       and the global one (an include.path's, the system's), listed again
       only when FConfigFilesOf, the fingerprint up to them, changes. }
@@ -600,6 +607,10 @@ type
     {** How many commits AFrom..ATo holds (those ATo reaches and AFrom
       does not), -1 when git cannot tell. }
     function CountCommits(const AFrom, ATo: string): integer;
+    {** CountCommits without those ABesides reaches either ('' for none):
+      what a branch has of its own since AFrom, when the default branch
+      has been merged into it or it was started anew from there. }
+    function CountCommitsBesides(const AFrom, ATo, ABesides: string): integer;
     {** The name the repository commits under (`git config user.name`,
       the repository's own setting before the global one), empty when
       none is set. }
@@ -4179,6 +4190,20 @@ begin
   if (FRoot = '') or (AFrom = '') or (ATo = '') or
     not RunGit(FRoot, ['rev-list', '--count', AFrom + '..' + ATo], Output) or
     not TryStrToInt(Trim(Output), Result) then
+    Result := -1;
+end;
+
+function TGittanRepo.CountCommitsBesides(const AFrom, ATo, ABesides: string): integer;
+var
+  Output: string;
+  Args: array of string;
+begin
+  if (FRoot = '') or (AFrom = '') or (ATo = '') then
+    Exit(-1);
+  Args := ['rev-list', '--count', ATo, '^' + AFrom];
+  if ABesides <> '' then
+    Args := Concat(Args, ['^' + ABesides]);
+  if not RunGit(FRoot, Args, Output) or not TryStrToInt(Trim(Output), Result) then
     Result := -1;
 end;
 
@@ -9974,7 +9999,7 @@ end;
 function TGittanRepo.Snapshot(out ASnap: TGittanRepoSnapshot): boolean;
 var
   List: TStringList;
-  Pair, DefaultId: string;
+  Pair, DefaultId, Output: string;
 begin
   ASnap := Default(TGittanRepoSnapshot);
   ASnap.Ok := ChangeStats(ASnap.Stats);
@@ -10007,10 +10032,16 @@ begin
     begin
       ASnap.DefaultConflicts := FConflicts;
       ASnap.DefaultConflictPaths := Copy(FConflictPaths);
+      ASnap.DefaultNoChanges := FNoChanges;
     end
     else
     begin
       ASnap.DefaultConflicts := MergeConflicts(DefaultId, ASnap.DefaultConflictPaths, ASnap.Head);
+      { --quiet exits with 1 when there are changes; a failure counts as
+        changes too. }
+      ASnap.DefaultNoChanges := (Pair <> '') and RunGit(FRoot, ['diff', '--quiet',
+        '--no-ext-diff', ASnap.Head + '...' + DefaultId], Output);
+      FNoChanges := ASnap.DefaultNoChanges;
       { A failure (-1) may be git's of the moment, so it is asked again. }
       if ASnap.DefaultConflicts >= 0 then
         FConflictsOf := Pair

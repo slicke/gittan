@@ -31,6 +31,8 @@ type
     procedure TestCommandsPerMode;
     procedure TestSection;
     procedure TestSectionMove;
+    procedure TestBuiltFile;
+    procedure TestIndirect;
   end;
 
 implementation
@@ -294,7 +296,17 @@ type
     function GitlinkAt(const APath, ARef: string): string; override;
     function Describe(const APath, ACommit: string): string; override;
     function ReadAt(const APath: string): string; override;
+    function CountMoved(const APath, AOld, ATo: string; out AAdded, ARemoved: integer): boolean;
+      override;
   end;
+
+function TFakeContext.CountMoved(const APath, AOld, ATo: string;
+  out AAdded, ARemoved: integer): boolean;
+begin
+  AAdded := 8;
+  ARemoved := 0;
+  Result := (APath = 'vendor/a') and (AOld = 'aaaaaaaaaa') and (ATo = 'bbbbbbbbbb');
+end;
 
 function TFakeContext.Submodules: TGittanSubmodules;
 begin
@@ -356,7 +368,9 @@ begin
   finally
     C.Free;
   end;
-  AssertEquals('Trndi.lpi · 23.0.0.248 · 3 build modes · 4 packages', Sec.Detail);
+  AssertEquals('Trndi.lpi', Sec.Detail);
+  AssertTrue('the title, the version and so on', Sec.Blocks[0].Kind = pbLine);
+  AssertEquals('version 23.0.0.248', Sec.Blocks[0].Rows[0].Cells[1].Text);
   { mypkg and ghostpkg added, the version of atsynedit asked for, oldpkg
     removed, and the submodule moved. }
   AssertEquals('5 changed since v1', Sec.State);
@@ -399,6 +413,7 @@ procedure TProjLazarusTest.TestSectionMove;
 var
   C: TFakeContext;
   Sec: TGittanProjectSection;
+  Infos: TGittanSubmoduleInfos;
   i: integer;
 begin
   { The same packages as at the tag: the move alone is the change. }
@@ -408,6 +423,12 @@ begin
   Put('vendor/a/atsynedit_package.lpk', '<CONFIG/>');
   Put('oldpkg.lpk', '<CONFIG/>');
   C := TFakeContext.Create(FDir, 'v1', nil);
+  SetLength(Infos, 1);
+  Infos[0] := Default(TGittanSubmoduleInfo);
+  Infos[0].Path := 'vendor/a';
+  Infos[0].State := smBehind;
+  Infos[0].Behind := 3;
+  C.Remotes := Infos;
   try
     Sec := TGittanLazarusKind.Section(C, 'a.lpi');
   finally
@@ -417,9 +438,106 @@ begin
   for i := 0 to High(Sec.Blocks) do
     if Sec.Blocks[i].Title = 'Packages' then
     begin
-      AssertEquals('2.0 → 2.1', Sec.Blocks[i].Rows[1].Cells[4].Text);
+      AssertEquals('Since v1', Sec.Blocks[i].Columns[4]);
+      AssertEquals('2.0 → 2.1 · 8 commits', Sec.Blocks[i].Rows[1].Cells[4].Text);
       AssertTrue(Sec.Blocks[i].Rows[1].Cells[4].Style = psLink);
+      AssertEquals('vendor/a', Sec.Blocks[i].Rows[1].Cells[4].Submodule);
+      AssertEquals('aaaaaaaaaa', Sec.Blocks[i].Rows[1].Cells[4].SinceCommit);
+      { What the remote holds, from the context. }
+      AssertEquals('3 behind', Sec.Blocks[i].Rows[1].Cells[5].Text);
+      AssertTrue(Sec.Blocks[i].Rows[1].Cells[5].Style = psWarn);
+      AssertEquals('vendor/a', Sec.Blocks[i].Rows[1].Cells[5].Submodule);
+      AssertEquals('', Sec.Blocks[i].Rows[1].Cells[5].SinceCommit);
+      AssertEquals('no submodule', '', Sec.Blocks[i].Rows[0].Cells[5].Text);
     end;
+end;
+
+procedure TProjLazarusTest.TestBuiltFile;
+var
+  Time: TDateTime;
+  Size: int64;
+  Sec: TGittanProjectSection;
+  C: TFakeContext;
+  i, Lines: integer;
+begin
+  Put('out/app', '12345');
+  Put('tool.exe', '123');
+  AssertEquals('out/app', BuiltFile(FDir, 'out/app', Time, Size));
+  AssertEquals(5, Size);
+  AssertTrue('just written', Abs(Now - Time) < 1 / 24);
+  AssertEquals('out/app', BuiltFile(FDir, 'out\app', Time, Size));
+  AssertEquals('tool.exe', BuiltFile(FDir, 'tool', Time, Size));
+  AssertEquals('a folder is none', '', BuiltFile(FDir, 'out', Time, Size));
+  AssertEquals('', BuiltFile(FDir, 'gone', Time, Size));
+  AssertEquals('', BuiltFile(FDir, '', Time, Size));
+  AssertEquals('not outside the root', '', BuiltFile(FDir + '/out', '../tool.exe', Time, Size));
+  AssertEquals('', BuiltFile(FDir, '\\host\share\app', Time, Size));
+  AssertEquals('', BuiltFile(FDir, 'out/$(TargetOS)', Time, Size));
+  AssertEquals('no pattern', '', BuiltFile(FDir, 'out/*', Time, Size));
+  { Two modes that build the same file have one line. }
+  Put('a.lpi', '<CONFIG><ProjectOptions><BuildModes><Item Name="Default" Default="True"/>' +
+    '<Item Name="Release"><CompilerOptions><Target><Filename Value="out/app"/></Target>' +
+    '</CompilerOptions></Item></BuildModes></ProjectOptions><CompilerOptions><Target>' +
+    '<Filename Value="out/app"/></Target></CompilerOptions></CONFIG>');
+  C := TFakeContext.Create(FDir, '', nil);
+  try
+    Sec := TGittanLazarusKind.Section(C, 'a.lpi');
+  finally
+    C.Free;
+  end;
+  Lines := 0;
+  for i := 0 to High(Sec.Blocks) do
+    if Sec.Blocks[i].Kind = pbLine then
+    begin
+      Inc(Lines);
+      AssertEquals(1, Length(Sec.Blocks[i].Rows));
+      AssertEquals('out/app', Sec.Blocks[i].Rows[0].Cells[0].Text);
+      AssertEquals('1 KB', Sec.Blocks[i].Rows[0].Cells[2].Text);
+    end;
+  AssertEquals(1, Lines);
+end;
+
+procedure TProjLazarusTest.TestIndirect;
+var
+  C: TFakeContext;
+  Sec: TGittanProjectSection;
+  Rows: TGittanProjectRows;
+  i: integer;
+
+  function Lpk(const ARequires: string): string;
+  begin
+    Result := '<CONFIG><Package><RequiredPkgs><Item1><PackageName Value="' + ARequires +
+      '"/></Item1><Item2><PackageName Value="LCL"/></Item2></RequiredPkgs></Package></CONFIG>';
+  end;
+
+begin
+  { one requires two, two requires three, three requires one again and
+    nothing found is left out. }
+  Put('a.lpi', '<CONFIG><ProjectOptions><RequiredPackages><Item><PackageName Value="one"/></Item>' +
+    '</RequiredPackages></ProjectOptions></CONFIG>');
+  Put('one.lpk', Lpk('two'));
+  Put('vendor/a/two.lpk', Lpk('three'));
+  Put('three.lpk', Lpk('ONE'));
+  Put('unused.lpk', Lpk('nowhere'));
+  C := TFakeContext.Create(FDir, '', nil);
+  try
+    Sec := TGittanLazarusKind.Section(C, 'a.lpi');
+  finally
+    C.Free;
+  end;
+  Rows := nil;
+  for i := 0 to High(Sec.Blocks) do
+    if Sec.Blocks[i].Title = 'Packages' then
+      Rows := Sec.Blocks[i].Rows;
+  AssertEquals(4, Length(Rows));
+  AssertEquals('one', Rows[0].Cells[0].Text);
+  AssertEquals('Required by these', Rows[1].Heading);
+  AssertEquals('two', Rows[2].Cells[0].Text);
+  AssertTrue(Rows[2].Cells[0].Style = psDim);
+  AssertEquals('Required by one', Rows[2].Cells[0].Hint);
+  AssertEquals('vendor/a @ 2.1', Rows[2].Cells[2].Text);
+  AssertEquals('three', Rows[3].Cells[0].Text);
+  AssertEquals('Required by two', Rows[3].Cells[0].Hint);
 end;
 
 initialization

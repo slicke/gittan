@@ -169,7 +169,16 @@ procedure AppendTerminalText(var AText: string; var AReturn: boolean; const AChu
   pre-push hook has had its say. }
 function PushTransferStarted(const AProgress: string): boolean;
 
+{** How far git has come by AProgress, what a push, fetch, pull or clone
+  has written so far (Progress), from 0 to 1: the percentage of the
+  furthest of its steps, each with its share of the whole, the transfer
+  the largest. -1 while no step with a percentage has shown. }
+function TransferProgress(const AProgress: string): single;
+
 implementation
+
+uses
+  Math;
 
 procedure AppendTerminalText(var AText: string; var AReturn: boolean; const AChunk: string);
 var
@@ -209,6 +218,61 @@ begin
   for Mark in Marks do
     if (Pos(Mark, AProgress) = 1) or (Pos(#10 + Mark, AProgress) > 0) then
       Exit(True);
+end;
+
+function TransferProgress(const AProgress: string): single;
+type
+  TStep = record
+    Mark: string;
+    Start, Share: single;
+  end;
+const
+  { A push counts, compresses and writes here, and the remote resolves; a
+    fetch has the remote count and compress, then receives and resolves
+    here, and a checkout may follow. }
+  Steps: array[0..8] of TStep = (
+    (Mark: 'Counting objects:'; Start: 0; Share: 0.05),
+    (Mark: 'Compressing objects:'; Start: 0.05; Share: 0.1),
+    (Mark: 'Writing objects:'; Start: 0.15; Share: 0.75),
+    (Mark: 'remote: Resolving deltas:'; Start: 0.9; Share: 0.1),
+    (Mark: 'remote: Counting objects:'; Start: 0; Share: 0.05),
+    (Mark: 'remote: Compressing objects:'; Start: 0.05; Share: 0.1),
+    (Mark: 'Receiving objects:'; Start: 0.15; Share: 0.65),
+    (Mark: 'Resolving deltas:'; Start: 0.8; Share: 0.1),
+    (Mark: 'Updating files:'; Start: 0.9; Share: 0.1));
+var
+  i, LineStart, P, Percent: integer;
+  Digits: boolean;
+begin
+  Result := -1;
+  LineStart := 1;
+  while LineStart <= Length(AProgress) do
+  begin
+    for i := 0 to High(Steps) do
+      if CompareByte(AProgress[LineStart], Steps[i].Mark[1],
+        Min(Length(Steps[i].Mark), Length(AProgress) - LineStart + 1)) = 0 then
+      begin
+        P := LineStart + Length(Steps[i].Mark);
+        while (P <= Length(AProgress)) and (AProgress[P] = ' ') do
+          Inc(P);
+        Percent := 0;
+        Digits := False;
+        while (P <= Length(AProgress)) and (AProgress[P] in ['0'..'9']) and (Percent <= 100) do
+        begin
+          Percent := Percent * 10 + Ord(AProgress[P]) - Ord('0');
+          Digits := True;
+          Inc(P);
+        end;
+        { "Counting objects: 12, done." has a count, not a percentage. }
+        if Digits and (Percent <= 100) and (P <= Length(AProgress)) and
+          (AProgress[P] = '%') then
+          Result := Max(Result, Steps[i].Start + Steps[i].Share * Percent / 100);
+        Break;
+      end;
+    while (LineStart <= Length(AProgress)) and (AProgress[LineStart] <> #10) do
+      Inc(LineStart);
+    Inc(LineStart);
+  end;
 end;
 
 constructor TGittanRemoteJob.Create(const ARoot: string; AKind: TGittanRemoteKind;

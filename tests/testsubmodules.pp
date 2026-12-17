@@ -347,6 +347,7 @@ var
   List: TGittanSubmodules;
   Err: string;
   Change: TGittanSubmoduleChange;
+  Added, Removed: integer;
 begin
   Up := IncludeTrailingPathDelimiter(FDir) + 'up';
   Super := IncludeTrailingPathDelimiter(FDir) + 'super';
@@ -396,6 +397,17 @@ begin
   AssertEquals(First, Change.FromHash);
   AssertEquals(Third, Change.ToHash);
   AssertEquals(2, Change.Added);
+
+  { Between two commits of the submodule, whatever is checked out. }
+  Change := CompareSubmoduleCommits(Super, List[0], First, Third);
+  AssertEquals(First, Change.FromHash);
+  AssertEquals(2, Length(Change.Commits));
+  AssertEquals('third', Change.Commits[0].Subject);
+  AssertTrue(SubmoduleCountApart(Super, 'lib', Third, First, Added, Removed));
+  AssertEquals(0, Added);
+  AssertEquals(2, Removed);
+  AssertFalse('no submodule there', SubmoduleCountApart(Super, 'none', First, Third, Added,
+    Removed));
 end;
 
 procedure TSubmodulesTest.TestParseMoved;

@@ -2,7 +2,7 @@
   Fetch, pull and push
   ---------------------------------------------------------------------------
   Repository > Fetch, Pull and Push, and the same in a list that drops up from
-  the status bar's "↑2 ↓5", with the commit graph last. Each runs in a
+  the status bar's "2 ahead, 5 behind origin/main", with the commit graph last. Each runs in a
   thread (gittan.remotejob), one at a time and not while a commit runs;
   the status bar says what is going on meanwhile, and a notice in the
   middle of the form (gittan.notice) shows what git and the hooks write
@@ -293,6 +293,8 @@ begin
     Exit;
   FNotice.DetailFont.Assign(Edit.Font);
   FNotice.Popup(RemoteNoticeTitle, FRemoteJob.Progress, True);
+  if not FNoticeHook then
+    FNotice.Progress := TransferProgress(FRemoteJob.Progress);
   if FPushStop then
     FNotice.SetButtons([rsStopAction]);
 end;
@@ -324,7 +326,12 @@ begin
     end;
   end;
   if FNotice.Visible then
+  begin
     FNotice.Detail := Job.Progress;
+    { A hook's own output says nothing of the push. }
+    if not FNoticeHook then
+      FNotice.Progress := TransferProgress(Job.Progress);
+  end;
 end;
 
 { The tree, the counts and the graph follow at once; then what came of
@@ -352,7 +359,10 @@ begin
   FBlameZombies.Add(Job);
   Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
   FNoticeTimer.Enabled := False;
-  FNotice.Close;
+  if Job.Ok then
+    FNotice.Finish
+  else
+    FNotice.Close;
   FStatus.ShowMessage('', stNormal, 0);
   { Create Pull Request waits only for the push it started, so any
     other job, those that end below too, drops it. }
@@ -367,6 +377,9 @@ begin
     Exit;
   end;
   RefreshRepository;
+  if Job.Ok and (Job.Kind in [rkPush, rkForcePush, rkPull]) then
+    FSyncedAt := Now;
+  UpdateSyncLabel;
   UpdateRemoteItems;
   UpdateCommitState;
   { git was ended, and gives no reason; one that failed on its own as it
@@ -432,6 +445,7 @@ begin
     FAfterFetchRef := '';
   if Job.Ok then
   begin
+    Count := 1;
     if Job.Kind = rkFetch then
       StartLfsLocks;
     case Job.Kind of
@@ -494,6 +508,11 @@ begin
         else
           PushedBanner(Format(rsPushedBranch, [FBranch]), FBranch);
     end;
+    { The user's push or pull brought the two level; a pull that had
+      nothing to bring did not. }
+    if (Job.Kind in [rkPush, rkForcePush, rkPull]) and (Count <> 0) and FHasUpstream and
+      (FAhead = 0) and (FBehind = 0) then
+      FStatus.Celebrate;
     Exit;
   end;
   { A question names no repository: a frame in the background shows its
@@ -927,6 +946,7 @@ end;
   how things are now. It is as silent as the timer's. }
 procedure TRepoFrame.AutoFetchTimerTimer(Sender: TObject);
 begin
+  UpdateSyncLabel;
   StartAutoFetch(False);
 end;
 
@@ -987,6 +1007,7 @@ begin
   if Job.Ok and (Job.Root = FRepo.Root) then
   begin
     RefreshRepository;
+    UpdateSyncLabel;
     StartLfsLocks;
   end;
   { A commit started while the action waited: it waits for that too,
@@ -1140,8 +1161,10 @@ begin
     StartRemote(rkPush, pmAuto, '', '', True);
 end;
 
-{ The status bar's "↑2 ↓5": pull and push with their counts, fetch,
-  and the commit graph, which a click opened before. }
+{ The status bar's "2 ahead, 5 behind origin/main": pull and push with their counts, fetch,
+  and the commit graph, which a click opened before. Fetch says when the
+  remote was last asked, and comes first when the branch is level with
+  its upstream, as there is nothing known to pull or push then. }
 procedure TRepoFrame.SyncClick(const AScreenRect: TRect);
 
   procedure AddAction(AAction: integer; const ACaption, ADetail: string);
@@ -1149,8 +1172,19 @@ procedure TRepoFrame.SyncClick(const AScreenRect: TRect);
     FSyncPopup.Add(ACaption, ADetail, False, AAction);
   end;
 
+  procedure AddFetch;
+  var
+    Age: string;
+  begin
+    Age := RelativeAge(Max(FRepo.LastFetch, FSyncedAt), Now);
+    if Age <> '' then
+      Age := Format(rsFetchCheckedDetail, [Age]);
+    AddAction(saFetch, rsFetchItem, Age);
+  end;
+
 var
   Detail: string;
+  Level: boolean;
 begin
   if FRepo.Root = '' then
     Exit;
@@ -1159,6 +1193,9 @@ begin
     job or a commit runs, nor between Commit All's commits. }
   if (FRemoteJob = nil) and (FCommitJob = nil) and not FComposing then
   begin
+    Level := FHasUpstream and (FAhead = 0) and (FBehind = 0);
+    if Level then
+      AddFetch;
     Detail := '';
     if FHasUpstream and (FBehind > 0) then
       Detail := '↓' + IntToStr(FBehind);
@@ -1172,7 +1209,8 @@ begin
     { Diverged, as after a rebase of pushed commits. }
     if FHasUpstream and (FAhead > 0) and (FBehind > 0) then
       AddAction(saForcePush, rsForcePushItem, Format(rsForcePushDetail, [FBehind]));
-    AddAction(saFetch, rsFetchItem, '');
+    if not Level then
+      AddFetch;
   end;
   AddAction(saGraph, rsCommitGraphItem, '');
   FSyncPopup.Popup(AScreenRect);

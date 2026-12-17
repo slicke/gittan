@@ -286,7 +286,8 @@ type
       globe counts. }
     function ReviewCount: integer;
     {** What the chrome's globe says of the forge: its name, with the
-      login before it once the forge has said who ("octocat on GitHub"). }
+      login before it once the forge has said who, and what the view
+      lists ("octocat on GitHub: your pull requests in every repository"). }
     function ChromeHint: string;
     {** The user's login as the forge last gave it, '' before it has. }
     property Login: string read FLogin;
@@ -377,6 +378,9 @@ resourcestring
   rsAbout = '&About Gittan';
   { The globe's hint: the login, then the forge: "octocat on GitHub". }
   rsUserOnForge = '%s on %s';
+  { What the globe opens, after the forge or the user on it, since the
+    sidebar's Pull Requests row lists one repository's. }
+  rsForgeScope = '%s: your pull requests in every repository';
   rsBatchTab = 'Batch';
   { The heading of the recent repositories the repository list lacks. }
   rsRecentRepos = 'Recent';
@@ -746,9 +750,10 @@ function TForgeView.ChromeHint: string;
 begin
   Result := ForgeName;
   if Result = '' then
-    Result := rsNoForgeHint
-  else if FLogin <> '' then
+    Exit(rsNoForgeHint);
+  if FLogin <> '' then
     Result := Format(rsUserOnForge, [FLogin, Result]);
+  Result := Format(rsForgeScope, [Result]);
 end;
 
 { The items that mean something without a repository; the global ones

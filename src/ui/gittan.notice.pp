@@ -11,7 +11,11 @@ unit gittan.notice;
   is still in view on coming back.
 
   A busy notice animates the dots after its title and follows the end
-  of its detail. One that is not busy (a report, nkBad for a failure
+  of its detail. Its icon stands larger and faint, and its edge is drawn
+  from the muzzle clockwise around it as far as Progress says; while
+  that is unknown, or has stood still for a while, a light runs around
+  the edge instead. Finish closes the edge, fills the icon and closes
+  the notice. One that is not busy (a report, nkBad for a failure
   with its title in red) shows more lines, which the wheel scrolls, and
   buttons at the bottom right (SetButtons, OnButton with the index; the
   first is the default, filled). Its close button or a click outside
@@ -31,7 +35,7 @@ interface
 
 uses
   Classes, SysUtils, Types, Controls, Graphics, Forms, ExtCtrls, LCLType,
-  InkPage, gittan.console, gittan.popuphook;
+  InkPage, BGRABitmap, gittan.console, gittan.popuphook;
 
 type
   {** How the notice's title is colored. }
@@ -64,6 +68,20 @@ type
     FBack, FText, FDim, FHover, FLine, FAccent, FBad: TColor;
     FCloseRect: TRect;
     FTimer: TTimer;
+    { The busy icon: where Progress is, how much of the edge is drawn on
+      its way there, and the frames that move it, none with less motion asked. }
+    FProgress, FLevel: single;
+    FFrameTimer: TTimer;
+    FLastFrame, FMovedAt, FFinishAt: QWord;
+    FFinishing, FStill: boolean;
+    FFinishFrom: single;
+    FIconRect: TRect;
+    { The icon at the size drawn, which each frame is made from, the
+      length of its edge, and for each of its pixels how far along the
+      edge (0 to 1) it is and how much it belongs to the edge. }
+    FMarkSource: TBGRABitmap;
+    FEdgeLength: single;
+    FAlong, FEdge: array of single;
     { How many detail lines fit. }
     FShown: integer;
     FButtons: TStringArray;
@@ -78,6 +96,12 @@ type
     procedure SetDetail(const AValue: string);
     procedure SetBusy(AValue: boolean);
     procedure TimerTimer(Sender: TObject);
+    procedure SetProgress(AValue: single);
+    procedure FrameTimer(Sender: TObject);
+    procedure InvalidateIcon;
+    procedure PrepareMark(ASize: integer);
+    procedure DrawBusyMark;
+    function MarkSize: integer;
     function MaxShown: integer;
     function ButtonAt(X, Y: integer): integer;
     function GetDetailFont: TFont;
@@ -126,6 +150,10 @@ type
     {** The buttons at the bottom right, the first the default. }
     procedure SetButtons(const ACaptions: array of string);
     procedure Close;
+    {** Closes a busy notice whose work went well: the icon's edge closes
+      and it stands filled for a moment first, unless the desktop asks for less
+      motion. Popup in between starts a new notice. }
+    procedure Finish;
     {** Keeps it in the middle when the parent is resized. }
     procedure Recenter;
     property Title: string read FTitle write SetTitle;
@@ -136,6 +164,10 @@ type
     property PlainDetail: string read GetPlainDetail;
     property Busy: boolean read FBusy write SetBusy;
     property Kind: TGittanNoticeKind read FKind;
+    {** How far a busy notice's work has come, 0 to 1, which draws
+      the icon's edge; below 0 (as Popup leaves it) while nobody knows. It never
+      goes back while the notice is up. }
+    property Progress: single read FProgress write SetProgress;
     {** What stands above the title; the sparkle needs no SetIcon. }
     property Mark: TGittanNoticeMark read FMark write SetMark;
     {** The sparkle's color. }
@@ -152,7 +184,7 @@ type
 implementation
 
 uses
-  Math, LCLIntf, BGRABitmap, BGRABitmapTypes, gittan.theme, gittan.dialogicon,
+  Math, LCLIntf, BGRABitmapTypes, gittan.theme, gittan.dialogicon, gittan.motion,
   gittan.reviews;
 
 type
@@ -187,6 +219,23 @@ const
   ButtonPadX = 14;
   ButtonPadY = 6;
   ButtonGap = 8;
+  { The icon of a busy notice, whose edge needs the room. }
+  BusyIconSize = 72;
+  { In milliseconds: a frame, how fast the edge nears Progress, how long
+    it stands still before the light runs around it, one round of the
+    light, and what Finish takes. }
+  FrameTime = 33;
+  EdgeEase = 180;
+  StillAfter = 1500;
+  LightTime = 1800;
+  FinishEdge = 200;
+  FinishFill = 120;
+  FinishHold = 250;
+  { How much of the icon shows under the edge, the edge's width, and the
+    light's tail as a part of the round. }
+  FaintAlpha = 0.22;
+  EdgeWidth = 1.9;
+  LightTail = 0.22;
 
 { TGittanNotice }
 
@@ -214,6 +263,11 @@ begin
   FTimer.Enabled := False;
   FTimer.Interval := DotPause;
   FTimer.OnTimer := @TimerTimer;
+  FFrameTimer := TTimer.Create(Self);
+  FFrameTimer.Enabled := False;
+  FFrameTimer.Interval := FrameTime;
+  FFrameTimer.OnTimer := @FrameTimer;
+  FProgress := -1;
   FDots := 3;
   FHotButton := -1;
   SetColors(clWindow, clWindowText, clGrayText, clBtnFace, clBtnShadow, clHighlight, clRed);
@@ -222,6 +276,7 @@ end;
 destructor TGittanNotice.Destroy;
 begin
   FHook.Hook(False);
+  FMarkSource.Free;
   inherited Destroy;
 end;
 
@@ -371,6 +426,7 @@ begin
   FBusy := AValue;
   FConsole.FollowEnd := AValue;
   FTimer.Enabled := AValue and Visible;
+  FFrameTimer.Enabled := AValue and Visible and not FStill and (FMark = nmGittan) and HasMark;
   if Visible then
     Place;
   Invalidate;
@@ -380,6 +436,254 @@ procedure TGittanNotice.TimerTimer(Sender: TObject);
 begin
   FDots := FDots mod 3 + 1;
   Invalidate;
+end;
+
+procedure TGittanNotice.SetProgress(AValue: single);
+begin
+  AValue := Min(AValue, 1);
+  if AValue <= FProgress then
+    Exit;
+  FProgress := AValue;
+  FMovedAt := GetTickCount64;
+  if FStill then
+  begin
+    FLevel := FProgress;
+    InvalidateIcon;
+  end;
+end;
+
+{ Moves the edge toward Progress, or all around once finishing, whose
+  time starts at its first frame: the main thread may be busy before. }
+procedure TGittanNotice.FrameTimer(Sender: TObject);
+var
+  Time: QWord;
+begin
+  Time := GetTickCount64;
+  if FFinishing then
+  begin
+    if FFinishAt = 0 then
+      FFinishAt := Time;
+    if (FLevel >= 1) and (Time - FFinishAt >= FinishEdge + FinishFill + FinishHold) then
+    begin
+      Close;
+      Exit;
+    end;
+    FLevel := FFinishFrom + (1 - FFinishFrom) * Min(1, (Time - FFinishAt) / FinishEdge);
+  end
+  else if FProgress > FLevel then
+    FLevel := FProgress - (FProgress - FLevel) * Exp(-(Time - FLastFrame) / EdgeEase);
+  FLastFrame := Time;
+  InvalidateIcon;
+end;
+
+procedure TGittanNotice.InvalidateIcon;
+begin
+  if HandleAllocated and not IsRectEmpty(FIconRect) then
+    InvalidateRect(Handle, @FIconRect, False);
+end;
+
+procedure TGittanNotice.Finish;
+begin
+  if not Visible or not FBusy or FStill or (FMark <> nmGittan) or not HasMark then
+  begin
+    Close;
+    Exit;
+  end;
+  if FFinishing then
+    Exit;
+  FFinishing := True;
+  FFinishAt := 0;
+  FFinishFrom := FLevel;
+  FFrameTimer.Enabled := True;
+end;
+
+{ The size the mark is drawn at. }
+function TGittanNotice.MarkSize: integer;
+begin
+  if FBusy and (FMark = nmGittan) then
+    Result := Px(BusyIconSize)
+  else
+    Result := Px(IconSize);
+end;
+
+{ The icon at ASize pixels, and its outer edge followed clockwise from
+  the middle of its lowest row, pixel by pixel (Moore's neighbors): each
+  pixel of the icon takes its place along the edge from the nearest
+  pixel of it. A thin stroke, as the antlers', is so drawn along one
+  side on the way out and the other on the way back. }
+procedure TGittanNotice.PrepareMark(ASize: integer);
+const
+  { Clockwise from the right, as the screen has it. }
+  DX: array[0..7] of integer = (1, 1, 0, -1, -1, -1, 0, 1);
+  DY: array[0..7] of integer = (0, 1, 1, 1, 0, -1, -1, -1);
+var
+  Png: TBGRABitmap;
+  Path: array of TPoint;
+  Along: array of single;
+  Count, X, Y, i, D, First, From, Best, Dist, Nearest: integer;
+  Start, At: TPoint;
+  Wide: single;
+
+  function Inside(AX, AY: integer): boolean;
+  begin
+    Result := (AX >= 0) and (AY >= 0) and (AX < ASize) and (AY < ASize) and
+      (FMarkSource.GetPixel(AX, AY).alpha >= 128);
+  end;
+
+begin
+  if (FMarkSource <> nil) and (FMarkSource.Width = ASize) then
+    Exit;
+  FreeAndNil(FMarkSource);
+  Png := TBGRABitmap.Create;
+  try
+    Png.Assign(DialogIcon(ASize));
+    FMarkSource := Png.Resample(ASize, ASize, rmFineResample) as TBGRABitmap;
+  finally
+    Png.Free;
+  end;
+  FEdgeLength := 0;
+  FAlong := nil;
+  FEdge := nil;
+  SetLength(FAlong, ASize * ASize);
+  SetLength(FEdge, ASize * ASize);
+
+  Start := Point(-1, -1);
+  for Y := ASize - 1 downto 0 do
+  begin
+    First := -1;
+    for X := 0 to ASize - 1 do
+      if Inside(X, Y) then
+      begin
+        if First < 0 then
+          First := X;
+        Start := Point((First + X) div 2, Y);
+      end;
+    if First >= 0 then
+      Break;
+  end;
+  if (Start.X < 0) or not Inside(Start.X, Start.Y) then
+    Exit;
+
+  Path := nil;
+  Along := nil;
+  SetLength(Path, 4 * ASize * ASize);
+  SetLength(Along, Length(Path));
+  Count := 0;
+  At := Start;
+  First := -1;
+  { Below the lowest row is outside: the search goes on from there. }
+  From := 3;
+  while Count < Length(Path) do
+  begin
+    D := -1;
+    for i := 0 to 7 do
+      if Inside(At.X + DX[(From + i) and 7], At.Y + DY[(From + i) and 7]) then
+      begin
+        D := (From + i) and 7;
+        Break;
+      end;
+    { A single pixel, or around and off the same way again. }
+    if (D < 0) or (Count > 0) and (At.X = Start.X) and (At.Y = Start.Y) and (D = First) then
+      Break;
+    if First < 0 then
+      First := D;
+    Path[Count] := At;
+    Along[Count] := FEdgeLength;
+    Inc(Count);
+    FEdgeLength := FEdgeLength + Sqrt(Sqr(DX[D]) + Sqr(DY[D]));
+    At := Point(At.X + DX[D], At.Y + DY[D]);
+    From := (D + 7 - (D and 1)) and 7;
+  end;
+  if (Count = 0) or (FEdgeLength <= 0) then
+    Exit;
+
+  Wide := Px(1) * EdgeWidth * GetCanvasScaleFactor;
+  for Y := 0 to ASize - 1 do
+    for X := 0 to ASize - 1 do
+    begin
+      if FMarkSource.GetPixel(X, Y).alpha = 0 then
+        Continue;
+      Best := MaxInt;
+      Nearest := 0;
+      for i := 0 to Count - 1 do
+      begin
+        Dist := Sqr(Path[i].X - X) + Sqr(Path[i].Y - Y);
+        if Dist < Best then
+        begin
+          Best := Dist;
+          Nearest := i;
+        end;
+      end;
+      FAlong[Y * ASize + X] := Along[Nearest] / FEdgeLength;
+      FEdge[Y * ASize + X] := EnsureRange(Wide - Sqrt(Best), 0, 1);
+    end;
+end;
+
+{ The icon faint, its edge as it is as far around as FLevel, and all of
+  it once Finish has closed the edge; the light is a tail running around
+  the edge, which shows the faint part and whitens the drawn one. }
+procedure TGittanNotice.DrawBusyMark;
+var
+  Frame: TBGRABitmap;
+  Size, X, Y, i: integer;
+  Lit: boolean;
+  Light, Glow, Drawn, Fill, White, Behind: single;
+  P: PBGRAPixel;
+  Still: int64;
+begin
+  Size := Max(1, Round((FIconRect.Right - FIconRect.Left) * GetCanvasScaleFactor));
+  PrepareMark(Size);
+  Still := GetTickCount64 - FMovedAt;
+  if FProgress >= 0 then
+    Dec(Still, StillAfter);
+  Lit := not FStill and not FFinishing and (Still >= 0);
+  Light := 0;
+  if Lit then
+    Light := (Still mod LightTime) / LightTime;
+  Fill := 0;
+  if FFinishing and (FFinishAt > 0) then
+    Fill := EnsureRange((int64(GetTickCount64 - FFinishAt) - FinishEdge) / FinishFill, 0, 1);
+  Frame := FMarkSource.Duplicate as TBGRABitmap;
+  try
+    for Y := 0 to Size - 1 do
+    begin
+      P := Frame.ScanLine[Y];
+      for X := 0 to Size - 1 do
+      begin
+        i := Y * Size + X;
+        if P^.alpha > 0 then
+        begin
+          if FLevel >= 1 then
+            Drawn := FEdge[i]
+          else if FLevel <= 0 then
+            Drawn := 0
+          else
+            Drawn := FEdge[i] * EnsureRange((FLevel - FAlong[i]) * FEdgeLength, 0, 1);
+          Drawn := Drawn + (1 - Drawn) * Fill;
+          Glow := 0;
+          if Lit then
+          begin
+            Behind := Light - FAlong[i];
+            if Behind < 0 then
+              Behind := Behind + 1;
+            if Behind < LightTail then
+              Glow := FEdge[i] * Sqr(1 - Behind / LightTail);
+          end;
+          White := 0.6 * Glow * Drawn;
+          P^.red := Round(P^.red + (255 - P^.red) * White);
+          P^.green := Round(P^.green + (255 - P^.green) * White);
+          P^.blue := Round(P^.blue + (255 - P^.blue) * White);
+          P^.alpha := Round(P^.alpha * (Drawn + (1 - Drawn) *
+            (FaintAlpha + (1 - FaintAlpha) * Glow)));
+        end;
+        Inc(P);
+      end;
+    end;
+    Frame.InvalidateBitmap;
+    Frame.Draw(Canvas, FIconRect, False);
+  finally
+    Frame.Free;
+  end;
 end;
 
 function TGittanNotice.MaxShown: integer;
@@ -393,6 +697,13 @@ end;
 procedure TGittanNotice.Popup(const ATitle, ADetail: string; ABusy: boolean;
   AKind: TGittanNoticeKind);
 begin
+  { One already up for the same work keeps its edge. }
+  if not (Visible and FBusy and ABusy) or FFinishing then
+  begin
+    FProgress := -1;
+    FLevel := 0;
+    FMovedAt := GetTickCount64;
+  end;
   FTitle := ATitle;
   FDetail := ADetail;
   FBusy := ABusy;
@@ -430,6 +741,10 @@ begin
   Visible := True;
   BringToFront;
   FTimer.Enabled := FBusy;
+  FFinishing := False;
+  FStill := ReduceMotion;
+  FLastFrame := GetTickCount64;
+  FFrameTimer.Enabled := FBusy and not FStill and (FMark = nmGittan) and HasMark;
   Invalidate;
   FHook.Hook(not FSticky);
 end;
@@ -453,6 +768,8 @@ begin
     Exit;
   FHook.Hook(False);
   FTimer.Enabled := False;
+  FFrameTimer.Enabled := False;
+  FFinishing := False;
   Visible := False;
 end;
 
@@ -486,7 +803,7 @@ begin
   LineHeight := Max(1, Canvas.TextHeight('Xg'));
   H := 2 * Px(Pad) + TitleHeight;
   if HasMark then
-    Inc(H, Px(IconSize) + Px(Gap));
+    Inc(H, MarkSize + Px(Gap));
   DetailTop := H - Px(Pad) + Px(Gap);
   if Length(FButtons) > 0 then
     Inc(H, Px(Gap) + ButtonHeight);
@@ -645,13 +962,14 @@ begin
   begin
     { The dialogs' mark, not the application icon's tile: for
       the size in device pixels. }
+    FIconRect := Bounds((Width - MarkSize) div 2, Y, MarkSize, MarkSize);
     if FMark = nmSparkle then
-      DrawSparkle(Canvas, Rect((Width - Px(IconSize)) div 2, Y,
-        (Width + Px(IconSize)) div 2, Y + Px(IconSize)), FMarkColor, GetCanvasScaleFactor)
+      DrawSparkle(Canvas, FIconRect, FMarkColor, GetCanvasScaleFactor)
+    else if FBusy then
+      DrawBusyMark
     else
-      Canvas.StretchDraw(Rect((Width - Px(IconSize)) div 2, Y, (Width + Px(IconSize)) div 2,
-        Y + Px(IconSize)), DialogIcon(Round(Px(IconSize) * GetCanvasScaleFactor)));
-    Inc(Y, Px(IconSize) + Px(Gap));
+      Canvas.StretchDraw(FIconRect, DialogIcon(Round(Px(IconSize) * GetCanvasScaleFactor)));
+    Inc(Y, MarkSize + Px(Gap));
   end;
 
   { The dots follow the title without moving it. }

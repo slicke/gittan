@@ -373,30 +373,53 @@ end;
   editor's own keys do), so the menu's zoom calls the handler itself. }
 procedure TRepoFrame.MenuZoomInClick(Sender: TObject);
 begin
+  if ListZooms then
+  begin
+    SetListZoom(ListZoom + 10);
+    Exit;
+  end;
   Edit.DoScaleFontDelta(True, True);
   EditChangeZoom(Edit);
 end;
 
 procedure TRepoFrame.MenuZoomOutClick(Sender: TObject);
 begin
+  if ListZooms then
+  begin
+    SetListZoom(ListZoom - 10);
+    Exit;
+  end;
   Edit.DoScaleFontDelta(False, True);
   EditChangeZoom(Edit);
 end;
 
 { The zoom follows the pinch from where it began, in the steps of
   Zoom In and Out (a tenth), no smaller than DoScaleFontDelta goes.
-  False when the pinch is over no editor; the window then passes ABegan
+  Over the Files page it sizes the lists in the same way. False when
+  the pinch is over neither; the window then passes ABegan
   on to the next call, so a pinch begun elsewhere starts afresh in the
   editor it reaches. One that moves to the other editor starts afresh
   there too. }
 function TRepoFrame.PinchZoom(AOver: TControl; AMagnification: double; ABegan: boolean): boolean;
-const
-  MinScale = 60;
-  MaxScale = 400;
 var
   Ed: TATSynEdit;
   Scale: integer;
 begin
+  if ListZooms and (AOver = FFilesPage) then
+  begin
+    if ABegan or (FPinchBase = 0) or (FPinchEdit <> nil) then
+    begin
+      FPinchEdit := nil;
+      FPinchBase := ListZoom;
+      FPinchScale := 1;
+    end;
+    FPinchScale := EnsureRange(FPinchScale * (1 + AMagnification),
+      MinListZoom / FPinchBase, MaxListZoom / FPinchBase);
+    Scale := Round(FPinchBase * FPinchScale / 10) * 10;
+    if Scale <> ListZoom then
+      SetListZoom(Scale);
+    Exit(True);
+  end;
   while (AOver <> nil) and not (AOver is TATSynEdit) do
     AOver := AOver.Parent;
   if (AOver = nil) or ((AOver <> Edit) and (AOver <> FEditOld)) then
@@ -416,8 +439,8 @@ begin
   { Held within the limits, so a pinch back from beyond one turns at
     once. }
   FPinchScale := EnsureRange(FPinchScale * (1 + AMagnification),
-    MinScale / FPinchBase, MaxScale / FPinchBase);
-  Scale := EnsureRange(Round(FPinchBase * FPinchScale / 10) * 10, MinScale, MaxScale);
+    MinEditZoom / FPinchBase, MaxEditZoom / FPinchBase);
+  Scale := EnsureRange(Round(FPinchBase * FPinchScale / 10) * 10, MinEditZoom, MaxEditZoom);
   if Scale = Ed.OptScaleFont then
     Exit;
   Ed.OptScaleFont := Scale;
@@ -427,7 +450,72 @@ end;
 
 procedure TRepoFrame.MenuZoomResetClick(Sender: TObject);
 begin
+  if ListZooms then
+  begin
+    SetListZoom(100);
+    Exit;
+  end;
   Edit.OptScaleFont := 0;
+  EditChangeZoom(Edit);
+end;
+
+{ Whether the zoom is the lists' and not the editors': on the Files
+  page. }
+function TRepoFrame.ListZooms: boolean;
+begin
+  Result := FView = gvFiles;
+end;
+
+{ The lists' size in percent, one for every tab and apart from the
+  editors' zoom. }
+function TRepoFrame.ListZoom: integer;
+begin
+  Result := App.Settings.ListZoom;
+  if Result = 0 then
+    Result := 100;
+  Result := EnsureRange(Result, MinListZoom, MaxListZoom);
+end;
+
+procedure TRepoFrame.SetListZoom(APercent: integer);
+var
+  i: integer;
+begin
+  APercent := EnsureRange(APercent, MinListZoom, MaxListZoom);
+  if APercent = 100 then
+    App.Settings.ListZoom := 0
+  else
+    App.Settings.ListZoom := APercent;
+  for i := 0 to FWindow.FrameCount - 1 do
+    FWindow.FrameAt(i).TakeListZoom;
+end;
+
+procedure TRepoFrame.TakeListZoom;
+begin
+  FFilesPage.Zoom := ListZoom;
+  ShowZoomStatus;
+end;
+
+{ The slider over the status bar's percentage, for what is shown. }
+procedure TRepoFrame.ShowZoomBox(const AAnchor: TRect);
+begin
+  if ListZooms then
+    FZoomBox.Popup(AAnchor, MinListZoom, MaxListZoom, ListZoom)
+  else
+    FZoomBox.Popup(AAnchor, MinEditZoom, MaxEditZoom, EditZoom);
+end;
+
+procedure TRepoFrame.ZoomBoxChange(Sender: TObject; APercent: integer);
+begin
+  if ListZooms then
+  begin
+    SetListZoom(APercent);
+    Exit;
+  end;
+  { 0 is the editor's own scale, as Actual Size sets it. }
+  if APercent = 100 then
+    APercent := 0;
+  Edit.OptScaleFont := APercent;
+  Edit.Update;
   EditChangeZoom(Edit);
 end;
 
@@ -831,6 +919,7 @@ begin
   FPullKey := '';
   FHasPull := False;
   FPulls := nil;
+  UpdatePullCount;
   FPullError := '';
   FReviewPulls := nil;
   FSummary.SetReviewPulls(nil);
@@ -2921,8 +3010,8 @@ end;
   pull, push, fetch and the commit graph; the transport buttons take
   their step (UpdateStatusTransport); the cross after the base ends the
   comparison; the pull request drops its list;
-  the name and the file count go back to the summary; the zoom goes back
-  to actual size; the terminal's
+  the name and the file count go back to the summary; the zoom drops
+  its slider; the terminal's
   button shows or hides its panel. }
 procedure TRepoFrame.StatusPartClick(Sender: TObject; APart: TGittanStatusPart;
   const AScreenRect: TRect);
@@ -2940,14 +3029,22 @@ begin
       SyncClick(AScreenRect);
     spStash:
       ShowStashList(AScreenRect);
+    spNewPull:
+      { Not while a push or a commit runs: the old one's list then. }
+      if CanCreatePull(FBranch) then
+        CreatePull(FBranch)
+      else
+        PullChipClick(AScreenRect);
     spPull:
       PullChipClick(AScreenRect);
     spUpdate:
       UpdateDialog;
     spZoom:
-      MenuZoomResetClick(Sender);
-    spTerminal:
-      TerminalButtonClick;
+      ShowZoomBox(AScreenRect);
+    spPanel:
+      PanelButtonClick;
+    spPanelMenu:
+      PanelMenuClick(AScreenRect);
     spLeft, spPrimary, spRight:
       StatusStepClick(FStatusSteps[APart], AScreenRect);
   end;

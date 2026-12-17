@@ -694,6 +694,16 @@ begin
   StartRemote(rkFetch);
 end;
 
+{ What the default branch did since the current one left it: the commits
+  the row counts, as of the last fetch, which a rebase or merge would
+  bring in. }
+procedure TRepoFrame.SummaryBehindClick(Sender: TObject);
+begin
+  if (FRepo.Root = '') or (FDefaultBranch = '') then
+    Exit;
+  CompareSince(FDefaultBranch);
+end;
+
 procedure TRepoFrame.AfterFetch;
 var
   Ref: string;

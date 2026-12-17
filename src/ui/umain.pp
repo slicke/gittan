@@ -27,9 +27,9 @@ uses
   {$IFDEF OWNBAR}gittan.owntitlebar,{$ENDIF}
   {$IFDEF LCLWin32}gittan.wintitlebar, gittan.memoscroll,{$ENDIF}
   {$IFDEF LCLGtk3}gittan.gtktitlebar, gittan.gtkmemo,{$ENDIF}
-  gittan.symbolindex, gittan.snapshots, gittan.blame, gittan.history, gittan.timelapse, gittan.timelapsebar, gittan.pickaxe, gittan.signing, gittan.trustkeys, gittan.navhistory, gittan.undo, gittan.paletteside,
+  gittan.symbolindex, gittan.snapshots, gittan.blame, gittan.history, gittan.timelapse, gittan.timelapsebar, gittan.pickaxe, gittan.lastcommits, gittan.signing, gittan.trustkeys, gittan.navhistory, gittan.undo, gittan.paletteside,
   gittan.syntaxthemes, gittan.cli, gittan.update, gittan.symbolchanges, gittan.callers,
-  gittan.popuplist, gittan.statusbar, gittan.repofiles, gittan.textfile, gittan.sectionheader, gittan.hintbox, gittan.mainbutton,
+  gittan.popuplist, gittan.zoombox, gittan.statusbar, gittan.repofiles, gittan.textfile, gittan.sectionheader, gittan.hintbox, gittan.mainbutton,
   gittan.forge, gittan.lfslocks, gittan.askdlg,
   gittan.discard, gittan.keep, gittan.leaveout, gittan.compose, gittan.composedlg, gittan.absorb, gittan.hoverpills, gittan.submodules, gittan.reviews, gittan.imagediff, gittan.graph,
   fpjson, gittan.ext.engine, gittan.ext.registry, gittan.ext.api, gittan.ext.loader,
@@ -834,6 +834,8 @@ type
       log for it again; forgotten with every snapshot. }
     FBranchCommit: TGittanGraphCommit;
     FSyncPopup: TGittanPopupList;
+    { The views of the panel at the bottom, from the status bar's corner. }
+    FPanelPopup: TGittanPopupList;
     { The header's lexer name drops the lexers, Automatic and Plain
       text first (FSyntaxPopupNames: the lexer of each item after them). }
     FSyntaxPopup: TGittanPopupList;
@@ -854,10 +856,13 @@ type
     FSubHeader: TGittanSectionHeader;
     FSubTree: TTreeView;
     FSubmodules: TGittanSubmodules;
-    FSubInfos: array of TGittanSubmoduleInfo;
+    FSubInfos: TGittanSubmoduleInfos;
     FSubChanges: array of TGittanSubmoduleChange;
     FSubJobs: TList;
     FSubKey, FSubShown: string;
+    { The commit the shown submodule is compared from, '' for how it
+      moved in the changes shown. }
+    FSubSince: string;
     { Asks the remotes again SubmodulePoll ms after the last job of a
       round finished; off while no repository is open. }
     FSubTimer: TTimer;
@@ -955,6 +960,13 @@ type
     { Where a push goes (the snapshot's PushName), for the push hints. }
     FPushName: string;
     FAhead, FBehind: integer;
+    { When a push or pull of this session last left the branch known to be
+      as on the remote, which a push does not write to FETCH_HEAD; 0 for
+      none. }
+    FSyncedAt: TDateTime;
+    { What CommitsSincePull last counted, and what for. }
+    FSincePull: integer;
+    FSincePullKey: string;
     { The branch was rewritten since it was pushed (the snapshot's
       Rewritten): Force Push is the next step, not Pull. }
     FRewritten: boolean;
@@ -1076,6 +1088,13 @@ type
     end;
     FTermLinkNext: integer;
     FProjectStale, FProjectReloadQueued: boolean;
+    { What the remotes held when the sections were built
+      (SubmoduleInfosKey). }
+    FProjectRemotes: string;
+    { When the sections were built (GetTickCount64): they tell how long
+      ago the project was built, and a build outside Gittan brings no
+      snapshot. }
+    FProjectLoaded: QWord;
     { The list of the kinds of project to pick from, under the page's
       chip. }
     FKindsPopup: TGittanPopupList;
@@ -1095,6 +1114,13 @@ type
       commit and what the page calls it. }
     FFilesPage: TGittanFilesPage;
     FFilesHead: boolean;
+    { The last commits of its rows being read, and those found so far. }
+    FLastCommitsJob: TGittanLastCommitsJob;
+    FFilesLast: TGittanLastCommits;
+    { The menu of a row, and the entry it is about. }
+    FFilesPopup: TPopupMenu;
+    FFilesSaveItem, FFilesRevealItem, FFilesEditorItem: TMenuItem;
+    FFilesEntry: TGittanTreeEntry;
     FBlobPath, FBlobCommit, FBlobName: string;
     { The Pull Requests page, in the box too, and its View menu item,
       both there only with gh (umain.pulls.inc). }
@@ -1351,6 +1377,7 @@ type
     FPinchBase: integer;
     FPinchScale: double;
     FPinchEdit: TATSynEdit;
+    FZoomBox: TGittanZoomBox;
     { The hidden editor that parses another changed file for Go to
       Definition, with its adapter; made on the first lookup. }
     FScratch: TATSynEdit;
@@ -1626,6 +1653,8 @@ type
     function StatHint(const AStat: TGittanFileStat): string;
     procedure UpdateStatus;
     procedure UpdateStatusTransport;
+    procedure UpdateSyncLabel;
+    function CommitsSincePull: integer;
     {** The checks of a pull request for the status bar: red with the
       failing ones counted, amber with the pending ones, green when all
       passed, or stNormal without checks. }
@@ -1685,6 +1714,7 @@ type
     procedure MenuNewPullClick(Sender: TObject);
     procedure NewPullBannerClick(Sender: TObject);
     procedure UpdatePullPage;
+    procedure UpdatePullCount;
     procedure PullPageCompare(Sender: TObject; const APull: TGittanPullRequest);
     procedure PullPageContext(Sender: TObject; const APull: TGittanPullRequest;
       const AScreenPos: TPoint);
@@ -1716,6 +1746,19 @@ type
       out AList: TGittanTreeEntries; out AError: string): boolean;
     procedure FilesPageOpen(Sender: TObject; const AEntry: TGittanTreeEntry);
     procedure FilesPageFolderChange(Sender: TObject);
+    function NewFilesItem(const ACaption: string; AClick: TNotifyEvent): TMenuItem;
+    procedure FilesPageContext(Sender: TObject; const AEntry: TGittanTreeEntry;
+      const APos: TPoint);
+    procedure MenuFilesOpenClick(Sender: TObject);
+    procedure MenuFilesSaveClick(Sender: TObject);
+    procedure FilesPageWantLast(Sender: TObject);
+    procedure StartLastCommits(ABatch: integer; const ACommit, AFolder: string;
+      const ANames: TStringArray);
+    procedure LastCommitsDone(Sender: TObject);
+    procedure AbandonLastCommits;
+    procedure MarkFilesPage;
+    function ReadCommitFile(const APath, ACommit: string; out AData: RawByteString): boolean;
+    procedure SaveCommitFile(const APath, ACommit: string);
     procedure ShowBlob(const APath: string);
     function BlobData(out AData: RawByteString): boolean;
     procedure OpenBlobOutside;
@@ -1725,7 +1768,9 @@ type
     procedure ReloadProjectAsync(Data: PtrInt);
     procedure MenuProjectClick(Sender: TObject);
     procedure MenuTerminalClick(Sender: TObject);
-    procedure TerminalButtonClick;
+    procedure PanelButtonClick;
+    procedure PanelMenuClick(const AScreenRect: TRect);
+    procedure PanelPopupPick(Sender: TObject; AIndex: integer);
     procedure ShowTerminal(AShow: boolean);
     procedure MenuCmdLogClick(Sender: TObject);
     procedure MenuSearchClick(Sender: TObject);
@@ -1754,6 +1799,8 @@ type
     procedure ProjectPageOpenUrl(Sender: TObject; const AText: string);
     procedure ProjectPageIgnore(Sender: TObject; const ACheck: TGittanProjectCheck);
     procedure ProjectPageRun(Sender: TObject; const AProject, AName, ACommand: string);
+    procedure ProjectPageShowSubmodule(Sender: TObject; const APath, ASince: string);
+    procedure ProjectRemotesDone;
     procedure ProjectPagePickKinds(Sender: TObject; const AScreenRect: TRect);
     procedure KindsPopupPick(Sender: TObject; AIndex: integer);
     function ProjectKindNames: string;
@@ -2089,6 +2136,12 @@ type
     procedure EditorMetricsChanged;
     {** The zoom in the status bar, while it is not 100 %. }
     procedure ShowZoomStatus;
+    function EditZoom: integer;
+    function ListZooms: boolean;
+    function ListZoom: integer;
+    procedure SetListZoom(APercent: integer);
+    procedure ShowZoomBox(const AAnchor: TRect);
+    procedure ZoomBoxChange(Sender: TObject; APercent: integer);
     procedure ApplyTabSize(ASize: integer);
     function FindForge: boolean;
     procedure ReFindForge;
@@ -2544,6 +2597,7 @@ type
       the default branch: a fetch, then the rebase's question or the
       merge (AfterFetch). }
     procedure SummaryBehindAction(Sender: TObject; ARebase: boolean);
+    procedure SummaryBehindClick(Sender: TObject);
     {** Runs the rebase or merge SummaryBehindAction waits with, after a
       fetch that went through, when the branch is still the one it was
       for. }
@@ -2795,7 +2849,9 @@ type
     procedure AbandonSubmoduleJobs;
     procedure SubmoduleJobDone(Sender: TObject);
     procedure SubTreeSelectionChanged(Sender: TObject);
-    procedure ShowSubmodule(AIndex: integer);
+    procedure ShowSubmodule(AIndex: integer; const ASince: string = '');
+    { What the jobs found, to tell whether it changed. }
+    function SubmoduleInfosKey: string;
     procedure OpenShownSubmodule;
     procedure RestoreSubmodule;
     function CanSubmoduleAction: boolean;
@@ -2914,6 +2970,9 @@ type
     {** Another tab zoomed (EditChangeZoom): the editors take its zoom,
       as OptScaleFont (0 for the default). }
     procedure TakeZoom(AScale: integer);
+    {** The lists' zoom in the settings is another: the frame's lists
+      take it. }
+    procedure TakeListZoom;
     procedure ExtSetStatus(const AText: string; ASeconds: integer);
     procedure ExtOpenFile(const APath: string; ALine: integer);
     {** A banner from an extension: an error's, which stays, or a note. }
@@ -3185,7 +3244,9 @@ resourcestring
   rsBottomCmdLog = 'Git Log';
   rsBottomSearch = 'Search';
   rsSearchMenu = 'Find in &Repository...';
-  rsTerminalHint = 'Terminal (%s)';
+  rsPanelHint = 'Panel: the terminal, the Git Log and Search';
+  rsPanelClickHint = 'Click to show or hide it';
+  rsPanelMenuHint = 'Pick what the panel shows';
   rsNavProject = 'Project';
   rsAutomaticKinds = 'Automatic';
   rsProjectKinds = 'Kinds of project';
@@ -3214,6 +3275,8 @@ resourcestring
   rsBlobSaveAs = 'Save As…';
   rsBlobReadFailed = 'Could not read %s: %s';
   rsBlobWriteFailed = 'Could not write %s: %s';
+  rsFilesOpen = '&Open';
+  rsFilesSaveAs = '&Save As...';
   rsFilesSubmoduleUnknown = '%s is not among the submodules of this work tree';
   rsNavFiles = 'Files';
   rsNavHide = 'Hide navigation';
@@ -4452,7 +4515,6 @@ resourcestring
   rsRepoDiffTitle = 'Repository diff';
   rsChangedFiles = '%d changed files';
   rsOneChangedFile = '1 changed file';
-  rsNoChanges = 'No changes';
   rsNoLongerChanged = '%s has no changes any more.';
   rsGapLines = '%d unchanged lines';
   rsGapLine = '1 unchanged line';
@@ -4482,6 +4544,16 @@ resourcestring
   rsNoUpstreamHint = 'No upstream branch';
   rsNotOnRemoteHint = '%d commits on no remote yet';
   rsNotOnRemoteOneHint = '1 commit on no remote yet';
+  { Under the status bar's transport: how the branch stands. }
+  rsSyncAhead = '%d ahead of %s';
+  rsSyncBehind = '%d behind %s';
+  rsSyncBoth = '%d ahead, %d behind %s';
+  rsSyncLevel = 'In sync with %s';
+  rsSyncChecked = '%s · checked %s';
+  rsSyncCheckedHint = 'The remote was last checked %s';
+  { On Fetch in the list the row drops. }
+  rsFetchCheckedDetail = 'checked %s';
+  rsSyncUpstream = 'upstream';
   rsGraphHint = 'Click to pull, push or show the commit graph';
   rsOperationStep = '%s · %d of %d';
   rsResolveStep = 'Resolve %d conflicts';
@@ -4508,7 +4580,9 @@ resourcestring
   rsCommitGraph = 'Commit &Graph';
   rsPosition = 'Ln %d, Col %d';
   rsZoomStatus = '%d %%';
-  rsZoomStatusHint = 'Zoom: click for actual size (%s)';
+  rsZoomCode = 'Code zoom';
+  rsZoomList = 'List zoom';
+  rsZoomStatusHint = 'Click to change it, %s for actual size';
   rsPullHintTitle = '#%d %s';
   rsPullHintPassed = '%d checks passed';
   rsPullHintPassedOne = '1 check passed';
@@ -4565,6 +4639,11 @@ resourcestring
   rsTreeThreadsDone = ' · review comments, all resolved';
 
 const
+  { How far the editors and the lists zoom, in percent. }
+  MinEditZoom = 60;
+  MaxEditZoom = 400;
+  MinListZoom = 80;
+  MaxListZoom = 200;
   { The rows of the sidebar's pages (umain.repopage.inc). }
   navHome = 0;
   navGraph = 1;
@@ -4646,6 +4725,10 @@ const
   rsNewPullItem = 'Create &Pull Request...';
   rsNewPullAction = 'Create Pull Request';
   rsNewPullTitle = 'Create Pull Request';
+  rsNewPullStep = 'New pull request';
+  rsNewPullSince = '%d commits since #%d';
+  rsNewPullSinceOne = '1 commit since #%d';
+  rsNewPullStepHint = 'Click to open one on %s';
   rsNewPullPush = '%s is not on %s yet. Push it there first, then open the pull request ' +
     'on %s?';
   rsNewPullAhead = '%d commit(s) of %s are not pushed yet. Push them first, so the pull ' +
@@ -5035,11 +5118,8 @@ begin
   FStatus.Align := alBottom;
   FStatus.OnPartClick := @StatusPartClick;
   FStatus.PartHint[spBranch] := HintSwitch + ' ' + rsSwitchBranchHint;
-  FStatus.PartHint[spFiles] := rsShowSummaryHint;
-  FStatus.PartHint[spZoom] := Format(rsZoomStatusHint,
-    [ShortcutLabel(ShortCut(VK_0, [ssModifier]))]);
-  FStatus.PartHint[spTerminal] := Format(rsTerminalHint,
-    [ShortcutLabel(ShortCut(VK_J, [ssModifier]))]);
+  FStatus.PartHint[spPanel] := HintPanel + ' ' + rsPanelHint + LineEnding + rsPanelClickHint;
+  FStatus.PartHint[spPanelMenu] := rsPanelMenuHint;
 
   FillTreeIcons(TreeImages);
   FileTree.Options := FileTree.Options + [tvoRightClickSelect];
@@ -5179,6 +5259,7 @@ begin
   FSummary.OnAction := @MenuSummarizeClick;
   FSummary.ShowHint := True;
   FSummary.OnBehindAction := @SummaryBehindAction;
+  FSummary.OnBehindClick := @SummaryBehindClick;
   FSummary.OnOpenUrl := @SummaryOpenUrl;
   FSummary.OnIssueClick := @SummaryIssueClick;
   FSummary.OnFileExists := @RepoFileExists;
@@ -5198,6 +5279,9 @@ begin
   FGoneBranches := TStringList.Create;
   FLfsLockable := TStringList.Create;
   FLfsLockable.Sorted := True;
+  FZoomBox := TGittanZoomBox.Create(Self);
+  FZoomBox.Parent := Self;
+  FZoomBox.OnChange := @ZoomBoxChange;
   FBranchPopup := TGittanPopupList.Create(Self);
   FBranchPopup.Parent := Self;
   FBranchPopup.FilterHint := rsFilterBranches;
@@ -5288,6 +5372,9 @@ begin
   FReviewPopup := TGittanPopupList.Create(Self);
   FReviewPopup.Parent := Self;
   FReviewPopup.OnPick := @ReviewPopupPick;
+  FPanelPopup := TGittanPopupList.Create(Self);
+  FPanelPopup.Parent := Self;
+  FPanelPopup.OnPick := @PanelPopupPick;
   FSyncPopup := TGittanPopupList.Create(Self);
   FSyncPopup.Parent := Self;
   FSyncPopup.OnPick := @SyncPopupPick;
@@ -5953,10 +6040,11 @@ begin
   FSymbolBar.SetColors(P.Shade, P.Text, P.Dim, P.Line);
   FTimelapseBar.SetColors(P.Shade, P.Text, P.Dim, P.Line, P.Accent);
   for List in [FBranchPopup, FStashPopup, FUpstreamPopup, FTagPopup, FViewPopup,
-    FSubListPopup, FReflogPopup, FPullPopup, FReviewPopup, FSyncPopup,
+    FSubListPopup, FReflogPopup, FPullPopup, FReviewPopup, FSyncPopup, FPanelPopup,
     FSyntaxPopup, FBasePopup, FConflictPopup, FFindPopup, FCompositionPopup, FWorktreePopup,
     FPalettePopup, FKindsPopup] do
     List.SetColors(P.Popup, P.Text, P.Dim, P.Hover, P.Border, P.Accent);
+  FZoomBox.SetColors(P.Popup, P.Text, P.Dim, P.Border, P.Accent);
   FPaletteLeft.SetColors(P.Popup, P.Text, P.Dim, P.Hover, P.Border);
   FPaletteRight.SetColors(P.Popup, P.Text, P.Dim, P.Hover, P.Border);
   FGraph.SetColors(P.Popup, P.Text, P.Dim, P.Hover, P.Border, P.Accent, P.Warning, P.Added,
@@ -6081,6 +6169,7 @@ begin
       RGBToColor(245, 245, 246), FLinkColor, P.Added,
       P.Warning, P.Deleted);
   end;
+  FRepoPage.SetWarningColor(P.Warning);
   { The contributors take the graph's lane colors. }
   FRepoPage.SetLaneColors([HistoryColor(0, htSwatch), HistoryColor(1, htSwatch),
     HistoryColor(2, htSwatch), HistoryColor(3, htSwatch), HistoryColor(4, htSwatch),
@@ -6167,6 +6256,85 @@ begin
     Result := Format(ANamed, [HintStrong(AUpstream)]);
 end;
 
+{ A transport button's caption with the commits it moves after it, none
+  for 0. }
+function CountCaption(const ACaption: string; ACount: integer): string;
+begin
+  Result := ACaption;
+  if ACount > 0 then
+    Result := Result + ' ' + IntToStr(ACount);
+end;
+
+{ The count after the icon of a transport's side button or of the changed
+  files, '' for 0. }
+function SideCount(ACount: integer): string;
+begin
+  Result := '';
+  if ACount > 0 then
+    Result := IntToStr(ACount);
+end;
+
+{ How the branch stands against its upstream AName, '' when git could not
+  name it; level with it, with AAge, when the remote was last asked. }
+function SyncLabel(AAhead, ABehind: integer; AName: string; const AAge: string): string;
+begin
+  if AName = '' then
+    AName := rsSyncUpstream;
+  if (AAhead > 0) and (ABehind > 0) then
+    Result := Format(rsSyncBoth, [AAhead, ABehind, AName])
+  else if AAhead > 0 then
+    Result := Format(rsSyncAhead, [AAhead, AName])
+  else if ABehind > 0 then
+    Result := Format(rsSyncBehind, [ABehind, AName])
+  else if AAge <> '' then
+    Result := Format(rsSyncChecked, [AName, AAge])
+  else
+    Result := Format(rsSyncLevel, [AName]);
+end;
+
+{ The row under the transport: how the branch stands against its
+  upstream. Level with it, the row says when the remote was last asked,
+  as the button over it says the rest; the age follows the clock through
+  AutoFetchTimerTimer. }
+procedure TRepoFrame.UpdateSyncLabel;
+var
+  Sync, Age: string;
+begin
+  if FRepo.Root = '' then
+    Exit;
+  Age := '';
+  if FHasUpstream and (FAhead = 0) and (FBehind = 0) then
+    Age := RelativeAge(Max(FRepo.LastFetch, FSyncedAt), Now);
+  if FHasUpstream then
+    FStatus.SetSync(SyncLabel(FAhead, FBehind, FUpstreamName, Age))
+  else if FNotOnRemote > 0 then
+    FStatus.SetSync(CountHint(FNotOnRemote, rsNotOnRemoteOneHint, rsNotOnRemoteHint))
+  else
+    FStatus.SetSync(rsNoUpstreamHint);
+  { The counts, or that there is nothing to push or pull, then what a
+    click does. }
+  Sync := '';
+  if FHasUpstream and (FAhead > 0) then
+    Sync := CountHint(FAhead, rsAheadOneHint, rsAheadHint);
+  if FHasUpstream and (FBehind > 0) then
+    Sync := Trim(Sync + LineEnding + CountHint(FBehind, rsBehindOneHint, rsBehindHint));
+  if Sync = '' then
+  begin
+    if FHasUpstream then
+    begin
+      Sync := rsInSyncHint;
+      if Age <> '' then
+        Sync := Sync + LineEnding + Format(rsSyncCheckedHint, [Age]);
+    end
+    else if FNotOnRemote > 0 then
+      Sync := rsNoUpstreamHint + LineEnding + CountHint(FNotOnRemote, rsNotOnRemoteOneHint,
+        rsNotOnRemoteHint)
+    else
+      Sync := rsNoUpstreamHint;
+  end;
+  FStatus.PartHint[spSync] := HintSync + ' ' + Sync + LineEnding + rsGraphHint;
+end;
+
 { The status bar shows the repository whenever one is open: its name,
   the branch, the commits ahead and behind, what git is in the middle of,
   the conflicted files, the base, the pull request, the indexing and the
@@ -6175,9 +6343,9 @@ end;
   set elsewhere and left alone. }
 procedure TRepoFrame.UpdateStatus;
 var
-  Lexer, Sync, Op: string;
+  Lexer, Op: string;
   Tone: TGittanStatusTone;
-  Checks, OpPos, OpTotal: integer;
+  Checks, OpPos, OpTotal, Since: integer;
 begin
   if FView = gvImage then
     Lexer := ImageFormatName(FCurrentPath)
@@ -6192,6 +6360,7 @@ begin
   else
     Lexer := ShownLexer.LexerName;
   FHeader.SetLexer(Lexer);
+  ShowZoomStatus;
   UpdatePreviewToggle;
   UpdateSyntaxChecks;
   if FRepo.Root = '' then
@@ -6201,12 +6370,13 @@ begin
       FStatus.PartHint[spRepo] := HintFolder + ' ' + Edit.FileName
     else
       FStatus.PartHint[spRepo] := '';
-    FStatus.SetSync(0, 0, False);
+    FStatus.SetSync('');
     FStatus.SetStashes(0);
     FStatus.SetOperation('', 0, 0);
     FStatus.SetTransport(StatusButton('', ''), StatusButton('', ''), StatusButton('', ''));
     FStatus.SetBase('');
-    FStatus.SetPull('', '', stNormal, 0);
+    FStatus.SetPull('', '', '', stNormal, 0);
+    FStatus.SetNewPull('');
     FStatus.SetPullThreads(0, 0);
     FStatus.SetFiles('');
     FStatus.SetProgress('', 0, 0);
@@ -6214,28 +6384,7 @@ begin
   end;
   FStatus.SetRepository(ExtractFileName(FRepo.Root), FBranch);
   FStatus.PartHint[spRepo] := HintFolder + ' ' + FRepo.Root;
-  if FHasUpstream then
-    FStatus.SetSync(FAhead, FBehind, True)
-  else
-    FStatus.SetSync(Max(0, FNotOnRemote), 0, True);
-  { The counts, or that there is nothing to push or pull, then what a
-    click does. }
-  Sync := '';
-  if FHasUpstream and (FAhead > 0) then
-    Sync := CountHint(FAhead, rsAheadOneHint, rsAheadHint);
-  if FHasUpstream and (FBehind > 0) then
-    Sync := Trim(Sync + LineEnding + CountHint(FBehind, rsBehindOneHint, rsBehindHint));
-  if Sync = '' then
-  begin
-    if FHasUpstream then
-      Sync := rsInSyncHint
-    else if FNotOnRemote > 0 then
-      Sync := rsNoUpstreamHint + LineEnding + CountHint(FNotOnRemote, rsNotOnRemoteOneHint,
-        rsNotOnRemoteHint)
-    else
-      Sync := rsNoUpstreamHint;
-  end;
-  FStatus.PartHint[spSync] := HintSync + ' ' + Sync + LineEnding + rsGraphHint;
+  UpdateSyncLabel;
   FStatus.SetStashes(Length(FStashes));
   if Length(FStashes) = 1 then
     FStatus.PartHint[spStash] := HintStash + ' ' + rsStashHintOne + LineEnding + rsStashListHint
@@ -6274,7 +6423,20 @@ begin
   if FHasPull then
   begin
     Tone := PullChecks(FPull, Checks);
-    FStatus.SetPull('#' + IntToStr(FPull.Number), PullRequestNote(FPull), Tone, Checks);
+    FStatus.SetPull('#' + IntToStr(FPull.Number), FPull.Title, PullRequestNote(FPull),
+      Tone, Checks, FPull.State <> prOpen);
+    { The branch went on after it was merged: another one is next. }
+    Since := CommitsSincePull;
+    if Since > 0 then
+    begin
+      FStatus.SetNewPull(rsNewPullStep);
+      FStatus.PartHint[spNewPull] := HintPull + ' ' + CountHint(Since,
+        Format(rsNewPullSinceOne, [FPull.Number]),
+        Format(rsNewPullSince, [Since, FPull.Number])) + LineEnding + HintLink + ' ' +
+        Format(rsNewPullStepHint, [ForgeName]);
+    end
+    else
+      FStatus.SetNewPull('');
     FStatus.PartHint[spPull] := PullHint(FPull);
     if FShowComments and (FThreadsNumber = FPull.Number) then
       FStatus.SetPullThreads(OpenThreads(FThreads), Length(FThreads))
@@ -6283,16 +6445,15 @@ begin
   end
   else
   begin
-    FStatus.SetPull('', '', stNormal, 0);
+    FStatus.SetPull('', '', '', stNormal, 0);
+    FStatus.SetNewPull('');
     FStatus.SetPullThreads(0, 0);
   end;
   UpdateIndexProgress;
-  case FFileCount of
-    0: FStatus.SetFiles(rsNoChanges);
-    1: FStatus.SetFiles(rsOneChangedFile);
-    else
-      FStatus.SetFiles(Format(rsChangedFiles, [FFileCount]));
-  end;
+  { The count alone after its icon; the hint says what of. }
+  FStatus.SetFiles(SideCount(FFileCount));
+  FStatus.PartHint[spFiles] := HintFile + ' ' + CountHint(FFileCount, rsOneChangedFile,
+    rsChangedFiles) + LineEnding + rsShowSummaryHint;
 end;
 
 function OperationNoun(const AOperation: string): string; forward;
@@ -6308,7 +6469,8 @@ function ExtPullMode(AMode: TGittanPullMode): string; forward;
   commits to pull (also when both sides moved on), Force Push when the
   branch was rewritten since it was pushed (then Pull beside it), Push
   with commits to push or no upstream yet, or Up to date, which does
-  nothing, then Push or Pull as the other one. The buttons rest while a remote job or a
+  nothing, then Push or Pull as the other one. Push and Pull have their
+  count of commits after them. The buttons rest while a remote job or a
   commit runs. The side buttons' captions are their hints. }
 procedure TRepoFrame.UpdateStatusTransport;
 var
@@ -6370,7 +6532,7 @@ begin
     FStatusSteps[spLeft] := stepFetch;
     if not FHasUpstream then
     begin
-      P := StatusButton(rsPushItem, HintUp, stNormal, not Busy);
+      P := StatusButton(CountCaption(rsPushItem, FNotOnRemote), HintUp, stNormal, not Busy);
       FStatusSteps[spPrimary] := stepPush;
       Tip := HintSync + ' ' + rsNoUpstreamHint + LineEnding + rsPushNewBranchHint;
       R := StatusButton(rsGitPullItem, HintDown, stNormal, False);
@@ -6379,7 +6541,7 @@ begin
     else if FRewritten and (FAhead > 0) and (FBehind > 0) then
     begin
       { Pulling would bring the replaced commits back. }
-      P := StatusButton(rsForcePushItem, HintUp, stNormal, not Busy);
+      P := StatusButton(CountCaption(rsForcePushItem, FAhead), HintUp, stNormal, not Busy);
       FStatusSteps[spPrimary] := stepForcePush;
       Tip := HintSync + ' ' + rsRewrittenHint + LineEnding;
       if FBehind = 1 then
@@ -6387,12 +6549,12 @@ begin
       else
         Tip := Tip + Format(rsRewrittenReplaces, [FBehind]);
       Tip := Tip + LineEnding + StepHint(rsForcePushStepHint, rsForcePushToStepHint, FPushName);
-      R := StatusButton(rsGitPullItem, HintDown, stNormal, not Busy);
+      R := StatusButton(rsGitPullItem, HintDown, stNormal, not Busy, SideCount(FBehind));
       FStatusSteps[spRight] := stepPull;
     end
     else if FBehind > 0 then
     begin
-      P := StatusButton(rsGitPullItem, HintDown, stNormal, not Busy);
+      P := StatusButton(CountCaption(rsGitPullItem, FBehind), HintDown, stNormal, not Busy);
       FStatusSteps[spPrimary] := stepPull;
       Tip := HintSync + ' ' + CountHint(FBehind, rsBehindOneHint, rsBehindHint);
       if FAhead > 0 then
@@ -6402,12 +6564,13 @@ begin
         Tip := Tip + LineEnding + StepHint(rsPullOneStepHint, rsPullOneFromStepHint, FUpstreamName)
       else
         Tip := Tip + LineEnding + StepHint(rsPullStepHint, rsPullFromStepHint, FUpstreamName);
-      R := StatusButton(rsPushItem, HintUp, stNormal, not Busy and (FAhead > 0));
+      R := StatusButton(rsPushItem, HintUp, stNormal, not Busy and (FAhead > 0),
+        SideCount(FAhead));
       FStatusSteps[spRight] := stepPush;
     end
     else if FAhead > 0 then
     begin
-      P := StatusButton(rsPushItem, HintUp, stNormal, not Busy);
+      P := StatusButton(CountCaption(rsPushItem, FAhead), HintUp, stNormal, not Busy);
       FStatusSteps[spPrimary] := stepPush;
       Tip := HintSync + ' ' + CountHint(FAhead, rsAheadOneHint, rsAheadHint) + LineEnding;
       if FAhead = 1 then
@@ -8093,17 +8256,42 @@ begin
 end;
 
 { 0 is the editor's own scale, which is 100 % here. }
+function TRepoFrame.EditZoom: integer;
+begin
+  Result := Edit.OptScaleFont;
+  if Result = 0 then
+    Result := ATEditorScaleFontPercents;
+  if Result = 0 then
+    Result := 100;
+end;
+
+{ The zoom of what is shown: the lists' on the Files page, else the
+  editors', whose size it is also on a page without one; the hint says
+  which. At 100 % it is dimmed. It stays in its place while a repository
+  is open, so the bar's end does not move from page to page. }
 procedure TRepoFrame.ShowZoomStatus;
 var
   Scale: integer;
+  Title: string;
 begin
-  Scale := Edit.OptScaleFont;
-  if Scale = 0 then
-    Scale := ATEditorScaleFontPercents;
-  if (Scale = 0) or (Scale = 100) then
+  if ListZooms then
+  begin
+    Scale := ListZoom;
+    Title := rsZoomList;
+  end
+  else
+  begin
+    Scale := EditZoom;
+    Title := rsZoomCode;
+  end;
+  FStatus.PartHint[spZoom] := HintZoom + ' ' + Title + LineEnding +
+    Format(rsZoomStatusHint, [ShortcutLabel(ShortCut(VK_0, [ssModifier]))]);
+  if (Scale = 100) and (FRepo.Root = '') and not Edit.Visible then
     FStatus.SetZoom('')
   else
-    FStatus.SetZoom(Format(rsZoomStatus, [Scale]));
+    FStatus.SetZoom(Format(rsZoomStatus, [Scale]), Scale = 100);
+  if (FZoomBox <> nil) and FZoomBox.Visible then
+    FZoomBox.SetZoom(Scale);
 end;
 
 { ---------------------------------------------------------------------------
@@ -8417,6 +8605,7 @@ begin
   FSubInfos := nil;
   FSubKey := '';
   FSubShown := '';
+  FSubSince := '';
   { Its failures are not this one's. }
   FBanner.Clear;
   FLfsChecked := '';
@@ -8428,6 +8617,7 @@ begin
   FLockNoteWas := '';
   FAutoFetchTried := 0;
   FAutoFetchFails := 0;
+  FSyncedAt := 0;
   { The next snapshot is the first of this repository (MarkNews). }
   FSnapHead := '';
   { Nothing is open while the job runs: the views are emptied, so no
@@ -8731,8 +8921,9 @@ begin
   FSummary.SetCommits(ASnap.Recent, FAhead, FBehind, FHasUpstream, FNotOnRemote,
     FRewritten);
   { Not in the middle of a merge or rebase, which the Commit section
-    finishes first. }
-  if FOperation = '' then
+    finishes first, nor when the commits change nothing, as the merge
+    of this very branch. }
+  if (FOperation = '') and not ASnap.DefaultNoChanges then
     FSummary.SetBehind(ASnap.BehindDefault, FDefaultBranch, ASnap.DefaultConflicts,
       ASnap.DefaultConflictPaths)
   else

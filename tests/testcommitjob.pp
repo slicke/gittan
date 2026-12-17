@@ -37,6 +37,7 @@ type
     procedure TestStopPush;
     procedure TestRemoteJobProgress;
     procedure TestTerminalText;
+    procedure TestTransferProgress;
   end;
 
 implementation
@@ -423,6 +424,32 @@ begin
     PushTransferStarted('error: unable to delete ''nope'': remote ref does not exist'));
   AssertFalse('the hook said no', PushTransferStarted('hook says no'#10 +
     'error: failed to push some refs to ''/git/o.git'''));
+end;
+
+{ The furthest step with a percentage counts, at a line's start only;
+  a count without one, or a line cut short, says nothing. }
+procedure TCommitJobTest.TestTransferProgress;
+begin
+  AssertEquals('nothing yet', -1, TransferProgress(''), 0.001);
+  AssertEquals('a count', -1, TransferProgress('Enumerating objects: 5, done.'#10 +
+    'Counting objects: 5, done.'), 0.001);
+  AssertEquals('cut short', -1, TransferProgress('Writing obj'), 0.001);
+  AssertEquals('no sign yet', -1, TransferProgress('Writing objects:  50'), 0.001);
+  AssertEquals('a hook', -1, TransferProgress('lint: Writing objects:  50% (1/2)'), 0.001);
+  AssertEquals('no percentage', -1, TransferProgress('Writing objects: 999%'), 0.001);
+  AssertEquals('counted', 0.05, TransferProgress('Counting objects: 100% (5/5), done.'), 0.001);
+  AssertEquals('half written', 0.525, TransferProgress(
+    'Counting objects: 100% (5/5), done.'#10'Compressing objects: 100% (3/3), done.'#10 +
+    'Writing objects:  50% (2/4), 1.20 MiB | 600.00 KiB/s'), 0.001);
+  AssertEquals('pushed', 1, TransferProgress('Writing objects: 100% (4/4), done.'#10 +
+    'remote: Resolving deltas: 100% (2/2), done.        '#10'To origin'#10), 0.001);
+  AssertEquals('half received', 0.475, TransferProgress(
+    'remote: Counting objects: 100% (5/5), done.'#10'Receiving objects:  50% (2/4)'), 0.001);
+  AssertEquals('cloned', 1, TransferProgress('Resolving deltas: 100% (2/2), done.'#10 +
+    'Updating files: 100% (9/9), done.'), 0.001);
+  { A second remote starts over: the first one's end still counts. }
+  AssertEquals('the furthest', 0.9, TransferProgress('Resolving deltas: 100% (2/2), done.'#10 +
+    'Receiving objects:  10% (1/10)'), 0.001);
 end;
 
 procedure TCommitJobTest.TestRemoteJob;

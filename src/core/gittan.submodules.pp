@@ -82,6 +82,7 @@ type
     Incoming, Outgoing: TGittanSubmoduleCommits;
     Holding: TStringArray;
   end;
+  TGittanSubmoduleInfos = array of TGittanSubmoduleInfo;
 
   {** How a submodule moved between the two sides of what is compared:
     FromHash is the commit the left side records for it, ToHash the one
@@ -156,6 +157,16 @@ function CheckSubmodule(const ARoot: string; const ASub: TGittanSubmodule;
   read, nothing is fetched. }
 function CompareSubmodule(const ARoot: string; const ASub: TGittanSubmodule;
   const ALeft, ARight: string): TGittanSubmoduleChange;
+
+{** The same between two commits of the submodule itself. }
+function CompareSubmoduleCommits(const ARoot: string; const ASub: TGittanSubmodule;
+  const AFrom, ATo: string): TGittanSubmoduleChange;
+
+{** How many commits ATo has that AFrom lacks (AAdded) and the other way
+  around (ARemoved) in the submodule at APath; false, and -1, when it is
+  not checked out or lacks one of them. }
+function SubmoduleCountApart(const ARoot, APath, AFrom, ATo: string;
+  out AAdded, ARemoved: integer): boolean;
 
 {** Reads what `git submodule status` prints into the paths of the
   submodules checked out at another commit than the one recorded for
@@ -632,17 +643,60 @@ begin
     ParseSubmoduleLog(Output, Result);
 end;
 
+function SubmoduleCountApart(const ARoot, APath, AFrom, ATo: string;
+  out AAdded, ARemoved: integer): boolean;
+var
+  Dir: string;
+begin
+  AAdded := -1;
+  ARemoved := -1;
+  Dir := IncludeTrailingPathDelimiter(ARoot) + SetDirSeparators(APath);
+  { Without a .git of its own git would answer for the repository. }
+  Result := (AFrom <> '') and (ATo <> '') and IsInitialized(Dir) and
+    CountApart(Dir, AFrom, ATo, ARemoved, AAdded);
+end;
+
+{ Fills in AChange, whose two commits are set, from the submodule at
+  ADir. }
+procedure FillChange(const ADir: string; var AChange: TGittanSubmoduleChange);
+begin
+  AChange.Added := -1;
+  AChange.Removed := -1;
+  if AChange.FromHash = AChange.ToHash then
+  begin
+    AChange.Added := 0;
+    AChange.Removed := 0;
+    Exit;
+  end;
+  if not IsInitialized(ADir) then
+    Exit;
+  AChange.FromCommit := DescribeCommit(ADir, AChange.FromHash);
+  AChange.ToCommit := DescribeCommit(ADir, AChange.ToHash);
+  if (AChange.FromCommit.Hash = '') or (AChange.ToCommit.Hash = '') or
+    not CountApart(ADir, AChange.FromHash, AChange.ToHash, AChange.Removed, AChange.Added) then
+    Exit;
+  if AChange.Added > 0 then
+    AChange.Commits := LogRange(ADir, AChange.FromHash + '..' + AChange.ToHash);
+  if AChange.Removed > 0 then
+    AChange.Dropped := LogRange(ADir, AChange.ToHash + '..' + AChange.FromHash);
+end;
+
+function CompareSubmoduleCommits(const ARoot: string; const ASub: TGittanSubmodule;
+  const AFrom, ATo: string): TGittanSubmoduleChange;
+begin
+  Result := Default(TGittanSubmoduleChange);
+  Result.FromHash := AFrom;
+  Result.ToHash := ATo;
+  FillChange(IncludeTrailingPathDelimiter(ARoot) + SetDirSeparators(ASub.Path), Result);
+end;
+
 function CompareSubmodule(const ARoot: string; const ASub: TGittanSubmodule;
   const ALeft, ARight: string): TGittanSubmoduleChange;
 var
   Dir, Output, Err: string;
-  Initialized: boolean;
 begin
   Result := Default(TGittanSubmoduleChange);
-  Result.Added := -1;
-  Result.Removed := -1;
   Dir := IncludeTrailingPathDelimiter(ARoot) + SetDirSeparators(ASub.Path);
-  Initialized := IsInitialized(Dir);
   if RunGitIn(ARoot, ['ls-tree', '-z', ALeft, '--', ASub.Path], Output, Err) then
     Result.FromHash := ParseGitlink(Output);
   if ARight <> '' then
@@ -650,28 +704,12 @@ begin
     if RunGitIn(ARoot, ['ls-tree', '-z', ARight, '--', ASub.Path], Output, Err) then
       Result.ToHash := ParseGitlink(Output);
   end
-  else if Initialized and RunGitIn(Dir, ['rev-parse', '--verify', '-q', 'HEAD'],
+  else if IsInitialized(Dir) and RunGitIn(Dir, ['rev-parse', '--verify', '-q', 'HEAD'],
     Output, Err) then
     Result.ToHash := Trim(Output)
   else
     Result.ToHash := ASub.Recorded;
-  if Result.FromHash = Result.ToHash then
-  begin
-    Result.Added := 0;
-    Result.Removed := 0;
-    Exit;
-  end;
-  if not Initialized then
-    Exit;
-  Result.FromCommit := DescribeCommit(Dir, Result.FromHash);
-  Result.ToCommit := DescribeCommit(Dir, Result.ToHash);
-  if (Result.FromCommit.Hash = '') or (Result.ToCommit.Hash = '') or
-    not CountApart(Dir, Result.FromHash, Result.ToHash, Result.Removed, Result.Added) then
-    Exit;
-  if Result.Added > 0 then
-    Result.Commits := LogRange(Dir, Result.FromHash + '..' + Result.ToHash);
-  if Result.Removed > 0 then
-    Result.Dropped := LogRange(Dir, Result.ToHash + '..' + Result.FromHash);
+  FillChange(Dir, Result);
 end;
 
 function CheckSubmodule(const ARoot: string; const ASub: TGittanSubmodule;

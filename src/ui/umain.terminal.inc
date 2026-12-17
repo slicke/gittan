@@ -91,9 +91,26 @@ end;
 { The status bar's button shows or hides the panel, whatever has the
   focus: a click that only moved the focus would look like nothing. It
   comes back with the view it had. }
-procedure TRepoFrame.TerminalButtonClick;
+procedure TRepoFrame.PanelButtonClick;
 begin
   ShowBottom((FBottomPanel = nil) or not FBottomPanel.Visible);
+end;
+
+{ The list beside it: the panel's views, each shown by a pick. }
+procedure TRepoFrame.PanelMenuClick(const AScreenRect: TRect);
+begin
+  FPanelPopup.Clear;
+  FPanelPopup.Add(rsBottomTerminal, ShortcutLabel(ShortCut(VK_J, [ssModifier])),
+    BottomShown(BottomTerminal), BottomTerminal);
+  FPanelPopup.Add(rsBottomCmdLog, '', BottomShown(BottomCmdLog), BottomCmdLog);
+  FPanelPopup.Add(rsBottomSearch, ShortcutLabel(ShortCut(VK_F, [ssModifier, ssAlt, ssShift])),
+    BottomShown(BottomSearch), BottomSearch);
+  FPanelPopup.Popup(AScreenRect);
+end;
+
+procedure TRepoFrame.PanelPopupPick(Sender: TObject; AIndex: integer);
+begin
+  ShowBottom(True, FPanelPopup.TagOf(AIndex));
 end;
 
 function TRepoFrame.TermFocused: boolean;
@@ -158,7 +175,7 @@ begin
     HadFocus := FTermView.Focused or FCmdLogView.Focused or FSearchView.HasFocus;
     FBottomPanel.Visible := False;
     FTermSplitter.Visible := False;
-    FStatus.SetTerminal(False);
+    FStatus.SetPanel(False);
     if HadFocus and Edit.Visible and Edit.CanFocus then
       Edit.SetFocus;
     Exit;
@@ -233,7 +250,7 @@ begin
       EditorPanel.EnableAlign;
     end;
   end;
-  FStatus.SetTerminal(True);
+  FStatus.SetPanel(True);
   if FBottomTab = BottomCmdLog then
   begin
     FCmdLogView.Refresh;

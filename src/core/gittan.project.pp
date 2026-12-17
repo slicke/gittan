@@ -54,9 +54,12 @@ type
 
   {** A cell of a table or a fact's value. Url makes it a link that
     opens in the browser, Command a button that runs the shell line
-    under the name CommandName; Hint is the tooltip. }
+    under the name CommandName, Submodule (its path) one that shows
+    that submodule, with the commits since SinceCommit when it is set;
+    Hint is the tooltip. }
   TGittanProjectCell = record
     Text, Hint, Url, Command, CommandName: string;
+    Submodule, SinceCommit: string;
     Style: TGittanProjectStyle;
   end;
   TGittanProjectCells = array of TGittanProjectCell;
@@ -70,10 +73,11 @@ type
   TGittanProjectRows = array of TGittanProjectRow;
 
   {** What a block is: facts (a label and a value per row, the label
-    dimmed), a table (its columns as headers when Columns is set; the
-    last column at the right end when RightLast), the checks in a
-    card, or a dim note. }
-  TGittanProjectBlockKind = (pbFacts, pbTable, pbChecks, pbNote);
+    dimmed), a line (the cells of its rows after each other, a dot
+    between them), a table (its columns as headers when Columns is set;
+    a column with nothing in any row is left out), the checks in a card,
+    or a dim note. }
+  TGittanProjectBlockKind = (pbFacts, pbLine, pbTable, pbChecks, pbNote);
 
   TGittanProjectBlock = record
     Kind: TGittanProjectBlockKind;
@@ -81,7 +85,6 @@ type
     Title: string;
     Columns: TStringArray;
     Rows: TGittanProjectRows;
-    RightLast: boolean;
     Checks: TGittanProjectChecks;
     Text: string;
   end;
@@ -113,6 +116,7 @@ type
   private
     FRoot, FSince: string;
     FTracked: TStringList;
+    FRemotes: TGittanSubmoduleInfos;
   public
     {** ATracked is copied, sorted; nil for none. }
     constructor Create(const ARoot, ASince: string; ATracked: TStrings);
@@ -126,6 +130,13 @@ type
     {** A name for ACommit of the submodule at APath: its tag, or
       tag-n-gHASH, else the short hash. }
     function Describe(const APath, ACommit: string): string; virtual;
+    {** How many commits ATo has past AOld in the submodule at APath, and
+      how many of AOld's it lacks; false when that cannot be told. }
+    function CountMoved(const APath, AOld, ATo: string; out AAdded, ARemoved: integer): boolean;
+      virtual;
+    {** What the remote of the submodule at APath was found to hold
+      (Remotes); its State is smUnknown when it was not asked. }
+    function RemoteOf(const APath: string): TGittanSubmoduleInfo;
     {** The submodules of the repository, with the commits the index
       records. }
     function Submodules: TGittanSubmodules; virtual;
@@ -139,6 +150,9 @@ type
     property Root: string read FRoot;
     property Since: string read FSince;
     property Tracked: TStringList read FTracked;
+    {** What the submodules' remotes hold, as the one who makes the
+      context knows it: a driver never asks the network. }
+    property Remotes: TGittanSubmoduleInfos read FRemotes write FRemotes;
   end;
 
   { TGittanGitProjectContext }
@@ -156,6 +170,8 @@ type
     function ReadAt(const APath: string): string; override;
     function GitlinkAt(const APath, ARef: string): string; override;
     function Describe(const APath, ACommit: string): string; override;
+    function CountMoved(const APath, AOld, ATo: string; out AAdded, ARemoved: integer): boolean;
+      override;
     function Submodules: TGittanSubmodules; override;
   end;
 
@@ -325,7 +341,7 @@ function ResolvedPastAsked(const AAsked, AResolved: string; ASemver: boolean): b
 
 {** The table of dependencies: the name (a link to the registry), what
   is asked for, what is resolved (a badge when it is past what is asked
-  for, ResolvedPastAsked), and the change since the tag at the right;
+  for, ResolvedPastAsked), and the change since the tag;
   the groups under subheadings, the removed ones at their group's end. }
 function DependencyTable(AKind: TGittanProjectKindClass; const ASince: string;
   const ADependencies: TGittanDependencies; const AChanges: TGittanDependencyChanges):
@@ -582,7 +598,7 @@ end;
 procedure AddBlock(var ASection: TGittanProjectSection; const ABlock: TGittanProjectBlock);
 begin
   case ABlock.Kind of
-    pbFacts, pbTable:
+    pbFacts, pbLine, pbTable:
       if Length(ABlock.Rows) = 0 then
         Exit;
     pbChecks:
@@ -1302,7 +1318,6 @@ var
 
 begin
   Result := ProjectBlock(pbTable);
-  Result.RightLast := True;
   Groups := nil;
   AddGroup('');
   for i := 0 to High(ADependencies) do
@@ -1326,7 +1341,7 @@ begin
             dcAdded:
               Note := ProjectCell(rsAdded, psOk, Format(rsAddedHint, [D.Name, ASince]));
             dcChanged:
-              Note := ProjectCell(AChanges[k].OldVersion + ' → ' + AChanges[k].NewVersion, psLink,
+              Note := ProjectCell(AChanges[k].OldVersion + ' → ' + AChanges[k].NewVersion, psText,
                 Format(rsChangedHint, [D.Name, AChanges[k].OldVersion, ASince]));
             dcRemoved: ;
           end;
@@ -1395,6 +1410,24 @@ end;
 function TGittanProjectContext.Describe(const APath, ACommit: string): string;
 begin
   Result := Copy(ACommit, 1, 7);
+end;
+
+function TGittanProjectContext.CountMoved(const APath, AOld, ATo: string;
+  out AAdded, ARemoved: integer): boolean;
+begin
+  AAdded := -1;
+  ARemoved := -1;
+  Result := False;
+end;
+
+function TGittanProjectContext.RemoteOf(const APath: string): TGittanSubmoduleInfo;
+var
+  i: integer;
+begin
+  for i := 0 to High(FRemotes) do
+    if FRemotes[i].Path = APath then
+      Exit(FRemotes[i]);
+  Result := Default(TGittanSubmoduleInfo);
 end;
 
 function TGittanProjectContext.Submodules: TGittanSubmodules;
@@ -1486,6 +1519,12 @@ begin
     Result := Trim(Output)
   else
     Result := Copy(ACommit, 1, 7);
+end;
+
+function TGittanGitProjectContext.CountMoved(const APath, AOld, ATo: string;
+  out AAdded, ARemoved: integer): boolean;
+begin
+  Result := SubmoduleCountApart(Root, APath, AOld, ATo, AAdded, ARemoved);
 end;
 
 function TGittanGitProjectContext.Submodules: TGittanSubmodules;
@@ -1618,7 +1657,7 @@ begin
           Result.State := Format(rsOneChangeSince, [AContext.Since])
         else
           Result.State := Format(rsChangesSince, [n, AContext.Since]);
-        Result.StateStyle := psLink;
+        Result.StateStyle := psText;
       end;
     end;
     if (Length(Deps) = 0) and (Length(Changes) = 0) then
