@@ -175,7 +175,9 @@ function TRepoFrame.CanResolveBlocks: boolean;
 begin
   Result := (FRepo <> nil) and (FView = gvChanges) and (FCurrentPath <> '') and
     (FEditPath = '') and not FRepo.IsRange and (Length(FConflictStarts) > 0) and
-    IsConflictPath(FCurrentPath);
+    IsConflictPath(FCurrentPath) and
+    { A block taken compares its decoded lines with the file's own bytes. }
+    (FDecoded = '');
 end;
 
 { The row of each conflict's "<<<<<<<" line (FConflictRows from

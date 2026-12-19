@@ -232,7 +232,8 @@ begin
       rsSubCatchUpAll, @CatchUpAllClick);
 end;
 
-{ The ones left behind, a line each, and no other: an update of every
+{ The ones left behind, with #0 between them (a path may have a line
+  break), and no other: an update of every
   submodule would clone the ones never checked out too. They go forward
   without a question, but one the user may have committed in, which is
   asked about first (UpdateSubmodulesAsk). }
@@ -246,7 +247,7 @@ begin
     if FSubChanges[i].LeftBehind then
     begin
       if Paths <> '' then
-        Paths := Paths + #10;
+        Paths := Paths + #0;
       Paths := Paths + FSubmodules[i].Path;
     end;
   if Paths <> '' then
@@ -257,7 +258,7 @@ end;
   (Catch Up All) with commas between. }
 function SubUpdateNames(const AArg: string): string;
 begin
-  Result := StringReplace(AArg, #10, ', ', [rfReplaceAll]);
+  Result := StringReplace(AArg, #0, ', ', [rfReplaceAll]);
 end;
 
 { The shown submodule's node stays selected in the tree it was picked
@@ -707,7 +708,7 @@ begin
     RestoreSubmodule;
 end;
 
-{ Every submodule with APath empty, several with a line each. One checked out at another commit
+{ Every submodule with APath empty, several with #0 between them. One checked out at another commit
   than the recorded one is moved back by the update, which may be what
   was not wanted: the user moved it to record the new commit. }
 procedure TRepoFrame.UpdateSubmodulesAsk(const APath: string);
@@ -724,9 +725,12 @@ begin
     begin
       { One left behind by a pull goes forward to what is recorded,
         which is no loss when the recorded commit has all of its
-        commits; one that could not be counted is asked about. }
+        commits; one that could not be counted is asked about. Counted
+        again here, from the commit checked out now: a commit made in it
+        since the comparison left its folder's time as it was. }
       for i := Moved.Count - 1 downto 0 do
-        if SubmoduleOnlyBehind(Moved.Names[i]) then
+        if SubmoduleOnlyBehind(Moved.Names[i]) and
+          SubmoduleBehindRecorded(FRepo.Root, Moved.Names[i], Moved.ValueFromIndex[i]) then
           Moved.Delete(i);
       List := '';
       for i := 0 to Moved.Count - 1 do

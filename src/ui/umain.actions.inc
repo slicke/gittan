@@ -1676,13 +1676,16 @@ begin
     Added[Cat] := 0;
     Deleted[Cat] := 0;
   end;
+  { As the header counts them: without the submodules a pull left
+    behind, which are no change of the user's. }
   for i := 0 to High(FStats) do
-  begin
-    Cat := FileCategory(FStats[i].Path);
-    Inc(Files[Cat]);
-    Inc(Added[Cat], FStats[i].Added);
-    Inc(Deleted[Cat], FStats[i].Deleted);
-  end;
+    if not SubmoduleLeftBehind(FStats[i].Path) then
+    begin
+      Cat := FileCategory(FStats[i].Path);
+      Inc(Files[Cat]);
+      Inc(Added[Cat], FStats[i].Added);
+      Inc(Deleted[Cat], FStats[i].Deleted);
+    end;
   AllFiles := 0;
   AllAdded := 0;
   AllDeleted := 0;
@@ -1712,7 +1715,8 @@ begin
   if Picked < 0 then
     Exit;
   for i := 0 to High(FStats) do
-    if (Picked = CompositionAll) or (Ord(FileCategory(FStats[i].Path)) = Picked) then
+    if ((Picked = CompositionAll) or (Ord(FileCategory(FStats[i].Path)) = Picked)) and
+      not SubmoduleLeftBehind(FStats[i].Path) then
     begin
       SummarySelectFile(Self, FStats[i].Path);
       Exit;

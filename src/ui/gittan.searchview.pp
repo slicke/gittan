@@ -339,7 +339,10 @@ end;
 
 procedure TGittanSearchView.SetAsking(const ASummary: string);
 begin
-  Clear;
+  { Ending the asking leaves the rest: a search that takes its place
+    (Return in the field) is busy already. }
+  if ASummary <> '' then
+    Clear;
   FAsking := ASummary;
   Invalidate;
 end;

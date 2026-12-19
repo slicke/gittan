@@ -110,8 +110,13 @@ procedure ExtEndWork;
 
 {** Waits until no work ExtBeginWork let in is under way, up to ATimeoutMs:
     after it an unload knows what an extension wrote has landed. Calls
-    APump while it waits, when given. }
-procedure ExtWaitForWork(ATimeoutMs: QWord; APump: TProcedure);
+    APump while it waits, when given. False when some is still under way
+    at the end. }
+function ExtWaitForWork(ATimeoutMs: QWord; APump: TProcedure): boolean;
+
+{** Whether the task on this thread was made before an unload that began
+    since, or one is under way: its work is no longer wanted. }
+function ExtWorkAbandoned: boolean;
 
 {** Number of TJSAsyncTask threads created but not yet finished. Shutdown and
     reload paths wait until this drops to zero instead of a fixed delay. }
@@ -262,7 +267,7 @@ begin
   end;
 end;
 
-procedure ExtWaitForWork(ATimeoutMs: QWord; APump: TProcedure);
+function ExtWaitForWork(ATimeoutMs: QWord; APump: TProcedure): boolean;
 var
   Until_: QWord;
 begin
@@ -272,6 +277,17 @@ begin
     if Assigned(APump) then
       APump;
     Sleep(2);
+  end;
+  Result := WorkCount = 0;
+end;
+
+function ExtWorkAbandoned: boolean;
+begin
+  EnterCriticalSection(gTaskLock);
+  try
+    Result := gThreadHasTask and ((gThreadEpoch <> gEpoch) or gExtShuttingDown);
+  finally
+    LeaveCriticalSection(gTaskLock);
   end;
 end;
 

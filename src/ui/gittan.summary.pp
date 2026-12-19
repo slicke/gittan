@@ -1975,6 +1975,9 @@ begin
   FActionLinkHot := AValue;
   if AValue then
     Hint := FActionHint
+  { Left for a row's pill in the same move: its hint stays. }
+  else if (FActionHot >= 0) and (FActionHot <= High(FRowActionHints)) then
+    Hint := FRowActionHints[FActionHot]
   else
     Hint := '';
   UpdateCursor;

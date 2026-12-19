@@ -37,6 +37,8 @@ type
     procedure TestSubmoduleFolder;
     procedure TestUpdateSyncAdd;
     procedure TestPullUpdatesSubmodules;
+    procedure TestPullKeepsNestedWork;
+    procedure TestLiteralPaths;
   end;
 
 implementation
@@ -543,6 +545,109 @@ begin
   end;
 end;
 
+{ A pull that moves a submodule leaves the one in it alone that the
+  user committed in, which an update with --recursive would check out
+  at its recorded commit, and checks out the one the move adds. The
+  user's commit makes the nested one no longer behind its recorded
+  commit with nothing of its own. }
+procedure TSubmodulesTest.TestPullKeepsNestedWork;
+var
+  UpN, UpM, UpLib, Super, Clone, Lib, Mine: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+
+  function NewUp(const AName: string): string;
+  begin
+    Result := IncludeTrailingPathDelimiter(FDir) + AName;
+    ForceDirectories(Result);
+    Git(Result, ['init', '-q']);
+    CommitFile(Result, 'a.txt', AName + ' first');
+  end;
+
+  function HeadOf(const ADir: string): string;
+  begin
+    Result := Trim(Git(ADir, ['rev-parse', 'HEAD']));
+  end;
+
+begin
+  AllowFileTransport;
+  UpN := NewUp('upn');
+  UpM := NewUp('upm');
+  UpLib := NewUp('uplib');
+  Git(UpLib, ['submodule', 'add', '-q', UpN, 'nested']);
+  Git(UpLib, ['commit', '-q', '-m', 'add nested']);
+  Super := IncludeTrailingPathDelimiter(FDir) + 'super';
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  ForceDirectories(Super);
+  Git(Super, ['init', '-q']);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Git(FDir, ['clone', '-q', '--recurse-submodules', Super, Clone]);
+  Lib := Clone + PathDelim + 'lib';
+  { The user's commit in lib/nested. }
+  CommitFile(Lib + PathDelim + 'nested', 'mine.txt', 'mine');
+  Mine := HeadOf(Lib + PathDelim + 'nested');
+  AssertFalse('a commit of its own', SubmoduleBehindRecorded(Lib, 'nested', Mine));
+  { Upstream, lib moves on with a submodule more. }
+  Git(UpLib, ['submodule', 'add', '-q', UpM, 'more']);
+  Git(UpLib, ['commit', '-q', '-m', 'add more']);
+  Git(Super + PathDelim + 'lib', ['pull', '-q', 'origin', 'HEAD']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'move lib']);
+
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('', Repo.SubmoduleError);
+    AssertEquals('moved by the pull', HeadOf(Super + PathDelim + 'lib'), HeadOf(Lib));
+    AssertEquals('the user''s commit kept', Mine, HeadOf(Lib + PathDelim + 'nested'));
+    AssertTrue('added by the move', FileExists(Lib + PathDelim + 'more' + PathDelim + 'a.txt'));
+  finally
+    Repo.Free;
+  end;
+  { Left behind: checked out at the commit before, which the recorded
+    one has. }
+  Git(Lib, ['checkout', '-q', 'HEAD~1']);
+  AssertTrue('behind with nothing of its own', SubmoduleBehindRecorded(Clone, 'lib',
+    HeadOf(Lib)));
+end;
+
+{ A path is taken as it is, not as a pattern: "x*" is not "xy" too. A
+  path with a "*" cannot be made on Windows. }
+procedure TSubmodulesTest.TestLiteralPaths;
+{$IFNDEF WINDOWS}
+var
+  Up, Super, Clone: string;
+  Moved: TStringList;
+{$ENDIF}
+begin
+  {$IFNDEF WINDOWS}
+  AllowFileTransport;
+  Up := IncludeTrailingPathDelimiter(FDir) + 'up';
+  Super := IncludeTrailingPathDelimiter(FDir) + 'super';
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  ForceDirectories(Up);
+  Git(Up, ['init', '-q']);
+  CommitFile(Up, 'a.txt', 'first');
+  ForceDirectories(Super);
+  Git(Super, ['init', '-q']);
+  Git(Super, ['submodule', 'add', '-q', Up, 'x*']);
+  Git(Super, ['submodule', 'add', '-q', Up, 'xy']);
+  Git(Super, ['commit', '-q', '-m', 'add two']);
+  Git(FDir, ['clone', '-q', '--recurse-submodules', Super, Clone]);
+  CommitFile(Clone + PathDelim + 'x*', 'b.txt', 'mine');
+  CommitFile(Clone + PathDelim + 'xy', 'b.txt', 'mine');
+  Moved := TStringList.Create;
+  try
+    AssertTrue(MovedSubmodules(Clone, 'x*', Moved));
+    AssertEquals(1, Moved.Count);
+    AssertEquals('x*', Moved.Names[0]);
+  finally
+    Moved.Free;
+  end;
+  {$ENDIF}
+end;
+
 procedure TSubmodulesTest.TestUpdateSyncAdd;
 var
   Up, Deep, Super, Clone, Lib, Recorded, Output, Branch: string;
@@ -592,11 +697,11 @@ begin
     AssertEquals('one path', 1, Moved.Count);
     AssertTrue(Repo.Error, Repo.UpdateSubmodules('lib'));
     AssertEquals('back at the recorded commit', Recorded, Trim(Git(Lib, ['rev-parse', 'HEAD'])));
-    { Several paths, a line each, as Catch Up All names them. }
+    { Several paths, with #0 between them, as Catch Up All names them. }
     CommitFile(Lib, 'c.txt', 'moved on again');
-    AssertTrue(MovedSubmodules(Clone, 'lib'#10'lib', Moved));
+    AssertTrue(MovedSubmodules(Clone, 'lib'#0'lib', Moved));
     AssertEquals('of several paths', 'lib', Moved.Names[0]);
-    AssertTrue(Repo.Error, Repo.UpdateSubmodules('lib'#10'lib'));
+    AssertTrue(Repo.Error, Repo.UpdateSubmodules('lib'#0'lib'));
     AssertEquals('back again', Recorded, Trim(Git(Lib, ['rev-parse', 'HEAD'])));
 
     Git(Clone, ['config', '-f', '.gitmodules', 'submodule.lib.url', Up + '-moved']);

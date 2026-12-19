@@ -141,6 +141,9 @@ begin
     AuthOptions, @AuthBlock);
 end;
 
+var
+  NoticeCount: QWord = 0;
+
 procedure OsNotify(const ATitle, ABody: string);
 var
   C, Content, Request: id;
@@ -157,10 +160,13 @@ begin
     NSString.stringWithUTF8String(PChar(ATitle)));
   objc_msgSend1(Content, sel_registerName('setBody:'),
     NSString.stringWithUTF8String(PChar(ABody)));
-  { A new identifier each time: one notice does not take another's place. }
+  { A new identifier each time: one notice does not take another's place,
+    also of two tabs' jobs that end in the same millisecond. }
+  Inc(NoticeCount);
   Request := objc_msgSend3(objc_getClass('UNNotificationRequest'),
     sel_registerName('requestWithIdentifier:content:trigger:'),
-    NSString.stringWithUTF8String(PChar('gittan.' + IntToStr(GetTickCount64))), Content, nil);
+    NSString.stringWithUTF8String(PChar('gittan.' + IntToStr(GetTickCount64) + '.' +
+    IntToStr(NoticeCount))), Content, nil);
   objc_msgSend2(C, sel_registerName('addNotificationRequest:withCompletionHandler:'),
     Request, nil);
   { Made with new; the request keeps its own. }

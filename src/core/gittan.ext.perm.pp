@@ -404,7 +404,7 @@ end;
 { The names ASource imports from "gittan" with import { a, b as c }. }
 function GittanImports(const ASource: string): TStringArray;
 var
-  At, Open, Close, i, j: integer;
+  At, Open, Close, i, j, k: integer;
   Rest, Item: string;
   Items: TStringArray;
 begin
@@ -419,9 +419,22 @@ begin
     { Only what lies between import and its brace: no ; or other import. }
     if Pos(';', Copy(ASource, At, Open - At)) = 0 then
     begin
-      Rest := TrimLeft(Copy(ASource, Close + 1, 40));
-      if (Copy(Rest, 1, 4) = 'from') and
-        ((Pos('"gittan"', Copy(Rest, 5, 20)) > 0) or (Pos('''gittan''', Copy(Rest, 5, 20)) > 0)) then
+      { from and the module's name after the brace, with any whitespace
+        before each. }
+      k := Close + 1;
+      while (k <= Length(ASource)) and IsSpaceChar(ASource[k]) do
+        Inc(k);
+      Rest := '';
+      if (Copy(ASource, k, 4) = 'from') and
+        ((k + 4 > Length(ASource)) or not IsIdentChar(ASource[k + 4])) then
+      begin
+        Inc(k, 4);
+        while (k <= Length(ASource)) and IsSpaceChar(ASource[k]) do
+          Inc(k);
+        if k <= Length(ASource) then
+          Rest := Copy(ASource, k, 8);
+      end;
+      if (Rest = '"gittan"') or (Rest = '''gittan''') then
       begin
         Items := Copy(ASource, Open + 1, Close - Open - 1).Split([',']);
         for i := 0 to High(Items) do
@@ -463,7 +476,8 @@ begin
       HasSequence(ASource, ['typeof', '(', 'Gittan', '.', NS.Name]) or
       HasSequence(ASource, ['Gittan', '.', NS.Name, '?.']) then
       Continue;
-    Used := HasWord(ASource, Member);
+    { Gittan . fs is Gittan.fs too. }
+    Used := HasWord(ASource, Member) or HasSequence(ASource, ['Gittan', '.', NS.Name]);
     for Name in Imports do
       Used := Used or (Name = NS.Name);
     if not Used then

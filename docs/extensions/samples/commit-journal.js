@@ -29,6 +29,9 @@ async function authorName() {
   return author;
 }
 
+// A journal kept on a best-effort basis, not a record of every commit: one made while the
+// extensions reload (a change of their settings) may come before the line is written, and the
+// reload drops it; git has the commit all the same.
 Gittan.on("commit.after", async function (p) {
   // A commit git wrote but not as asked comes with ok false and its id: it is written too.
   if (!p.id) return;

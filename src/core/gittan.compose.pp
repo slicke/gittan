@@ -2016,13 +2016,31 @@ var
     JSON string (a path in quotes with a "\u" that starts no code) is
     not such a name, and is tried as it was given. }
   function ShownAt(const AName: string; out AAt: integer): boolean;
+  var
+    Inner: string;
+    k: integer;
   begin
     Result := False;
     AAt := -1;
     if (Length(AName) < 2) or (AName[1] <> '"') or (AName[Length(AName)] <> '"') then
       Exit;
+    { JSONStringToString drops an escape it does not know ("\q") without a
+      word, and so would make another name of it: such a one is no JSON
+      string. }
+    Inner := Copy(AName, 2, Length(AName) - 2);
+    k := 1;
+    while k <= Length(Inner) do
+    begin
+      if Inner[k] = '\' then
+      begin
+        if (k = Length(Inner)) or not (Inner[k + 1] in ['\', '"', '/', 'b', 'f', 'n', 'r', 't', 'u']) then
+          Exit;
+        Inc(k);
+      end;
+      Inc(k);
+    end;
     try
-      Result := Index.Find(JSONStringToString(Copy(AName, 2, Length(AName) - 2)), AAt);
+      Result := Index.Find(JSONStringToString(Inner), AAt);
     except
       on Exception do
         Result := False;

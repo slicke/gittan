@@ -42,12 +42,18 @@ type
     procedure TestStatOfLink;
     procedure TestGrantOfLink;
     procedure TestAppendRace;
+    procedure TestAbandoned;
   end;
 
 implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF} fpjson, testhelpers;
+
+function AlwaysAbandoned: boolean;
+begin
+  Result := True;
+end;
 
 function Arr(const A: array of string): TStringArray;
 var
@@ -291,6 +297,32 @@ begin
   Refused([P('in')], 'read', 'in/a.txt');
   Refused([P('in')], 'read', '');
   Refused([P('in')], 'chmod', P('in/a.txt'));
+end;
+
+{ Work of an extension unloaded since it was let in changes nothing on
+  the disk; it may still read. }
+procedure TExtFsTest.TestAbandoned;
+var
+  Msg: string;
+  Was: function: boolean;
+begin
+  Put('in/a.txt', 'a');
+  Was := ExtFsAbandoned;
+  ExtFsAbandoned := @AlwaysAbandoned;
+  try
+    Msg := Refused([P('in')], 'write', P('in/a.txt'), 'x');
+    AssertTrue('write: ' + Msg, Pos('unloaded', Msg) > 0);
+    Msg := Refused([P('in')], 'append', P('in/b.txt'), 'x');
+    AssertTrue('append: ' + Msg, Pos('unloaded', Msg) > 0);
+    AssertFalse('not made', FileExists(P('in/b.txt')));
+    Msg := Refused([P('in')], 'mkdir', P('in/sub'));
+    AssertTrue('mkdir: ' + Msg, Pos('unloaded', Msg) > 0);
+    Msg := Refused([P('in')], 'remove', P('in/a.txt'));
+    AssertTrue('remove: ' + Msg, Pos('unloaded', Msg) > 0);
+    AssertEquals('kept', 'a', ReadText([P('in')], P('in/a.txt')));
+  finally
+    ExtFsAbandoned := Was;
+  end;
 end;
 
 procedure TExtFsTest.TestListAndStat;

@@ -64,6 +64,14 @@ function ExtIsPathPattern(const AEntry: string): boolean;
   empty folder). Raises an Exception whose message says what is wrong. }
 function ExtFsRun(const APatterns: TStringArray; const AOp, APath, AData: string): string;
 
+var
+  {** Whether the work under way was let in before an unload that began
+    since, set by gittan.ext.api (ExtBeginWork's epoch): a write, an
+    append, a mkdir or a remove asks it just before it touches the disk,
+    so one held up on the way (a network folder that stalls) does not
+    land after the reload. Nil: never. }
+  ExtFsAbandoned: function: boolean = nil;
+
 implementation
 
 { faSymLink is Unix's and Windows' both, which is what Gittan runs on. }
@@ -187,14 +195,94 @@ begin
     Result := ARoot;
 end;
 
-{ The target of the link APath, False for what is no link (or is not
-  there). }
+{$IFDEF WINDOWS}
+{ Whether APath is a symbolic link or a junction, with the target its
+  reparse data holds, as it was written (relative or whole), in
+  ATarget, '' when that cannot be read: also of one that leads nowhere,
+  which FileGetSymLinkTarget has none for. Another reparse point (a file
+  of a cloud folder) is no link. }
+function ReparseLink(const APath: string; out ATarget: string): boolean;
+const
+  GetReparsePoint = $000900A8;
+  TagSymlink = $A000000C;
+  TagMount = $A0000003;
+  OpenReparsePoint = $00200000;
+  BackupSemantics = $02000000;
+  ShareAll = 7;
+  OpenExisting = 3;
+  ReparseAttr = $400;
+  { The most reparse data a file has. }
+  MaxData = 16384;
+type
+  { REPARSE_DATA_BUFFER: the names follow at their offsets, from byte 20
+    of a symbolic link's (after its flags), from byte 16 of a
+    junction's. }
+  TLinkData = packed record
+    Tag: cardinal;
+    DataLength, Reserved: word;
+    SubstituteOffset, SubstituteLength, PrintOffset, PrintLength: word;
+    Rest: array[0..MaxData div 2 - 1] of WideChar;
+  end;
+var
+  Find: TWin32FindDataW;
+  Found, Handle: THandle;
+  Data: TLinkData;
+  Got, Base: cardinal;
+  Name: UnicodeString;
+begin
+  ATarget := '';
+  Result := False;
+  Found := FindFirstFileW(PWideChar(UnicodeString(APath)), @Find);
+  if Found = INVALID_HANDLE_VALUE then
+    Exit;
+  Windows.FindClose(Found);
+  if (Find.dwFileAttributes and ReparseAttr = 0) or
+    ((Find.dwReserved0 <> TagSymlink) and (Find.dwReserved0 <> TagMount)) then
+    Exit;
+  Result := True;
+  Handle := CreateFileW(PWideChar(UnicodeString(APath)), 0, ShareAll, nil, OpenExisting,
+    OpenReparsePoint or BackupSemantics, 0);
+  if Handle = INVALID_HANDLE_VALUE then
+    Exit;
+  try
+    Got := 0;
+    if not DeviceIoControl(Handle, GetReparsePoint, nil, 0, @Data, SizeOf(Data), Got, nil) then
+      Exit;
+    if Data.Tag = TagSymlink then
+      Base := 20
+    else if Data.Tag = TagMount then
+      Base := 16
+    else
+      Exit;
+    if (Got < Base) or (Base + cardinal(Data.SubstituteOffset) + Data.SubstituteLength > Got) then
+      Exit;
+    SetString(Name, PWideChar(PByte(@Data) + Base + Data.SubstituteOffset),
+      Data.SubstituteLength div 2);
+    ATarget := UTF8Encode(Name);
+    { A whole path as the kernel keeps it: \??\C:\there, a share's as
+      \??\UNC\server\share. }
+    if Copy(ATarget, 1, 8) = '\??\UNC\' then
+      ATarget := '\\' + Copy(ATarget, 9, MaxInt)
+    else if Copy(ATarget, 1, 4) = '\??\' then
+      ATarget := Copy(ATarget, 5, MaxInt);
+  finally
+    CloseHandle(Handle);
+  end;
+end;
+{$ENDIF}
+
+{ Whether APath is a link (False for what is not there), with its
+  target in ATarget; '' for one whose target cannot be read, which
+  ExtRealPath refuses rather than take the link for a file: an open of
+  it would follow it out of the paths. }
 function LinkTarget(const APath: string; out ATarget: string): boolean;
 var
   T: RawByteString;
 begin
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
   T := fpReadLink(RawByteString(APath));
+  ATarget := string(T);
+  Result := ATarget <> '';
   {$ELSE}
   T := '';
   try
@@ -203,9 +291,12 @@ begin
   except
     T := '';
   end;
-  {$ENDIF}
   ATarget := string(T);
   Result := ATarget <> '';
+  { One that leads nowhere, or that FPC cannot read. }
+  if not Result then
+    Result := ReparseLink(APath, ATarget);
+  {$ENDIF}
 end;
 
 function ExtRealPath(const APath: string; out AReal, AError: string): boolean;
@@ -247,6 +338,11 @@ begin
       Next := JoinPath(Cur, Part);
       if LinkTarget(Next, Target) then
       begin
+        if Target = '' then
+        begin
+          AError := 'the link ' + Next + ' on the path ' + APath + ' could not be read';
+          Exit;
+        end;
         Inc(Links);
         if Links > ExtFsMaxLinks then
         begin
@@ -472,6 +568,13 @@ end;
 
 { Refuses APath, whose real path AReal is not in scope for AWrite: one
   that may be read is said to be so. }
+{ Before the disk is changed: not for an extension unloaded since. }
+procedure CheckCurrent(const AOp: string);
+begin
+  if Assigned(ExtFsAbandoned) and ExtFsAbandoned() then
+    Refuse(AOp, 'the extension was unloaded');
+end;
+
 procedure RefuseScope(const APatterns: TStringArray; const AOp, APath, AReal: string;
   AWrite: boolean);
 begin
@@ -551,6 +654,7 @@ var
   Wrote: DWORD;
   {$ENDIF}
 begin
+  CheckCurrent(AOp);
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
   Fd := FpOpen(RawByteString(AReal), O_WRONLY or O_CREAT or O_APPEND or O_NONBLOCK, &644);
   if Fd < 0 then
@@ -611,6 +715,7 @@ begin
     AppendText(AOp, AReal, APath, Data);
     Exit;
   end;
+  CheckCurrent(AOp);
   F := TFileStream.Create(AReal, fmCreate);
   try
     if Length(Data) > 0 then
@@ -757,6 +862,7 @@ begin
       Break;
     Dir := ExtractFileDir(ExcludeTrailingPathDelimiter(Dir));
   end;
+  CheckCurrent(AOp);
   if not ForceDirectories(AReal) then
     Refuse(AOp, APath + ' could not be made');
 end;
@@ -780,6 +886,7 @@ begin
   if not ExtPathInScope(APatterns, Target, True) then
     RefuseScope(APatterns, AOp, APath, Target, True);
   IsLink := LinkTarget(Target, Ignored);
+  CheckCurrent(AOp);
   if IsLink then
   begin
     {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}

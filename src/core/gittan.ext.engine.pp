@@ -2663,7 +2663,14 @@ begin
     // What an extension began on the disk ends before the reload does, so
     // nothing it wrote lands after its grant was withdrawn or after what
     // the next load or the user writes (ExtBeginWork lets none in now).
-    ExtWaitForWork(ExtUnloadWorkWait, @PumpHost);
+    { One held up past the wait (a network folder that stalls) is still
+      waited for: the next load must not have it land after what it or
+      the user writes. Its write, append, mkdir or remove refuses to
+      begin now (ExtWorkAbandoned), so only a call of the system already
+      made is waited on; quitting does not wait. }
+    if not ExtWaitForWork(ExtUnloadWorkWait, @PumpHost) then
+      repeat
+      until ExtWaitForWork(1000, @PumpHost) or IsGlobalShutdown or ExtHost.Terminated;
     // Wait for in-flight promise threads to finish (up to 1s, by the
     // clock, as above); exits immediately when none are running, so
     // reloads stay snappy.

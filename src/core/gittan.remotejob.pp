@@ -51,7 +51,7 @@ type
     FRoot, FArg, FRemote, FPath, FBranch, FPullRef: string;
     FKind: TGittanRemoteKind;
     FMode: TGittanPullMode;
-    FSubmoduleError: string;
+    FSubmoduleError, FSubmodulePending: string;
     FOk, FDiverged, FRejected, FStale, FUnseen, FSubmodules, FNoVerify, FAsk: boolean;
     FHeadRef: string;
     FRefs: TStringArray;
@@ -145,6 +145,9 @@ type
     {** For a pull that was done: why the submodules it moved could not be
       updated after it, '' when they were (TGittanRepo.SubmoduleError). }
     property SubmoduleError: string read FSubmoduleError;
+    {** Then the submodules it was to update, with #0 between them
+      (TGittanRepo.SubmodulePending). }
+    property SubmodulePending: string read FSubmodulePending;
     {** What git and the hooks it runs have written so far, as a
       terminal would show it (a progress line written over keeps its
       last state), the newest ProgressKeep bytes of it. }
@@ -430,6 +433,7 @@ begin
           begin
             FOk := Repo.Pull(FMode, FDiverged);
             FSubmoduleError := Repo.SubmoduleError;
+            FSubmodulePending := Repo.SubmodulePending;
           end;
         rkPush: FOk := Repo.Push(FRejected);
         rkDeleteRemote: FOk := Repo.DeleteRemoteBranch(FArg);

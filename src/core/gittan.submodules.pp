@@ -185,9 +185,17 @@ procedure ParseMovedSubmodules(const AOutput: string; AMoved: TStrings;
   AKnown: TStrings = nil);
 
 {** The submodules of the repository at ARoot (APath alone, unless it is
-  empty; several paths with a line each) checked out at another commit than the one recorded, as
-  ParseMovedSubmodules gives them: what an update would move back. }
+  empty; several paths with #0 between them, which no path has) checked
+  out at another commit than the one recorded, as ParseMovedSubmodules
+  gives them: what an update would move back. }
 function MovedSubmodules(const ARoot, APath: string; AMoved: TStrings): boolean;
+
+{** Whether the submodule at APath of the repository at ARoot, checked
+  out at AHead, is behind the commit the index records for it now, with
+  nothing of its own: AHead is an ancestor of that one, so an update
+  loses no commit. False when either cannot be read or they cannot be
+  compared (the recorded commit not fetched). }
+function SubmoduleBehindRecorded(const ARoot, APath, AHead: string): boolean;
 
 {** The folder every submodule in AList is in, with a trailing "/"
   (vendor/ when they are vendor/a and vendor/b), where a new one likely
@@ -507,8 +515,8 @@ begin
   if APath = '' then
     Result := RunGitIn(ARoot, ['submodule', 'status'], Output, Err)
   else
-    Result := RunGitIn(ARoot, Concat(TStringArray(['submodule', 'status', '--']),
-      APath.Split([#10], TStringSplitOptions.ExcludeEmpty)), Output, Err);
+    Result := RunGitIn(ARoot, Concat(TStringArray(['--literal-pathspecs', 'submodule',
+      'status', '--']), APath.Split([#0], TStringSplitOptions.ExcludeEmpty)), Output, Err);
   if not Result then
     Exit;
   { The gitlinks of the index (mode 160000): the paths git may print
@@ -529,6 +537,35 @@ begin
     Fields.Free;
     Known.Free;
   end;
+end;
+
+function SubmoduleBehindRecorded(const ARoot, APath, AHead: string): boolean;
+var
+  Output, Err, Recorded: string;
+  Fields: TStringList;
+  Field: string;
+begin
+  Result := False;
+  if (APath = '') or (AHead = '') or not RunGitIn(ARoot, ['--literal-pathspecs', 'ls-files',
+    '--stage', '-z', '--', APath], Output, Err) then
+    Exit;
+  Recorded := '';
+  Fields := TStringList.Create;
+  try
+    SplitNul(Output, Fields);
+    { "160000 <commit> <stage>\t<path>"; a conflict has more than one. }
+    for Field in Fields do
+      if (Copy(Field, 1, 7) = '160000 ') and (Copy(Field, Pos(#9, Field) + 1, MaxInt) = APath) then
+        if Recorded = '' then
+          Recorded := Copy(Field, 8, Pos(' ', Copy(Field, 8, MaxInt)) - 1)
+        else
+          Exit;
+  finally
+    Fields.Free;
+  end;
+  Result := (Recorded <> '') and (Recorded <> AHead) and
+    RunGitIn(IncludeTrailingPathDelimiter(ARoot) + SetDirSeparators(APath),
+    ['merge-base', '--is-ancestor', AHead, Recorded], Output, Err);
 end;
 
 function SubmoduleFolder(const AList: TGittanSubmodules): string;

@@ -675,6 +675,9 @@ type
     FNewPullItem, FNewPullPopItem: TMenuItem;
     FPullAfterPush, FPushedBranch: string;
     FPullRange: string;
+    { The submodules the last pull could not update after it, with #0
+      between them, for the banner's Update. }
+    FPullSubPending: string;
     FPullNumber: integer;
     { The tree sits in a panel under a filter field (Go > Filter Files):
       FillFileTree keeps only the files whose path holds FTreeFilterText,
@@ -2833,6 +2836,7 @@ type
     procedure ShowDockProgress;
     procedure EndDockProgress(AOk: boolean);
     procedure NotifyRemoteDone(AJob: TGittanRemoteJob; AHookFailed: boolean);
+    procedure PullSubmodulesAgainClick(Sender: TObject);
     function RemoteDoneText(AJob: TGittanRemoteJob): string;
     function RemoteFailedTitle(AJob: TGittanRemoteJob; AHookFailed: boolean): string;
     function RemoteNoticeTitle: string;
@@ -3199,7 +3203,7 @@ implementation
 
 uses
   Clipbrd, LCLIntf, Process, FileUtil, LazFileUtils, DateUtils, StrUtils, LazUTF8, LCLProc,
-  LConvEncoding, InkMarkdown, ATStrings, EncConv, gittan.textfit
+  LConvEncoding, InkMarkdown, ATStrings, EncConv, gittan.textfit, gittan.terminal
   {$IFDEF LCLCocoa}, CocoaConfig, gittan.titlebar{$ENDIF};
 
 resourcestring
@@ -8634,6 +8638,8 @@ begin
   SaveIndex;
   FSummary.Notice := '';
   FCurrentPath := '';
+  { Show as Text was asked of a path of the previous repository. }
+  FPlainPath := '';
   { The discards, the keeps and the changes left out of the previous
     repository are not for this one. }
   FDiscards := nil;
@@ -8646,6 +8652,7 @@ begin
   ClearRevertUndo;
   UpdateDiscardItems;
   FPullRange := '';
+  FPullSubPending := '';
   FMarkHash := '';
   FSignCache.Clear;
   NavClear;

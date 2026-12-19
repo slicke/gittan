@@ -410,6 +410,14 @@ begin
     ExtUnaskedUses('const MyGittan = {}; MyGittan.fs?.readText("~/a"); Gittan.fs.readText("~/a");', []));
   AssertEquals('?. of a member named Gittan guards nothing', 'Gittan.fs needs fs',
     ExtUnaskedUses('o.Gittan.fs?.readText("~/a"); Gittan.fs.readText("~/a");', []));
+  AssertEquals('much whitespace before the module', 'Gittan.fs needs fs',
+    ExtUnaskedUses('import { fs } from' + LineEnding + StringOfChar(' ', 24) + '"gittan";', []));
+  AssertEquals('much whitespace before from', 'Gittan.fs needs fs',
+    ExtUnaskedUses('import { fs }' + StringOfChar(' ', 48) + 'from ''gittan'';', []));
+  AssertEquals('from a module named after it', '',
+    ExtUnaskedUses('import { fs } from "gittan-lib";', []));
+  AssertEquals('whitespace around the dot', 'Gittan.fs needs fs',
+    ExtUnaskedUses('Gittan . fs.readText("~/a");', []));
 end;
 
 initialization

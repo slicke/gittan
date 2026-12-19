@@ -365,6 +365,14 @@ begin
   DockProgressDone(Self, AOk);
 end;
 
+{ The submodules a pull could not update after it, the user asked
+  before one with commits of its own goes back (UpdateSubmodulesAsk). }
+procedure TRepoFrame.PullSubmodulesAgainClick(Sender: TObject);
+begin
+  if FPullSubPending <> '' then
+    UpdateSubmodulesAsk(FPullSubPending);
+end;
+
 { What a remote job that went well did, as the banner and the status
   bar say it, for a notice of the system: without the counts the refresh
   after it finds. }
@@ -417,12 +425,17 @@ begin
     Title := TabTitle
   else
     Title := 'Gittan';
-  if AJob.Ok then
+  { A pull whose submodules could not follow is not done: the banner says
+    so, and so does the notice. }
+  if AJob.Ok and (AJob.SubmoduleError <> '') then
+    Body := Format(rsPulledSubmodulesFailed, [RemoteDoneText(AJob)])
+  else if AJob.Ok then
     Body := RemoteDoneText(AJob)
   else
   begin
     Body := RemoteFailedTitle(AJob, AHookFailed);
-    Error := Trim(AJob.Error);
+    { A hook's output keeps its colours in the notice panel. }
+    Error := Trim(TerminalPlainText(AJob.Error));
     i := Pos(#10, Error);
     if i > 0 then
       Error := TrimRight(Copy(Error, 1, i - 1));
@@ -459,7 +472,7 @@ begin
   Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
   FNoticeTimer.Enabled := False;
   NotifyRemoteDone(Job, HookFailed);
-  EndDockProgress(Job.Ok);
+  EndDockProgress(Job.Ok and (Job.SubmoduleError = ''));
   if Job.Ok then
     FNotice.Finish
   else
@@ -577,7 +590,18 @@ begin
           { The pull is done; the submodules it moved are not, and a
             commit now would record them as they were. }
           if Job.SubmoduleError <> '' then
-            BannerError(Format(rsPulledSubmodulesFailed, [Msg]), Job.SubmoduleError)
+          begin
+            { The next Pull would not take them again: one not checked
+              out is no longer new, so Update tries those ones. }
+            FPullSubPending := Job.SubmodulePending;
+            MarkNews;
+            FBanner.DetailFont.Assign(Edit.Font);
+            if FPullSubPending <> '' then
+              FBanner.AddAction(Format(rsPulledSubmodulesFailed, [Msg]), Job.SubmoduleError,
+                bkError, 0, rsSubUpdateAction, @PullSubmodulesAgainClick)
+            else
+              FBanner.Add(Format(rsPulledSubmodulesFailed, [Msg]), Job.SubmoduleError, bkError);
+          end
           else if FHasUpstream and (FAhead > 0) and (FBehind = 0) then
           begin
             MarkNews;

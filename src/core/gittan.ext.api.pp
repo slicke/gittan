@@ -1926,6 +1926,7 @@ begin
 end;
 
 initialization
+  ExtFsAbandoned := @ExtWorkAbandoned;
   InitCriticalSection(ForgeCliLock);
   ForgeCliSeen := TStringList.Create;
 
