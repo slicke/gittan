@@ -27,6 +27,7 @@
 
 ### Changed
 
+- Asking the agent which files hold something moved from the filter field over the file tree to the Search tab of the panel under the editor: the sparkle is in its field, Cmd+Return (Ctrl+Return elsewhere) asks too, and AI > Ask Which Files... opens it. The files it names are listed there with its reason for each, and stay until you search again, where before they dropped from the filter field and closed at the first click outside. The filter field only filters the files now.
 - The Project page of a Lazarus project says which packages are behind their remote, and how many commits each one moved since the last tag; a click on a move lists those commits on the submodule's page. The title, version and units are on one line, a column with nothing in it is not shown, and the changes and buttons, for every kind of project, stand beside their row rather than at the window's right edge.
 - The Project page of a Lazarus project says when the program was last built and how large it is, and lists the packages in the repository that the required ones need in turn.
 - Back from a submodule's page returns to the page it was opened from.

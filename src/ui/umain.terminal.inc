@@ -218,6 +218,7 @@ begin
     FSearchView.OnEdited := @SearchEdited;
     FSearchView.OnOpen := @SearchOpen;
     FSearchView.OnLeave := @SearchLeave;
+    FSearchView.OnAsk := @SearchAskAgent;
     FSearchView.Font.Assign(Edit.Font);
     FSearchView.Font.Size := EditorFontSize(Edit);
     FTermSplitter := TSplitter.Create(Self);
@@ -227,6 +228,7 @@ begin
     FTermSplitter.ResizeStyle := rsUpdate;
     FTermSplitter.MinSize := Px(60);
     ApplyTermTheme;
+    UpdateFindAction;
   end;
   if ATab >= 0 then
     FBottomTab := ATab;

@@ -104,6 +104,7 @@ begin
   AddHelp(@MenuGoToDefinitionClick, '', 'declaration jump');
   AddHelp(@MenuGoToRepoSymbolClick, '', 'function class find');
   AddHelp(@MenuSearchClick, '', 'grep search text');
+  AddHelp(@MenuAskFilesClick, '', 'ai agent where which files find search');
   { The repository. }
   AddHelp(@MenuFetchClick, '', 'update remote sync');
   AddHelp(@MenuForcePushClick, '', 'overwrite lease');

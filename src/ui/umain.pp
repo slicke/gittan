@@ -381,16 +381,14 @@ type
     { The cards the extensions put in the change view (Gittan.ui.addCard),
       shown while the work tree is compared. }
     FExtThreads: TGittanReviewThreads;
-    { Where something is (umain.ai.inc): the sparkle in the filter field
-      asks the agent, and the files it names drop from the field. }
+    { Where something is (umain.ai.inc): the sparkle in the Search
+      view's field asks the agent, and the files it names are listed
+      there. }
     FFindJob: TGittanFindJob;
-    FFindPopup: TGittanPopupList;
-    FFoundFiles: TGittanFoundFiles;
-    { What they were the answer to; whether they, or the plan, wait for
-      the tab to be shown. }
-    FFindQuestion: string;
-    FFindWaiting, FPlanWaiting: boolean;
-    FFoundPick: TGittanFoundFile;
+    { AI > Ask Which Files... }
+    FAskFilesItem: TMenuItem;
+    { Whether the plan waits for the tab to be shown. }
+    FPlanWaiting: boolean;
     { A conflict resolved by the agent (umain.ai.inc): the job while it
       runs, and the item of the conflict list that starts or stops it
       (-1 while the list has none). }
@@ -2188,16 +2186,14 @@ type
     procedure StartAIReview;
     procedure AIReviewDone(Sender: TObject);
     procedure AbandonAIReview;
-    {** Shows the sparkle in the filter field while AIAvailable, lit
-      while the agent looks. }
+    {** Shows the sparkle in the Search view's field while AIAvailable,
+      lit while the agent looks, and AI > Ask Which Files... }
     procedure UpdateFindAction;
-    procedure SearchBoxAction(Sender: TObject);
+    procedure SearchAskAgent(Sender: TObject);
+    procedure MenuAskFilesClick(Sender: TObject);
     procedure StartFindJob(const AQuestion: string);
     procedure FindJobDone(Sender: TObject);
-    procedure FindPopupPick(Sender: TObject; AIndex: integer);
-    procedure ShowFoundAsync(Data: PtrInt);
     procedure AbandonFindJob;
-    procedure ShowFound;
     procedure ShowAnswers;
     procedure ShowAnswersAsync(Data: PtrInt);
     {** Asks the agent to resolve conflict AIndex of the shown file; its
@@ -3486,9 +3482,11 @@ resourcestring
   rsFindStopHint = 'Stop %s looking';
   rsFindEmpty = 'Type what you are looking for, then ask %s with the sparkle.';
   rsFindLooking = '%s is looking for "%s"...';
-  rsFindHeader = 'Files for "%s"';
-  rsFindNone = '%s found no file for "%s".';
+  rsFindNamed = '%s named %d files for "%s"';
+  rsFindNamedOne = '%s named 1 file for "%s"';
+  rsFindNone = '%s found no file for "%s"';
   rsFindFailed = '%s could not find it';
+  rsAskFilesMenu = 'Ask Which Files...';
   rsResolveAI = 'Resolve with %s';
   rsResolveAIStop = 'Stop %s Resolving';
   rsResolvingAI = '%s is resolving the conflict at line %d of %s...';
@@ -5411,9 +5409,6 @@ begin
   FCompositionPopup := TGittanPopupList.Create(Self);
   FCompositionPopup.Parent := Self;
   FCompositionPopup.OnPick := @CompositionPopupPick;
-  FFindPopup := TGittanPopupList.Create(Self);
-  FFindPopup.Parent := Self;
-  FFindPopup.OnPick := @FindPopupPick;
   FBasePopup := TGittanPopupList.Create(Self);
   FBasePopup.Parent := Self;
   FBasePopup.OnPick := @BasePopupPick;
@@ -5541,7 +5536,7 @@ begin
   if App.UpdateOk then
     ShowUpdateBadge;
   { After the click or the key that showed the tab is done with. }
-  if FFindWaiting or FPlanWaiting then
+  if FPlanWaiting then
     Application.QueueAsyncCall(@ShowAnswersAsync, 0);
 end;
 
@@ -6067,7 +6062,7 @@ begin
   FTimelapseBar.SetColors(P.Shade, P.Text, P.Dim, P.Line, P.Accent);
   for List in [FBranchPopup, FStashPopup, FUpstreamPopup, FTagPopup, FViewPopup,
     FSubListPopup, FReflogPopup, FPullPopup, FReviewPopup, FSyncPopup, FPanelPopup,
-    FSyntaxPopup, FBasePopup, FConflictPopup, FFindPopup, FCompositionPopup, FWorktreePopup,
+    FSyntaxPopup, FBasePopup, FConflictPopup, FCompositionPopup, FWorktreePopup,
     FPalettePopup, FKindsPopup] do
     List.SetColors(P.Popup, P.Text, P.Dim, P.Hover, P.Border, P.Accent);
   FZoomBox.SetColors(P.Popup, P.Text, P.Dim, P.Border, P.Accent);
@@ -7188,6 +7183,7 @@ begin
   FAIMenu.Add(NewLine);
   FSummarizeItem := AddItem(FAIMenu, rsSummarizeMenu, 0, @MenuSummarizeClick);
   FWhyItem := AddItem(FAIMenu, rsWhyAIMenu, 0, @MenuWhyClick);
+  FAskFilesItem := AddItem(FAIMenu, rsAskFilesMenu, 0, @MenuAskFilesClick);
 
   ToolsMenu := TMenuItem.Create(Main);
   ToolsMenu.Caption := rsTools;
@@ -9118,7 +9114,7 @@ end;
 
 procedure TRepoFrame.AppActivate(Sender: TObject);
 begin
-  if FFindWaiting or FPlanWaiting then
+  if FPlanWaiting then
     Application.QueueAsyncCall(@ShowAnswersAsync, 0);
   if FWatcher = nil then
     Exit;
@@ -10163,14 +10159,12 @@ begin
   FSearchBox.Align := alTop;
   FSearchBox.BorderSpacing.Around := 6;
   FSearchBox.OnChange := @TreeFilterChange;
-  FSearchBox.OnAction := @SearchBoxAction;
   FSearchBox.ShowHint := True;
   FSearchBox.Parent := FTreePanel;
   FSearchBox.FitHeight;
   FTreeFilter := FSearchBox.Edit;
   FTreeFilter.TextHint := rsFilterHint;
   FTreeFilter.OnKeyDown := @TreeFilterKeyDown;
-  UpdateFindAction;
   SetupSideNav;
   FileTree.Parent := FTreePanel;
   FileTree.Align := alClient;
@@ -10286,11 +10280,8 @@ begin
 end;
 
 { Escape clears the filter, or leaves the field when it is empty; Enter
-  and Down go to the tree, Cmd+Enter (Ctrl+Enter elsewhere) asks the
-  agent where it is, as the sparkle does. }
+  and Down go to the tree. }
 procedure TRepoFrame.TreeFilterKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
-var
-  Asks: boolean;
 begin
   case Key of
     VK_ESCAPE:
@@ -10303,11 +10294,8 @@ begin
       end;
     VK_RETURN, VK_DOWN:
       begin
-        Asks := (Key = VK_RETURN) and (ssModifier in Shift) and FSearchBox.ShowAction;
         Key := 0;
-        if Asks then
-          SearchBoxAction(nil)
-        else if FileTree.CanFocus then
+        if FileTree.CanFocus then
         begin
           if (FileTree.Selected = nil) and (FileTree.Items.Count > 0) then
             FileTree.Selected := FileTree.Items.GetFirstNode;
