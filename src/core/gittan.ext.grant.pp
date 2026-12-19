@@ -63,7 +63,7 @@ begin
   else
     title := ExtractFileName(FileName);
 
-  if ExtHost.AskPermission(title, FileName, Manifest.Author, needed) then
+  if ExtHost.AskPermission(title, FileName, Manifest.Author, needed, Manifest.Paths) then
   begin
     Result := PermBaseline + needed;
     if ASettings <> nil then

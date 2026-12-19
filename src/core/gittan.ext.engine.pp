@@ -114,6 +114,7 @@ TExtContextInfo = record
   Granted: TExtPermSet;      // baseline + user-approved promptable perms
   Repos: TStringArray;       // @repos: the repositories it runs for, all when empty
   Forges: TStringArray;      // @forges: the forges it runs for, lower case, all when empty
+  Paths: TStringArray;       // @paths: the files and folders Gittan.fs may use
   Generation: QWord;         // a number of its own, never reused, unlike Ctx's address
   { A module entry's text as it was read and hashed, until the module
     loader takes it in place of the file: the import() that loads it is

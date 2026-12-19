@@ -139,6 +139,7 @@ resourcestring
   rsExtPermsLine = 'Permissions: %s';
   rsExtReposLine = 'Runs for: %s';
   rsExtForgesLine = 'Runs on: %s';
+  rsExtPathsLine = 'Files in: %s';
   rsExtNotLoaded = 'Not loaded: %s';
   rsSettingsTitle = 'Settings';
   rsEditorPage = 'Editor';
@@ -1283,6 +1284,8 @@ begin
     About := About + LineEnding + Format(rsExtReposLine, [string.Join(', ', Info.Repos)]);
   if Length(Info.Forges) > 0 then
     About := About + LineEnding + Format(rsExtForgesLine, [ForgeNamesOf(Info.Forges)]);
+  if Length(Info.Paths) > 0 then
+    About := About + LineEnding + Format(rsExtPathsLine, [string.Join(', ', Info.Paths)]);
   if not Info.Loaded and (Info.Error <> '') then
     About := About + LineEnding + Format(rsExtNotLoaded, [Info.Error]);
   FExtInfo.Caption := About;

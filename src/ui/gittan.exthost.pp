@@ -37,7 +37,7 @@ type
     procedure ShowLog(const AName, ATitle, AText: string); override;
     procedure ReportError(const ATitle, ADetail: string); override;
     function AskPermission(const AName, AFile, AAuthor: string;
-      const ARequested: TExtPermSet): boolean; override;
+      const ARequested: TExtPermSet; const APaths: TStringArray): boolean; override;
     procedure Pump; override;
     function Terminated: boolean; override;
     function ActiveRoot: string; override;
@@ -259,9 +259,9 @@ begin
 end;
 
 function TGittanExtUIHost.AskPermission(const AName, AFile, AAuthor: string;
-  const ARequested: TExtPermSet): boolean;
+  const ARequested: TExtPermSet; const APaths: TStringArray): boolean;
 var
-  Text: string;
+  Text, Path: string;
   g: TExtPermGroup;
 begin
   Text := Format(rsExtPermText, [AName, ExtractFileName(AFile)]);
@@ -270,7 +270,12 @@ begin
   Text := Text + rsExtPermRequested;
   for g := Low(TExtPermGroup) to High(TExtPermGroup) do
     if g in ARequested then
+    begin
       Text := Text + '  • ' + PermGroupName[g] + ': ' + PermGroupDesc[g] + LineEnding;
+      if g = epFs then
+        for Path in APaths do
+          Text := Text + '      ' + Path + LineEnding;
+    end;
   Text := Text + Format(rsExtPermBaseline, [LowerCase(PermGroupDesc[epUI]) + ' and ' +
     LowerCase(PermGroupDesc[epTimers])]);
   Result := AskDlg(rsExtPermTitle, Text, mtConfirmation,

@@ -25,6 +25,8 @@ type
     { Each permission prompt as "name|author|perms", each banner as
       "title|detail|0 or 1" and each card as "path|line|text|severity|ext". }
     Asked, Notified, Cards: TStringList;
+    { The @paths of the last question. }
+    AskedPaths: string;
     { Each answer of a tab or an operation as "seq|ext|json". }
     Delivered: TStringList;
     { What ForgeViewForge answers. }
@@ -55,7 +57,7 @@ type
     procedure ShowLog(const AName, ATitle, AText: string); override;
     procedure ReportError(const ATitle, ADetail: string); override;
     function AskPermission(const AName, AFile, AAuthor: string;
-      const ARequested: TExtPermSet): boolean; override;
+      const ARequested: TExtPermSet; const APaths: TStringArray): boolean; override;
     procedure Pump; override;
     procedure AddCard(const ARoot: string; const ACard: TGittanReviewThread); override;
     procedure ClearCards(const ARoot, AExtId: string); override;
@@ -218,9 +220,10 @@ begin
 end;
 
 function TFakeExtHost.AskPermission(const AName, AFile, AAuthor: string;
-  const ARequested: TExtPermSet): boolean;
+  const ARequested: TExtPermSet; const APaths: TStringArray): boolean;
 begin
   Asked.Add(AName + '|' + AAuthor + '|' + PermSetToCSV(ARequested));
+  AskedPaths := string.Join(',', APaths);
   if Assigned(OnAsk) then
     OnAsk();
   Result := PermissionAnswer;

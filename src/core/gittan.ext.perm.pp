@@ -8,14 +8,14 @@ interface
 
 uses
   Classes, SysUtils, StrUtils,
-  gittan.sha256;
+  gittan.sha256, gittan.ext.fs;
 
 type
   {** Coarse permission groups. ui/timers are baseline (granted without prompt);
-      data (the repository's content), net, exec, settings and forge (the
-      forge's tool with the user's account) must be declared in the
-      extension manifest and approved. }
-  TExtPermGroup = (epData, epUI, epTimers, epNet, epExec, epSettings, epForge);
+      data (the repository's content), net, exec, settings, forge (the
+      forge's tool with the user's account) and fs (the files of @paths)
+      must be declared in the extension manifest and approved. }
+  TExtPermGroup = (epData, epUI, epTimers, epNet, epExec, epSettings, epForge, epFs);
   TExtPermSet = set of TExtPermGroup;
 
   {** Parsed manifest from an extension's leading /* ... */ comment block.
@@ -34,6 +34,8 @@ type
     {** The forges it runs for (@forges), by name in lower case, every
       one when empty. }
     Forges: TStringArray;
+    {** The files and folders Gittan.fs may use (@paths), which fs needs. }
+    Paths: TStringArray;
     IsValid: boolean;
     ErrorMessage: string;
   end;
@@ -42,10 +44,10 @@ const
   {** Always granted, no prompt. }
   PermBaseline: TExtPermSet = [epUI, epTimers];
   {** Must appear in @perms and be approved by the user. }
-  PermPromptable: TExtPermSet = [epData, epNet, epExec, epSettings, epForge];
+  PermPromptable: TExtPermSet = [epData, epNet, epExec, epSettings, epForge, epFs];
   {** Human-readable names. Order matches TExtPermGroup. }
   PermGroupName: array[TExtPermGroup] of string =
-    ('data', 'ui', 'timers', 'net', 'exec', 'settings', 'forge');
+    ('data', 'ui', 'timers', 'net', 'exec', 'settings', 'forge', 'fs');
   PermGroupDesc: array[TExtPermGroup] of string =
     ('Read the repositories: the files and their content, changes and history',
      'Show dialogs, cards and messages, add commands to the menus, keep its own settings',
@@ -54,7 +56,8 @@ const
      'Run git and other programs',
      'Read Gittan''s own settings',
      'Use your account on the forge through its tool (gh): read and change whatever the ' +
-     'account may');
+     'account may',
+     'Read, write and remove files and folders in these paths, outside the repositories too');
 
 {** Parse the leading /* ... */ block from an extension source. A UTF-8 BOM
     and a single compiler-emitted "use strict"; prologue line are tolerated
@@ -342,6 +345,7 @@ begin
   Result.Requested := [];
   Result.Repos := nil;
   Result.Forges := nil;
+  Result.Paths := nil;
   Result.IsValid := True;
   Result.ErrorMessage := '';
 
@@ -436,6 +440,24 @@ begin
       if Length(parts) = 0 then
         AddError('@forges names no forge');
     end
+    else if DirectiveValue('@paths', value) then
+    begin
+      { Each one absolute or under ~: there is no folder a relative one
+        could count from. }
+      named := False;
+      parts := value.Split([','], TStringSplitOptions.ExcludeEmpty);
+      for j := 0 to High(parts) do
+        if Trim(parts[j]) <> '' then
+        begin
+          if ExtIsPathPattern(Trim(parts[j])) then
+            Result.Paths := Concat(Result.Paths, [Trim(parts[j])])
+          else
+            AddError('@paths: ' + Trim(parts[j]) + ' is not absolute (start it with / or ~)');
+          named := True;
+        end;
+      if not named then
+        AddError('@paths names no path');
+    end
     else if (Pos('(c)', lc) = 1) or (Pos('copyright', lc) = 1) then
     begin
       if Result.Author = '' then Result.Author := trimmed;
@@ -448,6 +470,12 @@ begin
       haveName := True;
     end;
   end;
+  { fs without @paths would be every file, which an extension has to
+    say (@paths ~ or /); @paths without fs is a mistake as well. }
+  if (epFs in Result.Requested) and (Length(Result.Paths) = 0) then
+    AddError('fs needs @paths: the files and folders it may use');
+  if (Length(Result.Paths) > 0) and not (epFs in Result.Requested) then
+    AddError('@paths needs fs in @perms');
 end;
 
 end.

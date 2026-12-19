@@ -33,6 +33,8 @@ type
     {** @forges: the forges it runs for, by name in lower case, every
       one when empty. }
     Forges: TStringArray;
+    {** @paths: the files and folders Gittan.fs may use. }
+    Paths: TStringArray;
     {** On in the settings. }
     Enabled: boolean;
     {** Has a context in the engine now. }
@@ -313,6 +315,7 @@ begin
     Inf.Requested := Manifest.Requested;
     Inf.Repos := Manifest.Repos;
     Inf.Forges := Manifest.Forges;
+    Inf.Paths := Manifest.Paths;
     CheckForges(Manifest);
     { The modules in the subfolders run under this file's grant, so an
       edit of one asks again as an edit of the file does. }
@@ -389,6 +392,8 @@ begin
       is in scope. }
     Ext^.Repos := Inf.Repos;
     Ext^.Forges := Inf.Forges;
+    { The scope Gittan.fs is provisioned with. }
+    Ext^.Paths := Inf.Paths;
     if Assigned(FOnProvision) then
     begin
       Engine.BeginRegistration(Ext);

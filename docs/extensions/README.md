@@ -14,7 +14,7 @@ The file starts with a manifest in a comment:
 */
 ```
 
-`@perms` names what the extension needs beyond what every extension may do: `data` to read the repositories (`Gittan.repo`, the files and their content, and the full payload of an event), `net` for `Gittan.net.fetch`, `exec` for `Gittan.git.run` and `Gittan.exec.run`, `forge` for the forge's tool with your account (`Gittan.forge`, `Gittan.forges.gh`), `settings` for `Gittan.app.setting`. Gittan asks you once per file, and again when the file changes or a module in a subfolder does (a module runs with the permissions of the file that imports it). A no is not kept: the file is skipped and asked about again at the next load. Dialogs, cards, commands, timers and the extension's own storage and settings page need no permission.
+`@perms` names what the extension needs beyond what every extension may do: `data` to read the repositories (`Gittan.repo`, the files and their content, and the full payload of an event), `net` for `Gittan.net.fetch`, `exec` for `Gittan.git.run` and `Gittan.exec.run`, `forge` for the forge's tool with your account (`Gittan.forge`, `Gittan.forges.gh`), `fs` for files outside the repositories (`Gittan.fs`, in the paths of `@paths`, below), `settings` for `Gittan.app.setting`. Gittan asks you once per file, and again when the file changes or a module in a subfolder does (a module runs with the permissions of the file that imports it). A no is not kept: the file is skipped and asked about again at the next load. Dialogs, cards, commands, timers and the extension's own storage and settings page need no permission.
 
 `@repos` keeps an extension to some repositories; without it, it runs for every one. It takes patterns separated by commas, on one line or several. A pattern that starts with `/`, `~`, a drive or `\\` is the root of a repository (`~/work/*`, `C:\src\app`); any other is compared with the repositories' remotes, written as host and path (`github.com/you/*`, `gitlab.example.org/team/app`; a URL such as `git@github.com:you/app.git` works too). `*` and `?` are wildcards. A repository is in when its root or one of its remotes matches. Out of it, the extension's listeners are not called and its commands are not in its menus or the command palette:
 
@@ -140,6 +140,29 @@ Gittan.net.fetch("https://example.com/hook", {method: "POST", body: JSON.stringi
 A program that runs longer than ten minutes, or writes more than 32 MB, is stopped, and so is one still running when the extensions are reloaded: the result then has `ok` false, `status` -1 and the reason in `stderr`.
 
 These run off the main thread and come back as promises. A script that runs for 10 seconds without returning is stopped; waiting for a promise does not count.
+
+## Files
+
+With `fs`, an extension reads and writes files outside the repositories, but only in the files and folders its `@paths` names. Gittan lists them when it asks for the permission, so you see where it may write before you say yes.
+
+```js
+/* @name Daily notes
+   @perms fs
+   @paths ~/notes */
+Gittan.fs.appendText("~/notes/commits.md", "- " + msg + "\n");
+Gittan.fs.readText("~/notes/todo.md").then(function (text) { ... });
+Gittan.fs.list("~/notes").then(function (entries) { /* [{name, dir, link, size, modified}], by name */ });
+Gittan.fs.stat("~/notes/x.md");      // {dir, file, link, size, modified}, null when nothing is there
+Gittan.fs.exists("~/notes/x.md");    // true or false
+Gittan.fs.mkdir("~/notes/2026/12");  // the folders on the way too
+Gittan.fs.remove("~/notes/old.md");  // a file, a link or an empty folder
+```
+
+`@paths` takes patterns separated by commas, on one line or several. Each is absolute or starts with `~`, the home folder. A pattern names a file or a folder and everything in it, and `*` and `?` are wildcards (`*` also matches across folders: `~/notes/*.md` takes the `.md` files in subfolders too). `fs` needs `@paths`. An extension that should reach every file says `@paths ~` or `@paths /`, and the question names that.
+
+A path given to `Gittan.fs` is absolute or starts with `~`. Before it is checked, Gittan follows every symbolic link on the way and takes `..` back over the real folder, so a link inside `~/notes` that leads elsewhere cannot be used to get out. `remove` takes a link itself, not what it leads to. Text is read and written as UTF-8, and `readText` reads at most 32 MB. Every call comes back as a promise and is rejected with an `Error` that says what is wrong: outside `@paths`, nothing there, a folder where a file was expected.
+
+`fs` does not make the other permissions smaller. An extension with `exec` can run any program, and so reach any file, whatever its `@paths` says. Ask for `fs` instead of `exec` when files are all an extension needs.
 
 ## The forge
 

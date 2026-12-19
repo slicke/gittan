@@ -27,6 +27,7 @@ type
     procedure TestRepoInScope;
     procedure TestForgesDirective;
     procedure TestForgePermission;
+    procedure TestPathsDirective;
   end;
 
 implementation
@@ -292,6 +293,35 @@ begin
   AssertFalse('not exec', epExec in manifest.Requested);
   AssertTrue('asked for', epForge in PermPromptable);
   AssertEquals('named', 'forge', PermSetToCSV([epForge]));
+end;
+
+{ fs needs @paths and @paths needs fs; a path is absolute or under ~. }
+procedure TExtPermTest.TestPathsDirective;
+var
+  manifest: TExtManifest;
+begin
+  manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
+    '@perms fs' + LineEnding + '@paths ~/notes, /tmp/x*' + LineEnding +
+    '@paths ~' + LineEnding + '*/');
+  AssertTrue('valid: ' + manifest.ErrorMessage, manifest.IsValid);
+  AssertTrue('fs requested', epFs in manifest.Requested);
+  AssertTrue('asked for', epFs in PermPromptable);
+  AssertEquals('named', 'fs', PermSetToCSV([epFs]));
+  AssertEquals('paths', '~/notes|/tmp/x*|~', string.Join('|', manifest.Paths));
+
+  manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
+    '@perms fs' + LineEnding + '*/');
+  AssertFalse('fs without @paths', manifest.IsValid);
+  manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
+    '@paths ~/notes' + LineEnding + '*/');
+  AssertFalse('@paths without fs', manifest.IsValid);
+  manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
+    '@perms fs' + LineEnding + '@paths notes/today' + LineEnding + '*/');
+  AssertFalse('relative', manifest.IsValid);
+  AssertTrue('says why', Pos('notes/today', manifest.ErrorMessage) > 0);
+  manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
+    '@perms fs' + LineEnding + '@paths , ' + LineEnding + '*/');
+  AssertFalse('empty', manifest.IsValid);
 end;
 
 initialization

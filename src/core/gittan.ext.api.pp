@@ -5,12 +5,13 @@ unit gittan.ext.api;
   requests, keep an extension's own values, declare its settings and
   put cards, messages and files in the window, and the JS facade over
   them (Gittan.repo, Gittan.git, Gittan.exec, Gittan.forge, Gittan.forges,
-  Gittan.net, Gittan.ui, Gittan.storage, Gittan.settings, Gittan.app).
+  Gittan.fs, Gittan.net, Gittan.ui, Gittan.storage, Gittan.settings,
+  Gittan.app).
   RegisterGittanApi puts them in an extension's context as it is
   provisioned (TGittanExtLoader.OnProvision), each gated by the
   permission group it needs (gittan.ext.perm): data for the repository,
-  exec for git and programs, forge for the forge's tool, net for HTTP,
-  ui for the window, settings for Gittan's own.
+  exec for git and programs, forge for the forge's tool, fs for the files
+  of @paths, net for HTTP, ui for the window, settings for Gittan's own.
   The reads run on the main thread against the window's repository
   (ExtHost.RepoFor); the extension's own values and its settings page
   are every extension's (ui); git, programs and HTTP run on the promise thread
@@ -58,7 +59,7 @@ uses
   { DateUtils for LocalTimeToUniversal: FPC 3.2.2 has it only there. }
   DateUtils, StrUtils, gittan.ext.functions, gittan.ext.perm, gittan.ext.host, gittan.ext.registry,
   gittan.ext.promise, gittan.ext.modules, gittan.http, gittan.textfile, gittan.reviews,
-  gittan.forge;
+  gittan.forge, gittan.ext.fs;
 
 const
   ApiVersion = '1.0';
@@ -78,6 +79,8 @@ type
     function HttpRequestCb(const ctx: PJSContext; const func: string;
       const params: JSParameters; out res: JSValueVal): boolean;
     function RepoRead(const ctx: PJSContext; const func: string;
+      const params: JSParameters; out res: JSValueVal): boolean;
+    function FsRun(const ctx: PJSContext; const func: string;
       const params: JSParameters; out res: JSValueVal): boolean;
   end;
 
@@ -1367,6 +1370,46 @@ begin
   Result := True;
 end;
 
+{ fsRun(scope, op, path, data) on the promise thread: scope is the JSON
+  list of the extension's @paths, which the facade was made with and
+  keeps in its closure, so the script cannot name another; ExtFsRun
+  takes the path to its real one, matches it and does the operation. }
+function TGittanExtApi.FsRun(const ctx: PJSContext; const func: string;
+  const params: JSParameters; out res: JSValueVal): boolean;
+var
+  Data: TJSONData;
+  Scope: TStringArray;
+  i: integer;
+begin
+  Result := False;
+  Scope := nil;
+  try
+    Data := GetJSONLimited(ParamStr(params, 0));
+  except
+    Data := nil;
+  end;
+  try
+    if not (Data is TJSONArray) then
+    begin
+      res := StringToValueVal('Gittan.fs: no paths');
+      Exit;
+    end;
+    for i := 0 to TJSONArray(Data).Count - 1 do
+      if TJSONArray(Data).Items[i] is TJSONString then
+        Scope := Concat(Scope, [TJSONArray(Data).Strings[i]]);
+  finally
+    Data.Free;
+  end;
+  try
+    res := StringToValueVal(ExtFsRun(Scope, ParamStr(params, 1), ParamStr(params, 2),
+      ParamStr(params, 3)));
+    Result := True;
+  except
+    on E: Exception do
+      res := StringToValueVal(E.Message);
+  end;
+end;
+
 { forgeRun(forge, args, cwd, input) on the promise thread: the tool of
   the forge named, as _forgeInfo found it on the main thread just
   before (the facade asks it first), so nothing but a forge's tool
@@ -1703,6 +1746,27 @@ const
     '      t.forges[f.cli] = { name: f.name, run: function (args, o) { return FR("Gittan.forges." + f.cli + ".run", f.name, args, o); } };' + LineEnding +
     '    });' + LineEnding +
     '  }' + LineEnding +
+    '  if (typeof fsRun === "function") {' + LineEnding +
+    '    var fsRunF = globalThis.fsRun;' + LineEnding +
+    '    delete globalThis.fsRun;' + LineEnding +
+    '    var FS = function (op, path, data) {' + LineEnding +
+    '      return fsRunF(FSCOPE, op, path === undefined || path === null ? "" : String(path),' + LineEnding +
+    '        data === undefined || data === null ? "" : String(data))' + LineEnding +
+    '        .then(function (r) { return JP(r).value; }, function (e) { throw new Error(String(e)); });' + LineEnding +
+    '    };' + LineEnding +
+    '    var NONE = function () {};' + LineEnding +
+    '    t.fs = {' + LineEnding +
+    '      readText: function (p) { return FS("read", p); },' + LineEnding +
+    '      writeText: function (p, text) { return FS("write", p, text).then(NONE); },' + LineEnding +
+    '      appendText: function (p, text) { return FS("append", p, text).then(NONE); },' + LineEnding +
+    '      list: function (p) { return FS("list", p); },' + LineEnding +
+    '      stat: function (p) { return FS("stat", p); },' + LineEnding +
+    '      exists: function (p) { return FS("stat", p).then(function (s) { return s !== null; }); },' + LineEnding +
+    '      mkdir: function (p) { return FS("mkdir", p).then(NONE); },' + LineEnding +
+    '      remove: function (p) { return FS("remove", p).then(NONE); },' + LineEnding +
+    '      paths: FSCOPE_LIST' + LineEnding +
+    '    };' + LineEnding +
+    '  }' + LineEnding +
     '  if (typeof globalThis.fetch === "function") {' + LineEnding +
     '    var f = globalThis.fetch;' + LineEnding +
     '    t.net = { fetch: function (url, init) { return f(url, init); } };' + LineEnding +
@@ -1754,10 +1818,26 @@ begin
   end;
 end;
 
+{ The @paths as a JSON list, the scope of Gittan.fs. }
+function PathsJson(const APaths: TStringArray): string;
+var
+  Arr: TJSONArray;
+  Path: string;
+begin
+  Arr := TJSONArray.Create;
+  try
+    for Path in APaths do
+      Arr.Add(Path);
+    Result := Arr.AsJSON;
+  finally
+    Arr.Free;
+  end;
+end;
+
 procedure RegisterGittanApi(AEngine: TGittanExtEngine; AExt: PExtContextInfo;
   ASettings: TGittanSettings);
 var
-  ExtId, Perms: string;
+  ExtId, Perms, Scope: string;
   g: TExtPermGroup;
 begin
   if (AEngine = nil) or (AExt = nil) then
@@ -1809,6 +1889,8 @@ begin
     AddPromiseIf(epForge, 'forgeRun', @Api.ForgeRun, 2, 4, True);
     AddPromiseIf(epNet, 'httpRequest', @Api.HttpRequestCb, 4, 5, True);
     AddPromiseIf(epData, 'repoRead', @Api.RepoRead, 4, 4, True);
+    { Taken into the facade's closure with the scope it was made with. }
+    AddPromiseIf(epFs, 'fsRun', @Api.FsRun, 3, 4, True);
     if CanRegister(epNet) then
       ExecuteInCurrent(FETCH_SHIM, '<fetch shim>');
     { The id and the permissions go into string literals: the id is a
@@ -1823,7 +1905,10 @@ begin
           Perms := Perms + ', ';
         Perms := Perms + '"' + PermGroupName[g] + '"';
       end;
-    ExecuteInCurrent(API_FACADE_1 + ForgesJson + API_FACADE_FORGES + ExtId + API_FACADE_2 +
+    Scope := PathsJson(AExt^.Paths);
+    ExecuteInCurrent(API_FACADE_1 + ForgesJson + ';' + LineEnding +
+      '  var FSCOPE = ' + string(JSStringLiteral(Scope)) + ';' + LineEnding +
+      '  var FSCOPE_LIST = Object.freeze(JP(FSCOPE))' + API_FACADE_FORGES + ExtId + API_FACADE_2 +
       Perms + API_FACADE_3,
       '<gittan api>');
   end;
