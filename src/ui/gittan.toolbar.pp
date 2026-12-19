@@ -672,7 +672,7 @@ end;
   with a white globe while the forge view is shown. }
 procedure TGittanToolbar.DrawBanner(const ABounds: NSRect);
 var
-  P: NSBezierPath;
+  P, E: NSBezierPath;
   W, H, S, X, Y: double;
   Fill, Ink: NSColor;
   G: NSRect;
@@ -741,6 +741,21 @@ begin
   end;
   Fill.setFill;
   P.fill;
+  if not FForgeShown then
+  begin
+    { A thin edge down its sides and along the notch, not the top, which
+      is the window's: it hangs over the bar rather than lying in it. }
+    E := NSBezierPath.bezierPath;
+    E.moveToPoint(NSMakePoint(0.5, 0));
+    E.lineToPoint(NSMakePoint(0.5, H - 0.5));
+    E.lineToPoint(NSMakePoint(W / 2, H - BannerNotch - 0.5));
+    E.lineToPoint(NSMakePoint(W - 0.5, H - 0.5));
+    E.lineToPoint(NSMakePoint(W - 0.5, 0));
+    E.setLineWidth(1);
+    E.setLineJoinStyle(NSRoundLineJoinStyle);
+    NSColor.labelColor.colorWithAlphaComponent(0.14).setStroke;
+    E.stroke;
+  end;
   if FPicture <> nil then
   begin
     { The user's picture in the ribbon's body, above the notch: a disc
