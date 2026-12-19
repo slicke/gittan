@@ -361,12 +361,49 @@ begin
   DockProgressDone(Self, AOk);
 end;
 
+{ What a remote job that went well did, as the banner and the status
+  bar say it, for a notice of the system: without the counts the refresh
+  after it finds. }
+function TRepoFrame.RemoteDoneText(AJob: TGittanRemoteJob): string;
+begin
+  case AJob.Kind of
+    rkFetch: Result := rsFetched;
+    rkPull: Result := rsPulled;
+    rkPush: Result := Format(rsPushedBranch, [FBranch]);
+    rkForcePush: Result := Format(rsForcePushed, [FBranch]);
+    rkPushBranch: Result := Format(rsPushedBranchTo, [AJob.Arg, AJob.Remote + '/' + AJob.Arg]);
+    rkPushTag:
+      if AJob.Arg = '' then
+        Result := Format(rsPushedTags, [AJob.Remote])
+      else
+        Result := Format(rsPushedTag, [AJob.Arg, AJob.Remote]);
+    rkDeleteRemote: Result := Format(rsDeletedRemote, [AJob.Arg]);
+    rkDeleteRemoteTag: Result := Format(rsDeletedRemoteTag, [AJob.Arg, AJob.Remote]);
+    rkClone: Result := Format(rsCloned, [CloneFolderName(AJob.Arg)]);
+    rkSubmoduleUpdate:
+      if AJob.Arg = '' then
+        Result := rsSubUpdatedAll
+      else
+        Result := Format(rsSubUpdated, [AJob.Arg]);
+    rkSubmoduleAdd: Result := Format(rsSubAddedOk, [AJob.Path]);
+    rkFetchPull: Result := Format(rsFetchedPull, [StrToIntDef(AJob.Arg, 0)]);
+    rkLfsFetch: Result := Format(rsLfsDownloaded, [ExtractFileName(AJob.Arg)]);
+    rkLfsPull: Result := rsLfsPulled;
+    rkLfsInstall: Result := rsLfsInstalled;
+    rkLfsLock: Result := Format(rsLfsLocked, [AJob.Arg]);
+    rkLfsUnlock, rkLfsForceUnlock: Result := Format(rsLfsUnlocked, [AJob.Arg]);
+    else
+      Result := '';
+  end;
+end;
+
 { A notice of the system for a job of the Dock's that ended while Gittan
-  was in the background, so the user need not keep looking: AActivity is
-  the notice's title for it. None for one the user stopped. }
-procedure TRepoFrame.NotifyRemoteDone(AJob: TGittanRemoteJob; const AActivity: string);
+  was in the background, so the user need not keep looking: what the
+  banner or the failure's notice says of it, with the first line of the
+  reason. None for one the user stopped. }
+procedure TRepoFrame.NotifyRemoteDone(AJob: TGittanRemoteJob; AHookFailed: boolean);
 var
-  Title, Error: string;
+  Title, Body, Error: string;
   i: integer;
 begin
   if not FDockJob or (AJob.Stopped and not AJob.Ok) or not AppInBackground then
@@ -376,18 +413,19 @@ begin
   else
     Title := 'Gittan';
   if AJob.Ok then
-    OsNotify(Title, Format(rsOsNotifyDone, [AActivity]))
+    Body := RemoteDoneText(AJob)
   else
   begin
+    Body := RemoteFailedTitle(AJob, AHookFailed);
     Error := Trim(AJob.Error);
     i := Pos(#10, Error);
     if i > 0 then
       Error := TrimRight(Copy(Error, 1, i - 1));
-    if Error = '' then
-      OsNotify(Title, Format(rsOsNotifyFailed, [AActivity]))
-    else
-      OsNotify(Title, Format(rsOsNotifyFailedWith, [AActivity, Error]));
+    if Error <> '' then
+      Body := Format(rsOsNotifyFailedWith, [Body, Error]);
   end;
+  if Body <> '' then
+    OsNotify(Title, Body);
 end;
 
 { The tree, the counts and the graph follow at once; then what came of
@@ -397,7 +435,7 @@ var
   Job: TGittanRemoteJob;
   HookFailed, Always, Stopped: boolean;
   Count: integer;
-  Msg, Activity: string;
+  Msg: string;
   Choice: TModalResult;
 begin
   Job := TGittanRemoteJob(Sender);
@@ -411,13 +449,11 @@ begin
   FPushTimer.Enabled := False;
   FPushSilent := False;
   FPushStop := False;
-  { What it was called, while FRemoteJob still tells. }
-  Activity := RemoteNoticeTitle;
   FRemoteJob := nil;
   FBlameZombies.Add(Job);
   Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
   FNoticeTimer.Enabled := False;
-  NotifyRemoteDone(Job, Activity);
+  NotifyRemoteDone(Job, HookFailed);
   EndDockProgress(Job.Ok);
   if Job.Ok then
     FNotice.Finish
@@ -645,74 +681,46 @@ end;
   output with it, in the editor's font with the end in view and the rest
   a scroll away, under a red title, with the same again and a copy of
   the output as its buttons. The status bar says it too, for a while. }
+{ What the notice says of a remote job that failed: AHookFailed when
+  the pre-push hook said no before git reported anything. }
+function TRepoFrame.RemoteFailedTitle(AJob: TGittanRemoteJob; AHookFailed: boolean): string;
+begin
+  case AJob.Kind of
+    rkFetch: Result := rsFetchFailed;
+    rkPull: Result := rsGitPullFailed;
+    rkPush, rkForcePush, rkPushBranch, rkPushTag:
+      if AHookFailed then
+        Result := rsHookFailed
+      else
+        Result := rsPushFailed;
+    rkClone: Result := rsCloneFailed;
+    rkSubmoduleUpdate: Result := rsSubUpdateFailed;
+    rkSubmoduleAdd: Result := rsSubAddFailed;
+    rkFetchPull: Result := Format(rsPullFailed, [StrToIntDef(AJob.Arg, 0)]);
+    rkLfsFetch, rkLfsPull: Result := rsLfsDownloadFailed;
+    rkLfsInstall: Result := rsLfsInstallFailed;
+    rkLfsLock: Result := Format(rsLfsLockFailed, [AJob.Arg]);
+    rkLfsUnlock, rkLfsForceUnlock: Result := Format(rsLfsUnlockFailed, [AJob.Arg]);
+    else
+      if AHookFailed then
+        Result := rsHookFailed
+      else
+        Result := Format(rsDeleteRemoteFailed, [AJob.Arg]);
+  end;
+end;
+
 procedure TRepoFrame.ShowRemoteFailure(AJob: TGittanRemoteJob; AHookFailed: boolean);
 var
   Title, Again: string;
 begin
+  Title := RemoteFailedTitle(AJob, AHookFailed);
   case AJob.Kind of
-    rkFetch:
-      begin
-        Title := rsFetchFailed;
-        Again := rsFetchAgain;
-      end;
-    rkPull:
-      begin
-        Title := rsGitPullFailed;
-        Again := rsPullAgain;
-      end;
-    rkPush, rkForcePush, rkPushBranch, rkPushTag:
-      begin
-        if AHookFailed then
-          Title := rsHookFailed
-        else
-          Title := rsPushFailed;
-        Again := rsPushAgain;
-      end;
-    rkClone:
-      begin
-        Title := rsCloneFailed;
-        Again := rsCloneAgain;
-      end;
-    rkSubmoduleUpdate:
-      begin
-        Title := rsSubUpdateFailed;
-        Again := rsSubUpdateAgain;
-      end;
-    rkSubmoduleAdd:
-      begin
-        Title := rsSubAddFailed;
-        Again := rsTryAgain;
-      end;
-    rkFetchPull:
-      begin
-        Title := Format(rsPullFailed, [StrToIntDef(AJob.Arg, 0)]);
-        Again := rsTryAgain;
-      end;
-    rkLfsFetch, rkLfsPull:
-      begin
-        Title := rsLfsDownloadFailed;
-        Again := rsTryAgain;
-      end;
-    rkLfsInstall:
-      begin
-        Title := rsLfsInstallFailed;
-        Again := rsTryAgain;
-      end;
-    rkLfsLock:
-      begin
-        Title := Format(rsLfsLockFailed, [AJob.Arg]);
-        Again := rsTryAgain;
-      end;
-    rkLfsUnlock, rkLfsForceUnlock:
-      begin
-        Title := Format(rsLfsUnlockFailed, [AJob.Arg]);
-        Again := rsTryAgain;
-      end;
+    rkFetch: Again := rsFetchAgain;
+    rkPull: Again := rsPullAgain;
+    rkPush, rkForcePush, rkPushBranch, rkPushTag: Again := rsPushAgain;
+    rkClone: Again := rsCloneAgain;
+    rkSubmoduleUpdate: Again := rsSubUpdateAgain;
     else
-      if AHookFailed then
-        Title := rsHookFailed
-      else
-        Title := Format(rsDeleteRemoteFailed, [AJob.Arg]);
       Again := rsTryAgain;
   end;
   FRetryKind := AJob.Kind;

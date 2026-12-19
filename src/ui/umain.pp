@@ -2824,7 +2824,9 @@ type
     procedure ShowRemoteNotice;
     procedure ShowDockProgress;
     procedure EndDockProgress(AOk: boolean);
-    procedure NotifyRemoteDone(AJob: TGittanRemoteJob; const AActivity: string);
+    procedure NotifyRemoteDone(AJob: TGittanRemoteJob; AHookFailed: boolean);
+    function RemoteDoneText(AJob: TGittanRemoteJob): string;
+    function RemoteFailedTitle(AJob: TGittanRemoteJob; AHookFailed: boolean): string;
     function RemoteNoticeTitle: string;
     procedure StopRemoteJob(AWait: boolean);
     procedure MenuFetchClick(Sender: TObject);
@@ -3643,9 +3645,7 @@ resourcestring
   rsPushing = 'Pushing...';
   rsRunningHook = 'Running the pre-push hook...';
   rsNoticeFetching = 'Fetching';
-  rsOsNotifyDone = '%s is done.';
-  rsOsNotifyFailed = '%s failed.';
-  rsOsNotifyFailedWith = '%s failed: %s';
+  rsOsNotifyFailedWith = '%s: %s';
   rsNoticePulling = 'Pulling';
   rsNoticePushing = 'Pushing';
   rsNoticeHook = 'Running the pre-push hook';
@@ -4786,6 +4786,7 @@ const
   rsFilterLocks = 'Filter locks';
   rsFetchingPull = 'Fetching pull request #%d...';
   rsPullFailed = 'Could not fetch pull request #%d';
+  rsFetchedPull = 'Fetched pull request #%d';
   { Bookmark kinds in the editor's second bookmark list, used only for the
     line backgrounds of a diff: an added line, a deleted one, a gap row
     standing for hidden lines, and a filler row of the side-by-side
