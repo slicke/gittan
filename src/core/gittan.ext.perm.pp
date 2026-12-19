@@ -40,7 +40,26 @@ type
     ErrorMessage: string;
   end;
 
+  {** A namespace of Gittan and the permission without which it is not
+    there. }
+  TExtNamespacePerm = record
+    Name: string;
+    Perm: TExtPermGroup;
+  end;
+
 const
+  {** The namespaces a permission gives, which ExtUnaskedUses looks for:
+    a new permission adds its namespaces here. }
+  ExtNamespacePerms: array[0..7] of TExtNamespacePerm = (
+    (Name: 'repo'; Perm: epData),
+    (Name: 'git'; Perm: epExec),
+    (Name: 'exec'; Perm: epExec),
+    (Name: 'forge'; Perm: epForge),
+    (Name: 'forges'; Perm: epForge),
+    (Name: 'fs'; Perm: epFs),
+    (Name: 'net'; Perm: epNet),
+    (Name: 'app'; Perm: epSettings));
+
   {** Always granted, no prompt. }
   PermBaseline: TExtPermSet = [epUI, epTimers];
   {** Must appear in @perms and be approved by the user. }
@@ -81,6 +100,14 @@ function CSVToPermSet(const s: string): TExtPermSet;
 
 {** Map a name like "net" to epNet. Returns False if unknown. }
 function ParsePermName(const s: string; out g: TExtPermGroup): boolean;
+
+{** What ASource uses that ARequested (@perms) does not give, as
+  "Gittan.fs needs fs" lines, '' for nothing: Gittan.<namespace> of
+  ExtNamespacePerms, and a namespace imported by name from "gittan". A
+  use the script guards (typeof Gittan.fs, Gittan.fs?., or
+  Gittan.permissions.has("fs") anywhere in it) is taken to be meant, and
+  left out. Text alone: a use in a comment or a string counts too. }
+function ExtUnaskedUses(const ASource: string; const ARequested: TExtPermSet): string;
 
 {** A remote's URL as @repos compares it: host and path in lower case,
     without the scheme, the user, the port, a trailing slash or ".git",
@@ -277,6 +304,96 @@ begin
           Exit(True);
       end;
   Result := False;
+end;
+
+function IsIdentChar(C: char): boolean;
+begin
+  Result := C in ['A'..'Z', 'a'..'z', '0'..'9', '_', '$'];
+end;
+
+{ Whether ASource has AWord (an identifier, or ends in one) with no
+  identifier character on either side of it. }
+function HasWord(const ASource, AWord: string): boolean;
+var
+  At, After: integer;
+begin
+  At := Pos(AWord, ASource);
+  while At > 0 do
+  begin
+    After := At + Length(AWord);
+    if ((At = 1) or not IsIdentChar(ASource[At - 1])) and
+      ((After > Length(ASource)) or not IsIdentChar(ASource[After])) then
+      Exit(True);
+    At := PosEx(AWord, ASource, At + 1);
+  end;
+  Result := False;
+end;
+
+{ The names ASource imports from "gittan" with import { a, b as c }. }
+function GittanImports(const ASource: string): TStringArray;
+var
+  At, Open, Close, i: integer;
+  Rest, Item: string;
+  Items: TStringArray;
+begin
+  Result := nil;
+  At := Pos('import', ASource);
+  while At > 0 do
+  begin
+    Open := PosEx('{', ASource, At);
+    Close := PosEx('}', ASource, Open + 1);
+    if (Open = 0) or (Close = 0) then
+      Break;
+    { Only what lies between import and its brace: no ; or other import. }
+    if Pos(';', Copy(ASource, At, Open - At)) = 0 then
+    begin
+      Rest := TrimLeft(Copy(ASource, Close + 1, 40));
+      if (Copy(Rest, 1, 4) = 'from') and
+        ((Pos('"gittan"', Copy(Rest, 5, 20)) > 0) or (Pos('''gittan''', Copy(Rest, 5, 20)) > 0)) then
+      begin
+        Items := Copy(ASource, Open + 1, Close - Open - 1).Split([',']);
+        for i := 0 to High(Items) do
+        begin
+          Item := Trim(Items[i]);
+          if Pos(' ', Item) > 0 then
+            Item := Copy(Item, 1, Pos(' ', Item) - 1);
+          if Item <> '' then
+            Result := Concat(Result, [Item]);
+        end;
+      end;
+    end;
+    At := PosEx('import', ASource, At + 6);
+  end;
+end;
+
+function ExtUnaskedUses(const ASource: string; const ARequested: TExtPermSet): string;
+var
+  NS: TExtNamespacePerm;
+  Imports: TStringArray;
+  Name, Member: string;
+  Used: boolean;
+begin
+  Result := '';
+  Imports := GittanImports(ASource);
+  for NS in ExtNamespacePerms do
+  begin
+    if NS.Perm in ARequested then
+      Continue;
+    if (Pos('permissions.has("' + PermGroupName[NS.Perm] + '")', ASource) > 0) or
+      (Pos('permissions.has(''' + PermGroupName[NS.Perm] + ''')', ASource) > 0) then
+      Continue;
+    Member := 'Gittan.' + NS.Name;
+    if (Pos('typeof ' + Member, ASource) > 0) or (Pos(Member + '?.', ASource) > 0) then
+      Continue;
+    Used := HasWord(ASource, Member);
+    for Name in Imports do
+      Used := Used or (Name = NS.Name);
+    if not Used then
+      Continue;
+    if Result <> '' then
+      Result := Result + LineEnding;
+    Result := Result + Member + ' needs ' + PermGroupName[NS.Perm];
+  end;
 end;
 
 function ExtForgeInScope(const AForges: TStringArray; const AForgeName: string): boolean;

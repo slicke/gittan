@@ -28,6 +28,7 @@ type
     procedure TestForgesDirective;
     procedure TestForgePermission;
     procedure TestPathsDirective;
+    procedure TestUnaskedUses;
   end;
 
 implementation
@@ -331,6 +332,29 @@ begin
   manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
     '@perms fs' + LineEnding + '@paths , ' + LineEnding + '*/');
   AssertFalse('empty', manifest.IsValid);
+end;
+
+procedure TExtPermTest.TestUnaskedUses;
+begin
+  AssertEquals('fs left out', 'Gittan.fs needs fs',
+    ExtUnaskedUses('Gittan.fs.readText("~/a");', [epUI]));
+  AssertEquals('asked for', '', ExtUnaskedUses('Gittan.fs.readText("~/a");', [epFs]));
+  AssertEquals('two, in the order of the table', 'Gittan.repo needs data' + LineEnding +
+    'Gittan.net needs net', ExtUnaskedUses('Gittan.net.fetch(u); Gittan.repo.root();', []));
+  AssertEquals('forges is not forge', 'Gittan.forges needs forge',
+    ExtUnaskedUses('Gittan.forges.gh.run([]);', []));
+  AssertEquals('one exec for git and exec', 'Gittan.git needs exec',
+    ExtUnaskedUses('Gittan.git.run([]);', [epData]));
+  AssertEquals('typeof guards it', '',
+    ExtUnaskedUses('if (typeof Gittan.net !== "undefined") Gittan.net.fetch(u);', []));
+  AssertEquals('has guards it', '',
+    ExtUnaskedUses('if (Gittan.permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('?. guards it', '', ExtUnaskedUses('Gittan.net?.fetch(u);', []));
+  AssertEquals('another name', '', ExtUnaskedUses('MyGittan.fsx = 1; Gittan.fsx();', []));
+  AssertEquals('imported', 'Gittan.fs needs fs' + LineEnding + 'Gittan.net needs net',
+    ExtUnaskedUses('import { ui, fs, net as n } from "gittan";' + LineEnding + 'fs.list("~");', []));
+  AssertEquals('imported from elsewhere', '',
+    ExtUnaskedUses('import { fs } from "./lib.js";', []));
 end;
 
 initialization

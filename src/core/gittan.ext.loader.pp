@@ -35,6 +35,9 @@ type
     Forges: TStringArray;
     {** @paths: the files and folders Gittan.fs may use. }
     Paths: TStringArray;
+    {** What the script uses that @perms does not ask for
+      (ExtUnaskedUses), '' for nothing. }
+    Unasked: string;
     {** On in the settings. }
     Enabled: boolean;
     {** Has a context in the engine now. }
@@ -107,6 +110,9 @@ resourcestring
   rsExtOff = 'Turned off';
   rsExtNoEngine = 'The extension engine could not be started';
   rsExtUnknownForge = 'Unknown forge in @forges: %s (Gittan knows %s)';
+  rsExtUnaskedTitle = '%s uses what it does not ask for';
+  rsExtUnaskedText = '%s, which its @perms leaves out, so the code that uses it fails. Add it to @perms in %s, ' +
+    'or check for it first with Gittan.permissions.has().';
 
 constructor TGittanExtLoader.Create(ASettings: TGittanSettings);
 begin
@@ -329,6 +335,7 @@ begin
     end;
     if Inf.DisplayName = '' then
       Inf.DisplayName := Inf.Id;
+    Inf.Unasked := ExtUnaskedUses(string(Source), Manifest.Requested);
     { Ids are the names in lower case, so Test.js and test.js would share
       their settings and grants: the first wins. ASeen holds id and file
       parted by a tab, which ValidExtKey keeps out of an id, so an id with
@@ -381,6 +388,11 @@ begin
       Inf.Error := rsExtNoEngine;
       Exit;
     end;
+    { Said before it runs, as what it runs may fail for it at once. }
+    if Inf.Unasked <> '' then
+      ExtHost.ReportError(Format(rsExtUnaskedTitle, [Inf.DisplayName]),
+        Format(rsExtUnaskedText, [StringReplace(Inf.Unasked, LineEnding, ', ', [rfReplaceAll]),
+        ExtractFileName(AFileName)]));
     Ext := Engine.NewExtensionContext(Inf.Id, AFileName, Inf.Hash, Inf.DisplayName,
       Inf.Author, Inf.Granted);
     if Ext = nil then
@@ -394,6 +406,7 @@ begin
     Ext^.Forges := Inf.Forges;
     { The scope Gittan.fs is provisioned with. }
     Ext^.Paths := Inf.Paths;
+    Ext^.Unasked := Inf.Unasked;
     if Assigned(FOnProvision) then
     begin
       Engine.BeginRegistration(Ext);

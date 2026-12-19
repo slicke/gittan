@@ -349,11 +349,39 @@ begin
 end;
 
 procedure TRepoFrame.ExtNotify(const ATitle, ADetail: string; AError: boolean);
+var
+  n: integer;
 begin
+  { The extensions load before the repository opens, whose opening
+    clears the banner. }
+  if FRepo.Root = '' then
+  begin
+    n := Length(FExtEarlyTitles);
+    SetLength(FExtEarlyTitles, n + 1);
+    SetLength(FExtEarlyDetails, n + 1);
+    SetLength(FExtEarlyErrors, n + 1);
+    FExtEarlyTitles[n] := ATitle;
+    FExtEarlyDetails[n] := ADetail;
+    FExtEarlyErrors[n] := AError;
+  end;
   if AError then
     BannerError(ATitle, ADetail)
   else
     BannerInfo(ATitle, ADetail);
+end;
+
+procedure TRepoFrame.ShowExtEarly;
+var
+  i: integer;
+begin
+  for i := 0 to High(FExtEarlyTitles) do
+    if FExtEarlyErrors[i] then
+      BannerError(FExtEarlyTitles[i], FExtEarlyDetails[i])
+    else
+      BannerInfo(FExtEarlyTitles[i], FExtEarlyDetails[i]);
+  FExtEarlyTitles := nil;
+  FExtEarlyDetails := nil;
+  FExtEarlyErrors := nil;
 end;
 
 procedure TRepoFrame.ExtOpenFile(const APath: string; ALine: integer);

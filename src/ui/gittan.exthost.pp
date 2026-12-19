@@ -259,6 +259,36 @@ begin
     TellDlg(rsExtError, ATitle + LineEnding + ADetail, mtError);
 end;
 
+{ APath indented under its permission, on more lines when it is long,
+  broken after a separator: the dialog's label breaks at blanks alone and
+  would cut off a path that has none, which is what the user approves. }
+function WrapPath(const APath: string): string;
+const
+  Indent = '      ';
+  MaxLine = 44;
+var
+  Line: string;
+  i, Cut: integer;
+begin
+  Result := '';
+  Line := APath;
+  while Length(Line) > MaxLine do
+  begin
+    Cut := 0;
+    for i := MaxLine downto 2 do
+      if Line[i] in AllowDirectorySeparators then
+      begin
+        Cut := i;
+        Break;
+      end;
+    if Cut = 0 then
+      Cut := MaxLine;
+    Result := Result + Indent + Copy(Line, 1, Cut) + LineEnding;
+    Delete(Line, 1, Cut);
+  end;
+  Result := Result + Indent + Line;
+end;
+
 function TGittanExtUIHost.AskPermission(const AName, AFile, AAuthor: string;
   const ARequested: TExtPermSet; const APaths: TStringArray): boolean;
 var
@@ -276,9 +306,9 @@ begin
       if g = epFs then
         for Path in APaths do
           if ExtSplitPathEntry(Path, Pattern) then
-            Text := Text + '      ' + Pattern + rsExtPermReadOnly + LineEnding
+            Text := Text + WrapPath(Pattern) + rsExtPermReadOnly + LineEnding
           else
-            Text := Text + '      ' + Pattern + LineEnding;
+            Text := Text + WrapPath(Pattern) + LineEnding;
     end;
   Text := Text + Format(rsExtPermBaseline, [LowerCase(PermGroupDesc[epUI]) + ' and ' +
     LowerCase(PermGroupDesc[epTimers])]);

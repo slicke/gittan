@@ -578,6 +578,11 @@ type
       (QueueExtCards). }
     FExtCardsQueued: boolean;
     FExtOpening: boolean;
+    { What the extensions reported before a repository was open (as they
+      load at the start), shown again after OpenRepository clears the
+      banner, as it is not the repository's. }
+    FExtEarlyTitles, FExtEarlyDetails: TStringArray;
+    FExtEarlyErrors: array of boolean;
     FStatus: TGittanStatusBar;
     {** What the status bar's transport buttons do now. }
     FStatusSteps: array[spLeft..spRight] of TStatusStep;
@@ -2977,6 +2982,8 @@ type
     procedure ExtOpenFile(const APath: string; ALine: integer);
     {** A banner from an extension: an error's, which stays, or a note. }
     procedure ExtNotify(const ATitle, ADetail: string; AError: boolean);
+    {** Shows again what ExtNotify kept before a repository was open. }
+    procedure ShowExtEarly;
     {** A card of an extension under a line of the change view, and the
       cards of the extension AExtId (every extension's for '') dropped. }
     procedure ExtAddCard(const ACard: TGittanReviewThread);
@@ -8608,6 +8615,7 @@ begin
   FSubSince := '';
   { Its failures are not this one's. }
   FBanner.Clear;
+  ShowExtEarly;
   FLfsChecked := '';
   FLfsShown := '';
   FLfsInstalled := False;

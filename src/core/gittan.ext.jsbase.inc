@@ -322,7 +322,8 @@ begin
       if error_msg = '' then
         error_msg := '[a reason that cannot be shown]';
     end;
-    eng.NoteRejection(JSValueId(promise^), string(error_msg));
+    eng.NoteRejection(JSValueId(promise^), eng.WithUnaskedHint(ctx, string(error_msg)),
+      eng.ExtensionNameForContext(ctx));
   except
     // Swallowing is the only option here: the tracker returns void, so there is
     // no way to hand the failure back to JavaScript.

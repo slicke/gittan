@@ -18,6 +18,7 @@
 - A syntax theme of Gittan's own under View > Syntax Theme and in the settings: Gittan, in the colors of the new icon, with red and green left to the diff.
 
 - Extensions can read and write files outside the repositories with the new `fs` permission and `Gittan.fs`, but only in the files and folders their `@paths` names; a path marked `(read)` may only be read. Gittan lists those paths when it asks you for the permission, follows symbolic links before it checks a path, and shows the paths on the Extensions page of the settings.
+- When an extension uses something its permissions do not cover, such as `Gittan.fs` without `fs`, Gittan says so as it loads it and on the Extensions page, and the error when such a call fails says which permission is missing. An unhandled error in an extension's promise names the extension, and an extension's errors at the start are no longer lost when the repository opens.
 
 ### Changed
 
