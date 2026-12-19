@@ -324,7 +324,8 @@ begin
       '--object-path', '/org/freedesktop/Notifications',
       '--method', 'org.freedesktop.Notifications.Notify',
       '"Gittan"', '0', '"gittan"', GVariantString(ATitle), GVariantString(ABody),
-      '[]', '{}', '-1']);
+      { The type before it: a bare -1 would be read as an option. }
+      '[]', '{}', 'int32 -1']);
 end;
 
 {$ELSE}

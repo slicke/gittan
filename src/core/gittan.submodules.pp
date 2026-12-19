@@ -179,8 +179,8 @@ function SubmoduleCountApart(const ARoot, APath, AFrom, ATo: string;
   them (the lines marked "+"), each followed by "=" and that commit.
   git puts the commit's description in parentheses after the path, and
   nothing when it has none, so a path that ends in parentheses itself,
-  "lib (fork)", is kept whole when AKnown, the submodules' paths, has
-  it. }
+  "lib (fork)", or has a line break is read whole when AKnown has the
+  paths of all the submodules; one it lacks is then left out. }
 procedure ParseMovedSubmodules(const AOutput: string; AMoved: TStrings;
   AKnown: TStrings = nil);
 
@@ -189,6 +189,12 @@ procedure ParseMovedSubmodules(const AOutput: string; AMoved: TStrings;
   out at another commit than the one recorded, as ParseMovedSubmodules
   gives them: what an update would move back. }
 function MovedSubmodules(const ARoot, APath: string; AMoved: TStrings): boolean;
+
+{** The submodules inside the ones MovedSubmodules looks at, at any
+  depth, that an update with --recursive would take off commits of their
+  own: checked out at a commit the one recorded for them does not have.
+  As "<path from ARoot>=<commit>". }
+procedure NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings);
 
 {** Whether the submodule at APath of the repository at ARoot, checked
   out at AHead, is behind the commit the index records for it now, with
@@ -479,8 +485,18 @@ var
   Lines: TStringList;
   Line, Hash, Path: string;
   Space, i: integer;
+  Item: TSubmoduleStatus;
 begin
   AMoved.Clear;
+  { With the gitlinks at hand a path is one of them, line breaks and
+    parentheses of its own included. }
+  if (AKnown <> nil) and (AKnown.Count > 0) then
+  begin
+    for Item in ParseSubmoduleStatus(AOutput, AKnown) do
+      if Item.Mark = '+' then
+        AMoved.Add(Item.Path + '=' + Item.Hash);
+    Exit;
+  end;
   Lines := TStringList.Create;
   try
     Lines.Text := AOutput;
@@ -494,8 +510,7 @@ begin
         Continue;
       Hash := Copy(Line, 2, Space - 2);
       Path := Copy(Line, Space + 1, MaxInt);
-      if (Path <> '') and (Path[Length(Path)] = ')') and (RPos(' (', Path) > 0) and
-        not ((AKnown <> nil) and (AKnown.IndexOf(Path) >= 0)) then
+      if (Path <> '') and (Path[Length(Path)] = ')') and (RPos(' (', Path) > 0) then
         SetLength(Path, RPos(' (', Path) - 1);
       if Path <> '' then
         AMoved.Add(Path + '=' + Hash);
@@ -537,6 +552,60 @@ begin
     Fields.Free;
     Known.Free;
   end;
+end;
+
+{ Whether the submodule's work tree ADir has a git directory. }
+function IsInitialized(const ADir: string): boolean;
+begin
+  Result := FileExists(IncludeTrailingPathDelimiter(ADir) + '.git') or
+    DirectoryExists(IncludeTrailingPathDelimiter(ADir) + '.git');
+end;
+
+procedure NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings);
+
+  { The submodules of ADir (APaths alone when not empty), ARel before
+    their paths; those at the top are not told, the caller has them. }
+  procedure Look(const ADir, ARel, APaths: string; ADepth: integer);
+  var
+    Output, Err, Path, Sub: string;
+    Fields, Moved: TStringList;
+    Field: string;
+    Args: TStringArray;
+    i: integer;
+  begin
+    if (ADepth > 16) or not FileExists(IncludeTrailingPathDelimiter(ADir) + SubmodulesFile) then
+      Exit;
+    Fields := TStringList.Create;
+    Moved := TStringList.Create;
+    try
+      if (ADepth > 0) and MovedSubmodules(ADir, '', Moved) then
+        for i := 0 to Moved.Count - 1 do
+          if not SubmoduleBehindRecorded(ADir, Moved.Names[i], Moved.ValueFromIndex[i]) then
+            AMoved.Add(ARel + Moved[i]);
+      Args := ['--literal-pathspecs', 'ls-files', '--stage', '-z'];
+      if APaths <> '' then
+        Args := Concat(Args, ['--'], APaths.Split([#0], TStringSplitOptions.ExcludeEmpty));
+      if not RunGitIn(ADir, Args, Output, Err) then
+        Exit;
+      SplitNul(Output, Fields);
+      for Field in Fields do
+        if Copy(Field, 1, 7) = '160000 ' then
+        begin
+          Path := Copy(Field, Pos(#9, Field) + 1, MaxInt);
+          Sub := IncludeTrailingPathDelimiter(ADir) + SetDirSeparators(Path);
+          { Without a .git of its own git would answer for ADir. }
+          if IsInitialized(Sub) then
+            Look(Sub, ARel + Path + '/', '', ADepth + 1);
+        end;
+    finally
+      Moved.Free;
+      Fields.Free;
+    end;
+  end;
+
+begin
+  AMoved.Clear;
+  Look(ARoot, '', APath, 0);
 end;
 
 function SubmoduleBehindRecorded(const ARoot, APath, AHead: string): boolean;
@@ -610,13 +679,6 @@ var
 begin
   Result := (AHash <> '') and RunGitIn(ADir, ['cat-file', '-e', AHash + '^{commit}'],
     Output, Err);
-end;
-
-{ Whether the submodule's work tree ADir has a git directory. }
-function IsInitialized(const ADir: string): boolean;
-begin
-  Result := FileExists(IncludeTrailingPathDelimiter(ADir) + '.git') or
-    DirectoryExists(IncludeTrailingPathDelimiter(ADir) + '.git');
 end;
 
 { The counts of `git rev-list --left-right --count A...B` in ADir: the
@@ -755,9 +817,10 @@ begin
     Result.ToHash := ASub.Recorded;
   FillChange(Dir, Result);
   { Only what HEAD records and the index has too: a commit staged for
-    the submodule is the user's. A recorded commit the submodule does
+    the submodule is the user's, and so is a conflict, whose own side is
+    HEAD's. A recorded commit the submodule does
     not have was never checked out there, so it was not moved from. }
-  Result.LeftBehind := (ARight = '') and (Result.FromHash <> '') and
+  Result.LeftBehind := (ARight = '') and not ASub.Conflict and (Result.FromHash <> '') and
     (Result.ToHash <> '') and (Result.FromHash <> Result.ToHash) and
     (Result.FromHash = ASub.Recorded) and IsInitialized(Dir) and
     (((Result.Added = 0) and (Result.Removed > 0)) or

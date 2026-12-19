@@ -1370,7 +1370,32 @@ begin
   Result := True;
 end;
 
-{ fsRun(scope, op, path, data) on the promise thread: scope is the JSON
+{ A text the facade wrote without its NULs, \0 for one and \\ for a
+  backslash: the promise bridge reads a string up to its first NUL. }
+function WithNuls(const AText: string): string;
+var
+  i, n: integer;
+begin
+  SetLength(Result, Length(AText));
+  i := 1;
+  n := 0;
+  while i <= Length(AText) do
+  begin
+    Inc(n);
+    Result[n] := AText[i];
+    if (AText[i] = '\') and (i < Length(AText)) then
+    begin
+      Inc(i);
+      if AText[i] = '0' then
+        Result[n] := #0;
+    end;
+    Inc(i);
+  end;
+  SetLength(Result, n);
+end;
+
+{ fsRun(scope, op, path, data, nuls) on the promise thread: data is
+  written as WithNuls reads it when nuls is not empty; scope is the JSON
   list of the extension's @paths, which the facade was made with and
   keeps in its closure, so the script cannot name another; ExtFsRun
   takes the path to its real one, matches it and does the operation. }
@@ -1379,6 +1404,7 @@ function TGittanExtApi.FsRun(const ctx: PJSContext; const func: string;
 var
   Data: TJSONData;
   Scope: TStringArray;
+  Text: string;
   i: integer;
 begin
   Result := False;
@@ -1409,8 +1435,10 @@ begin
   end;
   try
     try
-      res := StringToValueVal(ExtFsRun(Scope, ParamStr(params, 1), ParamStr(params, 2),
-        ParamStr(params, 3)));
+      Text := ParamStr(params, 3);
+      if ParamStr(params, 4) <> '' then
+        Text := WithNuls(Text);
+      res := StringToValueVal(ExtFsRun(Scope, ParamStr(params, 1), ParamStr(params, 2), Text));
       Result := True;
     except
       on E: Exception do
@@ -1761,8 +1789,11 @@ const
     '    var fsRunF = globalThis.fsRun;' + LineEnding +
     '    delete globalThis.fsRun;' + LineEnding +
     '    var FS = function (op, path, data) {' + LineEnding +
-    '      return fsRunF(FSCOPE, op, path === undefined || path === null ? "" : String(path),' + LineEnding +
-    '        data === undefined || data === null ? "" : String(data))' + LineEnding +
+    '      var p = path === undefined || path === null ? "" : String(path);' + LineEnding +
+    '      var d = data === undefined || data === null ? "" : String(data), z = d.indexOf("\0") >= 0;' + LineEnding +
+    '      if (p.indexOf("\0") >= 0) return Promise.reject(new Error("Gittan.fs." + op + ": a path may hold no NUL"));' + LineEnding +
+    '      if (z) d = d.split("\\").join("\\\\").split("\0").join("\\0");' + LineEnding +
+    '      return fsRunF(FSCOPE, op, p, d, z ? "1" : "")' + LineEnding +
     '        .then(function (r) { return JP(r).value; }, function (e) { throw new Error(String(e)); });' + LineEnding +
     '    };' + LineEnding +
     '    var NONE = function () {};' + LineEnding +
@@ -1901,7 +1932,7 @@ begin
     AddPromiseIf(epNet, 'httpRequest', @Api.HttpRequestCb, 4, 5, True);
     AddPromiseIf(epData, 'repoRead', @Api.RepoRead, 4, 4, True);
     { Taken into the facade's closure with the scope it was made with. }
-    AddPromiseIf(epFs, 'fsRun', @Api.FsRun, 3, 4, True);
+    AddPromiseIf(epFs, 'fsRun', @Api.FsRun, 3, 5, True);
     if CanRegister(epNet) then
       ExecuteInCurrent(FETCH_SHIM, '<fetch shim>');
     { The id and the permissions go into string literals: the id is a

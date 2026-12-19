@@ -43,6 +43,10 @@ type
     procedure TestGrantOfLink;
     procedure TestAppendRace;
     procedure TestAbandoned;
+    procedure TestNul;
+    procedure TestTildeFile;
+    procedure TestGitFolder;
+    procedure TestRunsPrograms;
   end;
 
 implementation
@@ -323,6 +327,76 @@ begin
   finally
     ExtFsAbandoned := Was;
   end;
+end;
+
+{ No operation takes a path with a NUL, which the system would cut. }
+procedure TExtFsTest.TestNul;
+const
+  Ops: array[0..6] of string = ('read', 'write', 'append', 'list', 'stat', 'mkdir', 'remove');
+var
+  Name, Msg: string;
+begin
+  Put('in/a.txt', 'a');
+  for Name in Ops do
+  begin
+    Msg := Refused([P('in')], Name, P('in/a.txt') + #0 + '.bak', 'x');
+    AssertTrue(Name + ': ' + Msg, Pos('NUL', Msg) > 0);
+  end;
+  AssertEquals('kept', 'a', ReadText([P('in')], P('in/a.txt')));
+end;
+
+{ ~ is the home folder at the start of a path, a name like any other at
+  its end. }
+procedure TExtFsTest.TestTildeFile;
+var
+  Msg: string;
+begin
+  Op([P('in')], 'write', P('in/~'), 'x');
+  AssertTrue('made', FileExists(P('in/~')));
+  Op([P('in')], 'remove', P('in/~'));
+  AssertFalse('gone', FileExists(P('in/~')));
+  { The home folder itself, which is not even in scope here. }
+  Msg := Refused([P('in')], 'remove', '~');
+  AssertTrue('no name: ' + Msg, Pos('names no file', Msg) > 0);
+  AssertTrue(ExtIsPathPattern('~'));
+  AssertTrue(ExtIsPathPattern('~/notes (read)'));
+  AssertFalse('not expanded', ExtIsPathPattern('~notes'));
+end;
+
+{ What git runs, its hooks and what its config names, is written only
+  where a pattern names .git. }
+procedure TExtFsTest.TestGitFolder;
+var
+  Msg: string;
+begin
+  ForceDirectories(P('in/repo/.git/hooks'));
+  Put('in/repo/.git/hooks/pre-commit', 'old');
+  Msg := Refused([P('in')], 'write', P('in/repo/.git/hooks/pre-commit'), 'new');
+  AssertTrue('says why: ' + Msg, Pos('.git folder', Msg) > 0);
+  Refused([P('in')], 'append', P('in/repo/.git/config'), 'new');
+  Refused([P('in')], 'remove', P('in/repo/.git/hooks/pre-commit'));
+  Refused([P('in')], 'mkdir', P('in/other/.git/hooks'));
+  AssertFalse('nothing made', DirectoryExists(P('in/other')));
+  Refused([P('in')], 'write', P('in/.git'), 'gitdir: x');
+  AssertEquals('read', 'old', ReadText([P('in')], P('in/repo/.git/hooks/pre-commit')));
+  Op([P('in')], 'write', P('in/repo/.gitignore'), 'x');
+  Op([P('in/repo/.git/hooks')], 'write', P('in/repo/.git/hooks/pre-commit'), 'new');
+  AssertEquals('named', 'new', ReadText([P('in')], P('in/repo/.git/hooks/pre-commit')));
+  {$IFDEF UNIX}
+  { A link to it is no way around. }
+  AssertEquals(0, fpSymlink(PChar(P('in/repo/.git')), PChar(P('in/link'))));
+  Refused([P('in')], 'write', P('in/link/config'), 'x');
+  Refused([P('in/link')], 'write', P('in/link/config'), 'x');
+  {$ENDIF}
+end;
+
+procedure TExtFsTest.TestRunsPrograms;
+begin
+  AssertTrue('the home folder', ExtPathsRunPrograms(Arr(['~'])));
+  AssertFalse('read only', ExtPathsRunPrograms(Arr(['~ (read)'])));
+  AssertTrue('a hook', ExtPathsRunPrograms(Arr([P('in/repo/.git/hooks')])));
+  AssertFalse('notes', ExtPathsRunPrograms(Arr([P('in')])));
+  AssertTrue('a startup file', ExtPathsRunPrograms(Arr(['~/notes', '~/.zshrc'])));
 end;
 
 procedure TExtFsTest.TestListAndStat;

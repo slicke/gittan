@@ -71,6 +71,8 @@ resourcestring
   rsExtPermAuthor = 'Author: %s' + LineEnding;
   rsExtPermRequested = LineEnding + 'It asks for:' + LineEnding;
   rsExtPermReadOnly = ' (read only)';
+  rsExtPermPrograms = '    It may change files that make other programs run, such as git hooks or a ' +
+    'shell''s startup files.';
   rsExtPermBaseline = LineEnding + 'Every extension may %s.' + LineEnding +
     LineEnding + 'Load it with these permissions? Gittan asks again when the file changes.';
   rsExtPermAllow = 'Load';
@@ -315,6 +317,8 @@ begin
             Text := Text + WrapPath(Pattern) + rsExtPermReadOnly + LineEnding
           else
             Text := Text + WrapPath(Pattern) + LineEnding;
+      if (g = epFs) and ExtPathsRunPrograms(APaths) then
+        Text := Text + rsExtPermPrograms + LineEnding;
     end;
   Text := Text + Format(rsExtPermBaseline, [LowerCase(PermGroupDesc[epUI]) + ' and ' +
     LowerCase(PermGroupDesc[epTimers])]);

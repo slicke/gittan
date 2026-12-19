@@ -1320,13 +1320,18 @@ begin
   end;
   Done := 0;
   Began := GetTickCount64;
-  while Done < Length(FPending) do
+  { The clock is asked before every write, also after one that went well
+    or was interrupted; the first is always made. }
+  while (Done < Length(FPending)) and ((Done = 0) or (GetTickCount64 - Began < FlushMs)) do
   begin
     N := FpWrite(FMaster, FPending[Done + 1], Length(FPending) - Done);
     if N > 0 then
       Inc(Done, N)
     else if (N < 0) and (fpgeterrno = ESysEINTR) then
-      Continue
+    begin
+      if GetTickCount64 - Began >= FlushMs then
+        Break;
+    end
     else
     begin
       { Anything but full (EAGAIN): the terminal is gone, and so is the
@@ -1346,7 +1351,7 @@ begin
       P.revents := 0;
       repeat
         R := FpPoll(@P, 1, RoomMs);
-      until (R >= 0) or (fpgeterrno <> ESysEINTR);
+      until (R >= 0) or (fpgeterrno <> ESysEINTR) or (GetTickCount64 - Began >= FlushMs);
       if R <= 0 then
         Break;
     end;

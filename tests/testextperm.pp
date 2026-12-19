@@ -216,6 +216,12 @@ begin
   manifest := ParseExtManifest('/*' + LineEnding + '@name Empty' + LineEnding +
     '@repos' + LineEnding + '*/');
   AssertFalse('an empty @repos is refused', manifest.IsValid);
+  manifest := ParseExtManifest('/* @name X' + LineEnding + '@repos github.com/a/project*/');
+  AssertFalse('a wildcard or the end', manifest.IsValid);
+  AssertTrue(manifest.ErrorMessage, Pos('put a blank before', manifest.ErrorMessage) > 0);
+  manifest := ParseExtManifest('/* @name X' + LineEnding + '@repos github.com/a/project* */');
+  AssertTrue(manifest.ErrorMessage, manifest.IsValid);
+  AssertEquals('github.com/a/project*', manifest.Repos[0]);
 
   manifest := ParseExtManifest('/*' + LineEnding + '@name Commas' + LineEnding +
     '@repos , ,' + LineEnding + '*/');
@@ -418,6 +424,16 @@ begin
     ExtUnaskedUses('import { fs } from "gittan-lib";', []));
   AssertEquals('whitespace around the dot', 'Gittan.fs needs fs',
     ExtUnaskedUses('Gittan . fs.readText("~/a");', []));
+  AssertEquals('after a comment', 'Gittan.fs needs fs',
+    ExtUnaskedUses('import { /* the journal */ fs } from "gittan";', []));
+  AssertEquals('after a line comment', 'Gittan.fs needs fs',
+    ExtUnaskedUses('// an import' + LineEnding + 'import /* { */ {' + LineEnding +
+    '  // for the journal' + LineEnding + '  fs as f, } from "gittan";', []));
+  AssertEquals('after another import', 'Gittan.fs needs fs',
+    ExtUnaskedUses('import "./a.js"' + LineEnding + 'import b, {c} from "./b.js"' + LineEnding +
+    'import {fs}from"gittan"', []));
+  AssertEquals('only begins like it', '',
+    ExtUnaskedUses('importantValue = { fs } from "gittan";', []));
 end;
 
 initialization

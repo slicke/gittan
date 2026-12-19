@@ -6566,6 +6566,17 @@ begin
     AssertTrue('plain: ' + FRepo.Error, FRepo.DecodedChanges('n.txt', True, Lines, Enc));
     AssertEquals('UTF-8', Enc);
     AssertEquals('-x'#$E2#$90#$80'y|+x'#$E2#$90#$80'z|', Joined(Lines));
+    { The user's own attributes apply to the temporary files too. }
+    WriteFile('attributes', '* -diff'#10);
+    SetTestVariable('GIT_CONFIG_COUNT', '1');
+    SetTestVariable('GIT_CONFIG_KEY_0', 'core.attributesFile');
+    SetTestVariable('GIT_CONFIG_VALUE_0', IncludeTrailingPathDelimiter(FDir) + 'attributes');
+    try
+      AssertTrue('attributes: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    finally
+      SetTestVariable('GIT_CONFIG_COUNT', '0');
+    end;
+    AssertEquals(' one|-two|+three|', Joined(Lines));
     AssertTrue('unchanged', FRepo.DecodedChanges('u.txt', True, Lines, Enc));
     AssertEquals(' same|', Joined(Lines));
     WriteFile('w.txt', 'one'#13#10'two'#13#10);

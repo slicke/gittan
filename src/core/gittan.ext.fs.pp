@@ -40,9 +40,16 @@ function ExtRealPath(const APath: string; out AReal, AError: string): boolean;
   with * and ? as wildcards (* also across folders); ~ is the home
   folder, and the folders of a pattern before its first wildcard are
   taken to their real paths. A pattern that ends in (read) is left out
-  for writing. False when APatterns is empty. }
+  for writing, and so is one that names no .git for what is in a .git
+  folder. False when APatterns is empty. }
 function ExtPathInScope(const APatterns: TStringArray; const AReal: string;
   AWrite: boolean = False): boolean;
+
+{** Whether APatterns let an extension write what makes git or a shell run
+  a program: a .git folder (its hooks, its config) one of them names, or
+  git's config or a shell's startup file in the home folder. The question
+  for the permission says so. }
+function ExtPathsRunPrograms(const APatterns: TStringArray): boolean;
 
 {** The pattern of an entry of @paths without its (read) mark, and
   whether it had one: then the files there may be read, listed and
@@ -139,7 +146,8 @@ var
   Pattern: string;
 begin
   ExtSplitPathEntry(AEntry, Pattern);
-  Result := (Pattern <> '') and ((Pattern[1] = '~') or IsAbsolute(ExpandHome(Pattern)));
+  { ~name, another user's home in a shell, is not expanded here. }
+  Result := IsAbsolute(ExpandHome(Pattern));
 end;
 
 { The root of the absolute path APath (/, C:\ or \\server\share\) and the
@@ -276,30 +284,55 @@ end;
   ExtRealPath refuses rather than take the link for a file: an open of
   it would follow it out of the paths. }
 function LinkTarget(const APath: string; out ATarget: string): boolean;
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
 var
   T: RawByteString;
+{$ENDIF}
 begin
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
   T := fpReadLink(RawByteString(APath));
   ATarget := string(T);
   Result := ATarget <> '';
   {$ELSE}
-  T := '';
-  try
-    if not FileGetSymLinkTarget(RawByteString(APath), T) then
-      T := '';
-  except
-    T := '';
-  end;
-  ATarget := string(T);
-  Result := ATarget <> '';
-  { One that leads nowhere, or that FPC cannot read. }
-  if not Result then
-    Result := ReparseLink(APath, ATarget);
+  { Not FileGetSymLinkTarget, which looks for the target too: on a
+    network share that asks its server. }
+  Result := ReparseLink(APath, ATarget);
   {$ENDIF}
 end;
 
-function ExtRealPath(const APath: string; out AReal, AError: string): boolean;
+{ The \\server\share of a network path, '' for any other, and off
+  Windows, where a share is a folder like any other. }
+function UncRoot(const APath: string): string;
+begin
+  Result := '';
+  {$IFDEF WINDOWS}
+  if (Length(APath) >= 2) and IsSep(APath[1]) and IsSep(APath[2]) then
+    Result := StringReplace(ExtractFileDrive(APath), '/', '\', [rfReplaceAll]);
+  {$ENDIF}
+end;
+
+{ ExtRealPath, which looks at any network share on the way with
+  AAnyShare, and else at those of AShares alone: following the links of
+  a share's folders asks its server, which an extension granted local
+  folders, and no net, is not to reach, whether the path names the share
+  or a link on the way leads to it. }
+function ResolvePath(const APath: string; AAnyShare: boolean; const AShares: TStringArray;
+  out AReal, AError: string): boolean;
+
+  function ShareRefused(const ARoot: string): boolean;
+  var
+    Share, Known: string;
+  begin
+    Share := UncRoot(ARoot);
+    if AAnyShare or (Share = '') then
+      Exit(False);
+    for Known in AShares do
+      if SameText(Known, Share) then
+        Exit(False);
+    AError := APath + ' is outside the paths this extension may use (@paths)';
+    Result := True;
+  end;
+
 var
   Full, Root, Rest, Cur, Next, Target, TRoot, TRest: string;
   Parts: TStringList;
@@ -321,6 +354,8 @@ begin
     Exit;
   end;
   SplitRoot(Full, Root, Rest);
+  if ShareRefused(Root) then
+    Exit;
   Parts := TStringList.Create;
   try
     InsertParts(Parts, 0, Rest);
@@ -352,6 +387,8 @@ begin
         if IsAbsolute(Target) then
         begin
           SplitRoot(Target, TRoot, TRest);
+          if ShareRefused(TRoot) then
+            Exit;
           Root := TRoot;
           Cur := TRoot;
           InsertParts(Parts, 0, TRest);
@@ -369,10 +406,16 @@ begin
   end;
 end;
 
+function ExtRealPath(const APath: string; out AReal, AError: string): boolean;
+begin
+  Result := ResolvePath(APath, True, nil, AReal, AError);
+end;
+
 { APath with its folders taken to their real path and its last part as
   it is, so a link there is the link, not where it leads; '' when APath
-  ends in no name (/, ., .., ~) or its folder has no real path. }
-function NamedPath(const APath: string): string;
+  ends in no name (/, ., .., ~) or its folder has no real path, or one
+  on a share that AAnyShare and AShares (ResolvePath) leave out. }
+function NamedPath(const APath: string; AAnyShare: boolean; const AShares: TStringArray): string;
 var
   Path, Name, Dir, Err: string;
 begin
@@ -383,7 +426,7 @@ begin
   Name := ExtractFileName(Path);
   if (Name = '') or (Name = '.') or (Name = '..') or not IsAbsolute(Path) then
     Exit;
-  if ExtRealPath(ExtractFileDir(Path), Dir, Err) then
+  if ResolvePath(ExtractFileDir(Path), AAnyShare, AShares, Dir, Err) then
     Result := JoinPath(Dir, Name);
 end;
 
@@ -451,6 +494,59 @@ begin
   end;
 end;
 
+{ The network shares the patterns are on, or lead to through the links
+  of their own folders, which the user approved: the ones an operation
+  may look at. }
+function PatternShares(const APatterns: TStringArray): TStringArray;
+{$IFDEF WINDOWS}
+var
+  Entry, Pattern, Share: string;
+{$ENDIF}
+begin
+  Result := nil;
+  {$IFDEF WINDOWS}
+  for Entry in APatterns do
+  begin
+    ExtSplitPathEntry(Entry, Pattern);
+    Share := UncRoot(ExpandHome(Pattern));
+    if Share <> '' then
+      Result := Concat(Result, [Share]);
+    Share := UncRoot(RealPattern(Pattern));
+    if Share <> '' then
+      Result := Concat(Result, [Share]);
+  end;
+  {$ENDIF}
+end;
+
+{ Whether a part of APath is a .git folder or file: git runs the hooks in
+  it and the programs its config names. On Windows also by the names the
+  system takes for it (a dot or a blank after it, a stream, its short
+  name). }
+function HasGitPart(const APath: string): boolean;
+var
+  Start, i: integer;
+  Part: string;
+begin
+  Result := False;
+  Start := 1;
+  for i := 1 to Length(APath) + 1 do
+    if (i > Length(APath)) or IsSep(APath[i]) then
+    begin
+      Part := Copy(APath, Start, i - Start);
+      Start := i + 1;
+      {$IFDEF WINDOWS}
+      if Pos(':', Part) > 0 then
+        Part := Copy(Part, 1, Pos(':', Part) - 1);
+      while (Part <> '') and (Part[Length(Part)] in ['.', ' ']) do
+        SetLength(Part, Length(Part) - 1);
+      if SameText(Copy(Part, 1, 4), 'git~') then
+        Exit(True);
+      {$ENDIF}
+      if SameText(Part, '.git') then
+        Exit(True);
+    end;
+end;
+
 {$IFDEF DARWIN}
 function pathconf(path: PChar; name: cint): clong; cdecl; external 'c';
 {$ENDIF}
@@ -493,13 +589,17 @@ var
   Entry, Pattern, Real, Path, Parent: string;
   Resolved: TStringArray;
   i: integer;
-  NoCase: boolean;
+  NoCase, InGit: boolean;
 begin
   Result := False;
   Resolved := nil;
+  InGit := AWrite and HasGitPart(AReal);
   for Entry in APatterns do
   begin
     if ExtSplitPathEntry(Entry, Pattern) and AWrite then
+      Continue;
+    { As the user read it, not where a link of it leads. }
+    if InGit and not HasGitPart(Pattern) then
       Continue;
     Real := RealPattern(Pattern);
     if Real <> '' then
@@ -508,7 +608,7 @@ begin
       where it leads, so the link can be removed or looked at. }
     if not HasWild(Pattern) then
     begin
-      Real := Slashed(NamedPath(Trim(Pattern)));
+      Real := Slashed(NamedPath(Trim(Pattern), True, nil));
       if Real <> '' then
         Resolved := Concat(Resolved, [Real]);
     end;
@@ -530,6 +630,24 @@ begin
       Break;
     Path := Parent;
   until False;
+end;
+
+function ExtPathsRunPrograms(const APatterns: TStringArray): boolean;
+const
+  { What git and the shells read as they start, under the home folder. }
+  Files: array[0..8] of string = ('.gitconfig', '.config/git/config', '.profile',
+    '.bashrc', '.bash_profile', '.zshrc', '.zshenv', '.zprofile',
+    '.config/fish/config.fish');
+var
+  Entry, Pattern, Name, Real, Err: string;
+begin
+  for Entry in APatterns do
+    if not ExtSplitPathEntry(Entry, Pattern) and HasGitPart(Pattern) then
+      Exit(True);
+  for Name in Files do
+    if ExtRealPath('~/' + Name, Real, Err) and ExtPathInScope(APatterns, Real, True) then
+      Exit(True);
+  Result := False;
 end;
 
 { ---------------------------------------------------------------------------
@@ -566,8 +684,6 @@ begin
   raise Exception.Create('Gittan.fs.' + AOp + ': ' + AText);
 end;
 
-{ Refuses APath, whose real path AReal is not in scope for AWrite: one
-  that may be read is said to be so. }
 { Before the disk is changed: not for an extension unloaded since. }
 procedure CheckCurrent(const AOp: string);
 begin
@@ -575,23 +691,28 @@ begin
     Refuse(AOp, 'the extension was unloaded');
 end;
 
+{ Refuses APath, whose real path AReal is not in scope for AWrite: one
+  that may be read is said to be so. }
 procedure RefuseScope(const APatterns: TStringArray; const AOp, APath, AReal: string;
   AWrite: boolean);
 begin
+  if AWrite and HasGitPart(AReal) and ExtPathInScope(APatterns, AReal, False) then
+    Refuse(AOp, APath + ' is in a .git folder, which a path of @paths has to name ' +
+      'to be written in');
   if AWrite and ExtPathInScope(APatterns, AReal, False) then
     Refuse(AOp, APath + ' may only be read (@paths)');
   Refuse(AOp, APath + ' is outside the paths this extension may use (@paths)');
 end;
 
 { The real path of APath, in scope for AWrite, or an exception. }
-function ScopedPath(const APatterns: TStringArray; const AOp, APath: string;
+function ScopedPath(const APatterns, AShares: TStringArray; const AOp, APath: string;
   AWrite: boolean): string;
 var
   Err: string;
 begin
   if APath = '' then
     Refuse(AOp, 'a path is expected');
-  if not ExtRealPath(APath, Result, Err) then
+  if not ResolvePath(APath, False, AShares, Result, Err) then
     Refuse(AOp, Err);
   if not ExtPathInScope(APatterns, Result, AWrite) then
     RefuseScope(APatterns, AOp, APath, Result, AWrite);
@@ -869,7 +990,7 @@ end;
 
 { The entry the path names itself, a link not followed: its folder is
   taken to its real path, its name kept. }
-procedure RemovePath(const APatterns: TStringArray; const AOp, APath: string);
+procedure RemovePath(const APatterns, AShares: TStringArray; const AOp, APath: string);
 var
   Path, Name, Dir, Target, Err, Ignored: string;
   IsLink: boolean;
@@ -878,9 +999,9 @@ begin
   while (Length(Path) > 1) and IsSep(Path[Length(Path)]) do
     SetLength(Path, Length(Path) - 1);
   Name := ExtractFileName(Path);
-  if (Name = '') or (Name = '.') or (Name = '..') or (Name = '~') then
+  if (Name = '') or (Name = '.') or (Name = '..') or (Path = '~') then
     Refuse(AOp, APath + ' names no file or folder');
-  if not ExtRealPath(ExtractFileDir(Path), Dir, Err) then
+  if not ResolvePath(ExtractFileDir(Path), False, AShares, Dir, Err) then
     Refuse(AOp, Err);
   Target := JoinPath(Dir, Name);
   if not ExtPathInScope(APatterns, Target, True) then
@@ -910,60 +1031,32 @@ begin
     Refuse(AOp, APath + ' does not exist');
 end;
 
-{$IFDEF WINDOWS}
-{ The \\server\share of a network path, '' for any other. }
-function UncRoot(const APath: string): string;
-begin
-  if (Length(APath) >= 2) and IsSep(APath[1]) and IsSep(APath[2]) then
-    Result := StringReplace(ExtractFileDrive(APath), '/', '\', [rfReplaceAll])
-  else
-    Result := '';
-end;
-
-{ Refuses a network path whose share no pattern is on before anything
-  looks at it: following its folders' links asks the server, which an
-  extension granted local folders, and no net, is not to reach. }
-procedure CheckUncScope(const APatterns: TStringArray; const AOp, APath: string);
-var
-  Root, Entry, Pattern: string;
-begin
-  Root := UncRoot(ExpandHome(APath));
-  if Root = '' then
-    Exit;
-  for Entry in APatterns do
-  begin
-    ExtSplitPathEntry(Entry, Pattern);
-    if SameText(UncRoot(ExpandHome(Pattern)), Root) then
-      Exit;
-  end;
-  Refuse(AOp, APath + ' is outside the paths this extension may use (@paths)');
-end;
-{$ENDIF}
-
 function ExtFsRun(const APatterns: TStringArray; const AOp, APath, AData: string): string;
 var
   Value: TJSONData;
   Envelope: TJSONObject;
   Real, Named: string;
+  Shares: TStringArray;
 
   function NameInScope(out AName: string): boolean;
   begin
-    AName := NamedPath(APath);
+    AName := NamedPath(APath, False, Shares);
     Result := (AName <> '') and ExtPathInScope(APatterns, AName, False);
   end;
 
 begin
   Value := nil;
-  {$IFDEF WINDOWS}
-  CheckUncScope(APatterns, AOp, APath);
-  {$ENDIF}
+  { The system would take a name up to its NUL: another file. }
+  if Pos(#0, APath) > 0 then
+    Refuse(AOp, 'a path may hold no NUL');
+  Shares := PatternShares(APatterns);
   if AOp = 'remove' then
   begin
     if APath = '' then
       Refuse(AOp, 'a path is expected');
-    RemovePath(APatterns, AOp, APath);
+    RemovePath(APatterns, Shares, AOp, APath);
   end
-  else if (AOp = 'stat') and (APath <> '') and (Pos(#0, APath) = 0) and
+  else if (AOp = 'stat') and (APath <> '') and
     NameInScope(Named) then
     { What is at the name, a link as a link, when the name itself is in
       scope: before where it leads is asked for, which may be outside
@@ -972,7 +1065,7 @@ begin
     Value := StatPath(AOp, Named, APath)
   else
   begin
-    Real := ScopedPath(APatterns, AOp, APath,
+    Real := ScopedPath(APatterns, Shares, AOp, APath,
       (AOp = 'write') or (AOp = 'append') or (AOp = 'mkdir'));
     if AOp = 'read' then
       Value := ReadText(AOp, Real, APath)

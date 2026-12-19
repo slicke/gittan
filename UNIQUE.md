@@ -74,7 +74,7 @@ The **Batch** tab behind the globe works on the repositories you pick from your 
 - Several `gh` accounts, switched from the settings; the GitHub picture in the corner says which.
 - A branch's worktrees open as tabs, so two branches are worked on side by side.
 - The Repository page counts the lines of the tracked files by kind (code, docs, tests, configuration), kept current as you edit.
-- **Move Changes to New Branch** commits the ticked files on a new branch and takes them out of the one you are on, where your other changes stay.
+- **Branch > Move Included Files to New Branch...** commits the ticked files on a new branch and takes them out of the one you are on, where your other changes stay.
 - In the terminal under the editor, a commit id opens as a diff and `src/a.pp:12:5` from a compiler, grep or a stack trace opens the file at that line, with Cmd or Ctrl and a click.
 - The color themes of VS Code, VSCodium and Cursor you already have, installed ones too, color the code in Gittan.
 - Runs on macOS, Windows (x64 and Arm), Linux (x64 and Raspberry Pi) and Haiku, from one code base, native on each.

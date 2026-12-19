@@ -675,9 +675,10 @@ type
     FNewPullItem, FNewPullPopItem: TMenuItem;
     FPullAfterPush, FPushedBranch: string;
     FPullRange: string;
-    { The submodules the last pull could not update after it, with #0
-      between them, for the banner's Update. }
-    FPullSubPending: string;
+    { What the last pull could not do with the submodules after it
+      (TGittanRepo.SubmodulePending), for the banner's Update, and what
+      an update of that left, for the notice's Update Again. }
+    FPullSubPending, FRetryPending: string;
     FPullNumber: integer;
     { The tree sits in a panel under a filter field (Go > Filter Files):
       FillFileTree keeps only the files whose path holds FTreeFilterText,
@@ -1377,6 +1378,7 @@ type
     FPendingMode: TGittanPullMode;
     FPendingArg, FPendingRemoteName, FPendingBranch, FPendingHead: string;
     FPendingNoVerify: boolean;
+    FPendingSubmodules: string;
     { The checkout (CheckoutId) the push or pull a banner offers after a
       commit or a pull is for (OfferCommitRemote): one checked out
       since is not pushed or pulled from it. }
@@ -2822,7 +2824,8 @@ type
     function BisectStartAt(const ABad, AGood: string): boolean;
     procedure BisectEndClick;
     procedure StartRemote(AKind: TGittanRemoteKind; AMode: TGittanPullMode = pmAuto;
-      const AArg: string = ''; const ARemote: string = ''; ANoVerify: boolean = False);
+      const AArg: string = ''; const ARemote: string = ''; ANoVerify: boolean = False;
+      const APending: string = '');
     procedure RemoteJobDone(Sender: TObject);
     procedure RemoteJobOutput(Sender: TObject);
     procedure NoticeTimerTimer(Sender: TObject);
@@ -9974,7 +9977,9 @@ begin
     UpdateStatus;
     Exit;
   end;
-  if FTranslations and IsPoPath(APath) and (FConflictRoles = nil) then
+  { The translations are read from the file as it is, which is no use for
+    one decoded (UTF-16). }
+  if FTranslations and IsPoPath(APath) and (FConflictRoles = nil) and (FDecoded = '') then
   begin
     ShowTranslationChanges(APath);
     Exit;

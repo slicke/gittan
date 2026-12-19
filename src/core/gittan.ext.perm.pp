@@ -401,58 +401,129 @@ begin
   Result := False;
 end;
 
-{ The names ASource imports from "gittan" with import { a, b as c }. }
+{ The names ASource imports from "gittan" with import { a, b as c }. One
+  pass: what is read for one import is not read again for the next, as a
+  large script made by a tool has many words with "import" in them. }
 function GittanImports(const ASource: string): TStringArray;
 var
-  At, Open, Close, i, j, k: integer;
-  Rest, Item: string;
-  Items: TStringArray;
+  At: integer;
+
+  function Cur: char;
+  begin
+    if At <= Length(ASource) then
+      Result := ASource[At]
+    else
+      Result := #0;
+  end;
+
+  { Past whitespace and comments. }
+  procedure SkipBlank;
+  begin
+    while At <= Length(ASource) do
+      if IsSpaceChar(ASource[At]) then
+        Inc(At)
+      else if Copy(ASource, At, 2) = '/*' then
+      begin
+        At := PosEx('*/', ASource, At + 2);
+        if At = 0 then
+          At := Length(ASource) + 1
+        else
+          Inc(At, 2);
+      end
+      else if Copy(ASource, At, 2) = '//' then
+        while (At <= Length(ASource)) and not (ASource[At] in [#10, #13]) do
+          Inc(At)
+      else
+        Break;
+  end;
+
+  { The identifier at At, '' for none. }
+  function Word: string;
+  var
+    Start: integer;
+  begin
+    Start := At;
+    while (At <= Length(ASource)) and (IsIdentChar(ASource[At]) or (ASource[At] > #127)) do
+      Inc(At);
+    Result := Copy(ASource, Start, At - Start);
+  end;
+
+  { Past the import whose "import" was read; False, with At where the
+    reading stopped, when it is none with names from "gittan". }
+  function ReadImport(out ANames: TStringArray): boolean;
+  var
+    Name, Part: string;
+    Start: integer;
+  begin
+    Result := False;
+    ANames := nil;
+    { A default import and "type" may come before the brace. }
+    repeat
+      SkipBlank;
+      Start := At;
+      Part := Word;
+      if Part = 'import' then
+      begin
+        At := Start;
+        Exit;
+      end;
+      if (Part = '') and (Cur in [',', '*']) then
+        Inc(At)
+      else if Part = '' then
+        Break;
+    until False;
+    if Cur <> '{' then
+      Exit;
+    Inc(At);
+    Name := '';
+    repeat
+      SkipBlank;
+      Start := At;
+      Part := Word;
+      if Part = 'import' then
+      begin
+        At := Start;
+        Exit;
+      end;
+      { The first word is the name imported, "as" and its alias after it. }
+      if (Part <> '') and (Name = '') then
+        Name := Part;
+      if Part <> '' then
+        Continue;
+      if not (Cur in [',', '}']) then
+        Exit;
+      if Name <> '' then
+        ANames := Concat(ANames, [Name]);
+      Name := '';
+      Inc(At);
+      if ASource[At - 1] = '}' then
+        Break;
+    until False;
+    SkipBlank;
+    Start := At;
+    if Word <> 'from' then
+    begin
+      At := Start;
+      Exit;
+    end;
+    SkipBlank;
+    Part := Copy(ASource, At, 8);
+    Result := (Part = '"gittan"') or (Part = '''gittan''');
+  end;
+
+var
+  Names: TStringArray;
+  Own: boolean;
 begin
   Result := nil;
   At := Pos('import', ASource);
   while At > 0 do
   begin
-    Open := PosEx('{', ASource, At);
-    Close := PosEx('}', ASource, Open + 1);
-    if (Open = 0) or (Close = 0) then
-      Break;
-    { Only what lies between import and its brace: no ; or other import. }
-    if Pos(';', Copy(ASource, At, Open - At)) = 0 then
-    begin
-      { from and the module's name after the brace, with any whitespace
-        before each. }
-      k := Close + 1;
-      while (k <= Length(ASource)) and IsSpaceChar(ASource[k]) do
-        Inc(k);
-      Rest := '';
-      if (Copy(ASource, k, 4) = 'from') and
-        ((k + 4 > Length(ASource)) or not IsIdentChar(ASource[k + 4])) then
-      begin
-        Inc(k, 4);
-        while (k <= Length(ASource)) and IsSpaceChar(ASource[k]) do
-          Inc(k);
-        if k <= Length(ASource) then
-          Rest := Copy(ASource, k, 8);
-      end;
-      if (Rest = '"gittan"') or (Rest = '''gittan''') then
-      begin
-        Items := Copy(ASource, Open + 1, Close - Open - 1).Split([',']);
-        for i := 0 to High(Items) do
-        begin
-          Item := Trim(Items[i]);
-          { The name before "as", after any blank: a tab or a line break too. }
-          for j := 1 to Length(Item) do
-            if Item[j] in [' ', #9, #10, #13] then
-            begin
-              Item := Copy(Item, 1, j - 1);
-              Break;
-            end;
-          if Item <> '' then
-            Result := Concat(Result, [Item]);
-        end;
-      end;
-    end;
-    At := PosEx('import', ASource, At + 6);
+    Own := (At = 1) or not (IsIdentChar(ASource[At - 1]) or (ASource[At - 1] in ['.', #128..#255]));
+    Inc(At, Length('import'));
+    if Own and not IsIdentChar(Cur) and ReadImport(Names) then
+      Result := Concat(Result, Names);
+    At := PosEx('import', ASource, At);
   end;
 end;
 

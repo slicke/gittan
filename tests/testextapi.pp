@@ -760,10 +760,15 @@ begin
     '.then(function (l) { log.push(l.map(function (e) { return e.name; }).join(",")); return Gittan.fs.exists(N + "/b"); })' +
     '.then(function (e) { log.push(String(e)); return Gittan.fs.readText(O + "/a.txt"); })' +
     '.then(function () { log.push("read outside"); }, function (e) { log.push(e instanceof Error ? "refused" : "?"); })' +
+    { A NUL is kept in a text, and refused in a path. }
+    '.then(function () { return Gittan.fs.writeText(N + "/n.txt", "a\0b\\0c\\"); })' +
+    '.then(function () { return Gittan.fs.readText(N + "/n.txt"); })' +
+    '.then(function (t) { log.push(String(t === "a\0b\\0c\\")); return Gittan.fs.remove(N + "/a.txt\0x"); })' +
+    '.then(function () { log.push("cut"); }, function (e) { log.push(e.message.indexOf("NUL") > 0 ? "refused" : "?"); })' +
     '.then(function () { globalThis.done = true; });',
     PermBaseline + [epFs], [Notes]);
   WaitFor(Info^.Ctx, 'globalThis.done', 'JSON.stringify(log)');
-  AssertEquals('round trip', '["hello world","a.txt","false","refused"]',
+  AssertEquals('round trip', '["hello world","a.txt","false","refused","true","refused"]',
     EvalIn(Info^.Ctx, 'JSON.stringify(log)'));
   AssertEquals('the native is taken', 'undefined', EvalIn(Info^.Ctx, 'typeof fsRun'));
   AssertEquals('its paths', '1', EvalIn(Info^.Ctx, 'String(Gittan.fs.paths.length)'));

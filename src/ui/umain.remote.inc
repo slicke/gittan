@@ -56,7 +56,7 @@ begin
 end;
 
 procedure TRepoFrame.StartRemote(AKind: TGittanRemoteKind; AMode: TGittanPullMode;
-  const AArg, ARemote: string; ANoVerify: boolean);
+  const AArg, ARemote: string; ANoVerify: boolean; const APending: string);
 var
   Remote, Ref: string;
 begin
@@ -78,6 +78,7 @@ begin
     FPendingArg := AArg;
     FPendingRemoteName := ARemote;
     FPendingNoVerify := ANoVerify;
+    FPendingSubmodules := APending;
     FPendingHead := CheckoutId;
     FStatus.ShowBusy(rsWaitingForFetch, HintFetch);
     Exit;
@@ -114,6 +115,7 @@ begin
     rkDeleteRemoteTag]) and not ANoVerify and FRepo.HasHook('pre-push');
   FRemoteJob := TGittanRemoteJob.Create(FRepo.Root, AKind, AMode, AArg, ARemote);
   FRemoteJob.NoVerify := ANoVerify;
+  FRemoteJob.Pending := APending;
   FRemoteJob.OnDone := @RemoteJobDone;
   FRemoteJob.OnOutput := @RemoteJobOutput;
   if AKind = rkLfsFetch then
@@ -365,12 +367,15 @@ begin
   DockProgressDone(Self, AOk);
 end;
 
-{ The submodules a pull could not update after it, the user asked
-  before one with commits of its own goes back (UpdateSubmodulesAsk). }
+{ What a pull could not do with the submodules after it, and no more: an
+  update of those submodules with all in them (UpdateSubmodulesAsk) would
+  take one inside them off the user's commit, which the pull left. It
+  moves none the user did, so nothing is asked. }
 procedure TRepoFrame.PullSubmodulesAgainClick(Sender: TObject);
 begin
-  if FPullSubPending <> '' then
-    UpdateSubmodulesAsk(FPullSubPending);
+  if (FPullSubPending <> '') and CanSubmoduleAction then
+    StartRemote(rkSubmoduleUpdate, pmAuto, PendingSubmodules(FPullSubPending), '', False,
+      FPullSubPending);
 end;
 
 { What a remote job that went well did, as the banner and the status
@@ -592,7 +597,9 @@ begin
           if Job.SubmoduleError <> '' then
           begin
             { The next Pull would not take them again: one not checked
-              out is no longer new, so Update tries those ones. }
+              out is no longer new, so Update tries those ones. The
+              banner of a pull before would try them too: it goes. }
+            FBanner.CloseAction(@PullSubmodulesAgainClick);
             FPullSubPending := Job.SubmodulePending;
             MarkNews;
             FBanner.DetailFont.Assign(Edit.Font);
@@ -766,6 +773,7 @@ begin
   FRetryBranch := AJob.Branch;
   FRetryRefs := AJob.Refs;
   FRetryNoVerify := AJob.NoVerify;
+  FRetryPending := AJob.SubmodulePending;
   FNoticeCommit := False;
   FStatus.ShowMessage(Title, stBad, StatusErrorSeconds);
   FNotice.DetailFont.Assign(Edit.Font);
@@ -815,7 +823,13 @@ begin
         else if FRetryKind = rkLfsFetch then
           StartLfsDownload(FRetryArg, FRetryRefs)
         else
-          StartRemote(FRetryKind, FRetryMode, FRetryArg, FRetryRemote, FRetryNoVerify);
+        begin
+          { What was done before it failed is not done again. }
+          if FRetryPending <> '' then
+            FRetryArg := PendingSubmodules(FRetryPending);
+          StartRemote(FRetryKind, FRetryMode, FRetryArg, FRetryRemote, FRetryNoVerify,
+            FRetryPending);
+        end;
       end;
     1:
       begin
@@ -1152,7 +1166,7 @@ begin
     StartPullFetch(StrToIntDef(FPendingArg, 0), FPendingRemoteName, FPendingBranch)
   else
     StartRemote(FPendingKind, FPendingMode, FPendingArg, FPendingRemoteName,
-      FPendingNoVerify);
+      FPendingNoVerify, FPendingSubmodules);
 end;
 
 { The file's versions ARefs (an empty one for the work tree) from Git

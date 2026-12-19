@@ -713,15 +713,21 @@ end;
   was not wanted: the user moved it to record the new commit. }
 procedure TRepoFrame.UpdateSubmodulesAsk(const APath: string);
 var
-  Moved: TStringList;
+  Moved, Nested: TStringList;
   List: string;
   i, Index: integer;
 begin
   if not CanSubmoduleAction then
     Exit;
   Moved := TStringList.Create;
+  Nested := TStringList.Create;
   try
-    if MovedSubmodules(FRepo.Root, APath, Moved) and (Moved.Count > 0) then
+    { The update is of the ones inside them too (--recursive): one of
+      those with a commit of its own is told as well, also when the one it
+      is in only goes forward. }
+    NestedMovedSubmodules(FRepo.Root, APath, Nested);
+    if (MovedSubmodules(FRepo.Root, APath, Moved) and (Moved.Count > 0)) or
+      (Nested.Count > 0) then
     begin
       { One left behind by a pull goes forward to what is recorded,
         which is no loss when the recorded commit has all of its
@@ -732,6 +738,7 @@ begin
         if SubmoduleOnlyBehind(Moved.Names[i]) and
           SubmoduleBehindRecorded(FRepo.Root, Moved.Names[i], Moved.ValueFromIndex[i]) then
           Moved.Delete(i);
+      Moved.AddStrings(Nested);
       List := '';
       for i := 0 to Moved.Count - 1 do
       begin
@@ -746,6 +753,7 @@ begin
         Exit;
     end;
   finally
+    Nested.Free;
     Moved.Free;
   end;
   StartRemote(rkSubmoduleUpdate, pmAuto, APath);

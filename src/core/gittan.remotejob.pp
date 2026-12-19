@@ -48,7 +48,7 @@ type
     taken it. One left (Leave) is ended once it has been silent for long. }
   TGittanRemoteJob = class(TGittanJob)
   private
-    FRoot, FArg, FRemote, FPath, FBranch, FPullRef: string;
+    FRoot, FArg, FRemote, FPath, FBranch, FPullRef, FPending: string;
     FKind: TGittanRemoteKind;
     FMode: TGittanPullMode;
     FSubmoduleError, FSubmodulePending: string;
@@ -118,6 +118,10 @@ type
     {** The branch a submodule add follows, empty for the remote's
       default; set before Start. }
     property Branch: string read FBranch write FBranch;
+    {** For a submodule update that goes on with what a pull left undone,
+      that (TGittanRepo.ResumeSubmodules), Arg the paths it has; set
+      before Start. }
+    property Pending: string read FPending write FPending;
     {** For a pull request fetch, the ref the remote serves its head at. }
     property PullRef: string read FPullRef write FPullRef;
     {** For a Git LFS download, the commits whose version of Arg is
@@ -145,8 +149,8 @@ type
     {** For a pull that was done: why the submodules it moved could not be
       updated after it, '' when they were (TGittanRepo.SubmoduleError). }
     property SubmoduleError: string read FSubmoduleError;
-    {** Then the submodules it was to update, with #0 between them
-      (TGittanRepo.SubmodulePending). }
+    {** Then what is left to do, and what is after a submodule update with
+      Pending that failed (TGittanRepo.SubmodulePending). }
     property SubmodulePending: string read FSubmodulePending;
     {** What git and the hooks it runs have written so far, as a
       terminal would show it (a progress line written over keeps its
@@ -419,6 +423,8 @@ begin
     Done;
     Exit;
   end;
+  { All of it is left should the repository not open. }
+  FSubmodulePending := FPending;
   Repo := TGittanRepo.Create;
   try
     Repo.OnOutput := @Output;
@@ -441,7 +447,14 @@ begin
         rkPushBranch: FOk := Repo.PushBranch(FArg, FRemote);
         rkPushTag: FOk := Repo.PushTag(FRemote, FArg);
         rkDeleteRemoteTag: FOk := Repo.DeleteRemoteTag(FRemote, FArg);
-        rkSubmoduleUpdate: FOk := Repo.UpdateSubmodules(FArg);
+        rkSubmoduleUpdate:
+          if FPending <> '' then
+          begin
+            FOk := Repo.ResumeSubmodules(FPending);
+            FSubmodulePending := Repo.SubmodulePending;
+          end
+          else
+            FOk := Repo.UpdateSubmodules(FArg);
         rkSubmoduleAdd: FOk := Repo.AddSubmodule(FArg, FPath, FBranch);
         rkFetchPull: FOk := Repo.FetchPullRequest(FRemote, StrToIntDef(FArg, 0), FPullRef,
             FBranch, FHeadRef);

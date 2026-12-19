@@ -11,11 +11,13 @@ interface
 uses
   Classes, SysUtils, fpcunit, testregistry, gittan.ext.engine, gittan.ext.host,
   gittan.ext.loader, gittan.ext.perm, gittan.ext.quickjs, gittan.ext.functions,
+  gittan.ext.promise,
   gittan.settings, testextengine;
 
 type
   TExtLoaderTest = class(TTestCase)
   private
+    FWorking, FWrites: longint;
     FHost: TFakeExtHost;
     FDir: string;
     FSettings: TGittanSettings;
@@ -27,6 +29,9 @@ type
     procedure SwapFiles(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
     procedure AddSlowTask(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
     procedure ReloadAgain;
+    procedure AddWorkTask(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
+    function WorkTask(const ctx: PJSContext; const func: string;
+      const params: JSParameters; out res: JSValueVal): boolean;
     function SlowTask(const ctx: PJSContext; const func: string;
       const params: JSParameters; out res: JSValueVal): boolean;
   protected
@@ -43,6 +48,7 @@ type
     procedure TestReloadPicksUpEdits;
     procedure TestScriptErrorListed;
     procedure TestThrowDropsWhatWasRegistered;
+    procedure TestThrowEndsItsWork;
     procedure TestCaseTwinRefused;
     procedure TestCaseTwinWithEqualsRefused;
     procedure TestNameRefused;
@@ -158,6 +164,54 @@ begin
   Sleep(300);
   res := StringToValueVal('done');
   Result := True;
+end;
+
+procedure TExtLoaderTest.AddWorkTask(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
+begin
+  AEngine.AddPromise('workTask', @WorkTask, 0, 0, True);
+end;
+
+{ As Gittan.fs works: let in, then a while before the disk is changed. }
+function TExtLoaderTest.WorkTask(const ctx: PJSContext; const func: string;
+  const params: JSParameters; out res: JSValueVal): boolean;
+begin
+  Result := False;
+  res := StringToValueVal('');
+  if not ExtBeginWork then
+    Exit;
+  InterlockedIncrement(FWorking);
+  try
+    Sleep(200);
+    if not ExtWorkAbandoned then
+      InterlockedIncrement(FWrites);
+  finally
+    InterlockedDecrement(FWorking);
+    ExtEndWork;
+  end;
+  Result := True;
+end;
+
+{ What an extension that throws began on the disk changes nothing once it
+  is listed as not loaded, and another extension's goes on. }
+procedure TExtLoaderTest.TestThrowEndsItsWork;
+var
+  Inf: TGittanExtInfo;
+  GiveUpAt: QWord;
+begin
+  FWrites := 0;
+  Put('a.js', '/* @name Ay */ workTask();');
+  Put('b.js', '/* @name Bee */ workTask(); workTask(); var e = Date.now() + 50;' +
+    ' while (Date.now() < e); throw new Error("late");');
+  FLoader.OnProvision := @AddWorkTask;
+  FLoader.Load;
+  AssertTrue(FLoader.FindInfo('b', Inf));
+  AssertFalse('not loaded', Inf.Loaded);
+  GiveUpAt := GetTickCount64 + 10000;
+  while (ActiveAsyncTaskCount > 0) and (GetTickCount64 < GiveUpAt) do
+    CheckSynchronize(10);
+  AssertEquals('all ended', 0, ActiveAsyncTaskCount);
+  AssertEquals('none under way', 0, FWorking);
+  AssertEquals('the one that loaded alone wrote', 1, FWrites);
 end;
 
 procedure TExtLoaderTest.ReloadAgain;

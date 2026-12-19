@@ -755,6 +755,9 @@ const
     in milliseconds: a write is short, a share that stopped answering is
     not waited for without end. }
   ExtUnloadWorkWait = 30000;
+  { How long dropping one extension waits for it, with nothing pumped: a
+    write to a disk of one's own is done by then. }
+  ExtDropWorkWait = 2000;
 
 {$I gittan.ext.jsbase.inc }
 
@@ -2613,6 +2616,9 @@ begin
   if i < 0 then
     Exit;
   ctx := Ext^.Ctx;
+  { What it began on the disk ends first, and nothing more of it begins:
+    the caller says it is not loaded. }
+  ExtDropWork(ctx, ExtDropWorkWait);
   FRegistry.RemoveContext(ctx);
   FRegistry.RemoveSettingsOf(Ext^.ExtId);
   { Its timers hold values of the context, so they go before it. }
