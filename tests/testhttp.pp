@@ -33,12 +33,12 @@ type
 
   THttpTest = class(TTestCase)
   private
+    { Started by the first Url, so a test that asks nothing has none. }
     FServer: TTestServer;
     FGiveUpAt: QWord;
     function Url(const APath: string): string;
     function GiveUp: boolean;
   protected
-    procedure SetUp; override;
     procedure TearDown; override;
   published
     procedure TestSplitHeader;
@@ -55,7 +55,12 @@ type
 
 implementation
 
+uses
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}BaseUnix{$ELSE}WinSock2{$ENDIF};
+
 const
+  { How often the server looks whether it is to stop. }
+  AcceptStepMs = 100;
   { Far beyond TestTimeout's second: WinHTTP gives a request given 1 s up
     after about 2 s, so with 2.5 s it now and then had /slow's answer
     first. The server stops waiting when the test ends, so the length
@@ -128,39 +133,57 @@ begin
   inherited Create(False);
 end;
 
-{ accept does not wake for a socket closed under it, so a connection of
-  its own lets the thread see FStopping. A server whose Create failed
-  has no thread to wait for. }
+{ The thread sees FStopping within AcceptStepMs. A connection made here to
+  wake its accept, and closed at once, did not always: a system may drop
+  one closed before it was accepted, and the thread then waited for good
+  (seen on Haiku). A server whose Create failed has no thread to wait
+  for. }
 destructor TTestServer.Destroy;
-var
-  S: longint;
-  Addr: TInetSockAddr;
 begin
   if FSocket >= 0 then
   begin
     FStopping := True;
-    S := fpSocket(AF_INET, SOCK_STREAM, 0);
-    Addr := LoopbackAddr(FPort);
-    fpConnect(S, @Addr, SizeOf(Addr));
-    CloseSocket(S);
     WaitFor;
     CloseSocket(FSocket);
   end;
   inherited Destroy;
 end;
 
+{ Whether a connection waits at ASocket, after AMs milliseconds at most. }
+function ConnectionWaits(ASocket: longint; AMs: integer): boolean;
+var
+  Fds: TFDSet;
+  {$IF NOT (DEFINED(UNIX) OR DEFINED(HAIKU))}
+  Time: TTimeVal;
+  {$ENDIF}
+begin
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  fpFD_ZERO(Fds);
+  fpFD_SET(ASocket, Fds);
+  Result := fpSelect(ASocket + 1, @Fds, nil, nil, AMs) > 0;
+  {$ELSE}
+  FD_ZERO(Fds);
+  FD_SET(TSocket(ASocket), Fds);
+  Time.tv_sec := 0;
+  Time.tv_usec := AMs * 1000;
+  Result := select(0, @Fds, nil, nil, @Time) > 0;
+  {$ENDIF}
+end;
+
 procedure TTestServer.Execute;
 var
   Client: longint;
 begin
-  repeat
+  while not FStopping do
+  begin
+    if not ConnectionWaits(FSocket, AcceptStepMs) then
+      Continue;
     Client := fpAccept(FSocket, nil, nil);
     if Client < 0 then
-      Break;
-    if not FStopping then
-      Serve(Client);
+      Continue;
+    Serve(Client);
     CloseSocket(Client);
-  until FStopping;
+  end;
 end;
 
 procedure TTestServer.Serve(AClient: longint);
@@ -228,17 +251,14 @@ end;
 
 function THttpTest.Url(const APath: string): string;
 begin
+  if FServer = nil then
+    FServer := TTestServer.Create;
   Result := Format('http://127.0.0.1:%d%s', [FServer.Port, APath]);
-end;
-
-procedure THttpTest.SetUp;
-begin
-  FServer := TTestServer.Create;
 end;
 
 procedure THttpTest.TearDown;
 begin
-  FServer.Free;
+  FreeAndNil(FServer);
 end;
 
 procedure THttpTest.TestSplitHeader;
