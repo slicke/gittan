@@ -530,9 +530,11 @@ begin
     FpClose(Fd);
   end;
   {$ELSE}
-  { FILE_APPEND_DATA alone: every write goes to the end. }
-  H := CreateFileW(PWideChar(UnicodeString(AReal)), FILE_APPEND_DATA, FILE_SHARE_READ, nil,
-    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+  { FILE_APPEND_DATA alone: every write goes to the end. Shared for
+    writing, so a second append at once waits for nothing and fails at
+    nothing, its writes after the first's. }
+  H := CreateFileW(PWideChar(UnicodeString(AReal)), FILE_APPEND_DATA,
+    FILE_SHARE_READ or FILE_SHARE_WRITE, nil, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
   if H = INVALID_HANDLE_VALUE then
     Refuse(AOp, APath + ' could not be opened: ' + SysErrorMessage(GetLastError));
   try
