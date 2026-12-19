@@ -8886,6 +8886,7 @@ procedure TRepoFrame.ApplySnapshot(const ASnap: TGittanRepoSnapshot);
 var
   Icons: array of integer;
   Texts, Actions, ActionHints: array of string;
+  Behind: array of boolean;
   i: integer;
   RepoOwner, RepoName: string;
   Branch: string;
@@ -8963,10 +8964,16 @@ begin
   SetLength(Texts, Length(FStats));
   SetLength(Actions, Length(FStats));
   SetLength(ActionHints, Length(FStats));
+  SetLength(Behind, Length(FStats));
   for i := 0 to High(FStats) do
   begin
-    { A submodule has the folder icon, as in the Submodules section. }
-    if SubmoduleAt(FStats[i].Path) >= 0 then
+    { A submodule has the folder icon, as in the Submodules section;
+      one left behind without the dot of a change, since the user
+      changed nothing. }
+    Behind[i] := SubmoduleLeftBehind(FStats[i].Path);
+    if Behind[i] then
+      Icons[i] := iconFolder
+    else if SubmoduleAt(FStats[i].Path) >= 0 then
       Icons[i] := FolderIcon(FStats[i].Kind)
     else
       Icons[i] := StatIcon(FStats[i]);
@@ -9007,7 +9014,7 @@ begin
     FSummary.SetCommit(Default(TGittanCommitLine), '', Default(TGittanSignature));
   UpdateCommitSteps;
   FSummary.SetRepository(ExtractFileName(FRepo.Root), Branch, BaseLabel, FStats, Icons,
-    Texts, Actions, ActionHints);
+    Texts, Actions, ActionHints, Behind);
   FWelcome.Visible := False;
   ShowSidebar(True);
   { The page of a submodule keeps the box; RefreshRepository shows it

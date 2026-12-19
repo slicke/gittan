@@ -98,6 +98,9 @@ type
       conflicted file; FActionRects are where they were last painted,
       FActionHot the row whose pill is under the mouse, -1 for none. }
     FRowActions, FRowActionHints: array of string;
+    { Rows that are no change of the user's, as a submodule a pull left
+      behind: left out of the header's totals and counted apart. }
+    FRowBehind: array of boolean;
     FActionRects: array of TRect;
     FActionHot: integer;
     FOnRowAction: TGittanSelectFileEvent;
@@ -303,6 +306,8 @@ type
     function CentersClean: boolean;
     function CleanText: string;
     function HeaderBlockHeight(ACanvas: TCanvas): integer;
+    {** Whether row AIndex is marked behind (FRowBehind). }
+    function RowBehind(AIndex: integer): boolean;
     function CenterBlockHeight(ACanvas: TCanvas): integer;
     procedure DrawCheck(X, Y, ASize: integer);
     procedure PaintCleanHeader(Y: integer);
@@ -331,10 +336,13 @@ type
       submodule moved between; empty for the counts. AActions holds a
       pill to show after a row's file name, '' for none; a click on it
       raises OnRowAction. AActionHints holds the tooltip of each pill,
-      '' for none. }
+      '' for none. ABehind marks the rows that are no change of the
+      user's, as a submodule a pull left behind: the header counts them
+      as behind, not in the changed files and their lines. }
     procedure SetRepository(const AName, ABranch, ABase: string;
       const AStats: TGittanFileStats; const AIcons: array of integer;
-      const ATexts, AActions, AActionHints: array of string);
+      const ATexts, AActions, AActionHints: array of string;
+      const ABehind: array of boolean);
     {** Sets the palette: the background, the text, the dim text for paths
       and counts, the hovered row, the selected row, the added and deleted
       colors, and the line color for the divider and the empty part of a
@@ -469,6 +477,7 @@ uses
 resourcestring
   rsCardNote = 'Note';
   rsOneFile = '1 changed file';
+  rsBehindCount = '%d behind';
   rsManyFiles = '%d changed files';
   rsMoreFiles = '%d more in the file tree';
   rsClean = 'Working tree clean';
@@ -592,7 +601,8 @@ end;
 
 procedure TGittanSummary.SetRepository(const AName, ABranch, ABase: string;
   const AStats: TGittanFileStats; const AIcons: array of integer;
-  const ATexts, AActions, AActionHints: array of string);
+  const ATexts, AActions, AActionHints: array of string;
+  const ABehind: array of boolean);
 var
   i: integer;
 begin
@@ -605,6 +615,9 @@ begin
   SetLength(FRowActionHints, Length(AActionHints));
   for i := 0 to High(AActionHints) do
     FRowActionHints[i] := AActionHints[i];
+  SetLength(FRowBehind, Length(ABehind));
+  for i := 0 to High(ABehind) do
+    FRowBehind[i] := ABehind[i];
   FActionRects := nil;
   SetLength(FActionRects, Length(AStats));
   FActionHot := -1;
@@ -2065,7 +2078,7 @@ end;
   divider below. Y is advanced past the header. }
 procedure TGittanSummary.PaintHeader(var Y: integer);
 var
-  X, TitleHeight, BodyHeight, TextY, IconW, Added, Deleted, i: integer;
+  X, TitleHeight, BodyHeight, TextY, IconW, Added, Deleted, Mine, i: integer;
   Heading: string;
 begin
   Canvas.Brush.Style := bsClear;
@@ -2154,21 +2167,27 @@ begin
 
   Added := 0;
   Deleted := 0;
+  Mine := 0;
   for i := 0 to High(FStats) do
-  begin
-    Inc(Added, FStats[i].Added);
-    Inc(Deleted, FStats[i].Deleted);
-  end;
+    if not RowBehind(i) then
+    begin
+      Inc(Mine);
+      Inc(Added, FStats[i].Added);
+      Inc(Deleted, FStats[i].Deleted);
+    end;
   X := Px(Pad);
   FTotalsRect := Rect(0, 0, 0, 0);
   if (Length(FStats) = 0) and not CentersClean then
     PaintCleanHeader(Y);
-  if Length(FStats) > 0 then
+  { Only rows that are behind: the dim count of them alone. }
+  if (Length(FStats) > 0) and (Mine = 0) then
+    PaintKinds(Y, X, Width - Px(Pad));
+  if Mine > 0 then
   begin
-    if Length(FStats) = 1 then
+    if Mine = 1 then
       Heading := rsOneFile
     else
-      Heading := Format(rsManyFiles, [Length(FStats)]);
+      Heading := Format(rsManyFiles, [Mine]);
     { The totals are a chip while a click drops what the change is made
       of, filled under the mouse as the branch chip is. }
     if Assigned(FOnTotalsClick) then
@@ -2234,13 +2253,17 @@ procedure TGittanSummary.PaintKinds(Y, ALeft, ARight: integer);
 var
   Counts: array[TGittanChangeKind] of integer;
   Kind: TGittanChangeKind;
-  i, X, BodyHeight, Total: integer;
+  i, X, BodyHeight, Total, Behind: integer;
   KindText: string;
 begin
   for Kind := Low(Kind) to High(Kind) do
     Counts[Kind] := 0;
+  Behind := 0;
   for i := 0 to High(FStats) do
-    Inc(Counts[FStats[i].Kind]);
+    if RowBehind(i) then
+      Inc(Behind)
+    else
+      Inc(Counts[FStats[i].Kind]);
   Canvas.Font.Color := FDim;
   BodyHeight := Canvas.TextHeight('Xg');
   Total := 0;
@@ -2248,6 +2271,9 @@ begin
     if Counts[Kind] > 0 then
       Inc(Total, Px(DotSize) + Px(Gap) div 2 + Canvas.TextWidth(Format(KindCount[Kind],
         [Counts[Kind]])) + Px(Gap));
+  if Behind > 0 then
+    Inc(Total, Px(DotSize) + Px(Gap) div 2 + Canvas.TextWidth(Format(rsBehindCount,
+      [Behind])) + Px(Gap));
   Dec(Total, Px(Gap));
   if (Total <= 0) or (ALeft + Total > ARight) then
     Exit;
@@ -2267,6 +2293,24 @@ begin
       Canvas.TextOut(X, Y, KindText);
       Inc(X, Canvas.TextWidth(KindText) + Px(Gap));
     end;
+  { The behind ones last, with a dim dot: nothing the user changed. }
+  if Behind > 0 then
+  begin
+    Canvas.Pen.Style := psClear;
+    Canvas.Brush.Style := bsSolid;
+    Canvas.Brush.Color := FDim;
+    Canvas.Ellipse(X, Y + (BodyHeight - Px(DotSize)) div 2, X + Px(DotSize),
+      Y + (BodyHeight + Px(DotSize)) div 2);
+    Canvas.Pen.Style := psSolid;
+    Canvas.Brush.Style := bsClear;
+    Inc(X, Px(DotSize) + Px(Gap) div 2);
+    Canvas.TextOut(X, Y, Format(rsBehindCount, [Behind]));
+  end;
+end;
+
+function TGittanSummary.RowBehind(AIndex: integer): boolean;
+begin
+  Result := (AIndex <= High(FRowBehind)) and FRowBehind[AIndex];
 end;
 
 { The bars of the rows share the width: a sixth of it, within bounds. }

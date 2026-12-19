@@ -363,7 +363,8 @@ begin
       Node := FSubTree.Items.AddChild(nil, SubmoduleRowText(i));
       Node.Data := Pointer(PtrInt(i + 1));
       j := StatIndexOf(FSubmodules[i].Path);
-      if j >= 0 then
+      { One left behind is no change of the user's: no dot. }
+      if (j >= 0) and not ((i <= High(FSubChanges)) and FSubChanges[i].LeftBehind) then
         RowIcon := FolderIcon(FStats[j].Kind)
       else
         RowIcon := iconFolder;
