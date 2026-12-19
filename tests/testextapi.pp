@@ -702,8 +702,10 @@ begin
   AssertEquals('on GitHub now', 'GitHub:gh:true',
     EvalIn(Info^.Ctx, 'var i = Gittan.forge.info(); i.name + ":" + i.cli + ":" + i.ready'));
   { git stands in for gh: "status" is a command of both, and git's
-    names the branch only in a repository. }
-  EvalIn(Info^.Ctx, 'Gittan.forges.gh.run(["status"]).then(function (r) {' +
+    names the branch only in a repository. In the form for scripts,
+    whose "# branch.head" is the same in every language: the forge's
+    command runs in the user's, and git said "På grenen main". }
+  EvalIn(Info^.Ctx, 'Gittan.forges.gh.run(["status", "--porcelain=v2", "--branch"]).then(function (r) {' +
     'globalThis.inRepo = String(r.stdout.indexOf("branch") >= 0); }, function (e) { globalThis.inRepo = "rejected:" + e; });' +
     'Gittan.forge.cli(["--version"]).then(function (r) { globalThis.ver = "ran"; },' +
     'function (e) { globalThis.ver = String((e && e.message) || e); });' +
