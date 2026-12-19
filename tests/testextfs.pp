@@ -34,6 +34,7 @@ type
     procedure TestListAndStat;
     procedure TestMkdir;
     procedure TestRemove;
+    procedure TestReadOnly;
   end;
 
 implementation
@@ -316,6 +317,42 @@ begin
   Refused([P('in')], 'remove', P('out/keep'));
   Refused([P('in')], 'remove', P('in/../out/keep'));
   AssertTrue('kept', FileExists(P('out/keep')));
+end;
+
+{ A pattern marked (read) may be read, listed and looked at, not written,
+  made or removed; one without the mark beside it still may. }
+procedure TExtFsTest.TestReadOnly;
+var
+  Pattern, Msg: string;
+  S: TStringArray;
+begin
+  AssertTrue('marked', ExtSplitPathEntry(' ~/x  (READ) ', Pattern));
+  AssertEquals('its pattern', '~/x', Pattern);
+  AssertFalse('a name that ends like it', ExtSplitPathEntry('/a/x(read)', Pattern));
+  AssertEquals('kept whole', '/a/x(read)', Pattern);
+  AssertFalse('unmarked', ExtSplitPathEntry('~/x', Pattern));
+
+  Put('in/a.txt', 'a');
+  ForceDirectories(P('in/sub'));
+  S := Arr([P('in') + ' (read)', P('in/sub')]);
+  AssertTrue('read scope', ExtPathInScope(S, FReal + PathDelim + 'in'));
+  AssertFalse('no write scope', ExtPathInScope(S, FReal + PathDelim + 'in', True));
+  AssertEquals('read', 'a', ReadText([P('in') + ' (read)'], P('in/a.txt')));
+  Op([P('in') + ' (read)'], 'list', P('in'));
+  Op([P('in') + ' (read)'], 'stat', P('in/a.txt'));
+  Msg := Refused([P('in') + ' (read)'], 'write', P('in/a.txt'), 'b');
+  AssertTrue('says it may be read: ' + Msg, Pos('may only be read', Msg) > 0);
+  Refused([P('in') + ' (read)'], 'append', P('in/a.txt'), 'b');
+  Refused([P('in') + ' (read)'], 'mkdir', P('in/x'));
+  Msg := Refused([P('in') + ' (read)'], 'remove', P('in/a.txt'));
+  AssertTrue('remove too: ' + Msg, Pos('may only be read', Msg) > 0);
+  AssertEquals('untouched', 'a', ReadFileToString(P('in/a.txt')));
+  AssertFalse('nothing made', DirectoryExists(P('in/x')));
+  Msg := Refused([P('in') + ' (read)'], 'write', P('out/a.txt'), 'b');
+  AssertTrue('outside is outside: ' + Msg, Pos('outside', Msg) > 0);
+  { The folder without the mark inside the read-only one. }
+  Op([P('in') + ' (read)', P('in/sub')], 'write', P('in/sub/b.txt'), 'b');
+  AssertEquals('written', 'b', ReadFileToString(P('in/sub/b.txt')));
 end;
 
 initialization

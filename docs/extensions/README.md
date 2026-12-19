@@ -160,6 +160,15 @@ Gittan.fs.remove("~/notes/old.md");  // a file, a link or an empty folder
 
 `@paths` takes patterns separated by commas, on one line or several. Each is absolute or starts with `~`, the home folder. A pattern names a file or a folder and everything in it, and `*` and `?` are wildcards (`*` also matches across folders: `~/notes/*.md` takes the `.md` files in subfolders too). `fs` needs `@paths`. An extension that should reach every file says `@paths ~` or `@paths /`, and the question names that.
 
+A pattern followed by `(read)` may only be read: `readText`, `list`, `stat` and `exists` work there, while `writeText`, `appendText`, `mkdir` and `remove` are rejected with "may only be read". The question marks such a path as read only.
+
+```js
+/* @perms fs
+   @paths ~/notes, ~/.config/someapp (read) */
+```
+
+A folder without the mark inside a read-only one may still be written.
+
 A path given to `Gittan.fs` is absolute or starts with `~`. Before it is checked, Gittan follows every symbolic link on the way and takes `..` back over the real folder, so a link inside `~/notes` that leads elsewhere cannot be used to get out. `remove` takes a link itself, not what it leads to. Text is read and written as UTF-8, and `readText` reads at most 32 MB. Every call comes back as a promise and is rejected with an `Error` that says what is wrong: outside `@paths`, nothing there, a folder where a file was expected.
 
 `fs` does not make the other permissions smaller. An extension with `exec` can run any program, and so reach any file, whatever its `@paths` says. Ask for `fs` instead of `exec` when files are all an extension needs.

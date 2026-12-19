@@ -57,7 +57,8 @@ const
      'Read Gittan''s own settings',
      'Use your account on the forge through its tool (gh): read and change whatever the ' +
      'account may',
-     'Read, write and remove files and folders in these paths, outside the repositories too');
+     'Read files and folders in these paths, outside the repositories too, and write and ' +
+     'remove them where they are not read only');
 
 {** Parse the leading /* ... */ block from an extension source. A UTF-8 BOM
     and a single compiler-emitted "use strict"; prologue line are tolerated

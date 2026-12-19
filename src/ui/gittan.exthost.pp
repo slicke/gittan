@@ -56,7 +56,7 @@ type
 implementation
 
 uses
-  gittan.askdlg, gittan.app;
+  gittan.askdlg, gittan.app, gittan.ext.fs;
 
 resourcestring
   rsExtMessage = 'Extension';
@@ -69,6 +69,7 @@ resourcestring
   rsExtPermText = '%s' + LineEnding + LineEnding + 'File: %s' + LineEnding;
   rsExtPermAuthor = 'Author: %s' + LineEnding;
   rsExtPermRequested = LineEnding + 'It asks for:' + LineEnding;
+  rsExtPermReadOnly = ' (read only)';
   rsExtPermBaseline = LineEnding + 'Every extension may %s.' + LineEnding +
     LineEnding + 'Load it with these permissions? Gittan asks again when the file changes.';
   rsExtPermAllow = 'Load';
@@ -261,7 +262,7 @@ end;
 function TGittanExtUIHost.AskPermission(const AName, AFile, AAuthor: string;
   const ARequested: TExtPermSet; const APaths: TStringArray): boolean;
 var
-  Text, Path: string;
+  Text, Path, Pattern: string;
   g: TExtPermGroup;
 begin
   Text := Format(rsExtPermText, [AName, ExtractFileName(AFile)]);
@@ -274,7 +275,10 @@ begin
       Text := Text + '  • ' + PermGroupName[g] + ': ' + PermGroupDesc[g] + LineEnding;
       if g = epFs then
         for Path in APaths do
-          Text := Text + '      ' + Path + LineEnding;
+          if ExtSplitPathEntry(Path, Pattern) then
+            Text := Text + '      ' + Pattern + rsExtPermReadOnly + LineEnding
+          else
+            Text := Text + '      ' + Pattern + LineEnding;
     end;
   Text := Text + Format(rsExtPermBaseline, [LowerCase(PermGroupDesc[epUI]) + ' and ' +
     LowerCase(PermGroupDesc[epTimers])]);

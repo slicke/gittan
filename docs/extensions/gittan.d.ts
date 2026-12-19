@@ -54,7 +54,7 @@ declare namespace Gittan {
 
   interface FsEntry { name: string; dir: boolean; link: boolean; size: number; modified: string | null }
   interface FsStat { dir: boolean; file: boolean; link: boolean; size: number; modified: string | null }
-  /** Needs fs, and only in the files and folders of @paths. A path is absolute or starts with ~; links are followed before it is checked. Rejected with an Error that says why. */
+  /** Needs fs, and only in the files and folders of @paths. A path is absolute or starts with ~; links are followed before it is checked. writeText, appendText, mkdir and remove need a pattern without (read). Rejected with an Error that says why. */
   const fs: {
     readText(path: string): Promise<string>;
     writeText(path: string, text: string): Promise<void>;

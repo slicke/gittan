@@ -29,19 +29,28 @@ const
   relative path, a NUL or too many links. }
 function ExtRealPath(const APath: string; out AReal, AError: string): boolean;
 
-{** Whether the real path AReal is in APatterns (@paths): a pattern names
-  a file or a folder and everything in it, with * and ? as wildcards
-  (* also across folders); ~ is the home folder, and the folders of a
-  pattern before its first wildcard are taken to their real paths.
-  False when APatterns is empty. }
-function ExtPathInScope(const APatterns: TStringArray; const AReal: string): boolean;
+{** Whether the real path AReal is in APatterns (@paths), for writing
+  when AWrite: a pattern names a file or a folder and everything in it,
+  with * and ? as wildcards (* also across folders); ~ is the home
+  folder, and the folders of a pattern before its first wildcard are
+  taken to their real paths. A pattern that ends in (read) is left out
+  for writing. False when APatterns is empty. }
+function ExtPathInScope(const APatterns: TStringArray; const AReal: string;
+  AWrite: boolean = False): boolean;
 
-{** Whether APattern can be one of @paths: absolute or starting with ~. }
-function ExtIsPathPattern(const APattern: string): boolean;
+{** The pattern of an entry of @paths without its (read) mark, and
+  whether it had one: then the files there may be read, listed and
+  looked at, but not written, made or removed. }
+function ExtSplitPathEntry(const AEntry: string; out APattern: string): boolean;
+
+{** Whether AEntry can be one of @paths: absolute or starting with ~,
+  with or without (read). }
+function ExtIsPathPattern(const AEntry: string): boolean;
 
 {** Does AOp on APath for an extension whose @paths are APatterns, AData
   the text of write and append, and gives an object with the answer in
-  value, as JSON: read (the text), write and append (null), list (the
+  value, as JSON (write, append, mkdir and remove need a pattern without
+  (read)): read (the text), write and append (null), list (the
   entries by name, each with name, dir, link, size and modified), stat
   (dir, file, link, size and modified; null for nothing there), mkdir
   (null; the folders on the way
@@ -93,9 +102,29 @@ begin
   {$ENDIF}
 end;
 
-function ExtIsPathPattern(const APattern: string): boolean;
+function ExtSplitPathEntry(const AEntry: string; out APattern: string): boolean;
+const
+  Mark = '(read)';
+var
+  S: string;
 begin
-  Result := (APattern <> '') and ((APattern[1] = '~') or IsAbsolute(ExpandHome(APattern)));
+  S := Trim(AEntry);
+  { A blank before the mark, so a file named x(read) is a pattern. }
+  Result := (Length(S) > Length(Mark)) and
+    SameText(Copy(S, Length(S) - Length(Mark) + 1, Length(Mark)), Mark) and
+    (S[Length(S) - Length(Mark)] in [' ', #9]);
+  if Result then
+    APattern := Trim(Copy(S, 1, Length(S) - Length(Mark)))
+  else
+    APattern := S;
+end;
+
+function ExtIsPathPattern(const AEntry: string): boolean;
+var
+  Pattern: string;
+begin
+  ExtSplitPathEntry(AEntry, Pattern);
+  Result := (Pattern <> '') and ((Pattern[1] = '~') or IsAbsolute(ExpandHome(Pattern)));
 end;
 
 { The root of the absolute path APath (/, C:\ or \\server\share\) and the
@@ -294,16 +323,19 @@ begin
   end;
 end;
 
-function ExtPathInScope(const APatterns: TStringArray; const AReal: string): boolean;
+function ExtPathInScope(const APatterns: TStringArray; const AReal: string;
+  AWrite: boolean): boolean;
 var
-  Pattern, Real, Path, Parent: string;
+  Entry, Pattern, Real, Path, Parent: string;
   Resolved: TStringArray;
   i: integer;
 begin
   Result := False;
   Resolved := nil;
-  for Pattern in APatterns do
+  for Entry in APatterns do
   begin
+    if ExtSplitPathEntry(Entry, Pattern) and AWrite then
+      Continue;
     Real := RealPattern(Pattern);
     if Real <> '' then
       Resolved := Concat(Resolved, [Real]);
@@ -360,8 +392,19 @@ begin
   raise Exception.Create('Gittan.fs.' + AOp + ': ' + AText);
 end;
 
-{ The real path of APath, in scope, or an exception. }
-function ScopedPath(const APatterns: TStringArray; const AOp, APath: string): string;
+{ Refuses APath, whose real path AReal is not in scope for AWrite: one
+  that may be read is said to be so. }
+procedure RefuseScope(const APatterns: TStringArray; const AOp, APath, AReal: string;
+  AWrite: boolean);
+begin
+  if AWrite and ExtPathInScope(APatterns, AReal, False) then
+    Refuse(AOp, APath + ' may only be read (@paths)');
+  Refuse(AOp, APath + ' is outside the paths this extension may use (@paths)');
+end;
+
+{ The real path of APath, in scope for AWrite, or an exception. }
+function ScopedPath(const APatterns: TStringArray; const AOp, APath: string;
+  AWrite: boolean): string;
 var
   Err: string;
 begin
@@ -369,8 +412,8 @@ begin
     Refuse(AOp, 'a path is expected');
   if not ExtRealPath(APath, Result, Err) then
     Refuse(AOp, Err);
-  if not ExtPathInScope(APatterns, Result) then
-    Refuse(AOp, APath + ' is outside the paths this extension may use (@paths)');
+  if not ExtPathInScope(APatterns, Result, AWrite) then
+    RefuseScope(APatterns, AOp, APath, Result, AWrite);
 end;
 
 function ReadText(const AOp, AReal, APath: string): TJSONData;
@@ -486,7 +529,7 @@ begin
   Dir := AReal;
   while not DirectoryExists(Dir) do
   begin
-    if not ExtPathInScope(APatterns, Dir) then
+    if not ExtPathInScope(APatterns, Dir, True) then
       Refuse(AOp, 'the folder ' + Dir + ' it would make is outside the paths this ' +
         'extension may use (@paths)');
     if ExtractFileDir(ExcludeTrailingPathDelimiter(Dir)) = Dir then
@@ -513,8 +556,8 @@ begin
   if not ExtRealPath(ExtractFileDir(Path), Dir, Err) then
     Refuse(AOp, Err);
   Target := JoinPath(Dir, Name);
-  if not ExtPathInScope(APatterns, Target) then
-    Refuse(AOp, APath + ' is outside the paths this extension may use (@paths)');
+  if not ExtPathInScope(APatterns, Target, True) then
+    RefuseScope(APatterns, AOp, APath, Target, True);
   IsLink := LinkTarget(Target, Ignored);
   if IsLink then
   begin
@@ -554,7 +597,8 @@ begin
   end
   else
   begin
-    Real := ScopedPath(APatterns, AOp, APath);
+    Real := ScopedPath(APatterns, AOp, APath,
+      (AOp = 'write') or (AOp = 'append') or (AOp = 'mkdir'));
     if AOp = 'read' then
       Value := ReadText(AOp, Real, APath)
     else if (AOp = 'write') or (AOp = 'append') then

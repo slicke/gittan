@@ -17,7 +17,7 @@
 - VoiceOver on macOS reads the Commit and Compose buttons as buttons, with their caption and what their tooltip says, and presses them. Before, they and the rest of the window were hidden from it below the window itself.
 - A syntax theme of Gittan's own under View > Syntax Theme and in the settings: Gittan, in the colors of the new icon, with red and green left to the diff.
 
-- Extensions can read and write files outside the repositories with the new `fs` permission and `Gittan.fs`, but only in the files and folders their `@paths` names. Gittan lists those paths when it asks you for the permission, follows symbolic links before it checks a path, and shows the paths on the Extensions page of the settings.
+- Extensions can read and write files outside the repositories with the new `fs` permission and `Gittan.fs`, but only in the files and folders their `@paths` names; a path marked `(read)` may only be read. Gittan lists those paths when it asks you for the permission, follows symbolic links before it checks a path, and shows the paths on the Extensions page of the settings.
 
 ### Changed
 

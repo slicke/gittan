@@ -310,6 +310,15 @@ begin
   AssertEquals('paths', '~/notes|/tmp/x*|~', string.Join('|', manifest.Paths));
 
   manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
+    '@perms fs' + LineEnding + '@paths ~/notes, ~/.config/app (read)' + LineEnding + '*/');
+  AssertTrue('read only: ' + manifest.ErrorMessage, manifest.IsValid);
+  AssertEquals('kept as written', '~/notes|~/.config/app (read)',
+    string.Join('|', manifest.Paths));
+  manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
+    '@perms fs' + LineEnding + '@paths (read)' + LineEnding + '*/');
+  AssertFalse('a mark alone', manifest.IsValid);
+
+  manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
     '@perms fs' + LineEnding + '*/');
   AssertFalse('fs without @paths', manifest.IsValid);
   manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
