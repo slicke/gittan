@@ -1382,8 +1382,8 @@ begin
   { The banner: a ribbon from the top edge with a notch at its foot, in
     the accent with a white globe while the forge view is shown, else a
     little of the text color in the background, a little more under the
-    mouse, as on macOS: the tab fill is the background itself in the
-    light theme. }
+    mouse, with a thin edge, as on macOS: the tab fill is the background
+    itself in the light theme. }
   if FForgeVisible then
   begin
     R := FForgeRect;
@@ -1400,6 +1400,16 @@ begin
     Canvas.Polygon([Types.Point(R.Left, R.Top), Types.Point(R.Right - 1, R.Top),
       Types.Point(R.Right - 1, R.Bottom), Types.Point((R.Left + R.Right) div 2, R.Bottom - W),
       Types.Point(R.Left, R.Bottom)]);
+    { A thin edge down its sides and along the notch, not the top, which
+      is the window's, as on macOS: it hangs over the bar rather than
+      lying in it. }
+    if not FForgeShown then
+    begin
+      Canvas.Pen.Color := MixColor(Canvas.Brush.Color, FText, 0.14);
+      Canvas.Polyline([Types.Point(R.Left, R.Top), Types.Point(R.Left, R.Bottom),
+        Types.Point((R.Left + R.Right) div 2, R.Bottom - W),
+        Types.Point(R.Right - 1, R.Bottom), Types.Point(R.Right - 1, R.Top)]);
+    end;
     L := Scale96ToForm(ForgeIconSize);
     if FAvatar.HasImage then
     begin
