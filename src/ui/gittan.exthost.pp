@@ -56,10 +56,11 @@ type
 implementation
 
 uses
-  gittan.askdlg, gittan.app, gittan.ext.fs;
+  StrUtils, gittan.askdlg, gittan.app, gittan.ext.fs;
 
 resourcestring
   rsExtMessage = 'Extension';
+  rsExtNamedTitle = '%s: %s';
   rsExtQuestion = 'Extension question';
   rsExtOK = 'OK';
   rsExtFrom = 'From the extension %s';
@@ -420,9 +421,13 @@ begin
     AskDlgFrom(rsExtMessage, Text, Kind, [mrOK, 'IsDefault', 'IsCancel'], FromLine(AName));
     Exit;
   end;
+  { The banner names whose message it is, unless the title does. }
+  Text := ATitle;
+  if (AName <> '') and not AnsiStartsText(AName, Text) then
+    Text := Format(rsExtNamedTitle, [AName, Text]);
   Frame := FrameOf(ARoot);
   if Frame <> nil then
-    Frame.ExtNotify(ATitle, ADetail, AError);
+    Frame.ExtNotify(Text, ADetail, AError);
 end;
 
 procedure TGittanExtUIHost.OpenFile(const ARoot, APath: string; ALine: integer);

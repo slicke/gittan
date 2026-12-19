@@ -364,10 +364,19 @@ begin
     FExtEarlyDetails[n] := ADetail;
     FExtEarlyErrors[n] := AError;
   end;
+  ExtBanner(ATitle, ADetail, AError);
+end;
+
+{ An extension's message in the banner, marked with the puzzle piece; a
+  note closes itself as BannerInfo's do. }
+procedure TRepoFrame.ExtBanner(const ATitle, ADetail: string; AError: boolean);
+begin
+  MarkNews;
+  FBanner.DetailFont.Assign(Edit.Font);
   if AError then
-    BannerError(ATitle, ADetail)
+    FBanner.AddExtension(ATitle, ADetail, bkError)
   else
-    BannerInfo(ATitle, ADetail);
+    FBanner.AddExtension(ATitle, ADetail, bkInfo, BannerInfoSeconds);
 end;
 
 procedure TRepoFrame.ShowExtEarly;
@@ -375,10 +384,7 @@ var
   i: integer;
 begin
   for i := 0 to High(FExtEarlyTitles) do
-    if FExtEarlyErrors[i] then
-      BannerError(FExtEarlyTitles[i], FExtEarlyDetails[i])
-    else
-      BannerInfo(FExtEarlyTitles[i], FExtEarlyDetails[i]);
+    ExtBanner(FExtEarlyTitles[i], FExtEarlyDetails[i], FExtEarlyErrors[i]);
   FExtEarlyTitles := nil;
   FExtEarlyDetails := nil;
   FExtEarlyErrors := nil;

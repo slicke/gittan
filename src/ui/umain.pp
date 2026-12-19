@@ -2984,6 +2984,7 @@ type
     procedure ExtNotify(const ATitle, ADetail: string; AError: boolean);
     {** Shows again what ExtNotify kept before a repository was open. }
     procedure ShowExtEarly;
+    procedure ExtBanner(const ATitle, ADetail: string; AError: boolean);
     {** A card of an extension under a line of the change view, and the
       cards of the extension AExtId (every extension's for '') dropped. }
     procedure ExtAddCard(const ACard: TGittanReviewThread);

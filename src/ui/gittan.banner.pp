@@ -14,7 +14,9 @@ unit gittan.banner;
   click on it unfolds them as a list under the row, the newest first:
   a click on one shows it in place of the one in view, its cross closes
   it, and Close All closes every message. The list and Details do not
-  unfold at once. A message can
+  unfold at once. A message from an extension (AddExtension) has the
+  puzzle piece in its tone in place of the disc, as what extensions add
+  is marked elsewhere. A message can
   carry an action, a link by the close button that runs its handler and
   closes the message (Push after a commit, say). An error stays
   until it is closed; a message given seconds closes itself after them,
@@ -47,6 +49,8 @@ type
       Seconds: integer;
       Action: string;
       OnAction: TNotifyEvent;
+      { From an extension: the puzzle piece in place of the disc. }
+      Extension: boolean;
     end;
 
     TPart = (bpNone, bpAction, bpDetails, bpCopy, bpClose, bpMore, bpRow, bpRowClose,
@@ -82,6 +86,9 @@ type
     function Unfoldable: boolean;
     function PartAt(X, Y: integer): TPart;
     procedure DrawIcon(X, Y: integer; AColor: TColor; AKind: TGittanBannerKind);
+    procedure DrawMark(X, Y: integer; AColor: TColor; const AItem: TItem);
+    procedure AddItem(const ATitle, ADetail: string; AKind: TGittanBannerKind;
+      ASeconds: integer; const AAction: string; AOnAction: TNotifyEvent; AExtension: boolean);
     procedure Changed;
   protected
     procedure DoAutoAdjustLayout(const AMode: TLayoutAdjustmentPolicy;
@@ -110,6 +117,10 @@ type
       button that closes the message and calls AOnAction. }
     procedure AddAction(const ATitle, ADetail: string; AKind: TGittanBannerKind;
       ASeconds: integer; const AAction: string; AOnAction: TNotifyEvent);
+    {** Shows a message of an extension as Add does, marked with the
+      puzzle piece. }
+    procedure AddExtension(const ATitle, ADetail: string; AKind: TGittanBannerKind;
+      ASeconds: integer = 0);
     {** Closes every message whose action calls AOnAction (an offer that
       a newer one replaces), showing what is left. }
     procedure CloseAction(AOnAction: TNotifyEvent);
@@ -127,7 +138,7 @@ type
 implementation
 
 uses
-  Math, Clipbrd, gittan.textfit, gittan.terminal, gittan.theme;
+  Math, Clipbrd, gittan.textfit, gittan.terminal, gittan.theme, gittan.puzzle;
 
 resourcestring
   rsBannerCopy = 'Copy';
@@ -200,6 +211,18 @@ end;
 procedure TGittanBanner.AddAction(const ATitle, ADetail: string;
   AKind: TGittanBannerKind; ASeconds: integer; const AAction: string;
   AOnAction: TNotifyEvent);
+begin
+  AddItem(ATitle, ADetail, AKind, ASeconds, AAction, AOnAction, False);
+end;
+
+procedure TGittanBanner.AddExtension(const ATitle, ADetail: string;
+  AKind: TGittanBannerKind; ASeconds: integer);
+begin
+  AddItem(ATitle, ADetail, AKind, ASeconds, '', nil, True);
+end;
+
+procedure TGittanBanner.AddItem(const ATitle, ADetail: string; AKind: TGittanBannerKind;
+  ASeconds: integer; const AAction: string; AOnAction: TNotifyEvent; AExtension: boolean);
 var
   Item: TItem;
   Detail: string;
@@ -211,7 +234,7 @@ begin
     Detail := TerminalPlainText(Detail);
   if (Length(FItems) > 0) and (Current.Title = ATitle) and
     (Current.Detail = Detail) and (Current.Kind = AKind) and
-    (Current.Action = AAction) then
+    (Current.Action = AAction) and (Current.Extension = AExtension) then
   begin
     ShowCurrent;
     Exit;
@@ -224,6 +247,7 @@ begin
   Item.Seconds := ASeconds;
   Item.Action := AAction;
   Item.OnAction := AOnAction;
+  Item.Extension := AExtension;
   Insert(Item, FItems, Length(FItems));
   ShowCurrent;
 end;
@@ -432,6 +456,16 @@ begin
   Canvas.Pen.Width := 1;
 end;
 
+{ The disc, or for an extension's message the puzzle piece, in the
+  tone. }
+procedure TGittanBanner.DrawMark(X, Y: integer; AColor: TColor; const AItem: TItem);
+begin
+  if AItem.Extension then
+    PaintPuzzle(Canvas, X, Y, Px(IconSize), AColor)
+  else
+    DrawIcon(X, Y, AColor, AItem.Kind);
+end;
+
 procedure TGittanBanner.Paint;
 var
   Item: TItem;
@@ -466,7 +500,7 @@ var
         Canvas.Pen.Style := psSolid;
       end;
       RowTone := ToneOf(FItems[Idx].Kind);
-      DrawIcon(Px(Pad), R.Top + (Px(ListRow) - Px(IconSize)) div 2, RowTone, FItems[Idx].Kind);
+      DrawMark(Px(Pad), R.Top + (Px(ListRow) - Px(IconSize)) div 2, RowTone, FItems[Idx]);
       CR := RowCloseRect(Row);
       if (FHotRow = Row) and (FHotPart = bpRowClose) then
       begin
@@ -564,7 +598,7 @@ begin
   Canvas.Font := Font;
   TextY := (Px(RowHeight) - Canvas.TextHeight('Xg')) div 2;
   FCloseAllRect := Rect(0, 0, 0, 0);
-  DrawIcon(Px(Pad), (Px(RowHeight) - Px(IconSize)) div 2, Tone, Item.Kind);
+  DrawMark(Px(Pad), (Px(RowHeight) - Px(IconSize)) div 2, Tone, Item);
 
   { The close button at the right end, then the count, the action, Copy
     and Details leftward. }
