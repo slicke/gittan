@@ -49,6 +49,7 @@ type
     procedure TestRunsWhatWasRead;
     procedure TestQueuedImportRunsWhatWasRead;
     procedure TestNoReloadDuringUnload;
+    procedure TestUnaskedSaid;
   end;
 
 implementation
@@ -228,6 +229,24 @@ begin
   AssertTrue('says why: ' + Inf.Error, Inf.Error <> '');
   AssertEquals('reported', 1, FHost.Errors.Count);
   AssertEquals('not run', '', FHost.Alerts.CommaText);
+end;
+
+{ An extension that uses Gittan.fs without fs in @perms still loads, and
+  the loader says what it leaves out, in a banner and in its info. }
+procedure TExtLoaderTest.TestUnaskedSaid;
+var
+  Inf: TGittanExtInfo;
+begin
+  Put('journal.js', '/* @name Journal */' + LineEnding +
+    'Gittan.commands.register({id: "c", title: "C", run: function () { Gittan.fs.readText("~/x"); }});');
+  Put('fine.js', '/* @name Fine */ Gittan.alert("fine");');
+  FLoader.Load;
+  AssertTrue('loaded', FLoader.FindInfo('journal', Inf) and Inf.Loaded);
+  AssertEquals('what it leaves out', 'Gittan.fs needs fs', Inf.Unasked);
+  AssertEquals('said once: ' + FHost.Errors.Text, 1, FHost.Errors.Count);
+  AssertTrue('by name', Pos('Journal uses what it does not ask for', FHost.Errors[0]) = 1);
+  AssertTrue('and what', Pos('Gittan.fs needs fs', FHost.Errors[0]) > 0);
+  AssertTrue('the other has nothing', FLoader.FindInfo('fine', Inf) and (Inf.Unasked = ''));
 end;
 
 procedure TExtLoaderTest.TestPermissionAskedAndKept;

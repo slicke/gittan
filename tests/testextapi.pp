@@ -33,7 +33,8 @@ type
     FEngine: TGittanExtEngine;
     FRepo: TGittanRepo;
     procedure Git(const AArgs: array of string);
-    function Load(const AName, AScript: string; AGranted: TExtPermSet): PExtContextInfo;
+    function Load(const AName, AScript: string; AGranted: TExtPermSet;
+      const APaths: TStringArray = nil): PExtContextInfo;
     function EvalIn(ctx: JSContext; const ASrc: string): string;
     { Runs the engine's queue and the thread's Synchronize until AExpr
       is true in ctx, or a few seconds pass. }
@@ -60,6 +61,7 @@ type
     procedure TestUiNatives;
     procedure TestUiMessage;
     procedure TestForge;
+    procedure TestFs;
   end;
 
 implementation
@@ -143,7 +145,8 @@ begin
   RemoveTree(FDir);
 end;
 
-function TExtApiTest.Load(const AName, AScript: string; AGranted: TExtPermSet): PExtContextInfo;
+function TExtApiTest.Load(const AName, AScript: string; AGranted: TExtPermSet;
+  const APaths: TStringArray): PExtContextInfo;
 var
   FileName, Res: string;
   Lines: TStringList;
@@ -159,6 +162,7 @@ begin
   Result := FEngine.NewExtensionContext(ExtIdFromPath(FileName), FileName,
     HashScript(AScript), AName, 'tests', AGranted);
   AssertNotNull('context', Result);
+  Result^.Paths := APaths;
   FEngine.BeginRegistration(Result);
   try
     RegisterGittanApi(FEngine, Result, FSettings);
@@ -732,6 +736,39 @@ begin
     EvalIn(Info^.Ctx, 'globalThis.nogh'));
   FSettings.HostingEnabled := False;
   AssertEquals('off in the settings', 'false', EvalIn(Info^.Ctx, 'String(Gittan.forge.info().ready)'));
+end;
+
+{ Gittan.fs in the folder of @paths, refused outside it, and its
+  native out of the script's reach, so it cannot name another scope. }
+procedure TExtApiTest.TestFs;
+var
+  Info, Bare: PExtContextInfo;
+  Notes: string;
+begin
+  Notes := IncludeTrailingPathDelimiter(FDir) + 'notes';
+  ForceDirectories(Notes);
+  Info := Load('notes',
+    'var N = ' + '"' + StringToJSONString(Notes) + '";' +
+    'var O = ' + '"' + StringToJSONString(FRepoDir) + '";' +
+    'globalThis.log = [];' +
+    'Gittan.fs.writeText(N + "/a.txt", "hello")' +
+    '.then(function () { return Gittan.fs.appendText(N + "/a.txt", " world"); })' +
+    '.then(function () { return Gittan.fs.readText(N + "/a.txt"); })' +
+    '.then(function (t) { log.push(t); return Gittan.fs.list(N); })' +
+    '.then(function (l) { log.push(l.map(function (e) { return e.name; }).join(",")); return Gittan.fs.exists(N + "/b"); })' +
+    '.then(function (e) { log.push(String(e)); return Gittan.fs.readText(O + "/a.txt"); })' +
+    '.then(function () { log.push("read outside"); }, function (e) { log.push(e instanceof Error ? "refused" : "?"); })' +
+    '.then(function () { globalThis.done = true; });',
+    PermBaseline + [epFs], [Notes]);
+  WaitFor(Info^.Ctx, 'globalThis.done', 'JSON.stringify(log)');
+  AssertEquals('round trip', '["hello world","a.txt","false","refused"]',
+    EvalIn(Info^.Ctx, 'JSON.stringify(log)'));
+  AssertEquals('the native is taken', 'undefined', EvalIn(Info^.Ctx, 'typeof fsRun'));
+  AssertEquals('its paths', '1', EvalIn(Info^.Ctx, 'String(Gittan.fs.paths.length)'));
+  AssertEquals('listed', 'ui,timers,fs', EvalIn(Info^.Ctx, 'Gittan.api.permissions.join(",")'));
+  AssertEquals('no repo', 'undefined', EvalIn(Info^.Ctx, 'typeof Gittan.repo'));
+  Bare := Load('bare', '', PermBaseline);
+  AssertEquals('no fs', 'undefined', EvalIn(Bare^.Ctx, 'typeof Gittan.fs'));
 end;
 
 initialization

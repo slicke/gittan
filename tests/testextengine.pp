@@ -25,6 +25,8 @@ type
     { Each permission prompt as "name|author|perms", each banner as
       "title|detail|0 or 1" and each card as "path|line|text|severity|ext". }
     Asked, Notified, Cards: TStringList;
+    { The @paths of the last question. }
+    AskedPaths: string;
     { Each answer of a tab or an operation as "seq|ext|json". }
     Delivered: TStringList;
     { What ForgeViewForge answers. }
@@ -55,7 +57,7 @@ type
     procedure ShowLog(const AName, ATitle, AText: string); override;
     procedure ReportError(const ATitle, ADetail: string); override;
     function AskPermission(const AName, AFile, AAuthor: string;
-      const ARequested: TExtPermSet): boolean; override;
+      const ARequested: TExtPermSet; const APaths: TStringArray): boolean; override;
     procedure Pump; override;
     procedure AddCard(const ARoot: string; const ACard: TGittanReviewThread); override;
     procedure ClearCards(const ARoot, AExtId: string); override;
@@ -121,6 +123,7 @@ type
     procedure TestAnswerOutOfReach;
     procedure TestUnloadGetter;
     procedure TestDialogsWhileUnloading;
+    procedure TestUnaskedHint;
   end;
 
 implementation
@@ -218,9 +221,10 @@ begin
 end;
 
 function TFakeExtHost.AskPermission(const AName, AFile, AAuthor: string;
-  const ARequested: TExtPermSet): boolean;
+  const ARequested: TExtPermSet; const APaths: TStringArray): boolean;
 begin
   Asked.Add(AName + '|' + AAuthor + '|' + PermSetToCSV(ARequested));
+  AskedPaths := string.Join(',', APaths);
   if Assigned(OnAsk) then
     OnAsk();
   Result := PermissionAnswer;
@@ -1187,6 +1191,46 @@ begin
   FEngine.RunCommand(TGittanExtRegistry.CommandKey('keyed', 'batch:y'), '{}');
   FEngine.RunCommand(TGittanExtRegistry.KindKey('keyed', 'y', cwBatch), '{"seq": 2, "repo": "/r"}');
   AssertEquals('each its own', 'ctdb', EvalIn(Info^.Ctx, 'globalThis.ran'));
+end;
+
+{ A TypeError of an extension whose @perms leaves something out says
+  so, in a command's error and in an unhandled rejection, which names
+  the extension; another error, and an extension that leaves nothing
+  out, are reported as they are. }
+procedure TExtEngineTest.TestUnaskedHint;
+var
+  Info, Plain: PExtContextInfo;
+  First: string;
+begin
+  Info := Load('journal', 'Gittan.commands.register({id: "c", title: "C", run: function () {' +
+    ' Gittan.fs.readText("~/x"); }});' +
+    'Gittan.commands.register({id: "d", title: "D", run: function () { throw new Error("own"); }});' +
+    'async function later() { await null; Gittan.fs.readText("~/x"); } later(); "loaded";',
+    PermBaseline);
+  Info^.Unasked := 'Gittan.fs needs fs';
+  FHost.Alerts.Clear;
+  FHost.AlertNames.Clear;
+  AssertLoaded('journal', string(FEngine.ExtExecuteFile(Info)));
+  FEngine.OnJSTimer(nil);
+  AssertTrue('the rejection: ' + FHost.Alerts.Text, Pos('Gittan.fs needs fs', FHost.Alerts.Text) > 0);
+  AssertEquals('names the extension', 'journal', FHost.AlertNames[FHost.AlertNames.Count - 1]);
+  FHost.Errors.Clear;
+  FEngine.RunCommand(TGittanExtRegistry.CommandKey('journal', 'c'), '{}');
+  First := FHost.Errors[0] + #10;
+  First := Copy(First, 1, Pos(#10, First) - 1);
+  AssertTrue('the command, on its first line: ' + FHost.Errors.Text,
+    Pos('Gittan.fs needs fs', First) > 0);
+  FHost.Errors.Clear;
+  FEngine.RunCommand(TGittanExtRegistry.CommandKey('journal', 'd'), '{}');
+  AssertTrue('its own error', Pos('own', FHost.Errors.Text) > 0);
+  AssertEquals('without the hint', 0, Pos('@perms', FHost.Errors.Text));
+  Plain := Load('plain2', 'Gittan.commands.register({id: "c", title: "C", run: function () {' +
+    ' Gittan.fs.readText("~/x"); }}); "loaded";', PermBaseline);
+  AssertLoaded('plain2', string(FEngine.ExtExecuteFile(Plain)));
+  FHost.Errors.Clear;
+  FEngine.RunCommand(TGittanExtRegistry.CommandKey('plain2', 'c'), '{}');
+  AssertTrue('a TypeError still', Pos('TypeError', FHost.Errors.Text) > 0);
+  AssertEquals('nothing left out, no hint', 0, Pos('@perms', FHost.Errors.Text));
 end;
 
 initialization

@@ -30,7 +30,8 @@ type
     following Branch. A pull request fetch fetches the pull request
     numbered Arg from Remote, its head at PullRef (the forge's), with its
     base branch Branch, and gives the ref its head is fetched to in
-    HeadRef. A Git LFS download fetches the object of the path Arg as
+    HeadRef. A push or a force push only keeps the branch it pushes in
+    Branch, for what is said of it when it is done. A Git LFS download fetches the object of the path Arg as
     it is in each of Refs (see TGittanRepo.LfsDownload); a pull of Git
     LFS downloads every file of HEAD (LfsPull), an install sets Git
     LFS up (LfsInstall), and a lock or an unlock locks the file Arg on

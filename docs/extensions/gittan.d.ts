@@ -2,7 +2,7 @@
 // A member whose permission was not granted is undefined.
 
 declare namespace Gittan {
-  type Permission = "data" | "ui" | "timers" | "net" | "exec" | "settings" | "forge";
+  type Permission = "data" | "ui" | "timers" | "net" | "exec" | "settings" | "forge" | "fs";
 
   const api: { version: string; extensionId: string; permissions: Permission[] };
   const permissions: { has(name: Permission): boolean; require(name: Permission): true };
@@ -51,6 +51,24 @@ declare namespace Gittan {
   const forge: { info(o?: ForgeOptions): ForgeInfo | null; cli(args: string[], o?: ForgeOptions): Promise<RunResult> };
   /** Needs forge. Each forge by its tool: run is rejected where the forge is another. */
   const forges: { gh: { name: "GitHub"; run(args: string[], o?: ForgeOptions): Promise<RunResult> }; [cli: string]: { name: string; run(args: string[], o?: ForgeOptions): Promise<RunResult> } };
+
+  interface FsEntry { name: string; dir: boolean; link: boolean; size: number; modified: string | null }
+  interface FsStat { dir: boolean; file: boolean; link: boolean; size: number; modified: string | null }
+  /** Needs fs, and only in the files and folders of @paths. A path is absolute or starts with ~; links are followed before it is checked. writeText, appendText, mkdir and remove need a pattern without (read). Rejected with an Error that says why. */
+  const fs: {
+    readText(path: string): Promise<string>;
+    writeText(path: string, text: string): Promise<void>;
+    appendText(path: string, text: string): Promise<void>;
+    list(path: string): Promise<FsEntry[]>;
+    /** null when nothing is there. */
+    stat(path: string): Promise<FsStat | null>;
+    exists(path: string): Promise<boolean>;
+    mkdir(path: string): Promise<void>;
+    /** A file, a link (not what it leads to) or an empty folder. */
+    remove(path: string): Promise<void>;
+    /** @paths as the manifest has them. */
+    readonly paths: readonly string[];
+  };
 
   interface FetchResponse { status: number; ok: boolean; url: string; redirected: boolean; headers: { get(n: string): string | null; has(n: string): boolean; keys(): string[] }; text(): Promise<string>; json(): Promise<any> }
   /** Needs net. */
@@ -146,6 +164,7 @@ declare module "gittan" {
   export import app = Gittan.app;
   export import forge = Gittan.forge;
   export import forges = Gittan.forges;
+  export import fs = Gittan.fs;
   export import forgeTabs = Gittan.forgeTabs;
   export import batch = Gittan.batch;
   export import on = Gittan.on;

@@ -33,7 +33,7 @@ uses
   gittan.forge, gittan.lfslocks, gittan.askdlg,
   gittan.discard, gittan.keep, gittan.leaveout, gittan.compose, gittan.composedlg, gittan.absorb, gittan.hoverpills, gittan.submodules, gittan.reviews, gittan.imagediff, gittan.graph,
   fpjson, gittan.ext.engine, gittan.ext.registry, gittan.ext.api, gittan.ext.loader,
-  gittan.app, gittan.smooth, gittan.searchbox, gittan.commitgraph, gittan.notice, gittan.banner, gittan.pofile, gittan.binaryview, gittan.commitjob, gittan.ai, gittan.remotejob, gittan.askpass, gittan.mdpreview,
+  gittan.app, gittan.smooth, gittan.searchbox, gittan.commitgraph, gittan.notice, gittan.dockprogress, gittan.osnotify, gittan.banner, gittan.pofile, gittan.binaryview, gittan.commitjob, gittan.ai, gittan.remotejob, gittan.askpass, gittan.mdpreview,
   gittan.rebase, gittan.worktrees, gittan.gitflow, gittan.repolist, gittan.rebasedlg, gittan.cleandlg, gittan.absorbdlg, gittan.patchdlg, gittan.filespage, gittan.pullpage, gittan.clonedlg,
   gittan.remotesdlg, gittan.submoduledlg, gittan.identitydlg, gittan.coauthorsdlg, gittan.merge, gittan.mergeview,
   gittan.notedlg, gittan.issuelinks,
@@ -578,6 +578,11 @@ type
       (QueueExtCards). }
     FExtCardsQueued: boolean;
     FExtOpening: boolean;
+    { An extension reported something before a repository was open (as
+      they load at the start): OpenRepository keeps the extensions'
+      messages then, which are not the repository's, and only those the
+      user has not closed. }
+    FExtEarly: boolean;
     FStatus: TGittanStatusBar;
     {** What the status bar's transport buttons do now. }
     FStatusSteps: array[spLeft..spRight] of TStatusStep;
@@ -1266,6 +1271,9 @@ type
     FNotice: TGittanNotice;
     FNoticeTimer: TTimer;
     FNoticeHook: boolean;
+    { The remote job is in the Dock (gittan.dockprogress), from its
+      notice on. }
+    FDockJob: boolean;
     { Looks each second whether a push has gone silent: past
       PushSilentFrom the status bar and the notice count the seconds,
       past PushStopFrom the notice has a Stop button. }
@@ -2814,6 +2822,11 @@ type
     procedure NoticeButton(Sender: TObject; AIndex: integer);
     procedure ShowRemoteFailure(AJob: TGittanRemoteJob; AHookFailed: boolean);
     procedure ShowRemoteNotice;
+    procedure ShowDockProgress;
+    procedure EndDockProgress(AOk: boolean);
+    procedure NotifyRemoteDone(AJob: TGittanRemoteJob; AHookFailed: boolean);
+    function RemoteDoneText(AJob: TGittanRemoteJob): string;
+    function RemoteFailedTitle(AJob: TGittanRemoteJob; AHookFailed: boolean): string;
     function RemoteNoticeTitle: string;
     procedure StopRemoteJob(AWait: boolean);
     procedure MenuFetchClick(Sender: TObject);
@@ -3632,6 +3645,7 @@ resourcestring
   rsPushing = 'Pushing...';
   rsRunningHook = 'Running the pre-push hook...';
   rsNoticeFetching = 'Fetching';
+  rsOsNotifyFailedWith = '%s: %s';
   rsNoticePulling = 'Pulling';
   rsNoticePushing = 'Pushing';
   rsNoticeHook = 'Running the pre-push hook';
@@ -4772,6 +4786,7 @@ const
   rsFilterLocks = 'Filter locks';
   rsFetchingPull = 'Fetching pull request #%d...';
   rsPullFailed = 'Could not fetch pull request #%d';
+  rsFetchedPull = 'Fetched pull request #%d';
   { Bookmark kinds in the editor's second bookmark list, used only for the
     line backgrounds of a diff: an added line, a deleted one, a gap row
     standing for hidden lines, and a filler row of the side-by-side
@@ -8606,8 +8621,12 @@ begin
   FSubKey := '';
   FSubShown := '';
   FSubSince := '';
-  { Its failures are not this one's. }
-  FBanner.Clear;
+  { Its failures are not this one's; the extensions' from before the
+    first are no repository's. }
+  if FExtEarly then
+    FBanner.ClearAllButExtensions
+  else
+    FBanner.Clear;
   FLfsChecked := '';
   FLfsShown := '';
   FLfsInstalled := False;
@@ -8683,6 +8702,9 @@ begin
     Exit;
   end;
   FRepo.OpenAt(Job.Root, Job.GitDir);
+  { The extensions' messages from before are kept only until a
+    repository is open, also through a folder that was none. }
+  FExtEarly := False;
   BottomFollowRepo;
   { The commit a terminal link's id was found to be (TermLinkCommit) is
     the repository's before. }

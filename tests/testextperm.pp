@@ -27,6 +27,8 @@ type
     procedure TestRepoInScope;
     procedure TestForgesDirective;
     procedure TestForgePermission;
+    procedure TestPathsDirective;
+    procedure TestUnaskedUses;
   end;
 
 implementation
@@ -292,6 +294,112 @@ begin
   AssertFalse('not exec', epExec in manifest.Requested);
   AssertTrue('asked for', epForge in PermPromptable);
   AssertEquals('named', 'forge', PermSetToCSV([epForge]));
+end;
+
+{ fs needs @paths and @paths needs fs; a path is absolute or under ~. }
+procedure TExtPermTest.TestPathsDirective;
+const
+  { An absolute path where the tests run: /tmp is not one on Windows. }
+  {$IFDEF WINDOWS}
+  AbsPattern = 'C:\tmp\x*';
+  {$ELSE}
+  AbsPattern = '/tmp/x*';
+  {$ENDIF}
+var
+  manifest: TExtManifest;
+  Many: string;
+  i: integer;
+begin
+  manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
+    '@perms fs' + LineEnding + '@paths ~/notes, ' + AbsPattern + LineEnding +
+    '@paths ~' + LineEnding + '*/');
+  AssertTrue('valid: ' + manifest.ErrorMessage, manifest.IsValid);
+  AssertTrue('fs requested', epFs in manifest.Requested);
+  AssertTrue('asked for', epFs in PermPromptable);
+  AssertEquals('named', 'fs', PermSetToCSV([epFs]));
+  AssertEquals('paths', '~/notes|' + AbsPattern + '|~', string.Join('|', manifest.Paths));
+
+  manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
+    '@perms fs' + LineEnding + '@paths ~/notes, ~/.config/app (read)' + LineEnding + '*/');
+  AssertTrue('read only: ' + manifest.ErrorMessage, manifest.IsValid);
+  AssertEquals('kept as written', '~/notes|~/.config/app (read)',
+    string.Join('|', manifest.Paths));
+  manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
+    '@perms fs' + LineEnding + '@paths (read)' + LineEnding + '*/');
+  AssertFalse('a mark alone', manifest.IsValid);
+
+  manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
+    '@perms fs' + LineEnding + '*/');
+  AssertFalse('fs without @paths', manifest.IsValid);
+  manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
+    '@paths ~/notes' + LineEnding + '*/');
+  AssertFalse('@paths without fs', manifest.IsValid);
+  manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
+    '@perms fs' + LineEnding + '@paths notes/today' + LineEnding + '*/');
+  AssertFalse('relative', manifest.IsValid);
+  AssertTrue('says why', Pos('notes/today', manifest.ErrorMessage) > 0);
+  manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
+    '@perms fs' + LineEnding + '@paths , ' + LineEnding + '*/');
+  AssertFalse('empty', manifest.IsValid);
+  Many := '~/p0';
+  for i := 1 to ExtMaxPaths - 1 do
+    Many := Many + ', ~/p' + IntToStr(i);
+  manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
+    '@perms fs' + LineEnding + '@paths ' + Many + LineEnding + '*/');
+  AssertTrue('as many as a prompt shows: ' + manifest.ErrorMessage, manifest.IsValid);
+  manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
+    '@perms fs' + LineEnding + '@paths ' + Many + LineEnding + '@paths ~/one-more' + LineEnding +
+    '*/');
+  AssertFalse('one more', manifest.IsValid);
+  AssertTrue('says why: ' + manifest.ErrorMessage, Pos('more than', manifest.ErrorMessage) > 0);
+end;
+
+procedure TExtPermTest.TestUnaskedUses;
+begin
+  AssertEquals('fs left out', 'Gittan.fs needs fs',
+    ExtUnaskedUses('Gittan.fs.readText("~/a");', [epUI]));
+  AssertEquals('asked for', '', ExtUnaskedUses('Gittan.fs.readText("~/a");', [epFs]));
+  AssertEquals('two, in the order of the table', 'Gittan.repo needs data' + LineEnding +
+    'Gittan.net needs net', ExtUnaskedUses('Gittan.net.fetch(u); Gittan.repo.root();', []));
+  AssertEquals('forges is not forge', 'Gittan.forges needs forge',
+    ExtUnaskedUses('Gittan.forges.gh.run([]);', []));
+  AssertEquals('one exec for git and exec', 'Gittan.git needs exec',
+    ExtUnaskedUses('Gittan.git.run([]);', [epData]));
+  AssertEquals('typeof guards it', '',
+    ExtUnaskedUses('if (typeof Gittan.net !== "undefined") Gittan.net.fetch(u);', []));
+  AssertEquals('has guards it', '',
+    ExtUnaskedUses('if (Gittan.permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('?. guards it', '', ExtUnaskedUses('Gittan.net?.fetch(u);', []));
+  AssertEquals('another name', '', ExtUnaskedUses('MyGittan.fsx = 1; Gittan.fsx();', []));
+  AssertEquals('imported', 'Gittan.fs needs fs' + LineEnding + 'Gittan.net needs net',
+    ExtUnaskedUses('import { ui, fs, net as n } from "gittan";' + LineEnding + 'fs.list("~");', []));
+  AssertEquals('imported from elsewhere', '',
+    ExtUnaskedUses('import { fs } from "./lib.js";', []));
+  AssertEquals('a tab before as', 'Gittan.fs needs fs',
+    ExtUnaskedUses('import {fs'#9'as f} from "gittan";', []));
+  AssertEquals('a line break before as', 'Gittan.fs needs fs',
+    ExtUnaskedUses('import {' + LineEnding + '  fs' + LineEnding + '  as f' + LineEnding +
+    '} from "gittan";', []));
+  AssertEquals('typeof another name guards nothing', 'Gittan.fs needs fs',
+    ExtUnaskedUses('typeof Gittan.fsx; Gittan.fs.readText("~/a");', []));
+  AssertEquals('has with spaces guards it', '',
+    ExtUnaskedUses('if (Gittan.permissions.has( "net" )) Gittan.net.fetch(u);', []));
+  AssertEquals('imported permissions guards it', '',
+    ExtUnaskedUses('import { permissions } from "gittan"; if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('has in single quotes guards it', '',
+    ExtUnaskedUses('if (Gittan.permissions.has(''net'')) Gittan.net.fetch(u);', []));
+  AssertEquals('has of another group guards nothing', 'Gittan.net needs net',
+    ExtUnaskedUses('if (Gittan.permissions.has("network")) Gittan.net.fetch(u);', []));
+  AssertEquals('a tab after typeof guards it', '',
+    ExtUnaskedUses('if (typeof'#9'Gittan.net !== "undefined") Gittan.net.fetch(u);', []));
+  AssertEquals('typeof in brackets guards it', '',
+    ExtUnaskedUses('if (typeof(Gittan.net) !== "undefined") Gittan.net.fetch(u);', []));
+  AssertEquals('typeofGittan is a name of its own', 'Gittan.net needs net',
+    ExtUnaskedUses('typeofGittan.net; Gittan.net.fetch(u);', []));
+  AssertEquals('?. on another object guards nothing', 'Gittan.fs needs fs',
+    ExtUnaskedUses('const MyGittan = {}; MyGittan.fs?.readText("~/a"); Gittan.fs.readText("~/a");', []));
+  AssertEquals('?. of a member named Gittan guards nothing', 'Gittan.fs needs fs',
+    ExtUnaskedUses('o.Gittan.fs?.readText("~/a"); Gittan.fs.readText("~/a");', []));
 end;
 
 initialization

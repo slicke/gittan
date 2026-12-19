@@ -8,14 +8,14 @@ interface
 
 uses
   Classes, SysUtils, StrUtils,
-  gittan.sha256;
+  gittan.sha256, gittan.ext.fs;
 
 type
   {** Coarse permission groups. ui/timers are baseline (granted without prompt);
-      data (the repository's content), net, exec, settings and forge (the
-      forge's tool with the user's account) must be declared in the
-      extension manifest and approved. }
-  TExtPermGroup = (epData, epUI, epTimers, epNet, epExec, epSettings, epForge);
+      data (the repository's content), net, exec, settings, forge (the
+      forge's tool with the user's account) and fs (the files of @paths)
+      must be declared in the extension manifest and approved. }
+  TExtPermGroup = (epData, epUI, epTimers, epNet, epExec, epSettings, epForge, epFs);
   TExtPermSet = set of TExtPermGroup;
 
   {** Parsed manifest from an extension's leading /* ... */ comment block.
@@ -34,18 +34,43 @@ type
     {** The forges it runs for (@forges), by name in lower case, every
       one when empty. }
     Forges: TStringArray;
+    {** The files and folders Gittan.fs may use (@paths), which fs needs. }
+    Paths: TStringArray;
     IsValid: boolean;
     ErrorMessage: string;
   end;
 
+  {** A namespace of Gittan and the permission without which it is not
+    there. }
+  TExtNamespacePerm = record
+    Name: string;
+    Perm: TExtPermGroup;
+  end;
+
 const
+  {** The most patterns @paths may name: the permission prompt lists them
+    all, and has to fit on a screen for the user to see what is asked. }
+  ExtMaxPaths = 16;
+
+  {** The namespaces a permission gives, which ExtUnaskedUses looks for:
+    a new permission adds its namespaces here. }
+  ExtNamespacePerms: array[0..7] of TExtNamespacePerm = (
+    (Name: 'repo'; Perm: epData),
+    (Name: 'git'; Perm: epExec),
+    (Name: 'exec'; Perm: epExec),
+    (Name: 'forge'; Perm: epForge),
+    (Name: 'forges'; Perm: epForge),
+    (Name: 'fs'; Perm: epFs),
+    (Name: 'net'; Perm: epNet),
+    (Name: 'app'; Perm: epSettings));
+
   {** Always granted, no prompt. }
   PermBaseline: TExtPermSet = [epUI, epTimers];
   {** Must appear in @perms and be approved by the user. }
-  PermPromptable: TExtPermSet = [epData, epNet, epExec, epSettings, epForge];
+  PermPromptable: TExtPermSet = [epData, epNet, epExec, epSettings, epForge, epFs];
   {** Human-readable names. Order matches TExtPermGroup. }
   PermGroupName: array[TExtPermGroup] of string =
-    ('data', 'ui', 'timers', 'net', 'exec', 'settings', 'forge');
+    ('data', 'ui', 'timers', 'net', 'exec', 'settings', 'forge', 'fs');
   PermGroupDesc: array[TExtPermGroup] of string =
     ('Read the repositories: the files and their content, changes and history',
      'Show dialogs, cards and messages, add commands to the menus, keep its own settings',
@@ -54,7 +79,9 @@ const
      'Run git and other programs',
      'Read Gittan''s own settings',
      'Use your account on the forge through its tool (gh): read and change whatever the ' +
-     'account may');
+     'account may',
+     'Read files and folders in these paths, outside the repositories too, and write and ' +
+     'remove them where they are not read only');
 
 {** Parse the leading /* ... */ block from an extension source. A UTF-8 BOM
     and a single compiler-emitted "use strict"; prologue line are tolerated
@@ -77,6 +104,14 @@ function CSVToPermSet(const s: string): TExtPermSet;
 
 {** Map a name like "net" to epNet. Returns False if unknown. }
 function ParsePermName(const s: string; out g: TExtPermGroup): boolean;
+
+{** What ASource uses that ARequested (@perms) does not give, as
+  "Gittan.fs needs fs" lines, '' for nothing: Gittan.<namespace> of
+  ExtNamespacePerms, and a namespace imported by name from "gittan". A
+  use the script guards (typeof Gittan.fs, Gittan.fs?., or
+  Gittan.permissions.has("fs") anywhere in it) is taken to be meant, and
+  left out. Text alone: a use in a comment or a string counts too. }
+function ExtUnaskedUses(const ASource: string; const ARequested: TExtPermSet): string;
 
 {** A remote's URL as @repos compares it: host and path in lower case,
     without the scheme, the user, the port, a trailing slash or ".git",
@@ -275,6 +310,170 @@ begin
   Result := False;
 end;
 
+function IsIdentChar(C: char): boolean;
+begin
+  Result := C in ['A'..'Z', 'a'..'z', '0'..'9', '_', '$'];
+end;
+
+{ Whether ASource has AWord (an identifier, or ends in one) with no
+  identifier character on either side of it. }
+function HasWord(const ASource, AWord: string): boolean;
+var
+  At, After: integer;
+begin
+  At := Pos(AWord, ASource);
+  while At > 0 do
+  begin
+    After := At + Length(AWord);
+    if ((At = 1) or not IsIdentChar(ASource[At - 1])) and
+      ((After > Length(ASource)) or not IsIdentChar(ASource[After])) then
+      Exit(True);
+    At := PosEx(AWord, ASource, At + 1);
+  end;
+  Result := False;
+end;
+
+function IsSpaceChar(C: char): boolean;
+begin
+  Result := C in [' ', #9, #10, #11, #12, #13];
+end;
+
+{ Whether ASource has AParts one after the other from At, with any
+  whitespace between them, and some where two identifiers meet; the
+  last, when it ends in an identifier, with none following it. }
+function MatchesAt(const ASource: string; At: integer; const AParts: array of string): boolean;
+var
+  i, Start: integer;
+  Part, Last: string;
+begin
+  Result := False;
+  for i := 0 to High(AParts) do
+  begin
+    Part := AParts[i];
+    Start := At;
+    while (At <= Length(ASource)) and IsSpaceChar(ASource[At]) do
+      Inc(At);
+    if (i > 0) and (At = Start) and IsIdentChar(AParts[i - 1][Length(AParts[i - 1])]) and
+      IsIdentChar(Part[1]) then
+      Exit;
+    if Copy(ASource, At, Length(Part)) <> Part then
+      Exit;
+    Inc(At, Length(Part));
+  end;
+  Last := AParts[High(AParts)];
+  Result := (At > Length(ASource)) or not IsIdentChar(Last[Length(Last)]) or
+    not IsIdentChar(ASource[At]);
+end;
+
+{ Whether ASource has AParts (see MatchesAt) where its first part begins
+  a name of its own: no identifier character or dot before it. }
+function HasSequence(const ASource: string; const AParts: array of string): boolean;
+var
+  At: integer;
+begin
+  At := Pos(AParts[0], ASource);
+  while At > 0 do
+  begin
+    if ((At = 1) or not (IsIdentChar(ASource[At - 1]) or (ASource[At - 1] = '.'))) and
+      MatchesAt(ASource, At, AParts) then
+      Exit(True);
+    At := PosEx(AParts[0], ASource, At + 1);
+  end;
+  Result := False;
+end;
+
+{ Whether ASource asks Gittan.permissions.has, or permissions.has as
+  imported, for AGroup, in any quotes and spacing. }
+function HasPermissionGuard(const ASource, AGroup: string): boolean;
+const
+  Quotes = '"''`';
+var
+  i: integer;
+  Arg: string;
+begin
+  for i := 1 to Length(Quotes) do
+  begin
+    Arg := Quotes[i] + AGroup + Quotes[i];
+    if HasSequence(ASource, ['Gittan', '.', 'permissions', '.', 'has', '(', Arg, ')']) or
+      HasSequence(ASource, ['permissions', '.', 'has', '(', Arg, ')']) then
+      Exit(True);
+  end;
+  Result := False;
+end;
+
+{ The names ASource imports from "gittan" with import { a, b as c }. }
+function GittanImports(const ASource: string): TStringArray;
+var
+  At, Open, Close, i, j: integer;
+  Rest, Item: string;
+  Items: TStringArray;
+begin
+  Result := nil;
+  At := Pos('import', ASource);
+  while At > 0 do
+  begin
+    Open := PosEx('{', ASource, At);
+    Close := PosEx('}', ASource, Open + 1);
+    if (Open = 0) or (Close = 0) then
+      Break;
+    { Only what lies between import and its brace: no ; or other import. }
+    if Pos(';', Copy(ASource, At, Open - At)) = 0 then
+    begin
+      Rest := TrimLeft(Copy(ASource, Close + 1, 40));
+      if (Copy(Rest, 1, 4) = 'from') and
+        ((Pos('"gittan"', Copy(Rest, 5, 20)) > 0) or (Pos('''gittan''', Copy(Rest, 5, 20)) > 0)) then
+      begin
+        Items := Copy(ASource, Open + 1, Close - Open - 1).Split([',']);
+        for i := 0 to High(Items) do
+        begin
+          Item := Trim(Items[i]);
+          { The name before "as", after any blank: a tab or a line break too. }
+          for j := 1 to Length(Item) do
+            if Item[j] in [' ', #9, #10, #13] then
+            begin
+              Item := Copy(Item, 1, j - 1);
+              Break;
+            end;
+          if Item <> '' then
+            Result := Concat(Result, [Item]);
+        end;
+      end;
+    end;
+    At := PosEx('import', ASource, At + 6);
+  end;
+end;
+
+function ExtUnaskedUses(const ASource: string; const ARequested: TExtPermSet): string;
+var
+  NS: TExtNamespacePerm;
+  Imports: TStringArray;
+  Name, Member: string;
+  Used: boolean;
+begin
+  Result := '';
+  Imports := GittanImports(ASource);
+  for NS in ExtNamespacePerms do
+  begin
+    if NS.Perm in ARequested then
+      Continue;
+    if HasPermissionGuard(ASource, PermGroupName[NS.Perm]) then
+      Continue;
+    Member := 'Gittan.' + NS.Name;
+    if HasSequence(ASource, ['typeof', 'Gittan', '.', NS.Name]) or
+      HasSequence(ASource, ['typeof', '(', 'Gittan', '.', NS.Name]) or
+      HasSequence(ASource, ['Gittan', '.', NS.Name, '?.']) then
+      Continue;
+    Used := HasWord(ASource, Member);
+    for Name in Imports do
+      Used := Used or (Name = NS.Name);
+    if not Used then
+      Continue;
+    if Result <> '' then
+      Result := Result + LineEnding;
+    Result := Result + Member + ' needs ' + PermGroupName[NS.Perm];
+  end;
+end;
+
 function ExtForgeInScope(const AForges: TStringArray; const AForgeName: string): boolean;
 var
   Name: string;
@@ -342,6 +541,7 @@ begin
   Result.Requested := [];
   Result.Repos := nil;
   Result.Forges := nil;
+  Result.Paths := nil;
   Result.IsValid := True;
   Result.ErrorMessage := '';
 
@@ -436,6 +636,27 @@ begin
       if Length(parts) = 0 then
         AddError('@forges names no forge');
     end
+    else if DirectiveValue('@paths', value) then
+    begin
+      { Each one absolute or under ~: there is no folder a relative one
+        could count from. }
+      named := False;
+      parts := value.Split([','], TStringSplitOptions.ExcludeEmpty);
+      for j := 0 to High(parts) do
+        if Trim(parts[j]) <> '' then
+        begin
+          if ExtIsPathPattern(Trim(parts[j])) then
+            Result.Paths := Concat(Result.Paths, [Trim(parts[j])])
+          else
+            AddError('@paths: ' + Trim(parts[j]) + ' is not absolute ' + ExtFsAbsoluteHint);
+          named := True;
+        end;
+      if not named then
+        AddError('@paths names no path');
+      if Length(Result.Paths) > ExtMaxPaths then
+        AddError(Format('@paths names %d paths, more than the %d a prompt can show: ' +
+          'name a folder they share', [Length(Result.Paths), ExtMaxPaths]));
+    end
     else if (Pos('(c)', lc) = 1) or (Pos('copyright', lc) = 1) then
     begin
       if Result.Author = '' then Result.Author := trimmed;
@@ -448,6 +669,13 @@ begin
       haveName := True;
     end;
   end;
+  { fs without @paths would be every file, which an extension has to
+    say (@paths / for them, ~ for the home folder); @paths without fs is
+    a mistake as well. }
+  if (epFs in Result.Requested) and (Length(Result.Paths) = 0) then
+    AddError('fs needs @paths: the files and folders it may use');
+  if (Length(Result.Paths) > 0) and not (epFs in Result.Requested) then
+    AddError('@paths needs fs in @perms');
 end;
 
 end.

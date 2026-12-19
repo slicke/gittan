@@ -17,6 +17,13 @@
 - VoiceOver on macOS reads the Commit and Compose buttons as buttons, with their caption and what their tooltip says, and presses them. Before, they and the rest of the window were hidden from it below the window itself.
 - A syntax theme of Gittan's own under View > Syntax Theme and in the settings: Gittan, in the colors of the new icon, with red and green left to the diff.
 
+- On macOS the Dock shows how far a fetch, pull, push or clone has come, with a bar along the bottom of Gittan's icon, while it runs, also with Gittan in the background or its notice closed. When several repositories transfer at once it shows the one that has come least far. On Windows the taskbar button shows the same.
+- When a fetch, pull, push or clone that showed its notice ends while Gittan is in the background, the system says so in a notification, with the reason when it failed. macOS asks once whether Gittan may; on Windows the taskbar button flashes as well.
+- Extensions can read and write files outside the repositories with the new `fs` permission and `Gittan.fs`, but only in the files and folders their `@paths` names; a path marked `(read)` may only be read. Gittan lists those paths when it asks you for the permission, follows symbolic links before it checks a path, and shows the paths on the Extensions page of the settings.
+- A message from an extension in the banner has the extension's puzzle piece in place of the round icon, so it does not pass for one of Gittan's own, and a note from `Gittan.notify` starts with the extension's name.
+- The count of older messages in the banner, "+2", is a button: it lists them under the message in view, where a click shows one, its cross closes it, and Close All closes them all.
+- When an extension uses something its permissions do not cover, such as `Gittan.fs` without `fs`, Gittan says so as it loads it and on the Extensions page, and the error when such a call fails says which permission is missing. An unhandled error in an extension's promise names the extension, and an extension's errors at the start are no longer lost when the repository opens.
+
 ### Changed
 
 - The Project page of a Lazarus project says which packages are behind their remote, and how many commits each one moved since the last tag; a click on a move lists those commits on the submodule's page. The title, version and units are on one line, a column with nothing in it is not shown, and the changes and buttons, for every kind of project, stand beside their row rather than at the window's right edge.

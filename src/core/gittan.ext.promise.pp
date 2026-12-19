@@ -42,6 +42,8 @@ private
   FSuccess: boolean;        /// True if callback indicates success; otherwise reject
   FGeneration: QWord;
     /// The context's generation when the task began; 0 when it had none
+  FEpoch: QWord;
+    /// The unloads before it was made (gEpoch then)
 
 protected
       {** Thread entry point. Invokes the registered callback (via ProcessResult),
@@ -96,6 +98,21 @@ var
 procedure SetExtShuttingDown(const Value: boolean);
 function IsExtShuttingDown: boolean;
 
+{** Whether the task on this thread may begin work that changes or reads
+    the disk for its extension (Gittan.fs): not once an unload began since
+    the task was made, also when the unload is over by the time the thread
+    runs, as the grant it was made under may be gone. True counts it in
+    until ExtEndWork; the check and the count are one step, so an unload
+    that waits for ExtWorkCount to come to 0 (ExtWaitForWork) has no work
+    begin behind it. }
+function ExtBeginWork: boolean;
+procedure ExtEndWork;
+
+{** Waits until no work ExtBeginWork let in is under way, up to ATimeoutMs:
+    after it an unload knows what an extension wrote has landed. Calls
+    APump while it waits, when given. }
+procedure ExtWaitForWork(ATimeoutMs: QWord; APump: TProcedure);
+
 {** Number of TJSAsyncTask threads created but not yet finished. Shutdown and
     reload paths wait until this drops to zero instead of a fixed delay. }
 function ActiveAsyncTaskCount: integer;
@@ -135,6 +152,16 @@ gActiveAsyncTasks: longint = 0;
 gTaskLock: TRTLCriticalSection;
 gTaskContexts: array of JSContext;
 gTaskCounts: array of integer;
+  { Under gTaskLock: the unloads begun (SetExtShuttingDown(True)) and the
+    work ExtBeginWork let in that has not ended. }
+gEpoch: QWord = 0;
+gWorking: integer = 0;
+
+threadvar
+  { The epoch of the task this thread runs, set before its callback. }
+gThreadEpoch: QWord;
+gThreadHasTask: boolean;
+
 
 procedure CountTask(ctx: JSContext; ADelta: integer);
 var
@@ -186,12 +213,66 @@ end;
 
 procedure SetExtShuttingDown(const Value: boolean);
 begin
+  if Value then
+  begin
+    EnterCriticalSection(gTaskLock);
+    try
+      Inc(gEpoch);
+    finally
+      LeaveCriticalSection(gTaskLock);
+    end;
+  end;
   gExtShuttingDown := Value;
 end;
 
 function IsExtShuttingDown: boolean;
 begin
   Result := gExtShuttingDown;
+end;
+
+function ExtBeginWork: boolean;
+begin
+  EnterCriticalSection(gTaskLock);
+  try
+    Result := gThreadHasTask and (gThreadEpoch = gEpoch) and not gExtShuttingDown;
+    if Result then
+      Inc(gWorking);
+  finally
+    LeaveCriticalSection(gTaskLock);
+  end;
+end;
+
+procedure ExtEndWork;
+begin
+  EnterCriticalSection(gTaskLock);
+  try
+    Dec(gWorking);
+  finally
+    LeaveCriticalSection(gTaskLock);
+  end;
+end;
+
+function WorkCount: integer;
+begin
+  EnterCriticalSection(gTaskLock);
+  try
+    Result := gWorking;
+  finally
+    LeaveCriticalSection(gTaskLock);
+  end;
+end;
+
+procedure ExtWaitForWork(ATimeoutMs: QWord; APump: TProcedure);
+var
+  Until_: QWord;
+begin
+  Until_ := GetTickCount64 + ATimeoutMs;
+  while (WorkCount > 0) and (GetTickCount64 < Until_) do
+  begin
+    if Assigned(APump) then
+      APump;
+    Sleep(2);
+  end;
 end;
 
 function ActiveAsyncTaskCount: integer;
@@ -207,6 +288,12 @@ cbfunc: PJSDoubleVal);
 begin
   FContext := Context;
   FPromise := func;
+  EnterCriticalSection(gTaskLock);
+  try
+    FEpoch := gEpoch;
+  finally
+    LeaveCriticalSection(gTaskLock);
+  end;
   FGeneration := 0;
   if Assigned(ExtContextGeneration) and (Context <> nil) then
     FGeneration := ExtContextGeneration(Context);
@@ -244,6 +331,17 @@ end;
     - Free parameter data allocated during parsing.
     - Terminate the thread. }
 procedure TJSAsyncTask.Execute;
+
+  function Unloaded: boolean;
+  begin
+    EnterCriticalSection(gTaskLock);
+    try
+      Result := FEpoch <> gEpoch;
+    finally
+      LeaveCriticalSection(gTaskLock);
+    end;
+  end;
+
 begin
   try
     // The application on its way out: its main thread may never answer a
@@ -251,12 +349,14 @@ begin
     if ExtHost.Terminated then
       Exit;
 
-    // An unload under way (IsExtShuttingDown) or a missing function: nothing
-    // runs, but the parameters and the resolve/reject pair are still let go
-    // on the main thread, or the unloaded context could never be freed.
-    if IsExtShuttingDown or not Assigned(FPromise.callback) then
+    // An unload under way (IsExtShuttingDown), one since the task was made
+    // (its thread may start only after the unload is done, and its grant
+    // with it) or a missing function: nothing runs, but the parameters and
+    // the resolve/reject pair are still let go on the main thread, or the
+    // unloaded context could never be freed.
+    if IsExtShuttingDown or Unloaded or not Assigned(FPromise.callback) then
     begin
-      if not IsExtShuttingDown then
+      if not (IsExtShuttingDown or Unloaded) then
         ExtError('Error: Missing Function');
       FSuccess := false;
       try
@@ -268,6 +368,10 @@ begin
 
     if FPromise.threaded then
     begin
+      // What the callback may begin is the task's (ExtBeginWork): an
+      // unload since it was made shuts it out.
+      gThreadEpoch := FEpoch;
+      gThreadHasTask := True;
       // Threaded callback: do the (potentially slow) native work right here on
       // the worker thread so the UI stays responsive; only the JS resolve/reject
       // is synchronized to the main thread, since QuickJS is single-threaded.
