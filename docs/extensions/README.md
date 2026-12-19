@@ -167,7 +167,7 @@ A pattern followed by `(read)` may only be read: `readText`, `list`, `stat` and 
    @paths ~/notes, ~/.config/someapp (read) */
 ```
 
-A folder without the mark inside a read-only one may still be written.
+A folder without the mark inside a read-only one may still be written. `samples/commit-journal.js` writes each commit to `~/notes` and reads your name from `~/.gitconfig`, which it may only read.
 
 A path given to `Gittan.fs` is absolute or starts with `~`. Before it is checked, Gittan follows every symbolic link on the way and takes `..` back over the real folder, so a link inside `~/notes` that leads elsewhere cannot be used to get out. `remove` takes a link itself, not what it leads to. Text is read and written as UTF-8, and `readText` reads at most 32 MB. Every call comes back as a promise and is rejected with an `Error` that says what is wrong: outside `@paths`, nothing there, a folder where a file was expected.
 

@@ -1,0 +1,68 @@
+/*
+@name Commit Journal
+@copyright (c) Gittan samples
+@version 1.0
+@description Writes every commit to a journal in ~/notes/commits, a file a month, and shows the newest from the Extensions menu.
+@perms fs, data
+@paths ~/notes, ~/.gitconfig (read)
+*/
+var DIR = "~/notes/commits";
+
+function pad(n) { return (n < 10 ? "0" : "") + n; }
+
+// Your name as git has it in ~/.gitconfig, which this extension may read but not change.
+var author = null;
+async function authorName() {
+  if (author !== null) return author;
+  author = "";
+  try {
+    var text = await Gittan.fs.readText("~/.gitconfig");
+    var inUser = false;
+    text.split("\n").forEach(function (line) {
+      var t = line.trim();
+      if (t.charAt(0) === "[") inUser = /^\[user\]/i.test(t);
+      else if (inUser && /^name\s*=/i.test(t)) author = t.replace(/^name\s*=\s*/i, "");
+    });
+  } catch (e) {
+    // No ~/.gitconfig (git may keep it in ~/.config/git/config): the lines go without a name.
+  }
+  return author;
+}
+
+Gittan.on("commit.after", async function (p) {
+  if (!p.ok || !p.id) return;
+  var commit = Gittan.repo.commit(p.id, {repo: p.repo});
+  var now = new Date();
+  var file = DIR + "/" + now.getFullYear() + "-" + pad(now.getMonth() + 1) + ".md";
+  var name = await authorName();
+  var line = "- " + now.getFullYear() + "-" + pad(now.getMonth() + 1) + "-" + pad(now.getDate()) +
+    " " + pad(now.getHours()) + ":" + pad(now.getMinutes()) +
+    " **" + p.repo.split(/[\\/]/).pop() + "** `" + p.id.substring(0, 7) + "` " +
+    (commit ? commit.subject : "") + (p.amend ? " (amended)" : "") + (name ? " · " + name : "") + "\n";
+  try {
+    await Gittan.fs.mkdir(DIR);
+    await Gittan.fs.appendText(file, line);
+  } catch (e) {
+    Gittan.ui.error("Commit Journal", e.message);
+  }
+});
+
+Gittan.commands.register({
+  id: "show",
+  title: "Show Commit Journal",
+  run: async function () {
+    if (!(await Gittan.fs.exists(DIR))) {
+      Gittan.ui.alert("No commit has been written to " + DIR + " yet.");
+      return;
+    }
+    var months = (await Gittan.fs.list(DIR)).filter(function (e) { return !e.dir && /\.md$/.test(e.name); });
+    if (!months.length) {
+      Gittan.ui.alert("No commit has been written to " + DIR + " yet.");
+      return;
+    }
+    // The names are years and months, so the last one by name is the newest.
+    var newest = months[months.length - 1];
+    var text = await Gittan.fs.readText(DIR + "/" + newest.name);
+    Gittan.ui.message({title: newest.name.replace(/\.md$/, ""), text: text.split("\n").slice(-20).join("\n")});
+  }
+});
