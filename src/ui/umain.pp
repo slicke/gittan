@@ -1322,6 +1322,13 @@ type
     { The header pill of that Download: after the conflict's pills for
       a file in conflict, which stay. }
     FLfsPill: integer;
+    { A file git calls binary shown as text (TGittanRepo.DecodedChanges):
+      its encoding while the change view shows one, '' otherwise; the
+      path the user asked to see as plain text (Show as Text), '' for
+      none; and the header pill that asks it, or shows the file as
+      binary again, -1 for none. }
+    FDecoded, FPlainPath: string;
+    FAsTextPill: integer;
     { The background fetch (umain.remote.inc): its job, apart from
       FRemoteJob so the rest of the form is never busy for it, the timer
       that looks once a minute whether one is due, and what StartRemote
@@ -4331,6 +4338,9 @@ resourcestring
   rsSubUpdatedAll = 'Updated the submodules';
   rsSubUpdateFailed = 'The submodule update failed';
   rsLfsDownloadAction = 'Download';
+  rsShowAsTextAction = 'Show as Text';
+  rsShowAsBinaryAction = 'Show as Binary';
+  rsCannotShowAsText = 'The file cannot be shown as text';
   rsLfsNotDownloaded = 'Not downloaded from Git LFS';
   rsLfsDownloading = 'Downloading %s from Git LFS...';
   rsNoticeLfsDownloading = 'Downloading %s from Git LFS';
@@ -5049,6 +5059,7 @@ begin
   FHotGapChip := gapPartNone;
   FFramedBlock := -1;
   FHeaderUnkeep := -1;
+  FAsTextPill := -1;
   FKeeps := TGittanKeeps.Create;
   FLeftOut := TGittanKeeps.Create;
   FHeaderInclude := -1;
@@ -9559,6 +9570,16 @@ begin
   if FLfsSides <> nil then
     FBinaryView.SetNote(rsLfsNotDownloaded);
   ShowLfsDownload(APath);
+  { Text with a stray NUL or two, or in an encoding git has no name
+    for, may be read as text when the user asks. Not a file in
+    conflict, whose header has its own pills, nor one in Git LFS that
+    is not here. }
+  FAsTextPill := -1;
+  if (FLfsSides = nil) and not IsConflictPath(APath) then
+  begin
+    FHeader.SetActions([rsShowAsTextAction]);
+    FAsTextPill := 0;
+  end;
   FView := gvBinary;
   HideMergeView;
   FSymbolBar.Visible := False;
@@ -9780,8 +9801,9 @@ end;
 function TRepoFrame.ShowChanges(const APath: string): boolean;
 var
   Lines: TStringList;
-  i, c: integer;
+  i, c, Added, Deleted: integer;
   Binary: boolean;
+  Encoding: string;
 begin
   { Asked before the header names the next file, not when the text is
     replaced further down. }
@@ -9793,13 +9815,26 @@ begin
   { A binary file has no lines to diff; a new one would be read as
     text. }
   Binary := (i >= 0) and FStats[i].Binary;
+  FDecoded := '';
+  FAsTextPill := -1;
+  if APath <> FPlainPath then
+    FPlainPath := '';
   { Before the diff is read: a write meanwhile makes the stamp an older
     one's, and a jump to a line reads the changes again. }
   FFileStamp := ShownFileStamp(IncludeTrailingPathDelimiter(FRepo.Root) +
     SetDirSeparators(APath));
   Lines := TStringList.Create;
   try
-    if not Binary and not FRepo.FileChanges(APath, Lines) then
+    { UTF-16 is text, and so is what the user asked to see as text;
+      read only: Discard and Leave Out go by the stat, still binary, and
+      there is no Edit (SetChangeActions) or blame. }
+    if Binary and not IsImagePath(APath) and
+      FRepo.DecodedChanges(APath, FPlainPath = APath, Lines, Encoding) then
+    begin
+      Binary := False;
+      FDecoded := Encoding;
+    end
+    else if not Binary and not FRepo.FileChanges(APath, Lines) then
     begin
       StatusNote(FRepo.Error, True);
       FSummary.Notice := '';
@@ -9834,6 +9869,20 @@ begin
     FHeader.SetFile(APath, StatIcon(FStats[i]));
     FHeader.SetCounts(FStats[i].Added, FStats[i].Deleted, FStats[i].Binary);
     FHeader.SetStage(FStats[i].Staged, FStats[i].Unstaged);
+    if FDecoded <> '' then
+    begin
+      { git counts no lines of a binary file. }
+      Added := 0;
+      Deleted := 0;
+      for c := 0 to FChangeLines.Count - 1 do
+        if FChangeLines[c] <> '' then
+          case FChangeLines[c][1] of
+            '+': Inc(Added);
+            '-': Inc(Deleted);
+          end;
+      FHeader.SetCounts(Added, Deleted, False);
+      FHeader.SetDetail(FDecoded);
+    end;
     if FStats[i].Kind = ckConflict then
     begin
       FConflictRoles := ConflictRoles(FChangeLines, FRepo.ConflictMarkerSize(APath));

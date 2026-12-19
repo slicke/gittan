@@ -890,6 +890,23 @@ begin
     StartLfsDownload(FCurrentPath, FLfsSides);
     Exit;
   end;
+  { Show as Text of a binary file, and Show as Binary of one shown so. }
+  if ((FView = gvBinary) or (FView = gvChanges) and (FDecoded <> '')) and
+    (FCurrentPath <> '') and (FAsTextPill >= 0) and (AIndex = FAsTextPill) then
+  begin
+    Path := FCurrentPath;
+    if FView = gvBinary then
+      FPlainPath := Path
+    else
+      FPlainPath := '';
+    ShowChanges(Path);
+    if (FPlainPath = Path) and (FDecoded = '') then
+    begin
+      FPlainPath := '';
+      StatusNote(rsCannotShowAsText, True);
+    end;
+    Exit;
+  end;
   if ConflictHeaderAction(AIndex) then
     Exit;
   if FView = gvSubmodule then
@@ -900,7 +917,8 @@ begin
       OpenShownSubmodule;
     Exit;
   end;
-  if (FView <> gvChanges) or (FCurrentPath = '') or (FRepo.Root = '') then
+  if (FView <> gvChanges) or (FCurrentPath = '') or (FRepo.Root = '') or
+    (FDecoded <> '') then
     Exit;
   { Unkeep shows the file's kept changes again (see umain.discard.inc). }
   if (FHeaderUnkeep >= 0) and (AIndex = FHeaderUnkeep) then

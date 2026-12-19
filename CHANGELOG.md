@@ -22,6 +22,7 @@
 - Extensions can read and write files outside the repositories with the new `fs` permission and `Gittan.fs`, but only in the files and folders their `@paths` names; a path marked `(read)` may only be read. Gittan lists those paths when it asks you for the permission, follows symbolic links before it checks a path, and shows the paths on the Extensions page of the settings.
 - A message from an extension in the banner has the extension's puzzle piece in place of the round icon, so it does not pass for one of Gittan's own, and a note from `Gittan.notify` starts with the extension's name.
 - The count of older messages in the banner, "+2", is a button: it lists them under the message in view, where a click shows one, its cross closes it, and Close All closes them all.
+- A file in UTF-16 or UTF-32, which git calls binary, is shown as a text diff in the change view, with its encoding in the header. For any other binary file the header has Show as Text, which shows it as UTF-8 text with stray NULs and other control characters drawn as symbols (␀); Show as Binary goes back. Such a file cannot be edited or discarded block by block from there.
 - When an extension uses something its permissions do not cover, such as `Gittan.fs` without `fs`, Gittan says so as it loads it and on the Extensions page, and the error when such a call fails says which permission is missing. An unhandled error in an extension's promise names the extension, and an extension's errors at the start are no longer lost when the repository opens.
 
 ### Changed

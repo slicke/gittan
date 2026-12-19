@@ -29,6 +29,8 @@ const
     push, where a server may be as silent while it runs its hooks. }
   RemoteLowSpeedLimit = 1;
   RemoteLowSpeedTime = 60;
+  {** The largest side of a file TGittanRepo.DecodedChanges decodes. }
+  MaxDecodedBytes = 16 * 1024 * 1024;
 
 type
   {** A piece of what a git process wrote, on stdout or stderr, as it
@@ -1256,6 +1258,18 @@ type
       gives no lines. The last line of a side that ends without a newline
       has NoNewlineMark as its object. Returns false when git failed. }
     function FileChanges(const APath: string; ALines: TStrings): boolean;
+    {** A file git calls binary as the lines of a diff, as FileChanges
+      gives them, when its sides are text after all: UTF-16 or UTF-32
+      (DecodeWideText), shown as UTF-8, with a side that has no NUL in
+      it taken as UTF-8 (a file converted from UTF-16), or with APlain
+      every side as UTF-8 whatever it holds (text with stray NULs). The
+      control characters are shown as their pictures (ControlPictures),
+      so no NUL reaches the editor. AEncoding names the encoding, "A →
+      B" when the sides differ in it, and is "UTF-8" with APlain. False
+      when a side is no such text, is larger than MaxDecodedBytes or a
+      symbolic link, or is in Git LFS and not downloaded, or git failed. }
+    function DecodedChanges(const APath: string; APlain: boolean; ALines: TStrings;
+      out AEncoding: string): boolean;
     {** The two commits a diff of a file is between: ALeft is Base (HEAD
       by default), ARight the right commit of a range, or empty for the
       work tree. For a three-dot range A...B ALeft is the merge base of
@@ -3072,13 +3086,16 @@ begin
   Result := False;
 end;
 
-function RunGitEnv(const ADir: string; const AArgs, AEnv: array of string;
+{ RunGitEnv without the exit status looked at: true when git ran, with
+  its status in AStatus as RunTool gives it (LogStatus decodes it), for
+  a command whose exit code 1 is no failure. }
+function RunGitStatus(const ADir: string; const AArgs, AEnv: array of string;
   out AOutput, AError: string; const AIndexFile: string;
   AOnOutput: TGittanOutputEvent; ACancel: TGittanCancelEvent;
-  const AInput: string): boolean;
+  const AInput: string; out AStatus: integer): boolean;
 var
   Args, Env: array of string;
-  Status, i: integer;
+  i: integer;
   Run: TGitRun;
   Entry: string;
 begin
@@ -3135,15 +3152,25 @@ begin
     if not HasEnvName(AEnv, Copy(Entry, 1, Pos('=', Entry) - 1)) then
       Env := Concat(Env, [Entry]);
   { The user's own GIT_INDEX_FILE goes even when none is given. }
-  if not RunTool(Run.Exe, ADir, Args, ['GIT_INDEX_FILE='], Env, AOutput, AError,
-    Status, AOnOutput, AInput, ACancel) then
-  begin
+  Result := RunTool(Run.Exe, ADir, Args, ['GIT_INDEX_FILE='], Env, AOutput, AError,
+    AStatus, AOnOutput, AInput, ACancel);
+  if not Result then
     if Assigned(ACancel) and ACancel() then
       AError := ''
     else if AError = '' then
       AError := GitNotRunMessage(GGitExe);
+end;
+
+function RunGitEnv(const ADir: string; const AArgs, AEnv: array of string;
+  out AOutput, AError: string; const AIndexFile: string;
+  AOnOutput: TGittanOutputEvent; ACancel: TGittanCancelEvent;
+  const AInput: string): boolean;
+var
+  Status: integer;
+begin
+  if not RunGitStatus(ADir, AArgs, AEnv, AOutput, AError, AIndexFile, AOnOutput, ACancel,
+    AInput, Status) then
     Exit(False);
-  end;
   Result := Status = 0;
   if not Result then
   begin
@@ -11384,6 +11411,52 @@ begin
   end;
 end;
 
+{ The lines of the hunks of AOutput, a diff with the whole file as
+  context, into ALines: see FileChanges. }
+procedure AddHunkLines(const AOutput: string; ALines: TStrings);
+var
+  Raw: TStringList;
+  Line: string;
+  InHunk: boolean;
+begin
+  Raw := TStringList.Create;
+  try
+    { At LF alone: TStrings.Text also breaks at a lone CR, and a line
+      with one in it became two rows, so the lines after it were counted
+      one too far down and Discard put a deleted block back one line
+      low. The CR of a CRLF line goes, as it did. }
+    SplitLf(AOutput, Raw);
+    InHunk := False;
+    for Line in Raw do
+      if not InHunk then
+        InHunk := Copy(Line, 1, 2) = '@@'
+      else if (Line <> '') and (Line[1] in [' ', '+', '-']) then
+      begin
+        { Leave Out puts HEAD's line back with the CR it had (CrMark). }
+        if BareLine(Line) <> Line then
+          ALines.AddObject(BareLine(Line), CrMark)
+        else
+          ALines.Add(Line);
+      end
+      else if (Line <> '') and (Line[1] = '\') and (ALines.Count > 0) then
+        { "\ No newline at end of file": the line before ends its side
+          without one, which Discard and Leave Out keep (NoNewlineMark);
+          a CR it ended in is its own then, no CRLF's, and Leave Out puts
+          it back too (NoNewlineCrMark). }
+        if HasCr(ALines, ALines.Count - 1) then
+          ALines.Objects[ALines.Count - 1] := NoNewlineCrMark
+        else
+          ALines.Objects[ALines.Count - 1] := NoNewlineMark
+      else
+        { Any other line ends the hunk: a file whose type changed (a
+          file made a link) has a second diff after the first, whose
+          header (--- /dev/null, +++ b/x) is no line of either side. }
+        InHunk := False;
+  finally
+    Raw.Free;
+  end;
+end;
+
 { The hunk header "@@" starts the lines; "\ No newline at end of file"
   notes are dropped. Renames are turned off so a renamed file is a plain new
   file under its new path, which is how the file tree lists it. }
@@ -11392,7 +11465,7 @@ var
   Output, Line, FileName, Tracked, Target: string;
   Bytes: RawByteString;
   Raw: TStringList;
-  InHunk, IsLink: boolean;
+  IsLink: boolean;
   Marker: char;
 begin
   ALines.Clear;
@@ -11464,37 +11537,122 @@ begin
       end;
       Exit;
     end;
-    { At LF alone: TStrings.Text also breaks at a lone CR, and a line
-      with one in it became two rows, so the lines after it were counted
-      one too far down and Discard put a deleted block back one line
-      low. The CR of a CRLF line goes, as it did. }
-    SplitLf(Output, Raw);
-    InHunk := False;
-    for Line in Raw do
-      if not InHunk then
-        InHunk := Copy(Line, 1, 2) = '@@'
-      else if (Line <> '') and (Line[1] in [' ', '+', '-']) then
+    AddHunkLines(Output, ALines);
+  finally
+    Raw.Free;
+  end;
+end;
+
+function TGittanRepo.DecodedChanges(const APath: string; APlain: boolean;
+  ALines: TStrings; out AEncoding: string): boolean;
+var
+  Sides: array[0..1] of string;
+  Texts: array[0..1] of RawByteString;
+  Names: array[0..1] of string;
+  Encodings: array[0..1] of string;
+  Data: RawByteString;
+  Output, Err, Target, Line: string;
+  Size: int64;
+  Missing, Wide: boolean;
+  Raw: TStringList;
+  Args: array of string;
+  Status, i: integer;
+begin
+  ALines.Clear;
+  AEncoding := '';
+  if FRoot = '' then
+    Exit(False);
+  DiffSides(Sides[0], Sides[1]);
+  Wide := False;
+  for i := 0 to 1 do
+  begin
+    Texts[i] := '';
+    Encodings[i] := '';
+    if not FileSize(APath, Sides[i], Size, Missing) then
+      { Not on this side: added or deleted. }
+      Continue;
+    if Missing or (Size > MaxDecodedBytes) then
+      Exit(False);
+    { A link is where it leads, never the text of a file there. }
+    if (Sides[i] = '') and LinkTargetAt(FullPath(APath), Target) then
+      Exit(False);
+    if not FileBlob(APath, Sides[i], Data) or (Length(Data) > MaxDecodedBytes) then
+      Exit(False);
+    if Data = '' then
+      Continue;
+    if APlain then
+    begin
+      Texts[i] := Utf8Clean(Data);
+      Encodings[i] := 'UTF-8';
+    end
+    else if DecodeWideText(Data, Texts[i], Encodings[i]) then
+      Wide := True
+    else if Pos(#0, Data) = 0 then
+    begin
+      Texts[i] := Utf8Clean(Data);
+      Encodings[i] := 'UTF-8';
+    end
+    else
+      Exit(False);
+    Texts[i] := ControlPictures(Texts[i]);
+  end;
+  { Two UTF-8 sides were binary to git for a reason of its own (an
+    attribute, -diff), which stands. }
+  if not APlain and not Wide then
+    Exit(False);
+  if (Encodings[0] <> '') and (Encodings[1] <> '') and (Encodings[0] <> Encodings[1]) then
+    AEncoding := Encodings[0] + ' → ' + Encodings[1]
+  else if Encodings[1] <> '' then
+    AEncoding := Encodings[1]
+  else
+    AEncoding := Encodings[0];
+  if AEncoding = '' then
+    AEncoding := 'UTF-8';
+  Names[0] := TempFileName('gittan-old-');
+  Names[1] := TempFileName('gittan-new-');
+  try
+    for i := 0 to 1 do
+      if not WriteFileReplacing(Names[i], Texts[i], &600) then
       begin
-        { Leave Out puts HEAD's line back with the CR it had (CrMark). }
-        if BareLine(Line) <> Line then
-          ALines.AddObject(BareLine(Line), CrMark)
-        else
-          ALines.Add(Line);
-      end
-      else if (Line <> '') and (Line[1] = '\') and (ALines.Count > 0) then
-        { "\ No newline at end of file": the line before ends its side
-          without one, which Discard and Leave Out keep (NoNewlineMark);
-          a CR it ended in is its own then, no CRLF's, and Leave Out puts
-          it back too (NoNewlineCrMark). }
-        if HasCr(ALines, ALines.Count - 1) then
-          ALines.Objects[ALines.Count - 1] := NoNewlineCrMark
-        else
-          ALines.Objects[ALines.Count - 1] := NoNewlineMark
-      else
-        { Any other line ends the hunk: a file whose type changed (a
-          file made a link) has a second diff after the first, whose
-          header (--- /dev/null, +++ b/x) is no line of either side. }
-        InHunk := False;
+        FError := 'Cannot write ' + Names[i] + '.';
+        Exit(False);
+      end;
+    { Outside the repository, so none of its attributes or diff drivers
+      apply to the two files; the exit code is 1 when they differ. }
+    Args := ['diff', '--no-index', '--no-color', '--no-ext-diff', '--no-textconv',
+      '-U99999999'];
+    if FIgnoreWhitespace then
+      Args := Concat(Args, ['-w']);
+    Args := Concat(Args, ['--', Names[0], Names[1]]);
+    if not RunGitStatus(GetTempDir, Args, [], Output, Err, '', nil, nil, '', Status) or
+      (LogStatus(True, Status) < 0) or (LogStatus(True, Status) > 1) then
+    begin
+      FError := Trim(Err);
+      Exit(False);
+    end;
+  finally
+    DeleteFile(Names[0]);
+    DeleteFile(Names[1]);
+  end;
+  Result := True;
+  if Output <> '' then
+  begin
+    AddHunkLines(Output, ALines);
+    Exit;
+  end;
+  { The same text on both sides (or the same but for whitespace while
+    it is ignored): the right one, every line unchanged. }
+  if Texts[1] <> '' then
+    Data := Texts[1]
+  else
+    Data := Texts[0];
+  Raw := TStringList.Create;
+  try
+    SplitLf(Data, Raw);
+    for Line in Raw do
+      ALines.Add(' ' + BareLine(Line));
+    if (ALines.Count > 0) and (Data[Length(Data)] <> #10) then
+      ALines.Objects[ALines.Count - 1] := NoNewlineMark;
   finally
     Raw.Free;
   end;

@@ -42,7 +42,10 @@ begin
   FBlameOld := nil;
   FBlameNew := nil;
   NoteNewFile;
-  if FBlameOn and (FView = gvChanges) and (FCurrentPath <> '') and not NewFileUncommitted then
+  { A binary file shown as text has lines git's blame does not split
+    it into. }
+  if FBlameOn and (FView = gvChanges) and (FCurrentPath <> '') and (FDecoded = '') and
+    not NewFileUncommitted then
   begin
     FRepo.DiffSides(OldRef, NewRef);
     i := FBlameCache.IndexOf(BlameKey(OldRef, FCurrentPath));

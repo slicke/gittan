@@ -156,6 +156,7 @@ type
     procedure TestRevertFiles;
     procedure TestRevertLinks;
     procedure TestFileChangesLoneCR;
+    procedure TestDecodedChanges;
     procedure TestFileFingerprint;
     procedure TestFileStatStamp;
     procedure TestKernelLinkTarget;
@@ -6520,6 +6521,57 @@ begin
     AssertTrue(FRepo.FileChanges('n*.txt', Lines));
     AssertEquals('untracked, so new', '+n|', Joined(Lines));
     {$ENDIF}
+  finally
+    Lines.Free;
+  end;
+end;
+
+{ UTF-16 is diffed as the text it is; a side made UTF-8 stays text, and
+  text with a NUL in it only as plain text when asked. }
+procedure TGitRepoTest.TestDecodedChanges;
+
+  function Le16(const S: string): string;
+  var
+    i: integer;
+  begin
+    Result := #$FF#$FE;
+    for i := 1 to Length(S) do
+      Result := Result + S[i] + #0;
+  end;
+
+var
+  Lines: TStringList;
+  Enc: string;
+begin
+  MakeHistory;
+  WriteFile('w.txt', Le16('one'#13#10'two'#13#10));
+  WriteFile('n.txt', 'x'#0'y'#10);
+  WriteFile('u.txt', 'same'#10);
+  Commit('wide');
+  WriteFile('w.txt', Le16('one'#13#10'three'#13#10));
+  WriteFile('n.txt', 'x'#0'z'#10);
+  WriteFile('new.txt', Le16('fresh'));
+  AssertTrue(FRepo.Open(FDir));
+  Lines := TStringList.Create;
+  try
+    AssertTrue('wide: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    AssertEquals('UTF-16LE', Enc);
+    AssertEquals(' one|-two|+three|', Joined(Lines));
+    AssertTrue('the CR is kept as for any CRLF file', HasCr(Lines, 0));
+    AssertTrue('new: ' + FRepo.Error, FRepo.DecodedChanges('new.txt', False, Lines, Enc));
+    AssertEquals('+fresh|', Joined(Lines));
+    AssertTrue('no newline at the end', HasNoNewline(Lines, 0));
+    AssertFalse('a NUL in UTF-8', FRepo.DecodedChanges('n.txt', False, Lines, Enc));
+    AssertFalse('no wide side', FRepo.DecodedChanges('u.txt', False, Lines, Enc));
+    AssertTrue('plain: ' + FRepo.Error, FRepo.DecodedChanges('n.txt', True, Lines, Enc));
+    AssertEquals('UTF-8', Enc);
+    AssertEquals('-x'#$E2#$90#$80'y|+x'#$E2#$90#$80'z|', Joined(Lines));
+    AssertTrue('unchanged', FRepo.DecodedChanges('u.txt', True, Lines, Enc));
+    AssertEquals(' same|', Joined(Lines));
+    WriteFile('w.txt', 'one'#13#10'two'#13#10);
+    AssertTrue('converted: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    AssertEquals('converted', 'UTF-16LE → UTF-8', Enc);
+    AssertEquals('the same text', ' one| two|', Joined(Lines));
   finally
     Lines.Free;
   end;
