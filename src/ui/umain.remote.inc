@@ -299,6 +299,8 @@ begin
     is closed. }
   FDockJob := True;
   ShowDockProgress;
+  { The system may ask now whether Gittan may tell when it is done. }
+  OsNotifyPrepare;
   if FPushStop then
     FNotice.SetButtons([rsStopAction]);
 end;
@@ -359,6 +361,35 @@ begin
   DockProgressDone(Self, AOk);
 end;
 
+{ A notice of the system for a job of the Dock's that ended while Gittan
+  was in the background, so the user need not keep looking: AActivity is
+  the notice's title for it. None for one the user stopped. }
+procedure TRepoFrame.NotifyRemoteDone(AJob: TGittanRemoteJob; const AActivity: string);
+var
+  Title, Error: string;
+  i: integer;
+begin
+  if not FDockJob or (AJob.Stopped and not AJob.Ok) or not AppInBackground then
+    Exit;
+  if FRepo.Root <> '' then
+    Title := TabTitle
+  else
+    Title := 'Gittan';
+  if AJob.Ok then
+    OsNotify(Title, Format(rsOsNotifyDone, [AActivity]))
+  else
+  begin
+    Error := Trim(AJob.Error);
+    i := Pos(#10, Error);
+    if i > 0 then
+      Error := TrimRight(Copy(Error, 1, i - 1));
+    if Error = '' then
+      OsNotify(Title, Format(rsOsNotifyFailed, [AActivity]))
+    else
+      OsNotify(Title, Format(rsOsNotifyFailedWith, [AActivity, Error]));
+  end;
+end;
+
 { The tree, the counts and the graph follow at once; then what came of
   it, or the choice git left to the user. }
 procedure TRepoFrame.RemoteJobDone(Sender: TObject);
@@ -366,7 +397,7 @@ var
   Job: TGittanRemoteJob;
   HookFailed, Always, Stopped: boolean;
   Count: integer;
-  Msg: string;
+  Msg, Activity: string;
   Choice: TModalResult;
 begin
   Job := TGittanRemoteJob(Sender);
@@ -380,10 +411,13 @@ begin
   FPushTimer.Enabled := False;
   FPushSilent := False;
   FPushStop := False;
+  { What it was called, while FRemoteJob still tells. }
+  Activity := RemoteNoticeTitle;
   FRemoteJob := nil;
   FBlameZombies.Add(Job);
   Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
   FNoticeTimer.Enabled := False;
+  NotifyRemoteDone(Job, Activity);
   EndDockProgress(Job.Ok);
   if Job.Ok then
     FNotice.Finish
