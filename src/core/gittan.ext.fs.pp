@@ -22,6 +22,12 @@ const
   ExtFsReadLimit = 32 shl 20;
   {** The most links one path may go through, so a loop of them ends. }
   ExtFsMaxLinks = 40;
+  {** How an absolute path starts here, for the error of one that is not. }
+  {$IFDEF WINDOWS}
+  ExtFsAbsoluteHint = '(start it with a drive, as C:\, or ~)';
+  {$ELSE}
+  ExtFsAbsoluteHint = '(start it with / or ~)';
+  {$ENDIF}
 
 {** The real path of APath (absolute, or ~ and ~/... for the home folder):
   every link on the way followed, ".." taken back over the real folder,
@@ -219,7 +225,7 @@ begin
   Full := ExpandHome(APath);
   if not IsAbsolute(Full) then
   begin
-    AError := 'the path ' + APath + ' is not absolute (start it with / or ~)';
+    AError := 'the path ' + APath + ' is not absolute ' + ExtFsAbsoluteHint;
     Exit;
   end;
   SplitRoot(Full, Root, Rest);

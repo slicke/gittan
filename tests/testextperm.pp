@@ -298,17 +298,24 @@ end;
 
 { fs needs @paths and @paths needs fs; a path is absolute or under ~. }
 procedure TExtPermTest.TestPathsDirective;
+const
+  { An absolute path where the tests run: /tmp is not one on Windows. }
+  {$IFDEF WINDOWS}
+  AbsPattern = 'C:\tmp\x*';
+  {$ELSE}
+  AbsPattern = '/tmp/x*';
+  {$ENDIF}
 var
   manifest: TExtManifest;
 begin
   manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
-    '@perms fs' + LineEnding + '@paths ~/notes, /tmp/x*' + LineEnding +
+    '@perms fs' + LineEnding + '@paths ~/notes, ' + AbsPattern + LineEnding +
     '@paths ~' + LineEnding + '*/');
   AssertTrue('valid: ' + manifest.ErrorMessage, manifest.IsValid);
   AssertTrue('fs requested', epFs in manifest.Requested);
   AssertTrue('asked for', epFs in PermPromptable);
   AssertEquals('named', 'fs', PermSetToCSV([epFs]));
-  AssertEquals('paths', '~/notes|/tmp/x*|~', string.Join('|', manifest.Paths));
+  AssertEquals('paths', '~/notes|' + AbsPattern + '|~', string.Join('|', manifest.Paths));
 
   manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
     '@perms fs' + LineEnding + '@paths ~/notes, ~/.config/app (read)' + LineEnding + '*/');

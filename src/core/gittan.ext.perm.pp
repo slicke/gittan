@@ -570,7 +570,7 @@ begin
           if ExtIsPathPattern(Trim(parts[j])) then
             Result.Paths := Concat(Result.Paths, [Trim(parts[j])])
           else
-            AddError('@paths: ' + Trim(parts[j]) + ' is not absolute (start it with / or ~)');
+            AddError('@paths: ' + Trim(parts[j]) + ' is not absolute ' + ExtFsAbsoluteHint);
           named := True;
         end;
       if not named then
