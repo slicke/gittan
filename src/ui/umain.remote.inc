@@ -295,6 +295,10 @@ begin
   FNotice.Popup(RemoteNoticeTitle, FRemoteJob.Progress, True);
   if not FNoticeHook then
     FNotice.Progress := TransferProgress(FRemoteJob.Progress);
+  { From the notice on, a job is in the Dock too, also once the notice
+    is closed. }
+  FDockJob := True;
+  ShowDockProgress;
   if FPushStop then
     FNotice.SetButtons([rsStopAction]);
 end;
@@ -332,6 +336,27 @@ begin
     if not FNoticeHook then
       FNotice.Progress := TransferProgress(Job.Progress);
   end;
+  ShowDockProgress;
+end;
+
+{ How far the remote job has come, in the Dock: not known while its
+  pre-push hook runs. }
+procedure TRepoFrame.ShowDockProgress;
+begin
+  if not FDockJob or (FRemoteJob = nil) then
+    Exit;
+  if FNoticeHook then
+    DockProgressSet(Self, -1)
+  else
+    DockProgressSet(Self, TransferProgress(FRemoteJob.Progress));
+end;
+
+procedure TRepoFrame.EndDockProgress(AOk: boolean);
+begin
+  if not FDockJob then
+    Exit;
+  FDockJob := False;
+  DockProgressDone(Self, AOk);
 end;
 
 { The tree, the counts and the graph follow at once; then what came of
@@ -359,6 +384,7 @@ begin
   FBlameZombies.Add(Job);
   Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
   FNoticeTimer.Enabled := False;
+  EndDockProgress(Job.Ok);
   if Job.Ok then
     FNotice.Finish
   else
@@ -762,6 +788,7 @@ begin
   FPushSilent := False;
   FPushStop := False;
   FNotice.Close;
+  EndDockProgress(False);
   FAfterFetchRef := '';
   if FRemoteJob.Abortable then
   begin

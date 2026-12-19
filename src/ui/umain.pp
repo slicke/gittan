@@ -33,7 +33,7 @@ uses
   gittan.forge, gittan.lfslocks, gittan.askdlg,
   gittan.discard, gittan.keep, gittan.leaveout, gittan.compose, gittan.composedlg, gittan.absorb, gittan.hoverpills, gittan.submodules, gittan.reviews, gittan.imagediff, gittan.graph,
   fpjson, gittan.ext.engine, gittan.ext.registry, gittan.ext.api, gittan.ext.loader,
-  gittan.app, gittan.smooth, gittan.searchbox, gittan.commitgraph, gittan.notice, gittan.banner, gittan.pofile, gittan.binaryview, gittan.commitjob, gittan.ai, gittan.remotejob, gittan.askpass, gittan.mdpreview,
+  gittan.app, gittan.smooth, gittan.searchbox, gittan.commitgraph, gittan.notice, gittan.dockprogress, gittan.banner, gittan.pofile, gittan.binaryview, gittan.commitjob, gittan.ai, gittan.remotejob, gittan.askpass, gittan.mdpreview,
   gittan.rebase, gittan.worktrees, gittan.gitflow, gittan.repolist, gittan.rebasedlg, gittan.cleandlg, gittan.absorbdlg, gittan.patchdlg, gittan.filespage, gittan.pullpage, gittan.clonedlg,
   gittan.remotesdlg, gittan.submoduledlg, gittan.identitydlg, gittan.coauthorsdlg, gittan.merge, gittan.mergeview,
   gittan.notedlg, gittan.issuelinks,
@@ -1271,6 +1271,9 @@ type
     FNotice: TGittanNotice;
     FNoticeTimer: TTimer;
     FNoticeHook: boolean;
+    { The remote job is in the Dock (gittan.dockprogress), from its
+      notice on. }
+    FDockJob: boolean;
     { Looks each second whether a push has gone silent: past
       PushSilentFrom the status bar and the notice count the seconds,
       past PushStopFrom the notice has a Stop button. }
@@ -2819,6 +2822,8 @@ type
     procedure NoticeButton(Sender: TObject; AIndex: integer);
     procedure ShowRemoteFailure(AJob: TGittanRemoteJob; AHookFailed: boolean);
     procedure ShowRemoteNotice;
+    procedure ShowDockProgress;
+    procedure EndDockProgress(AOk: boolean);
     function RemoteNoticeTitle: string;
     procedure StopRemoteJob(AWait: boolean);
     procedure MenuFetchClick(Sender: TObject);
