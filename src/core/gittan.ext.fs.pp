@@ -72,7 +72,7 @@ implementation
 uses
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}BaseUnix,{$ENDIF}
   { DateUtils for LocalTimeToUniversal: FPC 3.2.2 has it only there. }
-  DateUtils, StrUtils, fpjson;
+  DateUtils, StrUtils, fpjson, gittan.textfile;
 
 { ---------------------------------------------------------------------------
   Real paths
@@ -277,10 +277,17 @@ end;
   --------------------------------------------------------------------------- }
 
 { A path with / for a separator and no trailing one, as the patterns and
-  the paths are compared. }
+  the paths are compared. A backslash is a separator on Windows alone:
+  elsewhere it is part of a name (gittan.textfile takes it out of
+  AllowDirectorySeparators), and taken for one, ~/notes\x would pass for
+  a file in ~/notes while the system wrote a file beside it. }
 function Slashed(const APath: string): string;
 begin
+  {$IFDEF WINDOWS}
   Result := StringReplace(APath, '\', '/', [rfReplaceAll]);
+  {$ELSE}
+  Result := APath;
+  {$ENDIF}
   while (Length(Result) > 1) and (Result[Length(Result)] = '/') do
     SetLength(Result, Length(Result) - 1);
 end;
@@ -422,25 +429,45 @@ begin
     RefuseScope(APatterns, AOp, APath, Result, AWrite);
 end;
 
+{ Whether AReal is no plain file: a FIFO, a socket or a device, which an
+  open would wait on or read without end. }
+function IsSpecialFile(const AReal: string): boolean;
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+var
+  Info: Stat;
+begin
+  Result := (FpStat(AReal, Info) = 0) and not FpS_ISREG(Info.st_mode) and
+    not FpS_ISDIR(Info.st_mode);
+end;
+{$ELSE}
+begin
+  Result := False;
+end;
+{$ENDIF}
+
 function ReadText(const AOp, AReal, APath: string): TJSONData;
 var
-  F: TFileStream;
   Data: RawByteString;
+  SR: TSearchRec;
 begin
-  Data := '';
   if DirectoryExists(AReal) then
     Refuse(AOp, APath + ' is a folder');
   if not FileExists(AReal) then
     Refuse(AOp, APath + ' does not exist');
-  F := TFileStream.Create(AReal, fmOpenRead or fmShareDenyNone);
-  try
-    if F.Size > ExtFsReadLimit then
-      Refuse(AOp, APath + ' is larger than ' + IntToStr(ExtFsReadLimit shr 20) + ' MB');
-    SetLength(Data, F.Size);
-    if Length(Data) > 0 then
-      F.ReadBuffer(Data[1], Length(Data));
-  finally
-    F.Free;
+  { The open does not wait on a FIFO, and the type and the size are asked
+    of the handle read. }
+  if not ReadPlainFileBytes(AReal, ExtFsReadLimit, Data) then
+  begin
+    if IsSpecialFile(AReal) then
+      Refuse(AOp, APath + ' is no plain file');
+    if (FindFirst(AReal, faAnyFile, SR) = 0) then
+    try
+      if SR.Size > ExtFsReadLimit then
+        Refuse(AOp, APath + ' is larger than ' + IntToStr(ExtFsReadLimit shr 20) + ' MB');
+    finally
+      FindClose(SR);
+    end;
+    Refuse(AOp, APath + ' could not be read');
   end;
   Result := TJSONString.Create(string(Data));
 end;
@@ -453,6 +480,9 @@ var
 begin
   if DirectoryExists(AReal) then
     Refuse(AOp, APath + ' is a folder');
+  { An open for writing would wait on a FIFO for a reader. }
+  if IsSpecialFile(AReal) then
+    Refuse(AOp, APath + ' is no plain file');
   Dir := ExtractFileDir(AReal);
   if not DirectoryExists(Dir) then
     Refuse(AOp, 'the folder of ' + APath + ' does not exist');
@@ -472,12 +502,34 @@ begin
   end;
 end;
 
+{ The error FindFirst gave, which on Unix it leaves in errno. }
+function FindError(ACode: longint): longint;
+begin
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  Result := fpgeterrno;
+  {$ELSE}
+  Result := ACode;
+  {$ENDIF}
+end;
+
+{ Whether FindFirst's ACode says only that nothing was found. }
+function NoneFound(ACode: longint): boolean;
+begin
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  Result := fpgeterrno in [ESysENOENT, ESysENOTDIR];
+  {$ELSE}
+  { ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_NO_MORE_FILES }
+  Result := ACode in [2, 3, 18];
+  {$ENDIF}
+end;
+
 function ListDir(const AOp, AReal, APath: string): TJSONData;
 var
   SR: TSearchRec;
   Names: TStringList;
   Arr: TJSONArray;
   i: integer;
+  Code: longint;
 begin
   if not DirectoryExists(AReal) then
     Refuse(AOp, APath + ' is no folder');
@@ -487,7 +539,8 @@ begin
     Names.Sorted := True;
     Names.Duplicates := dupAccept;
     Names.OwnsObjects := True;
-    if FindFirst(JoinPath(AReal, '*'), faAnyFile or faSymLink, SR) = 0 then
+    Code := FindFirst(JoinPath(AReal, '*'), faAnyFile or faSymLink, SR);
+    if Code = 0 then
     try
       repeat
         if (SR.Name <> '.') and (SR.Name <> '..') then
@@ -495,7 +548,10 @@ begin
       until FindNext(SR) <> 0;
     finally
       FindClose(SR);
-    end;
+    end
+    { A folder that cannot be read is no empty one. }
+    else if not NoneFound(Code) then
+      Refuse(AOp, APath + ' could not be listed: ' + SysErrorMessage(FindError(Code)));
     Names.OwnsObjects := False;
     for i := 0 to Names.Count - 1 do
       Arr.Add(TJSONObject(Names.Objects[i]));
@@ -507,23 +563,51 @@ begin
   end;
 end;
 
-function StatPath(const AReal: string): TJSONData;
+{ What is at AReal itself, null for nothing: the name asked of as it is,
+  * and ? in it no wildcards; an error other than none being there, such
+  as a folder that may not be looked in, is refused. }
+function StatPath(const AOp, AReal, APath: string): TJSONData;
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+var
+  Info: Stat;
+  IsDir: boolean;
+begin
+  if FpLStat(AReal, Info) <> 0 then
+  begin
+    if fpgeterrno in [ESysENOENT, ESysENOTDIR] then
+      Exit(TJSONNull.Create);
+    Refuse(AOp, APath + ' could not be looked at: ' + SysErrorMessage(fpgeterrno));
+  end;
+  IsDir := FpS_ISDIR(Info.st_mode);
+  Result := TJSONObject.Create(['dir', IsDir, 'file', not IsDir,
+    'link', FpS_ISLNK(Info.st_mode), 'size', Int64(Info.st_size),
+    'modified', TimeJson(UniversalTimeToLocal(UnixToDateTime(Info.st_mtime)))]);
+end;
+{$ELSE}
 var
   SR: TSearchRec;
+  Code: longint;
 begin
-  if FindFirst(AReal, faAnyFile or faSymLink, SR) = 0 then
+  { No name on Windows holds them, and FindFirst would take them as
+    wildcards. }
+  if HasWild(ExtractFileName(AReal)) then
+    Exit(TJSONNull.Create);
+  Code := FindFirst(AReal, faAnyFile or faSymLink, SR);
+  if Code = 0 then
   try
     Exit(EntryJson(SR, False));
   finally
     FindClose(SR);
   end;
-  { A root, which FindFirst does not name on every system. }
+  { A root, which FindFirst does not name. }
   if DirectoryExists(AReal) then
-    Result := TJSONObject.Create(['dir', True, 'file', False, 'link', False, 'size', 0,
-      'modified', TJSONNull.Create])
-  else
-    Result := TJSONNull.Create;
+    Exit(TJSONObject.Create(['dir', True, 'file', False, 'link', False, 'size', 0,
+      'modified', TJSONNull.Create]));
+  if not NoneFound(Code) then
+    Refuse(AOp, APath + ' could not be looked at: ' + SysErrorMessage(Code));
+  Result := TJSONNull.Create;
 end;
+{$ENDIF}
 
 procedure MakeDir(const APatterns: TStringArray; const AOp, AReal, APath: string);
 var
@@ -612,7 +696,7 @@ begin
     else if AOp = 'list' then
       Value := ListDir(AOp, Real, APath)
     else if AOp = 'stat' then
-      Value := StatPath(Real)
+      Value := StatPath(AOp, Real, APath)
     else if AOp = 'mkdir' then
       MakeDir(APatterns, AOp, Real, APath)
     else

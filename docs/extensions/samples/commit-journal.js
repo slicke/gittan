@@ -30,7 +30,8 @@ async function authorName() {
 }
 
 Gittan.on("commit.after", async function (p) {
-  if (!p.ok || !p.id) return;
+  // A commit git wrote but not as asked comes with ok false and its id: it is written too.
+  if (!p.id) return;
   var commit = Gittan.repo.commit(p.id, {repo: p.repo});
   var now = new Date();
   var file = DIR + "/" + now.getFullYear() + "-" + pad(now.getMonth() + 1) + ".md";

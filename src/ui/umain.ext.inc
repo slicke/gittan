@@ -348,46 +348,20 @@ begin
     FStatus.ShowMessage(AText, stNormal, ASeconds);
 end;
 
-procedure TRepoFrame.ExtNotify(const ATitle, ADetail: string; AError: boolean);
-var
-  n: integer;
-begin
-  { The extensions load before the repository opens, whose opening
-    clears the banner. }
-  if FRepo.Root = '' then
-  begin
-    n := Length(FExtEarlyTitles);
-    SetLength(FExtEarlyTitles, n + 1);
-    SetLength(FExtEarlyDetails, n + 1);
-    SetLength(FExtEarlyErrors, n + 1);
-    FExtEarlyTitles[n] := ATitle;
-    FExtEarlyDetails[n] := ADetail;
-    FExtEarlyErrors[n] := AError;
-  end;
-  ExtBanner(ATitle, ADetail, AError);
-end;
-
 { An extension's message in the banner, marked with the puzzle piece; a
   note closes itself as BannerInfo's do. }
-procedure TRepoFrame.ExtBanner(const ATitle, ADetail: string; AError: boolean);
+procedure TRepoFrame.ExtNotify(const ATitle, ADetail: string; AError: boolean);
 begin
+  { The extensions load before the repository opens, whose opening
+    clears the banner but for theirs. }
+  if FRepo.Root = '' then
+    FExtEarly := True;
   MarkNews;
   FBanner.DetailFont.Assign(Edit.Font);
   if AError then
     FBanner.AddExtension(ATitle, ADetail, bkError)
   else
     FBanner.AddExtension(ATitle, ADetail, bkInfo, BannerInfoSeconds);
-end;
-
-procedure TRepoFrame.ShowExtEarly;
-var
-  i: integer;
-begin
-  for i := 0 to High(FExtEarlyTitles) do
-    ExtBanner(FExtEarlyTitles[i], FExtEarlyDetails[i], FExtEarlyErrors[i]);
-  FExtEarlyTitles := nil;
-  FExtEarlyDetails := nil;
-  FExtEarlyErrors := nil;
 end;
 
 procedure TRepoFrame.ExtOpenFile(const APath: string; ALine: integer);

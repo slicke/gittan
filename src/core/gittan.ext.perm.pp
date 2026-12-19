@@ -332,7 +332,7 @@ end;
 { The names ASource imports from "gittan" with import { a, b as c }. }
 function GittanImports(const ASource: string): TStringArray;
 var
-  At, Open, Close, i: integer;
+  At, Open, Close, i, j: integer;
   Rest, Item: string;
   Items: TStringArray;
 begin
@@ -355,8 +355,13 @@ begin
         for i := 0 to High(Items) do
         begin
           Item := Trim(Items[i]);
-          if Pos(' ', Item) > 0 then
-            Item := Copy(Item, 1, Pos(' ', Item) - 1);
+          { The name before "as", after any blank: a tab or a line break too. }
+          for j := 1 to Length(Item) do
+            if Item[j] in [' ', #9, #10, #13] then
+            begin
+              Item := Copy(Item, 1, j - 1);
+              Break;
+            end;
           if Item <> '' then
             Result := Concat(Result, [Item]);
         end;
@@ -383,7 +388,7 @@ begin
       (Pos('permissions.has(''' + PermGroupName[NS.Perm] + ''')', ASource) > 0) then
       Continue;
     Member := 'Gittan.' + NS.Name;
-    if (Pos('typeof ' + Member, ASource) > 0) or (Pos(Member + '?.', ASource) > 0) then
+    if HasWord(ASource, 'typeof ' + Member) or (Pos(Member + '?.', ASource) > 0) then
       Continue;
     Used := HasWord(ASource, Member);
     for Name in Imports do
@@ -589,7 +594,8 @@ begin
     end;
   end;
   { fs without @paths would be every file, which an extension has to
-    say (@paths ~ or /); @paths without fs is a mistake as well. }
+    say (@paths / for them, ~ for the home folder); @paths without fs is
+    a mistake as well. }
   if (epFs in Result.Requested) and (Length(Result.Paths) = 0) then
     AddError('fs needs @paths: the files and folders it may use');
   if (Length(Result.Paths) > 0) and not (epFs in Result.Requested) then

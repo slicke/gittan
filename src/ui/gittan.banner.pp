@@ -84,7 +84,7 @@ type
     procedure UpdateHeight;
     function LineHeight(AFont: TFont): integer;
     function Unfoldable: boolean;
-    function PartAt(X, Y: integer): TPart;
+    function PartAt(X, Y: integer; out ARow: integer): TPart;
     procedure DrawIcon(X, Y: integer; AColor: TColor; AKind: TGittanBannerKind);
     procedure DrawMark(X, Y: integer; AColor: TColor; const AItem: TItem);
     procedure AddItem(const ATitle, ADetail: string; AKind: TGittanBannerKind;
@@ -128,6 +128,8 @@ type
     procedure CloseCurrent;
     {** Closes every message. }
     procedure Clear;
+    {** Closes every message but those of extensions (AddExtension). }
+    procedure ClearAllButExtensions;
     {** The detail's font when unfolded: the editor's, so git's output
       lines up. }
     property DetailFont: TFont read FDetailFont;
@@ -283,6 +285,22 @@ begin
     Exit;
   FItems := nil;
   ShowCurrent;
+end;
+
+procedure TGittanBanner.ClearAllButExtensions;
+var
+  i: integer;
+  Closed: boolean;
+begin
+  Closed := False;
+  for i := High(FItems) downto 0 do
+    if not FItems[i].Extension then
+    begin
+      Delete(FItems, i, 1);
+      Closed := True;
+    end;
+  if Closed then
+    ShowCurrent;
 end;
 
 { Shows the newest message folded, starts its timer, or hides the
@@ -729,13 +747,15 @@ begin
     PaintList;
 end;
 
-function TGittanBanner.PartAt(X, Y: integer): TPart;
+{ The part at X, Y, and in ARow the row of the list it is in, -1 for
+  none; FHotRow is left for SetHotPart to compare with. }
+function TGittanBanner.PartAt(X, Y: integer; out ARow: integer): TPart;
 var
   P: TPoint;
   Row: integer;
 begin
   P := Point(X, Y);
-  FHotRow := -1;
+  ARow := -1;
   if FListed and (Y >= Px(RowHeight)) then
   begin
     if PtInRect(FCloseAllRect, P) then
@@ -743,7 +763,7 @@ begin
     Row := (Y - Px(RowHeight)) div Px(ListRow);
     if (Row >= 0) and (Row < ListCount) then
     begin
-      FHotRow := Row;
+      ARow := Row;
       if PtInRect(RowCloseRect(Row), P) then
         Exit(bpRowClose);
       Exit(bpRow);
@@ -786,10 +806,11 @@ end;
 procedure TGittanBanner.MouseMove(Shift: TShiftState; X, Y: integer);
 var
   P: TPart;
+  Row: integer;
 begin
   inherited MouseMove(Shift, X, Y);
-  P := PartAt(X, Y);
-  SetHotPart(P, FHotRow);
+  P := PartAt(X, Y, Row);
+  SetHotPart(P, Row);
 end;
 
 procedure TGittanBanner.MouseLeave;
@@ -810,8 +831,7 @@ begin
   inherited MouseUp(Button, Shift, X, Y);
   if (Button <> mbLeft) or (Length(FItems) = 0) then
     Exit;
-  Part := PartAt(X, Y);
-  Row := FHotRow;
+  Part := PartAt(X, Y, Row);
   case Part of
     bpMore:
       begin

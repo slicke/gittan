@@ -361,7 +361,13 @@ begin
   AssertEquals('imported', 'Gittan.fs needs fs' + LineEnding + 'Gittan.net needs net',
     ExtUnaskedUses('import { ui, fs, net as n } from "gittan";' + LineEnding + 'fs.list("~");', []));
   AssertEquals('imported from elsewhere', '',
-    ExtUnaskedUses('import { fs } from "./lib.js";', []));
+    ExtUnaskedUses('import { fs } from "./lib.js";', []));  AssertEquals('a tab before as', 'Gittan.fs needs fs',
+    ExtUnaskedUses('import {fs'#9'as f} from "gittan";', []));
+  AssertEquals('a line break before as', 'Gittan.fs needs fs',
+    ExtUnaskedUses('import {' + LineEnding + '  fs' + LineEnding + '  as f' + LineEnding +
+    '} from "gittan";', []));
+  AssertEquals('typeof another name guards nothing', 'Gittan.fs needs fs',
+    ExtUnaskedUses('typeof Gittan.fsx; Gittan.fs.readText("~/a");', []));
 end;
 
 initialization

@@ -35,6 +35,10 @@ type
     procedure TestMkdir;
     procedure TestRemove;
     procedure TestReadOnly;
+    procedure TestStatExactName;
+    procedure TestBackslash;
+    procedure TestSpecialFile;
+    procedure TestUnreadable;
   end;
 
 implementation
@@ -353,6 +357,87 @@ begin
   { The folder without the mark inside the read-only one. }
   Op([P('in') + ' (read)', P('in/sub')], 'write', P('in/sub/b.txt'), 'b');
   AssertEquals('written', 'b', ReadFileToString(P('in/sub/b.txt')));
+end;
+
+{ stat asks of the name as it is: ? is no wildcard, and the time is
+  the one list gives. }
+procedure TExtFsTest.TestStatExactName;
+var
+  Listed, Stat: TJSONData;
+begin
+  Put('in/report1.md', 'r');
+  AssertEquals('no wildcard', 'null', Op([P('in')], 'stat', P('in/report?.md')));
+  Listed := GetJSON(Op([P('in')], 'list', P('in')));
+  Stat := GetJSON(Op([P('in')], 'stat', P('in/report1.md')));
+  try
+    AssertEquals('the same time',
+      (Listed as TJSONArray).Objects[0].Strings['modified'],
+      TJSONObject(Stat).Strings['modified']);
+    AssertFalse('no link', TJSONObject(Stat).Booleans['link']);
+  finally
+    Stat.Free;
+    Listed.Free;
+  end;
+  Stat := GetJSON(Op([P('in')], 'stat', P('in')));
+  try
+    AssertTrue('a folder', TJSONObject(Stat).Booleans['dir']);
+  finally
+    Stat.Free;
+  end;
+end;
+
+{ The check of the scope takes a backslash as the system does: on
+  Windows a separator, so in\b.txt is in/b.txt; elsewhere part of a
+  name, so in\b.txt is a file beside the folder, which is out. The
+  test binary has gittan.textfile, which makes it so, as Gittan has. }
+procedure TExtFsTest.TestBackslash;
+begin
+  {$IFDEF WINDOWS}
+  Op([P('in')], 'write', P('in') + '\b.txt', 'b');
+  AssertEquals('written in the folder', 'b', ReadFileToString(P('in/b.txt')));
+  {$ELSE}
+  AssertFalse('a name here', '\' in AllowDirectorySeparators);
+  Refused([P('in')], 'write', P('in') + '\b.txt', 'b');
+  AssertFalse('nothing beside it', FileExists(FDir + PathDelim + 'in\b.txt'));
+  AssertFalse('nothing in it', FileExists(P('in/b.txt')));
+  Op([P('in')], 'write', P('in/a\b.txt'), 'b');
+  AssertEquals('a name with one in the folder', 'b', ReadFileToString(P('in') + '/a\b.txt'));
+  {$ENDIF}
+  Refused([P('in')], 'write', P('in') + '\..\out\x.txt', 'x');
+  AssertFalse('nothing outside', FileExists(P('out/x.txt')));
+end;
+
+{ A FIFO is refused, not waited on: no writer comes to this one. }
+procedure TExtFsTest.TestSpecialFile;
+begin
+  {$IFDEF UNIX}
+  AssertEquals('made', 0, FpMkfifo(P('in/pipe'), &600));
+  AssertTrue('read', Pos('no plain file', Refused([P('in')], 'read', P('in/pipe'))) > 0);
+  AssertTrue('write', Pos('no plain file', Refused([P('in')], 'write', P('in/pipe'), 'x')) > 0);
+  AssertTrue('append', Pos('no plain file', Refused([P('in')], 'append', P('in/pipe'), 'x')) > 0);
+  {$ENDIF}
+end;
+
+{ A folder that may not be read is refused, not empty, and what is in
+  one that may not be looked in is refused, not missing. }
+procedure TExtFsTest.TestUnreadable;
+begin
+  {$IFDEF UNIX}
+  { root reads every folder. }
+  if FpGetuid = 0 then
+    Exit;
+  ForceDirectories(P('in/locked'));
+  Put('in/locked/f', 'f');
+  FpChmod(P('in/locked'), &000);
+  try
+    AssertTrue('list', Pos('could not be listed',
+      Refused([P('in')], 'list', P('in/locked'))) > 0);
+    AssertTrue('stat', Pos('could not be looked at',
+      Refused([P('in')], 'stat', P('in/locked/f'))) > 0);
+  finally
+    FpChmod(P('in/locked'), &700);
+  end;
+  {$ENDIF}
 end;
 
 initialization
