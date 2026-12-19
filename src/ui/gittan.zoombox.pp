@@ -65,6 +65,9 @@ type
     procedure Close;
     {** The zoom changed in another way (a key, a pinch). }
     procedure SetZoom(AZoom: integer);
+    {** The range and the zoom of what is shown now, for a box left open
+      while the view changed (the lists zoom less far than the code). }
+    procedure SetRange(AMin, AMax, AZoom: integer);
     property OnChange: TGittanZoomEvent read FOnChange write FOnChange;
   end;
 
@@ -158,6 +161,18 @@ procedure TGittanZoomBox.Outside;
 begin
   FClosedAt := GetTickCount64;
   Close;
+end;
+
+procedure TGittanZoomBox.SetRange(AMin, AMax, AZoom: integer);
+begin
+  AZoom := EnsureRange(AZoom, AMin, AMax);
+  if (AMin = FMin) and (AMax = FMax) and (AZoom = FZoom) then
+    Exit;
+  FMin := AMin;
+  FMax := AMax;
+  FZoom := AZoom;
+  FDragging := False;
+  Invalidate;
 end;
 
 procedure TGittanZoomBox.SetZoom(AZoom: integer);

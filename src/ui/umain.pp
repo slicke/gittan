@@ -8342,8 +8342,15 @@ begin
     FStatus.SetZoom('')
   else
     FStatus.SetZoom(Format(rsZoomStatus, [Scale]), Scale = 100);
+  { With its range: the box may have been opened over another view,
+    and the lists zoom less far than the code. }
   if (FZoomBox <> nil) and FZoomBox.Visible then
-    FZoomBox.SetZoom(Scale);
+  begin
+    if ListZooms then
+      FZoomBox.SetRange(MinListZoom, MaxListZoom, Scale)
+    else
+      FZoomBox.SetRange(MinEditZoom, MaxEditZoom, Scale);
+  end;
 end;
 
 { ---------------------------------------------------------------------------
