@@ -10,7 +10,11 @@ unit gittan.banner;
   the detail font under the title. Copy puts the title and the detail
   on the clipboard (not offered for a note or a success without one),
   and the close button takes the message away, which brings back the
-  one before it; "+2" before the button counts those. A message can
+  one before it; the pill "+2" before the button counts those, and a
+  click on it unfolds them as a list under the row, the newest first:
+  a click on one shows it in place of the one in view, its cross closes
+  it, and Close All closes every message. The list and Details do not
+  unfold at once. A message can
   carry an action, a link by the close button that runs its handler and
   closes the message (Push after a commit, say). An error stays
   until it is closed; a message given seconds closes itself after them,
@@ -45,23 +49,33 @@ type
       OnAction: TNotifyEvent;
     end;
 
-    TPart = (bpNone, bpAction, bpDetails, bpCopy, bpClose);
+    TPart = (bpNone, bpAction, bpDetails, bpCopy, bpClose, bpMore, bpRow, bpRowClose,
+      bpCloseAll);
   private
     FItems: array of TItem;
     FLines: TStringArray;
     { What unfolds: the detail, after the title when the row cut it. }
     FTitleCut: boolean;
     FExpanded: boolean;
+    { The older messages are unfolded as a list (the pill was clicked). }
+    FListed: boolean;
     FHotPart: TPart;
-    FActionRect, FDetailsRect, FCopyRect, FCloseRect: TRect;
+    { The row of the list under the mouse, 0 for the newest older one. }
+    FHotRow: integer;
+    FActionRect, FDetailsRect, FCopyRect, FCloseRect, FMoreRect, FCloseAllRect: TRect;
     FDetailFont: TFont;
     FTimer: TTimer;
     FBack, FText, FDim, FHover, FLine, FAccent, FBad, FGood: TColor;
     FOnChange: TNotifyEvent;
     function Current: TItem;
-    procedure SetHotPart(AValue: TPart);
+    procedure SetHotPart(AValue: TPart; ARow: integer = -1);
     procedure TimerTimer(Sender: TObject);
-    procedure ShowCurrent;
+    procedure ShowCurrent(AKeepList: boolean = False);
+    function ToneOf(AKind: TGittanBannerKind): TColor;
+    function ListCount: integer;
+    function RowItem(ARow: integer): integer;
+    function RowRect(ARow: integer): TRect;
+    function RowCloseRect(ARow: integer): TRect;
     function Unfolded: TStringArray;
     procedure UpdateHeight;
     function LineHeight(AFont: TFont): integer;
@@ -120,6 +134,9 @@ resourcestring
   rsBannerDetails = 'Details';
   rsBannerHide = 'Hide';
   rsBannerMore = '… %d more lines (Copy has them all)';
+  rsBannerCloseAll = 'Close All';
+  rsBannerOneMore = '1 more message';
+  rsBannerMoreMessages = '%d more messages';
 
 const
   RowHeight = 36;
@@ -129,6 +146,8 @@ const
   CloseSize = 22;
   MaxLines = 14;
   MaxItems = 10;
+  ListRow = 28;
+  PillHeight = 20;
   TintPercent = 14;
 
 { TGittanBanner }
@@ -231,7 +250,7 @@ begin
   if Length(FItems) = 0 then
     Exit;
   SetLength(FItems, Length(FItems) - 1);
-  ShowCurrent;
+  ShowCurrent(True);
 end;
 
 procedure TGittanBanner.Clear;
@@ -243,9 +262,11 @@ begin
 end;
 
 { Shows the newest message folded, starts its timer, or hides the
-  banner when none is left. }
-procedure TGittanBanner.ShowCurrent;
+  banner when none is left; AKeepList keeps the list unfolded while it
+  has a message. }
+procedure TGittanBanner.ShowCurrent(AKeepList: boolean);
 begin
+  FListed := AKeepList and FListed and (Length(FItems) > 1);
   FExpanded := False;
   FTitleCut := False;
   SetHotPart(bpNone);
@@ -308,7 +329,9 @@ var
 begin
   H := Px(RowHeight);
   if FExpanded then
-    H := H + Min(Length(Unfolded), MaxLines + 1) * LineHeight(FDetailFont) + Px(Pad);
+    H := H + Min(Length(Unfolded), MaxLines + 1) * LineHeight(FDetailFont) + Px(Pad)
+  else if FListed then
+    H := H + (ListCount + 1) * Px(ListRow) + Px(Gap) div 2;
   if H <> Height then
   begin
     Height := H;
@@ -321,6 +344,45 @@ end;
 function TGittanBanner.Unfoldable: boolean;
 begin
   Result := (Length(FItems) > 0) and not FDetailsRect.IsEmpty;
+end;
+
+function TGittanBanner.ToneOf(AKind: TGittanBannerKind): TColor;
+begin
+  case AKind of
+    bkError: Result := FBad;
+    bkSuccess: Result := FGood;
+    else
+      Result := FAccent;
+  end;
+end;
+
+{ The older messages, which the list shows. }
+function TGittanBanner.ListCount: integer;
+begin
+  Result := Max(0, Length(FItems) - 1);
+end;
+
+{ The index in FItems of the list's row ARow: the newest older one
+  first. }
+function TGittanBanner.RowItem(ARow: integer): integer;
+begin
+  Result := High(FItems) - 1 - ARow;
+end;
+
+function TGittanBanner.RowRect(ARow: integer): TRect;
+begin
+  Result := Rect(0, Px(RowHeight) + ARow * Px(ListRow), Width,
+    Px(RowHeight) + (ARow + 1) * Px(ListRow));
+end;
+
+{ A row's cross, under the banner's own. }
+function TGittanBanner.RowCloseRect(ARow: integer): TRect;
+var
+  R: TRect;
+begin
+  R := RowRect(ARow);
+  Result := Rect(FCloseRect.Left, R.Top + (Px(ListRow) - Px(CloseSize)) div 2,
+    FCloseRect.Right, R.Top + (Px(ListRow) + Px(CloseSize)) div 2);
 end;
 
 procedure TGittanBanner.Changed;
@@ -379,6 +441,88 @@ var
   Lines: TStringArray;
   Cut: boolean;
 
+  { The older messages under the row, each with its icon, title, first
+    line and cross, then Close All. }
+  procedure PaintList;
+  var
+    Row, Idx, RY, RX, RRight, Room: integer;
+    R, CR: TRect;
+    RowTone: TColor;
+    RowFirst, RowTitle: string;
+    RowLines: TStringArray;
+  begin
+    Canvas.Pen.Color := MixColor(Back, FText, 0.12);
+    Canvas.Line(Px(Pad), Px(RowHeight) - 1, Width - Px(Pad), Px(RowHeight) - 1);
+    for Row := 0 to ListCount - 1 do
+    begin
+      Idx := RowItem(Row);
+      R := RowRect(Row);
+      if (FHotRow = Row) and (FHotPart in [bpRow, bpRowClose]) then
+      begin
+        Canvas.Pen.Style := psClear;
+        Canvas.Brush.Style := bsSolid;
+        Canvas.Brush.Color := MixColor(Back, FText, 0.07);
+        Canvas.Rectangle(R);
+        Canvas.Pen.Style := psSolid;
+      end;
+      RowTone := ToneOf(FItems[Idx].Kind);
+      DrawIcon(Px(Pad), R.Top + (Px(ListRow) - Px(IconSize)) div 2, RowTone, FItems[Idx].Kind);
+      CR := RowCloseRect(Row);
+      if (FHotRow = Row) and (FHotPart = bpRowClose) then
+      begin
+        Canvas.Pen.Style := psClear;
+        Canvas.Brush.Style := bsSolid;
+        Canvas.Brush.Color := FHover;
+        Canvas.RoundRect(CR, Px(6), Px(6));
+        Canvas.Pen.Style := psSolid;
+      end;
+      Canvas.Pen.Color := FDim;
+      Canvas.Pen.Width := Px(2);
+      Canvas.Line(CR.Left + Px(8), CR.Top + Px(8), CR.Right - Px(8), CR.Bottom - Px(8));
+      Canvas.Line(CR.Right - Px(8), CR.Top + Px(8), CR.Left + Px(8), CR.Bottom - Px(8));
+      Canvas.Pen.Width := 1;
+      Canvas.Brush.Style := bsClear;
+      RY := R.Top + (Px(ListRow) - Canvas.TextHeight('Xg')) div 2;
+      RX := Px(Pad) + Px(IconSize) + Px(Gap);
+      RRight := CR.Left - Px(Gap);
+      Canvas.Font.Style := [fsBold];
+      Canvas.Font.Color := FText;
+      RowTitle := FitTextRight(Canvas, FItems[Idx].Title, Max(0, RRight - RX));
+      Canvas.TextOut(RX, RY, RowTitle);
+      Inc(RX, Canvas.TextWidth(RowTitle) + Px(Gap));
+      Canvas.Font.Style := [];
+      RowLines := Trim(FItems[Idx].Detail).Split([LineEnding, #10]);
+      if Length(RowLines) > 0 then
+      begin
+        Room := RRight - RX;
+        RowFirst := FitTextRight(Canvas, Trim(RowLines[0]), Room);
+        if Room > 0 then
+        begin
+          Canvas.Font.Color := FDim;
+          Canvas.TextRect(Rect(RX, R.Top, RX + Room, R.Bottom), RX, RY, RowFirst);
+        end;
+      end;
+    end;
+    { Close All at the right, under the crosses. }
+    R := RowRect(ListCount);
+    Canvas.Font.Style := [];
+    S := rsBannerCloseAll;
+    FCloseAllRect := Rect(FCloseRect.Right - Canvas.TextWidth(S) - 6,
+      R.Top + (Px(ListRow) - Px(CloseSize)) div 2, FCloseRect.Right,
+      R.Top + (Px(ListRow) + Px(CloseSize)) div 2);
+    if FHotPart = bpCloseAll then
+    begin
+      Canvas.Pen.Style := psClear;
+      Canvas.Brush.Style := bsSolid;
+      Canvas.Brush.Color := FHover;
+      Canvas.RoundRect(FCloseAllRect, Px(6), Px(6));
+      Canvas.Pen.Style := psSolid;
+    end;
+    Canvas.Brush.Style := bsClear;
+    Canvas.Font.Color := Tone;
+    Canvas.TextOut(FCloseAllRect.Left + 3, R.Top + (Px(ListRow) - Canvas.TextHeight('Xg')) div 2, S);
+  end;
+
   { A link at the right end of the row, from Right leftward. }
   function PlaceLink(const ACaption: string; APart: TPart): TRect;
   var
@@ -409,12 +553,7 @@ begin
     Exit;
   end;
   Item := Current;
-  case Item.Kind of
-    bkError: Tone := FBad;
-    bkSuccess: Tone := FGood;
-    else
-      Tone := FAccent;
-  end;
+  Tone := ToneOf(Item.Kind);
   Back := MixColor(FBack, Tone, TintPercent / 100);
   Canvas.Brush.Style := bsSolid;
   Canvas.Brush.Color := Back;
@@ -424,6 +563,7 @@ begin
 
   Canvas.Font := Font;
   TextY := (Px(RowHeight) - Canvas.TextHeight('Xg')) div 2;
+  FCloseAllRect := Rect(0, 0, 0, 0);
   DrawIcon(Px(Pad), (Px(RowHeight) - Px(IconSize)) div 2, Tone, Item.Kind);
 
   { The close button at the right end, then the count, the action, Copy
@@ -447,12 +587,27 @@ begin
   Canvas.Pen.Width := 1;
   Right := FCloseRect.Left - Px(Gap);
   Canvas.Brush.Style := bsClear;
+  FMoreRect := Rect(0, 0, 0, 0);
   if Length(FItems) > 1 then
   begin
+    { A pill: it unfolds the list. }
     S := '+' + IntToStr(Length(FItems) - 1);
-    Canvas.Font.Color := FDim;
-    Canvas.TextOut(Right - Canvas.TextWidth(S), TextY, S);
-    Right := Right - Canvas.TextWidth(S) - Px(Gap);
+    Canvas.Font.Style := [fsBold];
+    FMoreRect := Rect(Right - Canvas.TextWidth(S) - Px(16), (Px(RowHeight) - Px(PillHeight)) div 2,
+      Right, (Px(RowHeight) + Px(PillHeight)) div 2);
+    Canvas.Pen.Style := psClear;
+    Canvas.Brush.Style := bsSolid;
+    if (FHotPart = bpMore) or FListed then
+      Canvas.Brush.Color := FHover
+    else
+      Canvas.Brush.Color := MixColor(Back, FText, 0.12);
+    Canvas.RoundRect(FMoreRect, Px(PillHeight), Px(PillHeight));
+    Canvas.Pen.Style := psSolid;
+    Canvas.Brush.Style := bsClear;
+    Canvas.Font.Color := FText;
+    Canvas.TextOut(FMoreRect.Left + Px(8), TextY, S);
+    Canvas.Font.Style := [];
+    Right := FMoreRect.Left - Px(Gap);
   end;
   if (Item.Action <> '') and Assigned(Item.OnAction) then
   begin
@@ -535,15 +690,35 @@ begin
       Canvas.Font.Color := FDim;
       Canvas.TextOut(X, Y, Format(rsBannerMore, [Length(Lines) - MaxLines]));
     end;
-  end;
+  end
+  else if FListed then
+    PaintList;
 end;
 
 function TGittanBanner.PartAt(X, Y: integer): TPart;
 var
   P: TPoint;
+  Row: integer;
 begin
   P := Point(X, Y);
-  if PtInRect(FCloseRect, P) then
+  FHotRow := -1;
+  if FListed and (Y >= Px(RowHeight)) then
+  begin
+    if PtInRect(FCloseAllRect, P) then
+      Exit(bpCloseAll);
+    Row := (Y - Px(RowHeight)) div Px(ListRow);
+    if (Row >= 0) and (Row < ListCount) then
+    begin
+      FHotRow := Row;
+      if PtInRect(RowCloseRect(Row), P) then
+        Exit(bpRowClose);
+      Exit(bpRow);
+    end;
+    Exit(bpNone);
+  end;
+  if PtInRect(FMoreRect, P) then
+    Result := bpMore
+  else if PtInRect(FCloseRect, P) then
     Result := bpClose
   else if PtInRect(FActionRect, P) then
     Result := bpAction
@@ -555,22 +730,32 @@ begin
     Result := bpNone;
 end;
 
-procedure TGittanBanner.SetHotPart(AValue: TPart);
+procedure TGittanBanner.SetHotPart(AValue: TPart; ARow: integer);
 begin
-  if FHotPart = AValue then
+  if (FHotPart = AValue) and (FHotRow = ARow) then
     Exit;
   FHotPart := AValue;
+  FHotRow := ARow;
   if AValue = bpNone then
     Cursor := crDefault
   else
     Cursor := crHandPoint;
+  { The pill says what it counts. }
+  ShowHint := AValue = bpMore;
+  if Length(FItems) = 2 then
+    Hint := rsBannerOneMore
+  else
+    Hint := Format(rsBannerMoreMessages, [ListCount]);
   Invalidate;
 end;
 
 procedure TGittanBanner.MouseMove(Shift: TShiftState; X, Y: integer);
+var
+  P: TPart;
 begin
   inherited MouseMove(Shift, X, Y);
-  SetHotPart(PartAt(X, Y));
+  P := PartAt(X, Y);
+  SetHotPart(P, FHotRow);
 end;
 
 procedure TGittanBanner.MouseLeave;
@@ -584,11 +769,42 @@ procedure TGittanBanner.MouseUp(Button: TMouseButton; Shift: TShiftState;
 var
   S: string;
   OnAction: TNotifyEvent;
+  Part: TPart;
+  Row: integer;
+  Item: TItem;
 begin
   inherited MouseUp(Button, Shift, X, Y);
   if (Button <> mbLeft) or (Length(FItems) = 0) then
     Exit;
-  case PartAt(X, Y) of
+  Part := PartAt(X, Y);
+  Row := FHotRow;
+  case Part of
+    bpMore:
+      begin
+        FListed := not FListed;
+        FExpanded := False;
+        UpdateHeight;
+        Invalidate;
+      end;
+    bpRow:
+      begin
+        { The one clicked comes to the top, the list folds. }
+        Item := FItems[RowItem(Row)];
+        Delete(FItems, RowItem(Row), 1);
+        Insert(Item, FItems, Length(FItems));
+        ShowCurrent;
+      end;
+    bpRowClose:
+      begin
+        Delete(FItems, RowItem(Row), 1);
+        { The one in view stays, so its timer is not started again. }
+        FListed := Length(FItems) > 1;
+        SetHotPart(bpNone);
+        UpdateHeight;
+        Invalidate;
+      end;
+    bpCloseAll:
+      Clear;
     bpClose:
       CloseCurrent;
     bpAction:
@@ -608,6 +824,7 @@ begin
     bpDetails:
       begin
         FExpanded := not FExpanded;
+        FListed := False;
         UpdateHeight;
         Invalidate;
       end;
