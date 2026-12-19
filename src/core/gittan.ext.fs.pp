@@ -512,11 +512,24 @@ begin
   {$ENDIF}
 end;
 
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+{ Whether errno says only that nothing is there. Compared one by one, not
+  as a set: Haiku's error numbers are negative (B_ENTRY_NOT_FOUND), which
+  no set holds, so a missing file was refused there. }
+function NothingThere: boolean;
+var
+  Err: longint;
+begin
+  Err := fpgeterrno;
+  Result := (Err = ESysENOENT) or (Err = ESysENOTDIR);
+end;
+{$ENDIF}
+
 { Whether FindFirst's ACode says only that nothing was found. }
 function NoneFound(ACode: longint): boolean;
 begin
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
-  Result := fpgeterrno in [ESysENOENT, ESysENOTDIR];
+  Result := NothingThere;
   {$ELSE}
   { ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_NO_MORE_FILES }
   Result := ACode in [2, 3, 18];
@@ -574,7 +587,7 @@ var
 begin
   if FpLStat(AReal, Info) <> 0 then
   begin
-    if fpgeterrno in [ESysENOENT, ESysENOTDIR] then
+    if NothingThere then
       Exit(TJSONNull.Create);
     Refuse(AOp, APath + ' could not be looked at: ' + SysErrorMessage(fpgeterrno));
   end;
