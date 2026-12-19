@@ -437,8 +437,16 @@ begin
   Result := (FRepo.Root <> '') and (FRepo.Base = '') and not ContinueMode;
 end;
 
-{ Whether FStats[AIndex] is chosen: as flipped, else unless git does
-  not track it yet. }
+{ Whether FStats[AIndex] is chosen when the user has not flipped it:
+  unless git does not track it yet, or it is a submodule a pull left
+  behind, whose commit would move it back to the commit before. }
+function TRepoFrame.CommitChosenByDefault(AIndex: integer): boolean;
+begin
+  Result := (FStats[AIndex].Kind <> ckUntracked) and
+    not SubmoduleLeftBehind(FStats[AIndex].Path);
+end;
+
+{ Whether FStats[AIndex] is chosen: as flipped, else by default. }
 function TRepoFrame.CommitChosen(AIndex: integer): boolean;
 var
   Path: string;
@@ -448,7 +456,7 @@ begin
     Exit(True);
   if FCommitOff.IndexOf(Path) >= 0 then
     Exit(False);
-  Result := FStats[AIndex].Kind <> ckUntracked;
+  Result := CommitChosenByDefault(AIndex);
 end;
 
 procedure TRepoFrame.SetCommitChosen(AIndex: integer; AValue: boolean);
@@ -463,7 +471,7 @@ begin
   i := FCommitOff.IndexOf(Path);
   if i >= 0 then
     FCommitOff.Delete(i);
-  if AValue = (FStats[AIndex].Kind <> ckUntracked) then
+  if AValue = CommitChosenByDefault(AIndex) then
     Exit;
   if AValue then
     FCommitOn.Add(Path)

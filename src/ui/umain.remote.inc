@@ -574,7 +574,11 @@ begin
             Msg := rsPulled;
           { With commits of its own to push and none to pull now, as after
             a commit made behind the upstream, the push is next. }
-          if FHasUpstream and (FAhead > 0) and (FBehind = 0) then
+          { The pull is done; the submodules it moved are not, and a
+            commit now would record them as they were. }
+          if Job.SubmoduleError <> '' then
+            BannerError(Format(rsPulledSubmodulesFailed, [Msg]), Job.SubmoduleError)
+          else if FHasUpstream and (FAhead > 0) and (FBehind = 0) then
           begin
             MarkNews;
             FBanner.DetailFont.Assign(Edit.Font);

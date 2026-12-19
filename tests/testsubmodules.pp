@@ -36,6 +36,7 @@ type
     procedure TestParseMoved;
     procedure TestSubmoduleFolder;
     procedure TestUpdateSyncAdd;
+    procedure TestPullUpdatesSubmodules;
   end;
 
 implementation
@@ -383,15 +384,25 @@ begin
   AssertEquals('third', Change.Commits[0].Subject);
   AssertEquals('second', Change.Commits[1].Subject);
   AssertEquals(0, Length(Change.Dropped));
+  AssertFalse('moved on by the user', Change.LeftBehind);
 
   Git(Super, ['add', 'lib']);
   Git(Super, ['commit', '-q', '-m', 'move lib']);
   Git(Lib, ['checkout', '-q', First]);
+  AssertTrue(Err, ListSubmodules(Super, List, Err));
   Change := CompareSubmodule(Super, List[0], 'HEAD', '');
   AssertEquals(0, Change.Added);
   AssertEquals(2, Change.Removed);
   AssertEquals(2, Length(Change.Dropped));
   AssertEquals('third', Change.Dropped[0].Subject);
+  AssertTrue('older than recorded', Change.LeftBehind);
+  { Staged, the old commit is the user's to record. }
+  Git(Super, ['add', 'lib']);
+  AssertTrue(Err, ListSubmodules(Super, List, Err));
+  AssertFalse('staged', CompareSubmodule(Super, List[0], 'HEAD', '').LeftBehind);
+  Git(Super, ['reset', '-q', '--', 'lib']);
+  AssertTrue(Err, ListSubmodules(Super, List, Err));
+  AssertFalse('between commits', CompareSubmodule(Super, List[0], 'HEAD~1', 'HEAD').LeftBehind);
 
   Change := CompareSubmodule(Super, List[0], 'HEAD~1', 'HEAD');
   AssertEquals(First, Change.FromHash);
@@ -470,6 +481,68 @@ end;
   update moves it back; a sync takes a new URL from .gitmodules into the
   config and the submodule's origin; an add clones a new one and stages
   it with .gitmodules, and refuses a path that is taken. }
+{ A pull moves a submodule that was at its recorded commit to the one
+  the pull records, and checks out one it adds; one the user moved, and
+  one not initialized, stay as they were. }
+procedure TSubmodulesTest.TestPullUpdatesSubmodules;
+var
+  UpA, UpB, UpC, Super, Clone, Mine, Moved: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+
+  function NewUp(const AName: string): string;
+  begin
+    Result := IncludeTrailingPathDelimiter(FDir) + AName;
+    ForceDirectories(Result);
+    Git(Result, ['init', '-q']);
+    CommitFile(Result, 'a.txt', AName + ' first');
+  end;
+
+  function HeadOf(const ADir: string): string;
+  begin
+    Result := Trim(Git(ADir, ['rev-parse', 'HEAD']));
+  end;
+
+begin
+  AllowFileTransport;
+  UpA := NewUp('upa');
+  UpB := NewUp('upb');
+  UpC := NewUp('upc');
+  Super := IncludeTrailingPathDelimiter(FDir) + 'super';
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  ForceDirectories(Super);
+  Git(Super, ['init', '-q']);
+  Git(Super, ['submodule', 'add', '-q', UpA, 'a']);
+  Git(Super, ['submodule', 'add', '-q', UpB, 'b']);
+  Git(Super, ['commit', '-q', '-m', 'add a and b']);
+  Git(FDir, ['clone', '-q', '--recurse-submodules', Super, Clone]);
+  { b moved on by the user in the clone, to be recorded later. }
+  CommitFile(UpB, 'a.txt', 'b second');
+  Git(Clone + PathDelim + 'b', ['fetch', '-q']);
+  Git(Clone + PathDelim + 'b', ['checkout', '-q', 'origin/HEAD']);
+  Mine := HeadOf(Clone + PathDelim + 'b');
+  { Upstream, a and b move on and c is added. }
+  CommitFile(UpA, 'a.txt', 'a second');
+  Git(Super + PathDelim + 'a', ['pull', '-q', 'origin', 'HEAD']);
+  Moved := HeadOf(Super + PathDelim + 'a');
+  CommitFile(UpB, 'a.txt', 'b third');
+  Git(Super + PathDelim + 'b', ['pull', '-q', 'origin', 'HEAD']);
+  Git(Super, ['submodule', 'add', '-q', UpC, 'c']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'move a and b, add c']);
+
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('', Repo.SubmoduleError);
+    AssertEquals('moved by the pull', Moved, HeadOf(Clone + PathDelim + 'a'));
+    AssertEquals('moved by the user', Mine, HeadOf(Clone + PathDelim + 'b'));
+    AssertTrue('added by the pull', FileExists(Clone + PathDelim + 'c' + PathDelim + 'a.txt'));
+  finally
+    Repo.Free;
+  end;
+end;
+
 procedure TSubmodulesTest.TestUpdateSyncAdd;
 var
   Up, Deep, Super, Clone, Lib, Recorded, Output, Branch: string;

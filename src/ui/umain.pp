@@ -2504,6 +2504,7 @@ type
     procedure ShowCommitBox;
     function CommitChoosing: boolean;
     function CommitChosen(AIndex: integer): boolean;
+    function CommitChosenByDefault(AIndex: integer): boolean;
     procedure SetCommitChosen(AIndex: integer; AValue: boolean);
     function CommitStatOf(ANode: TTreeNode): integer;
     procedure ApplyCommitChecks;
@@ -2855,6 +2856,9 @@ type
     {** "6a1f2c0 → 1a377b1" for submodule AIndex when it moved, else
       empty. }
     function SubmoduleMoveText(AIndex: integer): string;
+    {** Whether the submodule at APath is checked out at an older commit
+      than the recorded one, as a pull leaves it (LeftBehind). }
+    function SubmoduleLeftBehind(const APath: string): boolean;
     procedure SelectShownSubmodule;
     function SubmoduleRowText(AIndex: integer): string;
     procedure FillSubmoduleTree;
@@ -3678,6 +3682,7 @@ resourcestring
   rsFetchedBehind = 'Fetched: %d commits to pull';
   rsFetchedBehindOne = 'Fetched: 1 commit to pull';
   rsPulled = 'Pulled';
+  rsPulledSubmodulesFailed = '%s, but the submodules it moved could not be updated';
   rsPulledOne = 'Pulled 1 commit into %s';
   rsPulledCount = 'Pulled %d commits into %s';
   rsPulledNothing = 'Pulled: %s was up to date';
@@ -4386,6 +4391,9 @@ resourcestring
   rsSubAddedOk = 'Added the submodule %s; commit it with .gitmodules';
   rsSubAddFailed = 'The submodule could not be added';
   rsSubNone = 'none';
+  rsSubLeftBehind = 'not updated';
+  rsSubLeftBehindOne = 'not updated, 1 commit behind';
+  rsSubLeftBehindCount = 'not updated, %d commits behind';
   rsSubCopied = 'Copied %s';
   rsHintSubmodule = 'Submodule moved %s; click to see the commits';
   rsAddToIgnore = 'Add to .&gitignore';
@@ -8940,6 +8948,8 @@ begin
     Texts[i] := SubmoduleMoveText(SubmoduleAt(FStats[i].Path));
     if FStats[i].Kind = ckConflict then
       Actions[i] := rsResolvePill
+    else if SubmoduleLeftBehind(FStats[i].Path) then
+      Actions[i] := rsSubUpdateAction
     else
       Actions[i] := '';
   end;

@@ -574,6 +574,12 @@ end;
   file without markers (deleted on one side) shows its header's pills. }
 procedure TRepoFrame.SummaryRowAction(Sender: TObject; const APath: string);
 begin
+  { Update, of a submodule a pull left behind. }
+  if SubmoduleLeftBehind(APath) then
+  begin
+    UpdateSubmodulesAsk(APath);
+    Exit;
+  end;
   SummarySelectFile(Sender, APath);
   if (FView = gvChanges) and (FCurrentPath = APath) and (Length(FConflictRows) > 0) then
     ShowChangeAt(FConflictRows[0]);

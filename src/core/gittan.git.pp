@@ -333,6 +333,8 @@ type
       (LastFetch), '' until they are asked for. }
     FLfsStore, FFetchHead: string;
     FError, FCommitNote: string;
+    { Why the submodules a pull moved could not be updated after it. }
+    FSubmoduleError: string;
     { The index.lock LockIndex holds (FIndexLocked), the index file it
       is the lock of (FIndexTarget, what a link at the index's path
       leads to), and the copy of the index git makes the new one in
@@ -631,8 +633,19 @@ type
       must choose pmMerge or pmRebase. A merge takes git's message as it
       is, without an editor; a rebase stashes the local changes for the
       time it runs (--autostash). A conflict leaves git merging or
-      rebasing, as on the command line. }
+      rebasing, as on the command line. A pull leaves the submodules
+      where they are, so afterwards each one that was at its recorded
+      commit before and is not now, since the pull recorded another, is
+      updated to it, and one the pull added is checked out (`git
+      submodule update --init --recursive -- <paths>`); one the user
+      moved, or did not initialize, stays as it was. When that update
+      fails the pull is still done: SubmoduleError says why. }
     function Pull(AMode: TGittanPullMode; out ADiverged: boolean): boolean;
+    {** The pull itself, without the submodules. }
+    function PullOnly(AMode: TGittanPullMode; out ADiverged: boolean): boolean;
+    {** Why the last Pull could not update the submodules it moved, ''
+      when it did or had none to. }
+    property SubmoduleError: string read FSubmoduleError;
     {** Pushes the branch to its upstream (`git push <remote>
       HEAD:<branch>`), to its pushRemote or remote.pushDefault when one
       is set, and under its own name when the upstream's differs (unless
@@ -7395,7 +7408,112 @@ end;
 { git says "Not possible to fast-forward" for --ff-only and pull.ff=only,
   and "divergent branches" when it is told nothing. A rebase the config
   asks for stashes local changes as Pull Rebase does. }
+{ The paths of the submodules of ARoot that `git submodule status`
+  marks with AMark: " " at the recorded commit, "+" checked out at
+  another, "-" not initialized; with AAll every one, whatever its mark.
+  Each line is the mark, the commit, the path and " (<describe>)" when
+  git could name the commit, so the path is the longest gitlink of the
+  index (AKnown, which it fills) the rest is or starts with. }
+function SubmodulesMarked(const ARoot: string; AMark: char; AAll: boolean;
+  APaths, AKnown: TStrings): boolean;
+var
+  Output, Err, Staged, Field, Rest, Path: string;
+  Fields, Lines: TStringList;
+  i, k, Space: integer;
+begin
+  APaths.Clear;
+  AKnown.Clear;
+  Result := RunGitIn(ARoot, ['submodule', 'status'], Output, Err) and
+    RunGitIn(ARoot, ['ls-files', '--stage', '-z'], Staged, Err);
+  if not Result then
+    Exit;
+  Fields := TStringList.Create;
+  Lines := TStringList.Create;
+  try
+    SplitNul(Staged, Fields);
+    for Field in Fields do
+      if (Copy(Field, 1, 7) = '160000 ') and (Pos(#9, Field) > 0) and
+        (AKnown.IndexOf(Copy(Field, Pos(#9, Field) + 1, MaxInt)) < 0) then
+        AKnown.Add(Copy(Field, Pos(#9, Field) + 1, MaxInt));
+    Lines.Text := Output;
+    for i := 0 to Lines.Count - 1 do
+    begin
+      if (Lines[i] = '') or not (AAll or (Lines[i][1] = AMark)) then
+        Continue;
+      { After the commit: the mark itself may be a space. }
+      Space := Pos(' ', Lines[i], 2);
+      if Space = 0 then
+        Continue;
+      Rest := Copy(Lines[i], Space + 1, MaxInt);
+      Path := '';
+      for k := 0 to AKnown.Count - 1 do
+        if ((Rest = AKnown[k]) or (Copy(Rest, 1, Length(AKnown[k]) + 2) = AKnown[k] + ' (')) and
+          (Length(AKnown[k]) > Length(Path)) then
+          Path := AKnown[k];
+      if Path <> '' then
+        APaths.Add(Path);
+    end;
+  finally
+    Lines.Free;
+    Fields.Free;
+  end;
+end;
+
 function TGittanRepo.Pull(AMode: TGittanPullMode; out ADiverged: boolean): boolean;
+var
+  AtRecorded, Known, Moved, Added, KnownAfter: TStringList;
+  HadModules, HasSubmodules: boolean;
+  Err: string;
+  i: integer;
+begin
+  ADiverged := False;
+  FSubmoduleError := '';
+  AtRecorded := TStringList.Create;
+  Known := TStringList.Create;
+  Moved := TStringList.Create;
+  Added := TStringList.Create;
+  KnownAfter := TStringList.Create;
+  try
+    AtRecorded.CaseSensitive := True;
+    Known.CaseSensitive := True;
+    HadModules := FileExists(FullPath('.gitmodules'));
+    HasSubmodules := HadModules and SubmodulesMarked(FRoot, ' ', False, AtRecorded, Known);
+    Result := PullOnly(AMode, ADiverged);
+    { Without the state before, every submodule not initialized would
+      pass for one the pull added. }
+    if not Result or (HadModules and not HasSubmodules) or
+      not FileExists(FullPath('.gitmodules')) then
+      Exit;
+    if not SubmodulesMarked(FRoot, '+', False, Moved, KnownAfter) then
+      Exit;
+    for i := Moved.Count - 1 downto 0 do
+      if AtRecorded.IndexOf(Moved[i]) < 0 then
+        Moved.Delete(i);
+    { One the pull added: not a gitlink before it. }
+    if SubmodulesMarked(FRoot, '-', False, Added, KnownAfter) then
+      for i := 0 to Added.Count - 1 do
+        if Known.IndexOf(Added[i]) < 0 then
+          Moved.Add(Added[i]);
+    if Moved.Count = 0 then
+      Exit;
+    if not RunRemote(Concat(['submodule', 'update', '--init', '--recursive', '--progress',
+      '--'], Moved.ToStringArray)) then
+    begin
+      Err := FError;
+      if Err = '' then
+        Err := 'git submodule update failed.';
+      FSubmoduleError := Err;
+    end;
+  finally
+    KnownAfter.Free;
+    Added.Free;
+    Moved.Free;
+    Known.Free;
+    AtRecorded.Free;
+  end;
+end;
+
+function TGittanRepo.PullOnly(AMode: TGittanPullMode; out ADiverged: boolean): boolean;
 begin
   ADiverged := False;
   case AMode of

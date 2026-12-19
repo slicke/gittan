@@ -92,12 +92,18 @@ type
     when the submodule has them (Hash empty otherwise). Added counts the
     commits ToHash has that FromHash lacks, Removed the other way round,
     both -1 when they cannot be counted; Commits lists the added ones and
-    Dropped the removed ones, newest first, at most MaxIncoming each. }
+    Dropped the removed ones, newest first, at most MaxIncoming each.
+    LeftBehind is set for the work tree when the submodule is checked
+    out at an older commit than the one HEAD and the index record (one
+    the recorded commit has, or the recorded commit is not in it yet):
+    what a pull or a checkout that did not update the submodules left,
+    not a change of the user's, whose commit would move it back. }
   TGittanSubmoduleChange = record
     FromHash, ToHash: string;
     FromCommit, ToCommit: TGittanSubmoduleCommit;
     Added, Removed: integer;
     Commits, Dropped: TGittanSubmoduleCommits;
+    LeftBehind: boolean;
   end;
 
 {** Reads what `git config -z --get-regexp ^submodule\.` prints for
@@ -710,6 +716,14 @@ begin
   else
     Result.ToHash := ASub.Recorded;
   FillChange(Dir, Result);
+  { Only what HEAD records and the index has too: a commit staged for
+    the submodule is the user's. A recorded commit the submodule does
+    not have was never checked out there, so it was not moved from. }
+  Result.LeftBehind := (ARight = '') and (Result.FromHash <> '') and
+    (Result.ToHash <> '') and (Result.FromHash <> Result.ToHash) and
+    (Result.FromHash = ASub.Recorded) and IsInitialized(Dir) and
+    (((Result.Added = 0) and (Result.Removed > 0)) or
+    ((Result.FromCommit.Hash = '') and (Result.ToCommit.Hash <> '')));
 end;
 
 function CheckSubmodule(const ARoot: string; const ASub: TGittanSubmodule;

@@ -104,10 +104,12 @@ var
   List: TGittanSubmodules;
   Err, FromSide, ToSide: string;
   i, j: integer;
+  Behind: boolean;
 begin
   if not ListSubmodules(FRepo.Root, List, Err) then
     List := nil;
   FSubmodules := List;
+  Behind := False;
   { Only the changed ones are compared; that reads the submodule alone. }
   FRepo.DiffSides(FromSide, ToSide);
   SetLength(FSubChanges, Length(FSubmodules));
@@ -117,6 +119,14 @@ begin
       FSubChanges[i] := CompareSubmodule(FRepo.Root, FSubmodules[i], FromSide, ToSide)
     else
       FSubChanges[i] := Default(TGittanSubmoduleChange);
+    Behind := Behind or FSubChanges[i].LeftBehind;
+  end;
+  { The tree's boxes were set before the submodules were compared: one
+    left behind is not chosen to commit (CommitChosenByDefault). }
+  if Behind then
+  begin
+    ApplyCommitChecks;
+    UpdateCommitState;
   end;
   if SubmoduleKey <> FSubKey then
     StartSubmoduleJobs;
@@ -148,8 +158,25 @@ begin
   if (AIndex < 0) or (AIndex > High(FSubChanges)) then
     Exit;
   with FSubChanges[AIndex] do
-    if FromHash <> ToHash then
+    if LeftBehind then
+    begin
+      if Removed = 1 then
+        Result := rsSubLeftBehindOne
+      else if Removed > 1 then
+        Result := Format(rsSubLeftBehindCount, [Removed])
+      else
+        Result := rsSubLeftBehind;
+    end
+    else if FromHash <> ToHash then
       Result := Short(FromHash) + ' → ' + Short(ToHash);
+end;
+
+function TRepoFrame.SubmoduleLeftBehind(const APath: string): boolean;
+var
+  i: integer;
+begin
+  i := SubmoduleAt(APath);
+  Result := (i >= 0) and (i <= High(FSubChanges)) and FSubChanges[i].LeftBehind;
 end;
 
 { The shown submodule's node stays selected in the tree it was picked
@@ -613,6 +640,11 @@ begin
   try
     if MovedSubmodules(FRepo.Root, APath, Moved) and (Moved.Count > 0) then
     begin
+      { One left behind by a pull goes forward to what is recorded,
+        which is no loss. }
+      for i := Moved.Count - 1 downto 0 do
+        if SubmoduleLeftBehind(Moved.Names[i]) then
+          Moved.Delete(i);
       List := '';
       for i := 0 to Moved.Count - 1 do
       begin
@@ -621,9 +653,9 @@ begin
         if Index >= 0 then
           List := List + ' → ' + Copy(FSubmodules[Index].Recorded, 1, 7);
       end;
-      if AskDlg(rsSubUpdateTitle, rsSubUpdateMoved + LineEnding + List + LineEnding +
+      if (Moved.Count > 0) and (AskDlg(rsSubUpdateTitle, rsSubUpdateMoved + LineEnding + List + LineEnding +
         LineEnding + rsSubUpdateMovedKeep, mtWarning, [mrYes, rsSubUpdateAction, mrCancel,
-        rsCancelButton, 'IsCancel', 'IsDefault'], 0) <> mrYes then
+        rsCancelButton, 'IsCancel', 'IsDefault'], 0) <> mrYes) then
         Exit;
     end;
   finally
