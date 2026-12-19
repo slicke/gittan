@@ -118,6 +118,10 @@ begin
   FRemoteJob.OnOutput := @RemoteJobOutput;
   if AKind = rkLfsFetch then
     FRemoteJob.Refs := FLfsRefs;
+  { The branch pushed, for what is said when it is done: a checkout
+    while it runs moves FBranch. }
+  if AKind in [rkPush, rkForcePush] then
+    FRemoteJob.Branch := FBranch;
   FPushSilent := False;
   FPushStop := False;
   HoldWatcher;
@@ -369,8 +373,8 @@ begin
   case AJob.Kind of
     rkFetch: Result := rsFetched;
     rkPull: Result := rsPulled;
-    rkPush: Result := Format(rsPushedBranch, [FBranch]);
-    rkForcePush: Result := Format(rsForcePushed, [FBranch]);
+    rkPush: Result := Format(rsPushedBranch, [AJob.Branch]);
+    rkForcePush: Result := Format(rsForcePushed, [AJob.Branch]);
     rkPushBranch: Result := Format(rsPushedBranchTo, [AJob.Arg, AJob.Remote + '/' + AJob.Arg]);
     rkPushTag:
       if AJob.Arg = '' then
@@ -379,7 +383,7 @@ begin
         Result := Format(rsPushedTag, [AJob.Arg, AJob.Remote]);
     rkDeleteRemote: Result := Format(rsDeletedRemote, [AJob.Arg]);
     rkDeleteRemoteTag: Result := Format(rsDeletedRemoteTag, [AJob.Arg, AJob.Remote]);
-    rkClone: Result := Format(rsCloned, [CloneFolderName(AJob.Arg)]);
+    rkClone: Result := Format(rsCloned, [ExtractFileName(ExcludeTrailingPathDelimiter(AJob.Root))]);
     rkSubmoduleUpdate:
       if AJob.Arg = '' then
         Result := rsSubUpdatedAll
@@ -408,7 +412,8 @@ var
 begin
   if not FDockJob or (AJob.Stopped and not AJob.Ok) or not AppInBackground then
     Exit;
-  if FRepo.Root <> '' then
+  { A clone is of no repository open here, also when one is. }
+  if (AJob.Kind <> rkClone) and (FRepo.Root <> '') then
     Title := TabTitle
   else
     Title := 'Gittan';

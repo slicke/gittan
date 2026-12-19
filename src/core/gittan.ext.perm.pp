@@ -48,6 +48,10 @@ type
   end;
 
 const
+  {** The most patterns @paths may name: the permission prompt lists them
+    all, and has to fit on a screen for the user to see what is asked. }
+  ExtMaxPaths = 16;
+
   {** The namespaces a permission gives, which ExtUnaskedUses looks for:
     a new permission adds its namespaces here. }
   ExtNamespacePerms: array[0..7] of TExtNamespacePerm = (
@@ -329,6 +333,74 @@ begin
   Result := False;
 end;
 
+function IsSpaceChar(C: char): boolean;
+begin
+  Result := C in [' ', #9, #10, #11, #12, #13];
+end;
+
+{ Whether ASource has AParts one after the other from At, with any
+  whitespace between them, and some where two identifiers meet; the
+  last, when it ends in an identifier, with none following it. }
+function MatchesAt(const ASource: string; At: integer; const AParts: array of string): boolean;
+var
+  i, Start: integer;
+  Part, Last: string;
+begin
+  Result := False;
+  for i := 0 to High(AParts) do
+  begin
+    Part := AParts[i];
+    Start := At;
+    while (At <= Length(ASource)) and IsSpaceChar(ASource[At]) do
+      Inc(At);
+    if (i > 0) and (At = Start) and IsIdentChar(AParts[i - 1][Length(AParts[i - 1])]) and
+      IsIdentChar(Part[1]) then
+      Exit;
+    if Copy(ASource, At, Length(Part)) <> Part then
+      Exit;
+    Inc(At, Length(Part));
+  end;
+  Last := AParts[High(AParts)];
+  Result := (At > Length(ASource)) or not IsIdentChar(Last[Length(Last)]) or
+    not IsIdentChar(ASource[At]);
+end;
+
+{ Whether ASource has AParts (see MatchesAt) where its first part begins
+  a name of its own: no identifier character or dot before it. }
+function HasSequence(const ASource: string; const AParts: array of string): boolean;
+var
+  At: integer;
+begin
+  At := Pos(AParts[0], ASource);
+  while At > 0 do
+  begin
+    if ((At = 1) or not (IsIdentChar(ASource[At - 1]) or (ASource[At - 1] = '.'))) and
+      MatchesAt(ASource, At, AParts) then
+      Exit(True);
+    At := PosEx(AParts[0], ASource, At + 1);
+  end;
+  Result := False;
+end;
+
+{ Whether ASource asks Gittan.permissions.has, or permissions.has as
+  imported, for AGroup, in any quotes and spacing. }
+function HasPermissionGuard(const ASource, AGroup: string): boolean;
+const
+  Quotes = '"''`';
+var
+  i: integer;
+  Arg: string;
+begin
+  for i := 1 to Length(Quotes) do
+  begin
+    Arg := Quotes[i] + AGroup + Quotes[i];
+    if HasSequence(ASource, ['Gittan', '.', 'permissions', '.', 'has', '(', Arg, ')']) or
+      HasSequence(ASource, ['permissions', '.', 'has', '(', Arg, ')']) then
+      Exit(True);
+  end;
+  Result := False;
+end;
+
 { The names ASource imports from "gittan" with import { a, b as c }. }
 function GittanImports(const ASource: string): TStringArray;
 var
@@ -384,11 +456,12 @@ begin
   begin
     if NS.Perm in ARequested then
       Continue;
-    if (Pos('permissions.has("' + PermGroupName[NS.Perm] + '")', ASource) > 0) or
-      (Pos('permissions.has(''' + PermGroupName[NS.Perm] + ''')', ASource) > 0) then
+    if HasPermissionGuard(ASource, PermGroupName[NS.Perm]) then
       Continue;
     Member := 'Gittan.' + NS.Name;
-    if HasWord(ASource, 'typeof ' + Member) or (Pos(Member + '?.', ASource) > 0) then
+    if HasSequence(ASource, ['typeof', 'Gittan', '.', NS.Name]) or
+      HasSequence(ASource, ['typeof', '(', 'Gittan', '.', NS.Name]) or
+      HasSequence(ASource, ['Gittan', '.', NS.Name, '?.']) then
       Continue;
     Used := HasWord(ASource, Member);
     for Name in Imports do
@@ -580,6 +653,9 @@ begin
         end;
       if not named then
         AddError('@paths names no path');
+      if Length(Result.Paths) > ExtMaxPaths then
+        AddError(Format('@paths names %d paths, more than the %d a prompt can show: ' +
+          'name a folder they share', [Length(Result.Paths), ExtMaxPaths]));
     end
     else if (Pos('(c)', lc) = 1) or (Pos('copyright', lc) = 1) then
     begin

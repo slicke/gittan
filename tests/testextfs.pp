@@ -39,6 +39,9 @@ type
     procedure TestBackslash;
     procedure TestSpecialFile;
     procedure TestUnreadable;
+    procedure TestStatOfLink;
+    procedure TestGrantOfLink;
+    procedure TestAppendRace;
   end;
 
 implementation
@@ -54,6 +57,35 @@ begin
   SetLength(Result, Length(A));
   for i := 0 to High(A) do
     Result[i] := A[i];
+end;
+
+type
+  { One append to a file, from a thread of its own. }
+  TAppender = class(TThread)
+  private
+    FPath, FText: string;
+  protected
+    procedure Execute; override;
+  public
+    Error: string;
+    constructor Create(const APath, AText: string);
+  end;
+
+constructor TAppender.Create(const APath, AText: string);
+begin
+  FPath := APath;
+  FText := AText;
+  inherited Create(True);
+end;
+
+procedure TAppender.Execute;
+begin
+  try
+    ExtFsRun(Arr([ExtractFileDir(FPath)]), 'append', FPath, FText);
+  except
+    on E: Exception do
+      Error := E.Message;
+  end;
 end;
 
 procedure TExtFsTest.SetUp;
@@ -438,6 +470,90 @@ begin
     FpChmod(P('in/locked'), &700);
   end;
   {$ENDIF}
+end;
+
+{ The link field of stat's answer AJson. }
+function LinkOf(const AJson: string): string;
+var
+  Data: TJSONData;
+begin
+  Data := GetJSON(AJson);
+  try
+    Result := TJSONObject(Data).Elements['link'].AsJSON;
+  finally
+    Data.Free;
+  end;
+end;
+
+{ stat looks at a link as a link when the name is in scope, and at
+  where it leads when only that is. }
+procedure TExtFsTest.TestStatOfLink;
+{$IFDEF UNIX}
+begin
+  Put('in/f.txt', 'f');
+  AssertEquals(0, fpSymlink(PChar(P('in/f.txt')), PChar(P('in/l.txt'))));
+  AssertEquals(0, fpSymlink(PChar(P('in/f.txt')), PChar(P('out/lo'))));
+  AssertEquals('the link', 'true', LinkOf(Op([P('in')], 'stat', P('in/l.txt'))));
+  AssertEquals('the file', 'false', LinkOf(Op([P('in')], 'stat', P('in/f.txt'))));
+  AssertEquals('a link outside, to a file in scope: the file', 'false',
+    LinkOf(Op([P('in')], 'stat', P('out/lo'))));
+end;
+{$ELSE}
+begin
+  Ignore('symbolic links are made on Unix only');
+end;
+{$ENDIF}
+
+{ A grant that names a link covers where it leads and the link itself,
+  which remove takes, not the folder it leads to. }
+procedure TExtFsTest.TestGrantOfLink;
+{$IFDEF UNIX}
+begin
+  ForceDirectories(P('out/dir'));
+  Put('out/dir/x', 'x');
+  AssertEquals(0, fpSymlink(PChar(P('out/dir')), PChar(P('in/el'))));
+  AssertEquals('through it', '"x"', Op([P('in/el')], 'read', P('in/el/x')));
+  Refused([P('in/el')], 'read', P('in/other'));
+  Op([P('in/el')], 'remove', P('in/el'));
+  AssertFalse('the link gone', FileExists(P('in/el')) or DirectoryExists(P('in/el')));
+  AssertTrue('its folder kept', FileExists(P('out/dir/x')));
+end;
+{$ELSE}
+begin
+  Ignore('symbolic links are made on Unix only');
+end;
+{$ENDIF}
+
+{ Two first appends to a file at once both land: neither truncates what
+  the other wrote. }
+procedure TExtFsTest.TestAppendRace;
+var
+  A, B: TAppender;
+  i: integer;
+  Path, Text: string;
+begin
+  for i := 1 to 40 do
+  begin
+    Path := P('in/race' + IntToStr(i) + '.txt');
+    A := TAppender.Create(Path, 'a');
+    B := TAppender.Create(Path, 'b');
+    try
+      A.Start;
+      B.Start;
+      { WaitFor on the main thread looks every 100 ms. }
+      while not (A.Finished and B.Finished) do
+        Sleep(1);
+      A.WaitFor;
+      B.WaitFor;
+      AssertEquals('a: ' + A.Error, '', A.Error);
+      AssertEquals('b: ' + B.Error, '', B.Error);
+      Text := ReadFileToString(Path);
+      AssertEquals('both in ' + Text, 2, Length(Text));
+    finally
+      A.Free;
+      B.Free;
+    end;
+  end;
 end;
 
 initialization

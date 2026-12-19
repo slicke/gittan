@@ -751,8 +751,17 @@ const
   { The timers one extension may have at once (setTimeout and
     setInterval together). }
   MaxTimersPerContext = 1000;
+  { How long an unload waits for what extensions began on the disk to end,
+    in milliseconds: a write is short, a share that stopped answering is
+    not waited for without end. }
+  ExtUnloadWorkWait = 30000;
 
 {$I gittan.ext.jsbase.inc }
+
+procedure PumpHost;
+begin
+  ExtHost.Pump;
+end;
 
 {******************************************************************************
   TJSTimerHandler - Helper class for JS timer events
@@ -2651,6 +2660,10 @@ begin
   // Signal in-flight promise threads to bail before we free their target ctxs.
   SetExtShuttingDown(true);
   try
+    // What an extension began on the disk ends before the reload does, so
+    // nothing it wrote lands after its grant was withdrawn or after what
+    // the next load or the user writes (ExtBeginWork lets none in now).
+    ExtWaitForWork(ExtUnloadWorkWait, @PumpHost);
     // Wait for in-flight promise threads to finish (up to 1s, by the
     // clock, as above); exits immediately when none are running, so
     // reloads stay snappy.

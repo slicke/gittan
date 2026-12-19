@@ -8627,7 +8627,6 @@ begin
     FBanner.ClearAllButExtensions
   else
     FBanner.Clear;
-  FExtEarly := False;
   FLfsChecked := '';
   FLfsShown := '';
   FLfsInstalled := False;
@@ -8703,6 +8702,9 @@ begin
     Exit;
   end;
   FRepo.OpenAt(Job.Root, Job.GitDir);
+  { The extensions' messages from before are kept only until a
+    repository is open, also through a folder that was none. }
+  FExtEarly := False;
   BottomFollowRepo;
   { The commit a terminal link's id was found to be (TermLinkCommit) is
     the repository's before. }

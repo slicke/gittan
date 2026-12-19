@@ -1400,13 +1400,24 @@ begin
   finally
     Data.Free;
   end;
+  { Not after an unload began since the call, whose grant may be gone;
+    the unload waits for one let in (ExtWaitForWork). }
+  if not ExtBeginWork then
+  begin
+    res := StringToValueVal('Gittan.fs: the extension was unloaded');
+    Exit;
+  end;
   try
-    res := StringToValueVal(ExtFsRun(Scope, ParamStr(params, 1), ParamStr(params, 2),
-      ParamStr(params, 3)));
-    Result := True;
-  except
-    on E: Exception do
-      res := StringToValueVal(E.Message);
+    try
+      res := StringToValueVal(ExtFsRun(Scope, ParamStr(params, 1), ParamStr(params, 2),
+        ParamStr(params, 3)));
+      Result := True;
+    except
+      on E: Exception do
+        res := StringToValueVal(E.Message);
+    end;
+  finally
+    ExtEndWork;
   end;
 end;
 

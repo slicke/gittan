@@ -71,6 +71,7 @@ implementation
 
 uses
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}BaseUnix,{$ENDIF}
+  {$IFDEF WINDOWS}Windows,{$ENDIF}
   { DateUtils for LocalTimeToUniversal: FPC 3.2.2 has it only there. }
   DateUtils, StrUtils, fpjson, gittan.textfile;
 
@@ -272,6 +273,24 @@ begin
   end;
 end;
 
+{ APath with its folders taken to their real path and its last part as
+  it is, so a link there is the link, not where it leads; '' when APath
+  ends in no name (/, ., .., ~) or its folder has no real path. }
+function NamedPath(const APath: string): string;
+var
+  Path, Name, Dir, Err: string;
+begin
+  Result := '';
+  Path := ExpandHome(APath);
+  while (Length(Path) > 1) and IsSep(Path[Length(Path)]) do
+    SetLength(Path, Length(Path) - 1);
+  Name := ExtractFileName(Path);
+  if (Name = '') or (Name = '.') or (Name = '..') or not IsAbsolute(Path) then
+    Exit;
+  if ExtRealPath(ExtractFileDir(Path), Dir, Err) then
+    Result := JoinPath(Dir, Name);
+end;
+
 { ---------------------------------------------------------------------------
   The scope
   --------------------------------------------------------------------------- }
@@ -352,6 +371,14 @@ begin
     Real := RealPattern(Pattern);
     if Real <> '' then
       Resolved := Concat(Resolved, [Real]);
+    { A pattern that names a link exactly covers the link too, not only
+      where it leads, so the link can be removed or looked at. }
+    if not HasWild(Pattern) then
+    begin
+      Real := Slashed(NamedPath(Trim(Pattern)));
+      if Real <> '' then
+        Resolved := Concat(Resolved, [Real]);
+    end;
   end;
   if Length(Resolved) = 0 then
     Exit;
@@ -460,16 +487,68 @@ begin
   begin
     if IsSpecialFile(AReal) then
       Refuse(AOp, APath + ' is no plain file');
-    if (FindFirst(AReal, faAnyFile, SR) = 0) then
+    if (SysUtils.FindFirst(AReal, faAnyFile, SR) = 0) then
     try
       if SR.Size > ExtFsReadLimit then
         Refuse(AOp, APath + ' is larger than ' + IntToStr(ExtFsReadLimit shr 20) + ' MB');
     finally
-      FindClose(SR);
+      SysUtils.FindClose(SR);
     end;
     Refuse(AOp, APath + ' could not be read');
   end;
   Result := TJSONString.Create(string(Data));
+end;
+
+{ AData at the end of AReal, made when it is not there, in one open that
+  neither truncates nor seeks: two appends to a file not yet there both
+  land, where a check for it and then a create let the second truncate
+  what the first wrote. }
+procedure AppendText(const AOp, AReal, APath: string; const AData: RawByteString);
+var
+  Done, N: SizeInt;
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  Fd: cint;
+  {$ELSE}
+  H: THandle;
+  Wrote: DWORD;
+  {$ENDIF}
+begin
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  Fd := FpOpen(RawByteString(AReal), O_WRONLY or O_CREAT or O_APPEND or O_NONBLOCK, &644);
+  if Fd < 0 then
+    Refuse(AOp, APath + ' could not be opened: ' + SysErrorMessage(fpgeterrno));
+  try
+    Done := 0;
+    while Done < Length(AData) do
+    begin
+      N := FpWrite(Fd, AData[Done + 1], Length(AData) - Done);
+      if N <= 0 then
+        Refuse(AOp, APath + ' could not be written: ' + SysErrorMessage(fpgeterrno));
+      Inc(Done, N);
+    end;
+  finally
+    FpClose(Fd);
+  end;
+  {$ELSE}
+  { FILE_APPEND_DATA alone: every write goes to the end. }
+  H := CreateFileW(PWideChar(UnicodeString(AReal)), FILE_APPEND_DATA, FILE_SHARE_READ, nil,
+    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+  if H = INVALID_HANDLE_VALUE then
+    Refuse(AOp, APath + ' could not be opened: ' + SysErrorMessage(GetLastError));
+  try
+    Done := 0;
+    while Done < Length(AData) do
+    begin
+      if not WriteFile(H, AData[Done + 1], DWORD(Length(AData) - Done), Wrote, nil) or
+        (Wrote = 0) then
+        Refuse(AOp, APath + ' could not be written: ' + SysErrorMessage(GetLastError));
+      N := Wrote;
+      Inc(Done, N);
+    end;
+  finally
+    CloseHandle(H);
+  end;
+  {$ENDIF}
 end;
 
 procedure WriteText(const AOp, AReal, APath, AData: string; AAppend: boolean);
@@ -487,13 +566,12 @@ begin
   if not DirectoryExists(Dir) then
     Refuse(AOp, 'the folder of ' + APath + ' does not exist');
   Data := RawByteString(AData);
-  if AAppend and FileExists(AReal) then
+  if AAppend then
   begin
-    F := TFileStream.Create(AReal, fmOpenWrite or fmShareDenyWrite);
-    F.Seek(0, soEnd);
-  end
-  else
-    F := TFileStream.Create(AReal, fmCreate);
+    AppendText(AOp, AReal, APath, Data);
+    Exit;
+  end;
+  F := TFileStream.Create(AReal, fmCreate);
   try
     if Length(Data) > 0 then
       F.WriteBuffer(Data[1], Length(Data));
@@ -552,15 +630,15 @@ begin
     Names.Sorted := True;
     Names.Duplicates := dupAccept;
     Names.OwnsObjects := True;
-    Code := FindFirst(JoinPath(AReal, '*'), faAnyFile or faSymLink, SR);
+    Code := SysUtils.FindFirst(JoinPath(AReal, '*'), faAnyFile or faSymLink, SR);
     if Code = 0 then
     try
       repeat
         if (SR.Name <> '.') and (SR.Name <> '..') then
           Names.AddObject(SR.Name, EntryJson(SR, True));
-      until FindNext(SR) <> 0;
+      until SysUtils.FindNext(SR) <> 0;
     finally
-      FindClose(SR);
+      SysUtils.FindClose(SR);
     end
     { A folder that cannot be read is no empty one. }
     else if not NoneFound(Code) then
@@ -605,12 +683,12 @@ begin
     wildcards. }
   if HasWild(ExtractFileName(AReal)) then
     Exit(TJSONNull.Create);
-  Code := FindFirst(AReal, faAnyFile or faSymLink, SR);
+  Code := SysUtils.FindFirst(AReal, faAnyFile or faSymLink, SR);
   if Code = 0 then
   try
     Exit(EntryJson(SR, False));
   finally
-    FindClose(SR);
+    SysUtils.FindClose(SR);
   end;
   { A root, which FindFirst does not name. }
   if DirectoryExists(AReal) then
@@ -667,7 +745,7 @@ begin
     {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
     if fpUnlink(RawByteString(Target)) <> 0 then
     {$ELSE}
-    if not DeleteFile(Target) and not RemoveDir(Target) then
+    if not SysUtils.DeleteFile(Target) and not RemoveDir(Target) then
     {$ENDIF}
       Refuse(AOp, APath + ' could not be removed');
   end
@@ -678,20 +756,53 @@ begin
   end
   else if FileExists(Target) then
   begin
-    if not DeleteFile(Target) then
+    if not SysUtils.DeleteFile(Target) then
       Refuse(AOp, APath + ' could not be removed');
   end
   else
     Refuse(AOp, APath + ' does not exist');
 end;
 
+{$IFDEF WINDOWS}
+{ The \\server\share of a network path, '' for any other. }
+function UncRoot(const APath: string): string;
+begin
+  if (Length(APath) >= 2) and IsSep(APath[1]) and IsSep(APath[2]) then
+    Result := StringReplace(ExtractFileDrive(APath), '/', '\', [rfReplaceAll])
+  else
+    Result := '';
+end;
+
+{ Refuses a network path whose share no pattern is on before anything
+  looks at it: following its folders' links asks the server, which an
+  extension granted local folders, and no net, is not to reach. }
+procedure CheckUncScope(const APatterns: TStringArray; const AOp, APath: string);
+var
+  Root, Entry, Pattern: string;
+begin
+  Root := UncRoot(ExpandHome(APath));
+  if Root = '' then
+    Exit;
+  for Entry in APatterns do
+  begin
+    ExtSplitPathEntry(Entry, Pattern);
+    if SameText(UncRoot(ExpandHome(Pattern)), Root) then
+      Exit;
+  end;
+  Refuse(AOp, APath + ' is outside the paths this extension may use (@paths)');
+end;
+{$ENDIF}
+
 function ExtFsRun(const APatterns: TStringArray; const AOp, APath, AData: string): string;
 var
   Value: TJSONData;
   Envelope: TJSONObject;
-  Real: string;
+  Real, Named: string;
 begin
   Value := nil;
+  {$IFDEF WINDOWS}
+  CheckUncScope(APatterns, AOp, APath);
+  {$ENDIF}
   if AOp = 'remove' then
   begin
     if APath = '' then
@@ -709,7 +820,15 @@ begin
     else if AOp = 'list' then
       Value := ListDir(AOp, Real, APath)
     else if AOp = 'stat' then
-      Value := StatPath(AOp, Real, APath)
+    begin
+      { What is at the name, a link as a link, when the name itself is in
+        scope as well as where it leads. }
+      Named := NamedPath(APath);
+      if (Named <> '') and ExtPathInScope(APatterns, Named, False) then
+        Value := StatPath(AOp, Named, APath)
+      else
+        Value := StatPath(AOp, Real, APath);
+    end
     else if AOp = 'mkdir' then
       MakeDir(APatterns, AOp, Real, APath)
     else

@@ -42,7 +42,7 @@ implementation
 uses
   {$IFDEF LCLCocoa}CocoaAll,{$ENDIF}
   {$IFDEF WINDOWS}Windows, base64,{$ENDIF}
-  {$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}Process, gittan.git,{$ENDIF}
+  {$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}Process, FileUtil, gittan.git,{$ENDIF}
   Classes, SysUtils, Forms;
 
 {$IF DEFINED(LCLCocoa)}
@@ -196,7 +196,7 @@ end;
 
 procedure OsNotify(const ATitle, ABody: string);
 var
-  Script, CommandLine: unicodestring;
+  Script, CommandLine, SysDir, Exe: unicodestring;
   Bytes: ansistring;
   SI: STARTUPINFOW;
   PI: PROCESS_INFORMATION;
@@ -231,15 +231,22 @@ begin
   SetLength(Bytes, Length(Script) * SizeOf(WideChar));
   if Bytes <> '' then
     Move(Script[1], Bytes[1], Length(Bytes));
-  CommandLine := 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' +
+  { By its whole path: a bare name is looked for in the current folder
+    first, which may be a repository's. }
+  SetLength(SysDir, MAX_PATH);
+  SetLength(SysDir, GetSystemDirectoryW(PWideChar(SysDir), MAX_PATH));
+  if (SysDir = '') or (Length(SysDir) >= MAX_PATH) then
+    Exit;
+  Exe := SysDir + '\WindowsPowerShell\v1.0\powershell.exe';
+  CommandLine := '"' + Exe + '" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' +
     unicodestring(EncodeStringBase64(Bytes));
   UniqueString(CommandLine);
   FillChar(SI, SizeOf(SI), 0);
   SI.cb := SizeOf(SI);
   SI.dwFlags := STARTF_USESHOWWINDOW;
   SI.wShowWindow := SW_HIDE;
-  if CreateProcessW(nil, PWideChar(CommandLine), nil, nil, False, CREATE_NO_WINDOW, nil, nil,
-    SI, PI) then
+  if CreateProcessW(PWideChar(Exe), PWideChar(CommandLine), nil, nil, False, CREATE_NO_WINDOW,
+    nil, nil, SI, PI) then
   begin
     CloseHandle(PI.hThread);
     CloseHandle(PI.hProcess);
