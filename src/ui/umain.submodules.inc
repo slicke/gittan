@@ -131,6 +131,7 @@ begin
   if SubmoduleKey <> FSubKey then
     StartSubmoduleJobs;
   FillSubmoduleTree;
+  ShowCatchUpAll;
 end;
 
 function TRepoFrame.SubmoduleAt(const APath: string): integer;
@@ -177,6 +178,48 @@ var
 begin
   i := SubmoduleAt(APath);
   Result := (i >= 0) and (i <= High(FSubChanges)) and FSubChanges[i].LeftBehind;
+end;
+
+function TRepoFrame.SubmoduleMoveHint(AIndex: integer): string;
+begin
+  Result := SubmoduleMoveText(AIndex);
+  if Result = '' then
+    Exit;
+  if (AIndex <= High(FSubChanges)) and FSubChanges[AIndex].LeftBehind then
+    Result := Format(rsHintSubLeftBehind, [Result])
+  else
+    Result := Format(rsHintSubmodule, [Result]);
+end;
+
+procedure TRepoFrame.ShowCatchUpAll;
+var
+  Key: string;
+  Count, i: integer;
+begin
+  Key := '';
+  Count := 0;
+  for i := 0 to Min(High(FSubmodules), High(FSubChanges)) do
+    if FSubChanges[i].LeftBehind then
+    begin
+      Inc(Count);
+      Key := Key + FSubmodules[i].Path + ' ' + FSubChanges[i].FromHash + LineEnding;
+    end;
+  if Count < 2 then
+    Key := '';
+  if Key = FCatchUpShown then
+    Exit;
+  FCatchUpShown := Key;
+  FBanner.CloseAction(@CatchUpAllClick);
+  if Key <> '' then
+    FBanner.AddAction(Format(rsSubCatchUpTitle, [Count]), rsSubCatchUpDetail, bkInfo, 0,
+      rsSubCatchUpAll, @CatchUpAllClick);
+end;
+
+{ All of them: the ones left behind go forward without a question, and
+  one the user moved is asked about first (UpdateSubmodulesAsk). }
+procedure TRepoFrame.CatchUpAllClick(Sender: TObject);
+begin
+  UpdateSubmodulesAsk('');
 end;
 
 { The shown submodule's node stays selected in the tree it was picked
@@ -283,11 +326,11 @@ begin
       end;
     end;
   end;
-  if SubmoduleMoveText(AIndex) <> '' then
+  if SubmoduleMoveHint(AIndex) <> '' then
   begin
     if Result <> '' then
       Result := Result + LineEnding;
-    Result := Result + Format(rsHintSubmodule, [SubmoduleMoveText(AIndex)]);
+    Result := Result + SubmoduleMoveHint(AIndex);
   end;
 end;
 

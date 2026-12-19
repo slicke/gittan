@@ -97,7 +97,7 @@ type
     { A pill after a row's file name, '' for none, such as Resolve on a
       conflicted file; FActionRects are where they were last painted,
       FActionHot the row whose pill is under the mouse, -1 for none. }
-    FRowActions: array of string;
+    FRowActions, FRowActionHints: array of string;
     FActionRects: array of TRect;
     FActionHot: integer;
     FOnRowAction: TGittanSelectFileEvent;
@@ -330,10 +330,11 @@ type
       show in place of a row's counts and bar, such as the commits a
       submodule moved between; empty for the counts. AActions holds a
       pill to show after a row's file name, '' for none; a click on it
-      raises OnRowAction. }
+      raises OnRowAction. AActionHints holds the tooltip of each pill,
+      '' for none. }
     procedure SetRepository(const AName, ABranch, ABase: string;
       const AStats: TGittanFileStats; const AIcons: array of integer;
-      const ATexts, AActions: array of string);
+      const ATexts, AActions, AActionHints: array of string);
     {** Sets the palette: the background, the text, the dim text for paths
       and counts, the hovered row, the selected row, the added and deleted
       colors, and the line color for the divider and the empty part of a
@@ -591,7 +592,7 @@ end;
 
 procedure TGittanSummary.SetRepository(const AName, ABranch, ABase: string;
   const AStats: TGittanFileStats; const AIcons: array of integer;
-  const ATexts, AActions: array of string);
+  const ATexts, AActions, AActionHints: array of string);
 var
   i: integer;
 begin
@@ -601,6 +602,9 @@ begin
   SetLength(FRowActions, Length(AActions));
   for i := 0 to High(AActions) do
     FRowActions[i] := AActions[i];
+  SetLength(FRowActionHints, Length(AActionHints));
+  for i := 0 to High(AActionHints) do
+    FRowActionHints[i] := AActionHints[i];
   FActionRects := nil;
   SetLength(FActionRects, Length(AStats));
   FActionHot := -1;
@@ -2041,6 +2045,10 @@ begin
   if FActionHot = AValue then
     Exit;
   FActionHot := AValue;
+  if (AValue >= 0) and (AValue <= High(FRowActionHints)) then
+    Hint := FRowActionHints[AValue]
+  else if not FActionLinkHot then
+    Hint := '';
   Invalidate;
 end;
 

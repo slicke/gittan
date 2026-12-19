@@ -1341,6 +1341,9 @@ type
       it (FLfsShown), not shown again once closed until it changes. }
     FLfsCheckJob: TGittanLfsCheckJob;
     FLfsChecked, FLfsShown: string;
+    { The left-behind submodules the Catch Up All banner was shown for
+      (ShowCatchUpAll). }
+    FCatchUpShown: string;
     { Git LFS locks (umain.lfslocks.inc): whether git-lfs is installed,
       as the check found, the files that may be locked, as it read
       them (sorted), the locks the job last read,
@@ -2859,6 +2862,14 @@ type
     {** Whether the submodule at APath is checked out at an older commit
       than the recorded one, as a pull leaves it (LeftBehind). }
     function SubmoduleLeftBehind(const APath: string): boolean;
+    {** The tooltip line of submodule AIndex that moved, empty when it
+      did not: where it moved, or that it is left behind. }
+    function SubmoduleMoveHint(AIndex: integer): string;
+    {** Offers Catch Up All in the banner while two or more submodules
+      are left behind; once closed, not again until which ones changes
+      (FCatchUpShown). }
+    procedure ShowCatchUpAll;
+    procedure CatchUpAllClick(Sender: TObject);
     procedure SelectShownSubmodule;
     function SubmoduleRowText(AIndex: integer): string;
     procedure FillSubmoduleTree;
@@ -4391,9 +4402,17 @@ resourcestring
   rsSubAddedOk = 'Added the submodule %s; commit it with .gitmodules';
   rsSubAddFailed = 'The submodule could not be added';
   rsSubNone = 'none';
-  rsSubLeftBehind = 'not updated';
-  rsSubLeftBehindOne = 'not updated, 1 commit behind';
-  rsSubLeftBehindCount = 'not updated, %d commits behind';
+  rsSubLeftBehind = 'behind the recorded commit';
+  rsSubLeftBehindOne = '1 commit behind the recorded commit';
+  rsSubLeftBehindCount = '%d commits behind the recorded commit';
+  rsSubCatchUpPill = 'Catch Up';
+  rsSubCatchUpHint = 'Checks out the commit this repository records for the submodule. ' +
+    'That commit doesn''t change.';
+  rsHintSubLeftBehind = 'Submodule checked out %s; Catch Up checks out the recorded one';
+  rsSubCatchUpTitle = '%d submodules are behind the commits this repository records';
+  rsSubCatchUpDetail = 'A pull or checkout left older commits checked out in them. ' +
+    'Catch Up All checks out the recorded ones.';
+  rsSubCatchUpAll = 'Catch Up All';
   rsSubCopied = 'Copied %s';
   rsHintSubmodule = 'Submodule moved %s; click to see the commits';
   rsAddToIgnore = 'Add to .&gitignore';
@@ -8644,6 +8663,7 @@ begin
     FBanner.Clear;
   FLfsChecked := '';
   FLfsShown := '';
+  FCatchUpShown := '';
   FLfsInstalled := False;
   FLfsLockable.Clear;
   FLfsLocks := nil;
@@ -8865,7 +8885,7 @@ end;
 procedure TRepoFrame.ApplySnapshot(const ASnap: TGittanRepoSnapshot);
 var
   Icons: array of integer;
-  Texts, Actions: array of string;
+  Texts, Actions, ActionHints: array of string;
   i: integer;
   RepoOwner, RepoName: string;
   Branch: string;
@@ -8942,14 +8962,23 @@ begin
   SetLength(Icons, Length(FStats));
   SetLength(Texts, Length(FStats));
   SetLength(Actions, Length(FStats));
+  SetLength(ActionHints, Length(FStats));
   for i := 0 to High(FStats) do
   begin
-    Icons[i] := StatIcon(FStats[i]);
+    { A submodule has the folder icon, as in the Submodules section. }
+    if SubmoduleAt(FStats[i].Path) >= 0 then
+      Icons[i] := FolderIcon(FStats[i].Kind)
+    else
+      Icons[i] := StatIcon(FStats[i]);
     Texts[i] := SubmoduleMoveText(SubmoduleAt(FStats[i].Path));
+    ActionHints[i] := '';
     if FStats[i].Kind = ckConflict then
       Actions[i] := rsResolvePill
     else if SubmoduleLeftBehind(FStats[i].Path) then
-      Actions[i] := rsSubUpdateAction
+    begin
+      Actions[i] := rsSubCatchUpPill;
+      ActionHints[i] := rsSubCatchUpHint;
+    end
     else
       Actions[i] := '';
   end;
@@ -8978,7 +9007,7 @@ begin
     FSummary.SetCommit(Default(TGittanCommitLine), '', Default(TGittanSignature));
   UpdateCommitSteps;
   FSummary.SetRepository(ExtractFileName(FRepo.Root), Branch, BaseLabel, FStats, Icons,
-    Texts, Actions);
+    Texts, Actions, ActionHints);
   FWelcome.Visible := False;
   ShowSidebar(True);
   { The page of a submodule keeps the box; RefreshRepository shows it
@@ -10398,8 +10427,8 @@ begin
   else if Node <> nil then
   begin
     i := SubmoduleAt(Node.GetTextPath);
-    if (i >= 0) and (SubmoduleMoveText(i) <> '') then
-      Tip := Format(rsHintSubmodule, [SubmoduleMoveText(i)]);
+    if i >= 0 then
+      Tip := SubmoduleMoveHint(i);
   end;
   SetTreeHint(FileTree, Node, Tip);
 end;
