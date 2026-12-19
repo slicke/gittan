@@ -125,6 +125,7 @@ begin
   FZoom := EnsureRange(AZoom, AMin, AMax);
   FDragging := False;
   FResetHot := False;
+  Cursor := crDefault;
   C := MeasureCanvas(Font);
   W := 5 * Px(Pad) + Px(TrackWidth) + C.TextWidth(Format(rsPercent, [888])) +
     C.TextWidth(rsActualSize);
@@ -304,6 +305,9 @@ begin
   if not FResetHot then
     Exit;
   FResetHot := False;
+  { The hand goes with the link's hover: MouseMove sets it only when
+    the hover changes. }
+  Cursor := crDefault;
   Invalidate;
 end;
 

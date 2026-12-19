@@ -104,10 +104,13 @@ var
   List: TGittanSubmodules;
   Err, FromSide, ToSide: string;
   i, j: integer;
-  Behind: boolean;
+  Behind, WasBehind: boolean;
 begin
   if not ListSubmodules(FRepo.Root, List, Err) then
     List := nil;
+  WasBehind := False;
+  for i := 0 to High(FSubChanges) do
+    WasBehind := WasBehind or FSubChanges[i].LeftBehind;
   FSubmodules := List;
   Behind := False;
   { Only the changed ones are compared; that reads the submodule alone. }
@@ -122,8 +125,10 @@ begin
     Behind := Behind or FSubChanges[i].LeftBehind;
   end;
   { The tree's boxes were set before the submodules were compared: one
-    left behind is not chosen to commit (CommitChosenByDefault). }
-  if Behind then
+    left behind is not chosen to commit (CommitChosenByDefault), and one
+    that no longer is (the user committed in it, or added it) is chosen
+    again. }
+  if Behind or WasBehind then
   begin
     ApplyCommitChecks;
     UpdateCommitState;
@@ -180,6 +185,18 @@ begin
   Result := (i >= 0) and (i <= High(FSubChanges)) and FSubChanges[i].LeftBehind;
 end;
 
+{ Left behind with nothing of its own: every commit it has the recorded
+  one has too, so an update loses nothing. One whose recorded commit is
+  not in it yet cannot be told from one the user committed in. }
+function TRepoFrame.SubmoduleOnlyBehind(const APath: string): boolean;
+var
+  i: integer;
+begin
+  i := SubmoduleAt(APath);
+  Result := (i >= 0) and (i <= High(FSubChanges)) and FSubChanges[i].LeftBehind and
+    (FSubChanges[i].Added = 0) and (FSubChanges[i].Removed > 0);
+end;
+
 function TRepoFrame.SubmoduleMoveHint(AIndex: integer): string;
 begin
   Result := SubmoduleMoveText(AIndex);
@@ -215,11 +232,32 @@ begin
       rsSubCatchUpAll, @CatchUpAllClick);
 end;
 
-{ All of them: the ones left behind go forward without a question, and
-  one the user moved is asked about first (UpdateSubmodulesAsk). }
+{ The ones left behind, a line each, and no other: an update of every
+  submodule would clone the ones never checked out too. They go forward
+  without a question, but one the user may have committed in, which is
+  asked about first (UpdateSubmodulesAsk). }
 procedure TRepoFrame.CatchUpAllClick(Sender: TObject);
+var
+  Paths: string;
+  i: integer;
 begin
-  UpdateSubmodulesAsk('');
+  Paths := '';
+  for i := 0 to Min(High(FSubmodules), High(FSubChanges)) do
+    if FSubChanges[i].LeftBehind then
+    begin
+      if Paths <> '' then
+        Paths := Paths + #10;
+      Paths := Paths + FSubmodules[i].Path;
+    end;
+  if Paths <> '' then
+    UpdateSubmodulesAsk(Paths);
+end;
+
+{ The paths of an update's job as a text shows them: one, or several
+  (Catch Up All) with commas between. }
+function SubUpdateNames(const AArg: string): string;
+begin
+  Result := StringReplace(AArg, #10, ', ', [rfReplaceAll]);
 end;
 
 { The shown submodule's node stays selected in the tree it was picked
@@ -669,7 +707,7 @@ begin
     RestoreSubmodule;
 end;
 
-{ Every submodule with APath empty. One checked out at another commit
+{ Every submodule with APath empty, several with a line each. One checked out at another commit
   than the recorded one is moved back by the update, which may be what
   was not wanted: the user moved it to record the new commit. }
 procedure TRepoFrame.UpdateSubmodulesAsk(const APath: string);
@@ -685,9 +723,10 @@ begin
     if MovedSubmodules(FRepo.Root, APath, Moved) and (Moved.Count > 0) then
     begin
       { One left behind by a pull goes forward to what is recorded,
-        which is no loss. }
+        which is no loss when the recorded commit has all of its
+        commits; one that could not be counted is asked about. }
       for i := Moved.Count - 1 downto 0 do
-        if SubmoduleLeftBehind(Moved.Names[i]) then
+        if SubmoduleOnlyBehind(Moved.Names[i]) then
           Moved.Delete(i);
       List := '';
       for i := 0 to Moved.Count - 1 do
@@ -786,7 +825,7 @@ begin
   else if AJob.Arg = '' then
     BannerSuccess(rsSubUpdatedAll)
   else
-    BannerSuccess(Format(rsSubUpdated, [AJob.Arg]));
+    BannerSuccess(Format(rsSubUpdated, [SubUpdateNames(AJob.Arg)]));
 end;
 
 { The submodule of the section's selected row, -1 for none. }

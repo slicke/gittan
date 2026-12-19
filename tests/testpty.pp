@@ -37,6 +37,7 @@ type
     procedure TestReader;
     procedure TestReaderParts;
     procedure TestWriteDoesNotWait;
+    procedure TestPasteIsTaken;
     procedure TestFreeReaps;
     procedure TestHighFileClosed;
   end;
@@ -455,6 +456,33 @@ begin
   {$endif}
   {$endif}
 end;
+
+{ A paste the program reads goes at the program's pace, not a piece of
+  the terminal's buffer for each call: 300 KB took over four seconds on
+  macOS at one write every 15 ms. }
+procedure TPtyTest.TestPasteIsTaken;
+{$if defined(unix) and defined(HAS_PTY)}
+var
+  Stop: QWord;
+begin
+  StartSh('stty raw -echo; echo up; cat >/dev/null');
+  AssertTrue(FOutput, ReadUntil('up'));
+  AssertTrue('write', FPty.Write(StringOfChar('x', 300000)));
+  Stop := GetTickCount64 + 2000;
+  while FPty.HasPending and (GetTickCount64 < Stop) do
+  begin
+    Sleep(15);
+    AssertTrue('flush', FPty.Flush);
+  end;
+  AssertFalse('taken', FPty.HasPending);
+  FPty.Terminate;
+  AssertTrue('exit', WaitExit);
+end;
+{$else}
+begin
+  Ignore('the writer thread writes here');
+end;
+{$endif}
 
 procedure TPtyTest.TestFreeReaps;
 {$ifdef unix}

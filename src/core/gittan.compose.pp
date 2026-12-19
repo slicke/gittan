@@ -2011,6 +2011,24 @@ var
           Result := n;
   end;
 
+  { A name shown as a JSON string (ShownName) and given back with its
+    quotes: where the name it stands for is in Index. One that is no
+    JSON string (a path in quotes with a "\u" that starts no code) is
+    not such a name, and is tried as it was given. }
+  function ShownAt(const AName: string; out AAt: integer): boolean;
+  begin
+    Result := False;
+    AAt := -1;
+    if (Length(AName) < 2) or (AName[1] <> '"') or (AName[Length(AName)] <> '"') then
+      Exit;
+    try
+      Result := Index.Find(JSONStringToString(Copy(AName, 2, Length(AName) - 2)), AAt);
+    except
+      on Exception do
+        Result := False;
+    end;
+  end;
+
 begin
   APlan := nil;
   Data := FindJSONArray(AText, False, ['changes', 'files']);
@@ -2051,10 +2069,7 @@ begin
         if not (Names.Items[j] is TJSONString) then
           Continue;
         Name := Names.Items[j].AsString;
-        { A name shown as a JSON string (ShownName) and given back with
-          its quotes. }
-        if (Length(Name) >= 2) and (Name[1] = '"') and (Name[Length(Name)] = '"') and
-          Index.Find(JSONStringToString(Copy(Name, 2, Length(Name) - 2)), t) then
+        if ShownAt(Name, t) then
           Name := Index[t];
         { A name as it was given is that change and no other, whatever
           else it could be read as (a block notes#1 beside a file of

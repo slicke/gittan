@@ -424,10 +424,14 @@ begin
   FClusters := TStringList.Create;
   FClusters.Sorted := True;
   FClusters.CaseSensitive := True;
+  { By bytes: the locale's order takes different clusters (skin tones,
+    variation selectors) and different addresses for the same. }
+  FClusters.UseLocale := False;
   FClusters.Duplicates := dupIgnore;
   FLinks := TStringList.Create;
   FLinks.Sorted := True;
   FLinks.CaseSensitive := True;
+  FLinks.UseLocale := False;
   FLinks.Duplicates := dupIgnore;
   FScrollback := Max(0, AScrollback);
   SetLength(FHistory, FScrollback);

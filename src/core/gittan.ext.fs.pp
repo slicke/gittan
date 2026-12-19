@@ -355,12 +355,49 @@ begin
   end;
 end;
 
+{$IFDEF DARWIN}
+function pathconf(path: PChar; name: cint): clong; cdecl; external 'c';
+{$ENDIF}
+
+{ Whether names are told apart by case where AReal is, or would be: the
+  RTL says they are on macOS, whose volumes ignore case unless made
+  otherwise, so the volume of the nearest folder there is asked; one
+  that does not answer tells them apart, which lets in the least. }
+function IgnoresCase(const AReal: string): boolean;
+{$IFDEF DARWIN}
+const
+  PC_CASE_SENSITIVE = 11;
+var
+  Path, Parent: string;
+  Answer: clong;
+begin
+  Result := False;
+  Path := AReal;
+  while (Path <> '') and not FileExists(Path) and not DirectoryExists(Path) do
+  begin
+    Parent := ExtractFileDir(Path);
+    if Parent = Path then
+      Exit;
+    Path := Parent;
+  end;
+  if (Path = '') or (Pos(#0, Path) > 0) then
+    Exit;
+  Answer := pathconf(PChar(Path), PC_CASE_SENSITIVE);
+  Result := Answer = 0;
+end;
+{$ELSE}
+begin
+  Result := not FileNameCaseSensitive;
+end;
+{$ENDIF}
+
 function ExtPathInScope(const APatterns: TStringArray; const AReal: string;
   AWrite: boolean): boolean;
 var
   Entry, Pattern, Real, Path, Parent: string;
   Resolved: TStringArray;
   i: integer;
+  NoCase: boolean;
 begin
   Result := False;
   Resolved := nil;
@@ -384,9 +421,10 @@ begin
     Exit;
   { The path and each folder it is in, up to the root. }
   Path := Slashed(AReal);
+  NoCase := IgnoresCase(AReal);
   repeat
     for i := 0 to High(Resolved) do
-      if IsWild(Path, Resolved[i], not FileNameCaseSensitive) then
+      if IsWild(Path, Resolved[i], NoCase) then
         Exit(True);
     Parent := Path;
     while (Parent <> '') and (Parent[Length(Parent)] <> '/') do
@@ -800,6 +838,13 @@ var
   Value: TJSONData;
   Envelope: TJSONObject;
   Real, Named: string;
+
+  function NameInScope(out AName: string): boolean;
+  begin
+    AName := NamedPath(APath);
+    Result := (AName <> '') and ExtPathInScope(APatterns, AName, False);
+  end;
+
 begin
   Value := nil;
   {$IFDEF WINDOWS}
@@ -811,6 +856,13 @@ begin
       Refuse(AOp, 'a path is expected');
     RemovePath(APatterns, AOp, APath);
   end
+  else if (AOp = 'stat') and (APath <> '') and (Pos(#0, APath) = 0) and
+    NameInScope(Named) then
+    { What is at the name, a link as a link, when the name itself is in
+      scope: before where it leads is asked for, which may be outside
+      the paths, or nowhere (a loop), for a link list shows and remove
+      takes. }
+    Value := StatPath(AOp, Named, APath)
   else
   begin
     Real := ScopedPath(APatterns, AOp, APath,
@@ -822,15 +874,8 @@ begin
     else if AOp = 'list' then
       Value := ListDir(AOp, Real, APath)
     else if AOp = 'stat' then
-    begin
-      { What is at the name, a link as a link, when the name itself is in
-        scope as well as where it leads. }
-      Named := NamedPath(APath);
-      if (Named <> '') and ExtPathInScope(APatterns, Named, False) then
-        Value := StatPath(AOp, Named, APath)
-      else
-        Value := StatPath(AOp, Real, APath);
-    end
+      { The name is not in scope (a pattern names where it leads). }
+      Value := StatPath(AOp, Real, APath)
     else if AOp = 'mkdir' then
       MakeDir(APatterns, AOp, Real, APath)
     else

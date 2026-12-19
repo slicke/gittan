@@ -620,6 +620,10 @@ begin
     FRowBehind[i] := ABehind[i];
   FActionRects := nil;
   SetLength(FActionRects, Length(AStats));
+  { The pill under the pointer may be gone with its row: its hint goes
+    too, which SetActionHot would leave, the pill being off already. }
+  if (FActionHot >= 0) and not FActionLinkHot then
+    Hint := '';
   FActionHot := -1;
   FRepoName := AName;
   FBranch := ABranch;

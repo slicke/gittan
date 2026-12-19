@@ -1597,13 +1597,16 @@ begin
       { Skip Hooks and the co-authors are for one commit, or for every
         commit of the plan that Commit All makes. Commit Again of a
         planned commit was made with its own (FRetrySkipHooks,
-        FRetryCoAuthors): those of the More menu are left. }
+        FRetryCoAuthors): those of the More menu are left, but for the
+        plan's, which the failure of its first commit left on. }
       if FComposing then
       begin
         if FComposeLeft = 0 then
           ComposeOptionsBack;
       end
-      else if not Retried then
+      else if Retried then
+        ComposeOptionsBack
+      else
       begin
         FSkipHooks := False;
         FCoAuthors := nil;
@@ -1620,6 +1623,7 @@ begin
         if k >= 0 then
           FCommitOff.Delete(k);
         FLeftOut.Clear(Job.Paths[i]);
+        ShownTouched(Job.Paths[i]);
       end
     else
     begin

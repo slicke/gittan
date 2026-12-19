@@ -185,7 +185,7 @@ procedure ParseMovedSubmodules(const AOutput: string; AMoved: TStrings;
   AKnown: TStrings = nil);
 
 {** The submodules of the repository at ARoot (APath alone, unless it is
-  empty) checked out at another commit than the one recorded, as
+  empty; several paths with a line each) checked out at another commit than the one recorded, as
   ParseMovedSubmodules gives them: what an update would move back. }
 function MovedSubmodules(const ARoot, APath: string; AMoved: TStrings): boolean;
 
@@ -507,7 +507,8 @@ begin
   if APath = '' then
     Result := RunGitIn(ARoot, ['submodule', 'status'], Output, Err)
   else
-    Result := RunGitIn(ARoot, ['submodule', 'status', '--', APath], Output, Err);
+    Result := RunGitIn(ARoot, Concat(TStringArray(['submodule', 'status', '--']),
+      APath.Split([#10], TStringSplitOptions.ExcludeEmpty)), Output, Err);
   if not Result then
     Exit;
   { The gitlinks of the index (mode 160000): the paths git may print

@@ -580,6 +580,16 @@ begin
 
   body := Copy(s, startIdx + 2, endIdx - startIdx - 2);
   lines := body.Split([#13, #10], TStringSplitOptions.None);
+  { A pattern with the two characters that end the comment in it
+    (~/a/*/b) ends the manifest there: @paths ~/a/ would be asked for,
+    more than was written. With a blank before the end it is the end. }
+  if (Length(lines) > 0) and (body <> '') and not (body[Length(body)] in [' ', #9]) then
+  begin
+    lc := LowerCase(StripLineDecoration(lines[High(lines)]));
+    if (Pos('@paths', lc) = 1) or (Pos('@repos', lc) = 1) then
+      AddError(Copy(lc, 1, 6) + ': a pattern cannot hold */, which ends the comment ' +
+        '(put a blank before the */ that ends it)');
+  end;
   haveName := False;
   for i := 0 to High(lines) do
   begin

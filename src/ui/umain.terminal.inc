@@ -284,6 +284,16 @@ begin
     ShowBottom(False);
 end;
 
+{ The agent still looking for the text before is given up as a search
+  of it is: its answer would be listed over the hits of this text. }
+procedure TRepoFrame.AbandonFindForText;
+begin
+  if FFindJob = nil then
+    Exit;
+  AbandonFindJob;
+  UpdateFindAction;
+end;
+
 { The Search view wants its text looked for (gittan.reposearch): on a
   thread, the search before given up, git ended with it. An empty text
   only ends one. }
@@ -292,6 +302,7 @@ var
   Options: TGittanSearchOptions;
 begin
   AbandonSearchJob;
+  AbandonFindForText;
   Options := FSearchView.Options;
   if Options.Text = '' then
     Exit;
@@ -310,6 +321,7 @@ end;
 procedure TRepoFrame.SearchEdited(Sender: TObject);
 begin
   AbandonSearchJob;
+  AbandonFindForText;
 end;
 
 procedure TRepoFrame.SearchJobDone(Sender: TObject);

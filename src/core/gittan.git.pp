@@ -8488,12 +8488,15 @@ end;
   An update and an add clone and fetch, so they run as a fetch does,
   with RemoteEnvironment; a sync only writes the config. }
 function TGittanRepo.UpdateSubmodules(const APath: string): boolean;
+var
+  Args: TStringArray;
 begin
-  if APath = '' then
-    Result := RunRemote(['submodule', 'update', '--init', '--recursive', '--progress'])
-  else
-    Result := RunRemote(['submodule', 'update', '--init', '--recursive', '--progress', '--',
-      APath]);
+  { Several paths, a line each: the ones a pull left behind, and not
+    the ones never checked out, which every submodule would clone. }
+  Args := ['submodule', 'update', '--init', '--recursive', '--progress'];
+  if APath <> '' then
+    Args := Concat(Args, ['--'], APath.Split([#10], TStringSplitOptions.ExcludeEmpty));
+  Result := RunRemote(Args);
 end;
 
 function TGittanRepo.SyncSubmodules(const APath: string): boolean;

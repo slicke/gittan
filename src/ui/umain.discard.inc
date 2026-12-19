@@ -635,14 +635,17 @@ begin
   end
   else if IsRepoFile(FCurrentPath) and ReachedWithoutLink(FRepo.Root, FCurrentPath) then
     Captions := [rsEditAction];
-  if CanLeaveOut and ShownFileChosen and (FLeftOut.Count(FCurrentPath) > 0) then
+  if (FDecoded = '') and CanLeaveOut and ShownFileChosen and
+    (FLeftOut.Count(FCurrentPath) > 0) then
   begin
     FHeaderInclude := Length(Captions);
     SetLength(Captions, Length(Captions) + 1);
     Captions[High(Captions)] := rsIncludeAllAction;
   end;
+  { Not over a binary file shown as text, where HeaderAction takes no
+    pill but the one above: the kept changes are of its diff as text. }
   n := FKeeps.Count(FCurrentPath);
-  if n > 0 then
+  if (n > 0) and (FDecoded = '') then
   begin
     FHeaderUnkeep := Length(Captions);
     SetLength(Captions, Length(Captions) + 1);

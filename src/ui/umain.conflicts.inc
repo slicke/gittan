@@ -573,9 +573,18 @@ end;
   file at its first conflict, where the band's buttons resolve it; a
   file without markers (deleted on one side) shows its header's pills. }
 procedure TRepoFrame.SummaryRowAction(Sender: TObject; const APath: string);
+var
+  i: integer;
+  Conflict: boolean;
 begin
-  { Update, of a submodule a pull left behind. }
-  if SubmoduleLeftBehind(APath) then
+  { Update, of a submodule a pull left behind: unless the row is a
+    conflict's, whose pill is Resolve (ApplySnapshot asks in that
+    order). }
+  Conflict := False;
+  for i := 0 to High(FStats) do
+    if (FStats[i].Path = APath) and (FStats[i].Kind = ckConflict) then
+      Conflict := True;
+  if not Conflict and SubmoduleLeftBehind(APath) then
   begin
     UpdateSubmodulesAsk(APath);
     Exit;

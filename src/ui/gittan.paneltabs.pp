@@ -70,6 +70,9 @@ begin
   ControlStyle := ControlStyle + [csOpaque];
   Height := Px(StripHeight);
   FHot := -1;
+  { No tab pressed: 0 is the first one, which a release with no press
+    before it would pick. }
+  FPressed := -1;
   SetColors(clBtnFace, clWindowText, clGrayText, clHighlight, clBtnShadow);
 end;
 

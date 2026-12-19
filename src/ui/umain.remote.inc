@@ -137,7 +137,7 @@ begin
         if AArg = '' then
           FStatus.ShowBusy(rsSubUpdatingAll)
         else
-          FStatus.ShowBusy(Format(rsSubUpdating, [AArg]));
+          FStatus.ShowBusy(Format(rsSubUpdating, [SubUpdateNames(AArg)]));
       rkLfsFetch:
         FStatus.ShowBusy(Format(rsLfsDownloading, [ExtractFileName(AArg)]),
           HintDown);
@@ -277,7 +277,7 @@ begin
       if FRemoteJob.Arg = '' then
         Result := rsNoticeSubUpdatingAll
       else
-        Result := Format(rsNoticeSubUpdating, [FRemoteJob.Arg]);
+        Result := Format(rsNoticeSubUpdating, [SubUpdateNames(FRemoteJob.Arg)]);
     rkSubmoduleAdd: Result := Format(rsNoticeSubAdding, [FRemoteJob.Path]);
     rkFetchPull: Result := Format(rsNoticeFetchingPull, [StrToIntDef(FRemoteJob.Arg, 0)]);
     rkLfsFetch: Result := Format(rsNoticeLfsDownloading, [ExtractFileName(FRemoteJob.Arg)]);
@@ -388,7 +388,7 @@ begin
       if AJob.Arg = '' then
         Result := rsSubUpdatedAll
       else
-        Result := Format(rsSubUpdated, [AJob.Arg]);
+        Result := Format(rsSubUpdated, [SubUpdateNames(AJob.Arg)]);
     rkSubmoduleAdd: Result := Format(rsSubAddedOk, [AJob.Path]);
     rkFetchPull: Result := Format(rsFetchedPull, [StrToIntDef(AJob.Arg, 0)]);
     rkLfsFetch: Result := Format(rsLfsDownloaded, [ExtractFileName(AJob.Arg)]);

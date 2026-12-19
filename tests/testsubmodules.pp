@@ -592,6 +592,12 @@ begin
     AssertEquals('one path', 1, Moved.Count);
     AssertTrue(Repo.Error, Repo.UpdateSubmodules('lib'));
     AssertEquals('back at the recorded commit', Recorded, Trim(Git(Lib, ['rev-parse', 'HEAD'])));
+    { Several paths, a line each, as Catch Up All names them. }
+    CommitFile(Lib, 'c.txt', 'moved on again');
+    AssertTrue(MovedSubmodules(Clone, 'lib'#10'lib', Moved));
+    AssertEquals('of several paths', 'lib', Moved.Names[0]);
+    AssertTrue(Repo.Error, Repo.UpdateSubmodules('lib'#10'lib'));
+    AssertEquals('back again', Recorded, Trim(Git(Lib, ['rev-parse', 'HEAD'])));
 
     Git(Clone, ['config', '-f', '.gitmodules', 'submodule.lib.url', Up + '-moved']);
     AssertTrue(Repo.Error, Repo.SyncSubmodules(''));

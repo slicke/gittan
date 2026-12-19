@@ -1792,6 +1792,7 @@ type
     procedure MenuSearchClick(Sender: TObject);
     procedure SearchAsk(Sender: TObject);
     procedure SearchEdited(Sender: TObject);
+    procedure AbandonFindForText;
     procedure SearchJobDone(Sender: TObject);
     procedure AbandonSearchJob;
     procedure SearchOpen(Sender: TObject; const APath: string; ARow, ACol: integer;
@@ -2862,6 +2863,7 @@ type
     {** Whether the submodule at APath is checked out at an older commit
       than the recorded one, as a pull leaves it (LeftBehind). }
     function SubmoduleLeftBehind(const APath: string): boolean;
+    function SubmoduleOnlyBehind(const APath: string): boolean;
     {** The tooltip line of submodule AIndex that moved, empty when it
       did not: where it moved, or that it is left behind. }
     function SubmoduleMoveHint(AIndex: integer): string;
@@ -6508,6 +6510,7 @@ function OperationNoun(const AOperation: string): string; forward;
 function FindingKey(const AThread: TGittanReviewThread): string; forward;
 function ExtRemoteKind(AKind: TGittanRemoteKind): string; forward;
 function ExtPullMode(AMode: TGittanPullMode): string; forward;
+function SubUpdateNames(const AArg: string): string; forward;
 
 { The transport in the middle of the status bar: the primary button is
   the next step, with what else can be done on its sides. While git is
@@ -8629,6 +8632,10 @@ begin
   FDiscards := nil;
   FKeeps.ClearAll;
   FLeftOut.ClearAll;
+  { Nor what Show in Commit Section left out of them: the same path in
+    this one would be held to it. }
+  FShownPaths := nil;
+  FShownKept := nil;
   ClearRevertUndo;
   UpdateDiscardItems;
   FPullRange := '';

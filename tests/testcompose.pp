@@ -1210,6 +1210,12 @@ begin
     '"message": "Q"}, {"changes": ["\"draft\\nnotes.txt\""], "message": "D"}]', C, 10, Plan));
   AssertEquals('"draft\nnotes.txt"', Plan[0].Changes[0].Path);
   AssertEquals('draft'#10'notes.txt', Plan[1].Changes[0].Path);
+  { A name in quotes that is no JSON string (a "\u" that starts no
+    code) is no name of the list: the plan is read without it. }
+  AssertTrue(ParseComposePlan('[{"changes": ["\"C:\\users\\x\"", "plain.txt"], ' +
+    '"message": "P"}]', C, 10, Plan));
+  AssertEquals('plain.txt', Plan[0].Changes[0].Path);
+  AssertEquals('P', Plan[0].Message);
 end;
 
 procedure TComposeTest.TestInput;

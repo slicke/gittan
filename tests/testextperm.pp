@@ -327,6 +327,16 @@ begin
   manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
     '@perms fs' + LineEnding + '@paths (read)' + LineEnding + '*/');
   AssertFalse('a mark alone', manifest.IsValid);
+  { A pattern with the comment's end in it ends the manifest: ~/a/ is
+    not what was written. The end on the directive's line is the end
+    after a blank. }
+  manifest := ParseExtManifest('/* @name Notes' + LineEnding + '@perms fs' + LineEnding +
+    '@paths ~/a/*/b, ~/c' + LineEnding + '*/');
+  AssertFalse('the comment''s end in a pattern', manifest.IsValid);
+  manifest := ParseExtManifest('/* @name Notes' + LineEnding + '@perms fs' + LineEnding +
+    '@paths ~/notes */');
+  AssertTrue('the end on its line: ' + manifest.ErrorMessage, manifest.IsValid);
+  AssertEquals('~/notes', string.Join('|', manifest.Paths));
 
   manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
     '@perms fs' + LineEnding + '*/');

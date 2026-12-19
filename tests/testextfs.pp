@@ -236,6 +236,11 @@ begin
   AssertFalse('not the wildcard', ExtPathInScope(S, FReal + PathDelim + 'notes.txt'));
   AssertFalse('none', ExtPathInScope(nil, FReal));
   AssertFalse('a relative pattern', ExtPathInScope(Arr(['in']), FReal + PathDelim + 'in'));
+  { Another case is the same folder where the volume ignores case (the
+    RTL says macOS does not), and another folder where it does not. }
+  S := Arr([P('in')]);
+  AssertEquals('another case', DirectoryExists(P('IN')),
+    ExtPathInScope(S, FReal + PathDelim + 'IN' + PathDelim + 'a'));
 end;
 
 procedure TExtFsTest.TestLinkOutOfScope;
@@ -497,6 +502,15 @@ begin
   AssertEquals('the file', 'false', LinkOf(Op([P('in')], 'stat', P('in/f.txt'))));
   AssertEquals('a link outside, to a file in scope: the file', 'false',
     LinkOf(Op([P('in')], 'stat', P('out/lo'))));
+  { A link in scope that leads out of it, or nowhere: list shows it and
+    remove takes it, so stat looks at it too, and at no more than it. }
+  Put('out/secret.txt', 'secret');
+  AssertEquals(0, fpSymlink(PChar(P('out/secret.txt')), PChar(P('in/esc'))));
+  AssertEquals(0, fpSymlink(PChar(P('in/loop')), PChar(P('in/loop'))));
+  AssertEquals('a link that leads out', 'true', LinkOf(Op([P('in')], 'stat', P('in/esc'))));
+  AssertEquals('a link to itself', 'true', LinkOf(Op([P('in')], 'stat', P('in/loop'))));
+  Refused([P('in')], 'read', P('in/esc'));
+  Refused([P('in')], 'stat', P('out/secret.txt'));
 end;
 {$ELSE}
 begin

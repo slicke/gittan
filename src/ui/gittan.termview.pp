@@ -337,6 +337,12 @@ begin
   { A button held as the last shell ended had its release go nowhere
     (the panel hid): the next shell's program never saw it pressed. }
   FMouseHeld := [];
+  { Nor did a selection being dragged or a link pressed end: the next
+    move of the mouse would go on with it. }
+  FSelecting := False;
+  FLinkDown := False;
+  FUnreadWas := 0;
+  ClearHover(False);
   FreeAndNil(FReader);
   FreeAndNil(FPty);
   FRest := '';
