@@ -861,7 +861,8 @@ var
   NoData, WithData: PExtContextInfo;
   Msg: string;
 begin
-  NoData := Load('nodata', 'Gittan.on("commit.after", function (p) { globalThis.got = JSON.stringify(p); });',
+  NoData := Load('nodata', 'var got = function (p) { globalThis.got = JSON.stringify(p); };' +
+    ' Gittan.on("commit.after", got); Gittan.on("pull.after", got);',
     PermBaseline);
   AssertLoaded('nodata loads', string(FEngine.ExtExecuteFile(NoData)));
   WithData := Load('withdata', 'Gittan.on("commit.after", function (p) { globalThis.got = JSON.stringify(p); });',
@@ -871,6 +872,9 @@ begin
   AssertEquals('only what happened', '{"ok":true,"amend":false}', EvalIn(NoData^.Ctx, 'globalThis.got'));
   AssertEquals('everything', '{"repo":"/r","ok":true,"id":"abc","amend":false,"message":"secret"}',
     EvalIn(WithData^.Ctx, 'globalThis.got'));
+  FEngine.Fire('pull.after', '{"repo": "/r", "ok": true, "error": "", "submodulesOk": false, "submoduleError": "no"}', Msg);
+  AssertEquals('a pull''s submodules', '{"ok":true,"submodulesOk":false}',
+    EvalIn(NoData^.Ctx, 'globalThis.got'));
 end;
 
 { @forges keeps an extension to the repositories whose remotes are on

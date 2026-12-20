@@ -175,6 +175,7 @@ procedure TExtLoaderTest.AddWorkTask(AEngine: TGittanExtEngine; AExt: PExtContex
 begin
   AEngine.AddPromise('workTask', @WorkTask, 0, 0, True);
   AEngine.AddPromise('lateTask', @LateTask, 0, 0, True);
+  AddSlowTask(AEngine, AExt);
 end;
 
 { One whose write was begun already, and which takes longer than the wait
@@ -227,7 +228,8 @@ begin
 end;
 
 { What an extension that throws began on the disk changes nothing once it
-  is listed as not loaded, and another extension's goes on. }
+  is listed as not loaded, and another extension's goes on. What ends
+  while that is waited for (slowTask) does not call it. }
 procedure TExtLoaderTest.TestThrowEndsItsWork;
 var
   Inf: TGittanExtInfo;
@@ -237,7 +239,9 @@ begin
   FLateWrites := 0;
   FEntered := 0;
   Put('a.js', '/* @name Ay */ workTask();');
-  Put('b.js', '/* @name Bee */ lateTask(); lateTask(); Gittan.confirm("entered");' +
+  Put('b.js', '/* @name Bee */ var goOn = function () { Gittan.alert("went on"); };' +
+    ' slowTask().then(goOn, goOn); lateTask().then(goOn, goOn); lateTask().then(goOn, goOn);' +
+    ' Gittan.confirm("entered");' +
     ' throw new Error("late");');
   FLoader.OnProvision := @AddWorkTask;
   FHost.OnConfirm := @AwaitEntered;
@@ -246,6 +250,7 @@ begin
   AssertEquals('both were let in', 2, FEntered);
   AssertEquals('none of it under way once it is listed', 0, FWorking);
   AssertEquals('what it had begun landed before that', 2, FLateWrites);
+  AssertEquals('it did not go on', -1, FHost.Alerts.IndexOf('went on'));
   AssertTrue(FLoader.FindInfo('b', Inf));
   AssertFalse('not loaded', Inf.Loaded);
   GiveUpAt := GetTickCount64 + 10000;

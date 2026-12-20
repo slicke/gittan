@@ -399,13 +399,16 @@ begin
     @PullSubmodulesAgainClick);
 end;
 
-{ What waited for the background fetch is not run; when it was the
+{ What waited for the background fetch is not run; when it was a
   banner's update of the submodules, that is offered again. }
 procedure TRepoFrame.DropPendingRemote;
 begin
   FPendingRemote := False;
-  if (FPendingKind = rkSubmoduleUpdate) and (FPendingSubmodules <> '') and
-    (FPendingSubmodules = FPullSubPending) then
+  if FPendingKind <> rkSubmoduleUpdate then
+    Exit;
+  if FPendingSubmodules = '' then
+    OfferCatchUpAgain
+  else if FPendingSubmodules = FPullSubPending then
     OfferPullSubmodules;
 end;
 
@@ -561,7 +564,8 @@ begin
     ExtEmit('push.after', TJSONObject.Create(['ok', Job.Ok, 'error',
       BoolToStr(Stopped, rsPushStopped, Job.Error), 'kind', ExtRemoteKind(Job.Kind)]))
   else if Job.Kind = rkPull then
-    ExtEmit('pull.after', TJSONObject.Create(['ok', Job.Ok, 'error', Job.Error]));
+    ExtEmit('pull.after', TJSONObject.Create(['ok', Job.Ok, 'error', Job.Error,
+      'submodulesOk', Job.SubmoduleError = '', 'submoduleError', Job.SubmoduleError]));
   if Stopped then
   begin
     FAfterFetchRef := '';
@@ -1221,9 +1225,26 @@ begin
   end;
   if FPendingKind = rkFetchPull then
     StartPullFetch(StrToIntDef(FPendingArg, 0), FPendingRemoteName, FPendingBranch)
+  { Its question may have to be asked again, which cannot be done from
+    the end of a job's thread. }
+  else if (FPendingKind = rkSubmoduleUpdate) and (FPendingSubmodules = '') then
+    Application.QueueAsyncCall(@RunPendingSubmodules, 0)
   else
     StartRemote(FPendingKind, FPendingMode, FPendingArg, FPendingRemoteName,
       FPendingNoVerify, FPendingSubmodules);
+end;
+
+{ The update of submodules that waited. The user may have committed in
+  one of them since the question, or since there was nothing to ask, so
+  what it would leave is looked at again. }
+procedure TRepoFrame.RunPendingSubmodules(Data: PtrInt);
+begin
+  if FPendingRemote or (FRepo.Root = '') or
+    (Copy(FPendingHead, 1, Length(FRepo.Root) + 1) <> FRepo.Root + #0) then
+    Exit;
+  UpdateSubmodulesAsk(FPendingArg, FSubAsked);
+  if not SubmoduleUpdateTaken(FPendingArg) then
+    OfferCatchUpAgain;
 end;
 
 { The file's versions ARefs (an empty one for the work tree) from Git

@@ -50,12 +50,14 @@ type
     procedure TestWildInFolderName;
     procedure TestFolderSwapped;
     procedure TestNewFileMode;
+    procedure TestNamedAsFolder;
+    procedure TestCaseOfFolder;
   end;
 
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF} fpjson, testhelpers;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} {$IFDEF WINDOWS}Process,{$ENDIF} fpjson, testhelpers;
 
 function AlwaysAbandoned: boolean;
 begin
@@ -191,6 +193,52 @@ begin
     F.Free;
   end;
 end;
+
+{ A separator or a "." after a file's name makes it a folder's, and there
+  is none. }
+procedure TExtFsTest.TestNamedAsFolder;
+var
+  After: string;
+begin
+  Put('in/note.txt', 'old');
+  for After in TStringArray.Create('/', '/.', '/./', '//') do
+  begin
+    Refused([P('in')], 'write', P('in/note.txt') + After, 'new');
+    Refused([P('in')], 'append', P('in/note.txt') + After, 'new');
+    Refused([P('in')], 'read', P('in/note.txt') + After);
+    AssertEquals('stat ' + After, 'null', Op([P('in')], 'stat', P('in/note.txt') + After));
+    AssertTrue('a folder ' + After, Op([P('in')], 'stat', P('in') + After) <> 'null');
+  end;
+  AssertEquals('kept', 'old', ReadFileToString(P('in/note.txt')));
+  Refused([P('in')], 'write', P('in/none') + '/', 'new');
+  AssertFalse('none made', FileExists(P('in/none')));
+  Op([P('in')], 'mkdir', P('in/made') + '/');
+  AssertTrue('mkdir', DirectoryExists(P('in/made')));
+end;
+
+{ On Windows a folder may tell names apart by case, and then a grant of
+  one of its names is none of the other. }
+procedure TExtFsTest.TestCaseOfFolder;
+{$IFDEF WINDOWS}
+var
+  Output: string;
+begin
+  ForceDirectories(P('in/case'));
+  Put('in/plain.txt', 'p');
+  AssertEquals('another case', '"p"', Op([P('in/PLAIN.txt')], 'read', P('in/plain.txt')));
+  if not RunCommand('fsutil.exe', ['file', 'setCaseSensitiveInfo', P('in/case'), 'enable'],
+    Output) then
+    Ignore('no folder can be made to tell names apart here: ' + Trim(Output));
+  Put('in/case/a.txt', 'small');
+  Put('in/case/A.txt', 'large');
+  AssertEquals('granted', '"small"', Op([P('in/case/a.txt')], 'read', P('in/case/a.txt')));
+  Refused([P('in/case/a.txt')], 'read', P('in/case/A.txt'));
+end;
+{$ELSE}
+begin
+  Ignore('folders differ in this on Windows only');
+end;
+{$ENDIF}
 
 procedure TExtFsTest.TestRealPath;
 var

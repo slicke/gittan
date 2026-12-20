@@ -467,7 +467,10 @@ var
   Touched: boolean;
 begin
   Path := FStats[AIndex].Path;
-  Touched := CommitChosen(AIndex) <> AValue;
+  { A submodule left behind is not chosen by default, until the user
+    commits in it: unticked by hand, with all the others at once too, it
+    stays so then. }
+  Touched := not AValue or not CommitChosen(AIndex);
   i := FCommitOn.IndexOf(Path);
   if i >= 0 then
   begin
@@ -480,8 +483,6 @@ begin
     FCommitOff.Delete(i);
     Touched := True;
   end;
-  { One left behind is not chosen by default, until the user commits in
-    it: unticked by hand it stays so then. }
   if (AValue = CommitChosenByDefault(AIndex)) and not (Touched and (SubmoduleAt(Path) >= 0)) then
     Exit;
   if AValue then

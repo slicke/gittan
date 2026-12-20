@@ -167,12 +167,11 @@ function c_openat(fd: cint; path: PChar; flags: cint): cint; cdecl; varargs;
   external 'c' name 'openat';
 function mkdirat(fd: cint; path: PChar; mode: TMode): cint; cdecl; external 'c';
 function unlinkat(fd: cint; path: PChar; flag: cint): cint; cdecl; external 'c';
-{ The names of x86_64's calls with 64-bit inode numbers, as the
-  runtime's own. }
-function fstatat(fd: cint; path: PChar; buf: PStat; flag: cint): cint; cdecl;
-  external 'c' name {$IFDEF CPUX86_64}'fstatat$INODE64'{$ELSE}'fstatat'{$ENDIF};
-function fdopendir(fd: cint): pDir; cdecl;
-  external 'c' name {$IFDEF CPUX86_64}'fdopendir$INODE64'{$ELSE}'fdopendir'{$ENDIF};
+{ By their plain names on x86_64 too, whose records have 32-bit inode
+  numbers: the runtime's stat, readdir and closedir there, and its Stat
+  and Dirent, are those, not the $INODE64 ones of the C headers. }
+function fstatat(fd: cint; path: PChar; buf: PStat; flag: cint): cint; cdecl; external 'c';
+function fdopendir(fd: cint): pDir; cdecl; external 'c';
 {$ENDIF}
 
 procedure Failed;
@@ -281,6 +280,11 @@ begin
       AMayMake(Next);
       if (FpMkdir(Next, &777) <> 0) and (fpgeterrno <> ESysEEXIST) then
         Failed;
+      { Put there meanwhile, it need not be a folder. }
+      if FpStat(Next, Info) <> 0 then
+        Failed;
+      if not FpS_ISDIR(Info.st_mode) then
+        raise EExtFolder.CreateCode(ESysENOTDIR);
     end
     else if not FpS_ISDIR(Info.st_mode) then
       raise EExtFolder.CreateCode(ESysENOTDIR);
@@ -473,9 +477,16 @@ begin
         Failed;
       Inc(Done, N);
     end;
+    { A network folder, or one with a quota, may say no sooner than now
+      that the text was not kept. The handle is gone either way. }
+    Done := FpClose(Fd);
+    Fd := -1;
+    if (Done <> 0) and (fpgeterrno <> ESysEINTR) then
+      Failed;
     Result := True;
   finally
-    FpClose(Fd);
+    if Fd >= 0 then
+      FpClose(Fd);
   end;
 end;
 
@@ -541,41 +552,44 @@ end;
 
 { Keeps APath, a folder or with AFile a file, open until the object goes:
   while it is, nobody renames or deletes it, so no link takes its place.
-  One the user may not open for that (a folder above the home folder) is
-  not held, and another user may not rename it either. Raises for a
-  link. }
+  A folder the user may only go through, not list (one above the home
+  folder), is held by that right, which keeps it from the same; one that
+  gives neither cannot be held, and is refused: who may rename it is not
+  known. Raises for a link. }
 procedure TExtFolder.Hold(const APath: string; AFile: boolean);
 const
   ListFolder = 1;
+  GoThrough = $20;
   Tries = 10;
 var
   H: THandle;
   Access, Code: DWORD;
-  i: integer;
+  Left: integer;
 begin
   Access := ListFolder;
   if AFile then
     Access := GENERIC_READ;
-  for i := 1 to Tries do
-  begin
+  Left := Tries;
+  repeat
     H := CreateFileW(PWideChar(UnicodeString(APath)), Access, ShareAllButDelete, nil,
       OPEN_EXISTING, OpenReparsePoint or BackupSemantics, 0);
     if H <> INVALID_HANDLE_VALUE then
       Break;
     Code := GetLastError;
-    if Code = ERROR_ACCESS_DENIED then
-      Break;
+    if (Code = ERROR_ACCESS_DENIED) and (Access = ListFolder) then
+    begin
+      Access := GoThrough;
+      Continue;
+    end;
+    Dec(Left);
     { Somebody has it open to rename or delete it, as a rule for an
       instant (a virus scanner, the indexer). }
-    if (Code <> ERROR_SHARING_VIOLATION) or (i = Tries) then
+    if (Code <> ERROR_SHARING_VIOLATION) or (Left = 0) then
       raise EExtFolder.CreateCode(Code);
     Sleep(20);
-  end;
-  if H <> INVALID_HANDLE_VALUE then
-  begin
-    SetLength(FHeld, Length(FHeld) + 1);
-    FHeld[High(FHeld)] := H;
-  end;
+  until False;
+  SetLength(FHeld, Length(FHeld) + 1);
+  FHeld[High(FHeld)] := H;
   if IsLinkAt(APath) then
     raise EExtFolder.CreateCode(ERROR_DIRECTORY);
 end;

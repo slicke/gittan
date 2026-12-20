@@ -190,6 +190,11 @@ procedure ParseMovedSubmodules(const AOutput: string; AMoved: TStrings;
   gives them: what an update would move back. }
 function MovedSubmodules(const ARoot, APath: string; AMoved: TStrings): boolean;
 
+{** The path and the commit of an entry of either list. A path may have
+  a "=" of its own, which Names of a TStrings would end at; a commit has
+  none. }
+procedure SplitMoved(const AEntry: string; out APath, AHash: string);
+
 {** The submodules inside the ones MovedSubmodules looks at, at any
   depth, that an update with --recursive would take off commits of their
   own: checked out at a commit that the one the update checks out does not
@@ -524,6 +529,12 @@ begin
   end;
 end;
 
+procedure SplitMoved(const AEntry: string; out APath, AHash: string);
+begin
+  APath := Copy(AEntry, 1, RPos('=', AEntry) - 1);
+  AHash := Copy(AEntry, RPos('=', AEntry) + 1, MaxInt);
+end;
+
 function MovedSubmodules(const ARoot, APath: string; AMoved: TStrings): boolean;
 var
   Output, Err, Staged, Line: string;
@@ -577,7 +588,9 @@ end;
 
 function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): boolean;
 
-  { Whether a submodule the index of ADir has is checked out. }
+  { Whether a submodule the index of ADir has is checked out, or a
+    repository is there that it does not have: what is left of a submodule
+    once its gitlink is removed, which another commit may have again. }
   function HasCheckedOut(const ADir: string): boolean;
   var
     Output, Err, Field: string;
@@ -592,6 +605,15 @@ function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): bo
       for Field in Fields do
         if (Copy(Field, 1, 7) = '160000 ') and IsInitialized(IncludeTrailingPathDelimiter(ADir) +
           SetDirSeparators(Copy(Field, Pos(#9, Field) + 1, MaxInt))) then
+          Exit(True);
+      { Such a one is listed as a folder, "leaf/", and not looked into. }
+      if not RunGitIn(ADir, ['ls-files', '--others', '-z'], Output, Err) then
+        Exit(True);
+      Fields.Clear;
+      SplitNul(Output, Fields);
+      for Field in Fields do
+        if (Field <> '') and (Field[Length(Field)] = '/') and
+          IsInitialized(IncludeTrailingPathDelimiter(ADir) + SetDirSeparators(Field)) then
           Exit(True);
     finally
       Fields.Free;

@@ -315,14 +315,25 @@ begin
   Result := C in ['A'..'Z', 'a'..'z', '0'..'9', '_', '$'];
 end;
 
+function IsSpaceChar(C: char): boolean;
+begin
+  Result := C in [' ', #9, #10, #11, #12, #13];
+end;
+
 { Whether a name of its own starts at AAt: no identifier character before
   it, and no dot, which would make it a member of something else
-  (panel.Gittan) unless it is the last of a spread's three. }
+  (panel.Gittan, with whitespace around the dot too) unless it is the
+  last of a spread's three. }
 function StartsName(const ASource: string; AAt: integer): boolean;
+var
+  Dot: integer;
 begin
   Result := (AAt = 1) or not IsIdentChar(ASource[AAt - 1]);
-  if Result and (AAt > 1) and (ASource[AAt - 1] = '.') then
-    Result := (AAt > 3) and (ASource[AAt - 2] = '.') and (ASource[AAt - 3] = '.');
+  Dot := AAt - 1;
+  while (Dot > 0) and IsSpaceChar(ASource[Dot]) do
+    Dec(Dot);
+  if Result and (Dot > 0) and (ASource[Dot] = '.') then
+    Result := (Dot > 2) and (ASource[Dot - 1] = '.') and (ASource[Dot - 2] = '.');
 end;
 
 { Whether ASource has AWord (an identifier, or ends in one) where a name
@@ -341,11 +352,6 @@ begin
     At := PosEx(AWord, ASource, At + 1);
   end;
   Result := False;
-end;
-
-function IsSpaceChar(C: char): boolean;
-begin
-  Result := C in [' ', #9, #10, #11, #12, #13];
 end;
 
 { Whether ASource has AParts one after the other from At, with any
@@ -563,7 +569,7 @@ begin
       Continue;
     Member := 'Gittan.' + NS.Name;
     if HasSequence(ASource, ['typeof', 'Gittan', '.', NS.Name], True) or
-      HasSequence(ASource, ['typeof', '(', 'Gittan', '.', NS.Name], True) or
+      HasSequence(ASource, ['typeof', '(', 'Gittan', '.', NS.Name, ')'], True) or
       HasSequence(ASource, ['Gittan', '.', NS.Name, '?.']) then
       Continue;
     { Gittan . fs is Gittan.fs too. }

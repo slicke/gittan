@@ -618,8 +618,9 @@ begin
     was freed after the task began (the wait in UnloadExtensions is
     capped, and the shutdown flag is cleared once it is done): resolve
     and reject are not called then, only released through the runtime,
-    which lets the freed context's heap go with them. }
-  if ExtHost.Terminated or IsExtShuttingDown or (FContext = nil) or
+    which lets the freed context's heap go with them. Nor for a task of a
+    context being dropped, whose extension is not to go on. }
+  if FDropped or ExtHost.Terminated or IsExtShuttingDown or (FContext = nil) or
     ((FGeneration <> 0) and Assigned(ExtContextGeneration) and
     (ExtContextGeneration(FContext) <> FGeneration)) then
   begin

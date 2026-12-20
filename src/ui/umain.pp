@@ -1358,6 +1358,10 @@ type
     { The left-behind submodules the Catch Up All banner was shown for
       (ShowCatchUpAll). }
     FCatchUpShown: string;
+    { What UpdateSubmodulesAsk told of last, '' for nothing: the question
+      the user said yes to, when its update waits for the background
+      fetch. }
+    FSubAsked: string;
     { Git LFS locks (umain.lfslocks.inc): whether git-lfs is installed,
       as the check found, the files that may be locked, as it read
       them (sorted), the locks the job last read,
@@ -1896,6 +1900,7 @@ type
     procedure StartAutoFetch(AForce: boolean);
     procedure AutoFetchDone(Sender: TObject);
     procedure RunPendingRemote;
+    procedure RunPendingSubmodules(Data: PtrInt);
     function CheckoutId: string;
     procedure ShowBinaryFile(const AFileName: string);
     function SidesShown: boolean;
@@ -2893,6 +2898,8 @@ type
       (FCatchUpShown). }
     procedure ShowCatchUpAll;
     procedure CatchUpAllClick(Sender: TObject);
+    function SubmoduleUpdateTaken(const APath: string): boolean;
+    procedure OfferCatchUpAgain;
     procedure SelectShownSubmodule;
     function SubmoduleRowText(AIndex: integer): string;
     procedure FillSubmoduleTree;
@@ -2911,7 +2918,7 @@ type
     function CanSubmoduleAction: boolean;
     procedure UpdateSubmoduleItems;
     procedure RecheckSubmodules;
-    procedure UpdateSubmodulesAsk(const APath: string);
+    procedure UpdateSubmodulesAsk(const APath: string; const AAsked: string = '');
     procedure SyncSubmodulesNow(const APath: string);
     procedure AddSubmoduleAsk(const AUrl, APath, ABranch: string);
     procedure SubmoduleRemoteDone(AJob: TGittanRemoteJob);
@@ -4390,8 +4397,8 @@ resourcestring
   rsNoticeLfsDownloading = 'Downloading %s from Git LFS';
   rsLfsDownloaded = 'Downloaded %s';
   rsLfsDownloadFailed = 'The Git LFS download failed';
-  rsWaitingDropped = 'The waiting fetch, pull or push was dropped, as the commit failed';
-  rsComposeWaitingDropped = 'The waiting fetch, pull or push was dropped, as Commit All ' +
+  rsWaitingDropped = 'What waited for the background fetch was dropped, as the commit failed';
+  rsComposeWaitingDropped = 'What waited for the background fetch was dropped, as Commit All ' +
     'stopped short';
   rsBranchWaitingDropped = 'The waiting pull or push was dropped, as another branch ' +
     'was checked out meanwhile';

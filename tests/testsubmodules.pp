@@ -18,6 +18,7 @@ type
     FDir: string;
     function Git(const ADir: string; const AArgs: array of string): string;
     procedure CommitFile(const ADir, AName, AMessage: string);
+    procedure PutCheckoutHook(const AClone, AName, AScript: string);
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -37,6 +38,7 @@ type
     procedure TestParseGitlink;
     procedure TestCompare;
     procedure TestParseMoved;
+    procedure TestSplitMoved;
     procedure TestSubmoduleFolder;
     procedure TestUpdateSyncAdd;
     procedure TestPullUpdatesSubmodules;
@@ -50,12 +52,16 @@ type
     procedure TestResumeStale;
     procedure TestPullUnreadable;
     procedure TestNestedMovedBack;
+    procedure TestNestedLeftOnDisk;
+    procedure TestPullLeavesRecurse;
+    procedure TestPullLeavesNewCommit;
+    procedure TestPullHookFails;
   end;
 
 implementation
 
 uses
-  Process, testgit;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} Process, testgit;
 
 { git refuses a local folder as a submodule's remote unless told
   otherwise, and the update and add of TGittanRepo run git themselves:
@@ -301,6 +307,167 @@ begin
     AssertEquals('lib/nested=' + Newer, Trim(Moved.Text));
   finally
     Moved.Free;
+  end;
+end;
+
+{ A hook of the submodule AName of AClone, run as its checkout is done. }
+procedure TSubmodulesTest.PutCheckoutHook(const AClone, AName, AScript: string);
+var
+  Dir, Name: string;
+begin
+  Dir := SetDirSeparators(AClone + '/.git/modules/' + AName + '/hooks');
+  ForceDirectories(Dir);
+  Name := Dir + PathDelim + 'post-checkout';
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    Add(AScript);
+    SaveToFile(Name);
+  finally
+    Free;
+  end;
+  {$IFDEF UNIX}
+  AssertEquals(0, FpChmod(Name, &755));
+  {$ENDIF}
+end;
+
+{ A submodule's gitlink removed leaves its checkout on the disk. A commit
+  not fetched yet may have it again, so an update to that is not known to
+  leave it alone. }
+procedure TSubmodulesTest.TestNestedLeftOnDisk;
+var
+  UpN, UpLib, Super, Clone: string;
+  Moved: TStringList;
+begin
+  AllowFileTransport;
+  UpN := NewUp('upn');
+  UpLib := NewUp('uplib');
+  Git(UpLib, ['submodule', 'add', '-q', UpN, 'nested']);
+  Git(UpLib, ['commit', '-q', '-m', 'add nested']);
+  MakeClone(UpLib, Super, Clone);
+  Git(Clone + PathDelim + 'lib', ['rm', '-q', '--cached', 'nested']);
+  Git(Clone + PathDelim + 'lib', ['commit', '-q', '-m', 'without nested']);
+  CommitFile(UpLib, 'b.txt', 'another');
+  Moved := TStringList.Create;
+  try
+    Git(Clone, ['update-index', '--cacheinfo', '160000,' + HeadOf(UpLib) + ',lib']);
+    AssertFalse('nested is there', NestedMovedSubmodules(Clone, '', Moved));
+    RemoveTree(Clone + PathDelim + 'lib' + PathDelim + 'nested');
+    AssertTrue('none to lose', NestedMovedSubmodules(Clone, '', Moved));
+  finally
+    Moved.Free;
+  end;
+end;
+
+{ With submodule.recurse set git would take along one the user keeps at
+  another commit, which a pull leaves alone. }
+procedure TSubmodulesTest.TestPullLeavesRecurse;
+var
+  Up, Super, Clone, Lib, Older: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+  Mode: TGittanPullMode;
+begin
+  AllowFileTransport;
+  Up := NewUp('up');
+  Older := HeadOf(Up);
+  CommitFile(Up, 'a.txt', 'second');
+  MakeClone(Up, Super, Clone);
+  Lib := Clone + PathDelim + 'lib';
+  Git(Clone, ['config', 'submodule.recurse', 'true']);
+  Git(Lib, ['checkout', '-q', Older]);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    for Mode := Low(Mode) to High(Mode) do
+    begin
+      CommitFile(Up, 'a.txt', 'for mode ' + IntToStr(Ord(Mode)));
+      Git(Super + PathDelim + 'lib', ['pull', '-q', 'origin', 'HEAD']);
+      Git(Super, ['commit', '-q', '-a', '-m', 'move lib']);
+      AssertTrue(Repo.Error, Repo.Pull(Mode, Diverged));
+      AssertEquals('pulled', HeadOf(Super), HeadOf(Clone));
+      AssertEquals(Repo.SubmoduleError, '', Repo.SubmoduleError);
+      AssertEquals('kept', Older, HeadOf(Lib));
+      { Fetched all the same, as the config asks. }
+      Git(Lib, ['cat-file', '-e', HeadOf(Super + PathDelim + 'lib')]);
+    end;
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ A commit made in one submodule while the one before it is updated is
+  not left behind by its own update. }
+procedure TSubmodulesTest.TestPullLeavesNewCommit;
+var
+  Up, Super, Clone, Old: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  Up := NewUp('up');
+  Super := IncludeTrailingPathDelimiter(FDir) + 'super';
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  ForceDirectories(Super);
+  Git(Super, ['init', '-q']);
+  Git(Super, ['submodule', 'add', '-q', Up, 'a']);
+  Git(Super, ['submodule', 'add', '-q', Up, 'b']);
+  Git(Super, ['commit', '-q', '-m', 'add both']);
+  Git(FDir, ['clone', '-q', '--recurse-submodules', Super, Clone]);
+  Old := HeadOf(Clone + PathDelim + 'b');
+  CommitFile(Up, 'a.txt', 'second');
+  Git(Super + PathDelim + 'a', ['pull', '-q', 'origin', 'HEAD']);
+  Git(Super + PathDelim + 'b', ['pull', '-q', 'origin', 'HEAD']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'move both']);
+  PutCheckoutHook(Clone, 'a', 'unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX; ' +
+    'cd ../b && git -c user.name=T -c user.email=t@example.invalid commit -q --allow-empty -m mine');
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('no failure', '', Repo.SubmoduleError);
+    AssertEquals('a moved', HeadOf(Up), HeadOf(Clone + PathDelim + 'a'));
+    AssertEquals('b at the new commit', Old,
+      Trim(Git(Clone + PathDelim + 'b', ['rev-parse', 'HEAD^'])));
+    AssertEquals('which is the user''s', 'mine',
+      Trim(Git(Clone + PathDelim + 'b', ['log', '-1', '--format=%s'])));
+    AssertEquals('told of', 'b', Repo.SubmodulesStale);
+    AssertEquals('nothing left', '', Repo.SubmodulePending);
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ A hook that fails once the submodule is checked out fails its update:
+  the one it got with that commit is still to be checked out. }
+procedure TSubmodulesTest.TestPullHookFails;
+var
+  UpN, UpLib, Super, Clone, Lib: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpN := NewUp('upn');
+  UpLib := NewUp('uplib');
+  MakeClone(UpLib, Super, Clone);
+  Lib := Clone + PathDelim + 'lib';
+  Git(UpLib, ['submodule', 'add', '-q', UpN, 'nested']);
+  Git(UpLib, ['commit', '-q', '-m', 'add nested']);
+  Git(Super + PathDelim + 'lib', ['pull', '-q', 'origin', 'HEAD']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'move lib']);
+  PutCheckoutHook(Clone, 'lib', 'exit 1');
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertTrue('the hook failed it', Repo.SubmoduleError <> '');
+    AssertEquals('checked out all the same', HeadOf(UpLib), HeadOf(Lib));
+    AssertEquals('lib/nested', PendingSubmodules(Repo.SubmodulePending));
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
+    AssertTrue('nested', FileExists(Lib + PathDelim + 'nested' + PathDelim + 'a.txt'));
+  finally
+    Repo.Free;
   end;
 end;
 
@@ -654,6 +821,16 @@ begin
   finally
     Moved.Free;
   end;
+end;
+
+{ The last "=" ends the path, which may have some of its own. }
+procedure TSubmodulesTest.TestSplitMoved;
+var
+  Path, Hash: string;
+begin
+  SplitMoved('lib/a=b=abc123', Path, Hash);
+  AssertEquals('lib/a=b', Path);
+  AssertEquals('abc123', Hash);
 end;
 
 procedure TSubmodulesTest.TestSubmoduleFolder;

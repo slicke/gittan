@@ -407,10 +407,12 @@ type
       AFullName: boolean): boolean;
     procedure AddPending(AKind: char; const ARel, APath, AHash, ATarget: string);
     procedure NoteSkipped(const ARel: string; AOnly: TStrings; ADepth: integer);
-    function IsAbsent(const APath, ARef: string): boolean;
+    function IsAbsent(const APath: string): boolean;
+    function TreeMode(const APath, ARef: string; out AMode: string): boolean;
+    function HeadUnborn: boolean;
     { The folder of the submodule ARel, the root for ''. }
     function SubmoduleDir(const ARel: string): string;
-    function UpdateMoved(const ARel, APath, AHash: string; ADepth: integer): boolean;
+    function UpdateMoved(const ARel, APath, AHash, ATarget: string; ADepth: integer): boolean;
     function FinishAdded(const ARel: string; AOnly: TStrings; ADepth: integer): boolean;
   public
     {** Opens the repository that contains ADir. Returns false, with the git
@@ -661,9 +663,10 @@ type
       ones not among AKnown, the gitlinks before, with the submodules in
       them; then the same in each one it updated, from what that one held
       before its update. False with FError when an update failed, what
-      was not done then in SubmodulePending. }
+      was not done then in SubmodulePending; ANoteOnly puts all of it
+      there. }
     function FollowSubmodules(const ARel: string; AAtRecorded, AHashes, AKnown: TStrings;
-      ADepth: integer): boolean;
+      ADepth: integer; ANoteOnly: boolean = False): boolean;
     {** Does what a pull or an earlier ResumeSubmodules left undone
       (APending, its SubmodulePending), with the same care: a submodule
       the user moved meanwhile stays, as does one that another commit is
@@ -6379,21 +6382,6 @@ var
       until Tries = 10;
     end;
 
-    { HEAD is a branch with no commit yet: its name read and no ref of
-      that name there. A HEAD that could not be read is not, or a
-      rev-parse that failed for a moment would commit every other file
-      as deleted. }
-    function HeadUnborn: boolean;
-    var
-      Ref, Listed: string;
-    begin
-      Result := RunGit(FRoot, ['symbolic-ref', '-q', 'HEAD'], Ref);
-      Ref := Trim(Ref);
-      Result := Result and (Ref <> '') and
-        RunGit(FRoot, ['for-each-ref', '--format=%(refname)', Ref], Listed) and
-        (Trim(Listed) = '');
-    end;
-
     { The new name of a rename in case alone keeps the mode the real
       index has for it (git mv's, the old name's), else HEAD's for the
       old name: with core.filemode false git add gives a name new to
@@ -7572,26 +7560,38 @@ begin
 end;
 
 { The commit the index of ARoot records for the submodule APath, '' when
-  it has none, is in conflict or could not be read. }
-function RecordedCommit(const ARoot, APath: string): string;
+  it has none or is in conflict. False when the index could not be
+  read. }
+function ReadRecorded(const ARoot, APath: string; out AHash: string): boolean;
 var
   Known, Hashes: TStringList;
   i: integer;
 begin
-  Result := '';
+  AHash := '';
   Known := TStringList.Create;
   Hashes := TStringList.Create;
   try
-    if not IndexGitlinks(ARoot, Known, Hashes, APath) then
-      Exit;
+    Result := IndexGitlinks(ARoot, Known, Hashes, APath);
     for i := 0 to Known.Count - 1 do
       if Known[i] = APath then
-        Exit(Hashes[i]);
+      begin
+        AHash := Hashes[i];
+        Break;
+      end;
   finally
     Hashes.Free;
     Known.Free;
   end;
 end;
+
+{ ReadRecorded's commit, '' also when it could not be read. }
+function RecordedCommit(const ARoot, APath: string): string;
+begin
+  ReadRecorded(ARoot, APath, Result);
+end;
+
+const
+  SubmodulesUnread = 'git could not read the submodules.';
 
 { What `git submodule status` says of the submodules of ARoot: "+"
   checked out at another commit than the recorded one, "-" not
@@ -7611,7 +7611,7 @@ begin
   if Result then
     AItems := ParseSubmoduleStatus(Output, AKnown)
   else if AError = '' then
-    AError := 'git could not read the submodules.';
+    AError := SubmodulesUnread;
 end;
 
 { The ones of AItems at their recorded commits, into APaths, with the
@@ -7728,9 +7728,10 @@ const
   held before its parent moved is read first, and they are taken as the
   parent was. One the pull added has nothing of the user's in it, and
   comes with all of its own. --literal-pathspecs: a path "a*" is no
-  pattern that takes "abc" along. }
+  pattern that takes "abc" along. With ANoteOnly nothing is updated and
+  what would have been is noted to be done. }
 function TGittanRepo.FollowSubmodules(const ARel: string; AAtRecorded, AHashes,
-  AKnown: TStrings; ADepth: integer): boolean;
+  AKnown: TStrings; ADepth: integer; ANoteOnly: boolean): boolean;
 var
   Moved, MovedHashes, Added, KnownAfter: TStringList;
   Items: TSubmoduleStatuses;
@@ -7777,9 +7778,11 @@ begin
       { One the pull added: not a gitlink before it. }
       else if (Item.Mark = '-') and (AKnown.IndexOf(Item.Path) < 0) then
         Added.Add(Item.Path);
-    Result := (Added.Count = 0) or RunRemote(Concat(['-C', Dir, '--literal-pathspecs',
-      'submodule', 'update', '--init', '--recursive', '--progress', '--'],
-      Added.ToStringArray));
+    Result := not ANoteOnly;
+    if Result and (Added.Count > 0) then
+      Result := RunRemote(Concat(['-C', Dir, '--literal-pathspecs',
+        'submodule', 'update', '--init', '--recursive', '--progress', '--'],
+        Added.ToStringArray));
     if not Result then
       for i := 0 to Added.Count - 1 do
         AddPending('A', ARel, Added[i], '', RecordedCommit(Dir, Added[i]))
@@ -7788,7 +7791,7 @@ begin
     { After a failure the rest is only noted. }
     for i := 0 to Moved.Count - 1 do
       if Result then
-        Result := UpdateMoved(ARel, Moved[i], MovedHashes[i], ADepth)
+        Result := UpdateMoved(ARel, Moved[i], MovedHashes[i], '', ADepth)
       else
         AddPending('M', ARel, Moved[i], MovedHashes[i], RecordedCommit(Dir, Moved[i]));
   finally
@@ -7898,12 +7901,14 @@ begin
 end;
 
 { Takes the submodule APath of ARel, checked out at AHash, to the
-  commit recorded now, and the ones in it as FollowSubmodules does. }
-function TGittanRepo.UpdateMoved(const ARel, APath, AHash: string; ADepth: integer): boolean;
+  commit recorded now (ATarget alone, unless it is empty), and the ones
+  in it as FollowSubmodules does. }
+function TGittanRepo.UpdateMoved(const ARel, APath, AHash, ATarget: string;
+  ADepth: integer): boolean;
 var
   NestAt, NestHashes, NestKnown, NestRecorded, After, AfterRecorded: TStringList;
   Items: TSubmoduleStatuses;
-  Sub, Target, Err: string;
+  Dir, Sub, Target, Head, Before, Err, Why: string;
   Read, Listed: boolean;
 begin
   NestAt := TStringList.Create;
@@ -7916,8 +7921,8 @@ begin
     NestAt.CaseSensitive := True;
     NestKnown.CaseSensitive := True;
     Err := '';
+    Dir := SubmoduleDir(ARel);
     Sub := SubmoduleDir(JoinRel(ARel, APath));
-    Target := RecordedCommit(SubmoduleDir(ARel), APath);
     Listed := IndexGitlinks(Sub, NestKnown, NestRecorded);
     { Without a .gitmodules it had none to keep at a commit, which is
       known, and not a state that could not be read: the first one it
@@ -7928,10 +7933,31 @@ begin
       Read := ReadSubmodules(Sub, Items, NestKnown, Err);
       TakeAtRecorded(Items, NestAt, NestHashes);
     end;
-    Result := RunRemote(['-C', SubmoduleDir(ARel), '--literal-pathspecs', 'submodule',
+    { Asked last: the ones before it may have taken long to fetch, and the
+      user committed in this one, or recorded another commit, meanwhile. }
+    Target := RecordedCommit(Dir, APath);
+    if not RunGitIn(Sub, ['rev-parse', '--verify', '-q', 'HEAD'], Head, Why) or
+      (Trim(Head) <> AHash) or ((ATarget <> '') and (Target <> ATarget)) then
+    begin
+      AddPath(FSubmodulesStale, JoinRel(ARel, APath));
+      Exit(True);
+    end;
+    Result := RunRemote(['-C', Dir, '--literal-pathspecs', 'submodule',
       'update', '--init', '--progress', '--', APath]);
     if not Result then
-      AddPending('M', ARel, APath, AHash, Target)
+    begin
+      { A hook that fails after the checkout leaves it at the commit, where
+        a new try finds nothing to do: the ones in it are what is left. }
+      Before := FSubmodulePending;
+      Why := FError;
+      if Read and FileExists(IncludeTrailingPathDelimiter(Sub) + '.gitmodules') and
+        RunGitIn(Sub, ['rev-parse', '--verify', '-q', 'HEAD'], Head, Err) and
+        (Trim(Head) = Target) then
+        FollowSubmodules(JoinRel(ARel, APath), NestAt, NestHashes, NestKnown, ADepth + 1, True);
+      FError := Why;
+      if FSubmodulePending = Before then
+        AddPending('M', ARel, APath, AHash, Target);
+    end
     else if LeftAlone(Sub, Target) then
       { Nothing in it moved either. }
       AddPath(FSubmodulesSkipped, JoinRel(ARel, APath))
@@ -8052,7 +8078,7 @@ var
   Fields, Only, Known: TStringList;
   Items: TSubmoduleStatuses;
   Item, Found: TSubmoduleStatus;
-  Rel, Path, Err: string;
+  Rel, Path, Recorded, Err: string;
   i: integer;
 begin
   Result := True;
@@ -8081,11 +8107,17 @@ begin
         AddPending(Fields[i][1], Rel, Path, Fields[i + 3], Fields[i + 4]);
         Result := False;
       end
+      else if not ReadRecorded(SubmoduleDir(Rel), Path, Recorded) and
+        FileExists(IncludeTrailingPathDelimiter(SubmoduleDir(Rel)) + '.gitmodules') then
+      begin
+        FError := SubmodulesUnread;
+        AddPending(Fields[i][1], Rel, Path, Fields[i + 3], Fields[i + 4]);
+        Result := False;
+      end
       { The submodule it is in may be gone, and what the pull recorded
         may be no more: on another branch, after another pull, what is
         recorded now is not what was to be checked out. }
-      else if (Fields[i + 4] = '') or
-        (RecordedCommit(SubmoduleDir(Rel), Path) <> Fields[i + 4]) then
+      else if (Fields[i + 4] = '') or (Recorded <> Fields[i + 4]) then
         AddPath(FSubmodulesStale, JoinRel(Rel, Path))
       else if Fields[i] = 'A' then
       begin
@@ -8100,7 +8132,7 @@ begin
           if Item.Path = Path then
             Found := Item;
         if (Found.Mark = '+') and (Found.Hash = Fields[i + 3]) then
-          Result := UpdateMoved(Rel, Path, Found.Hash, 0)
+          Result := UpdateMoved(Rel, Path, Found.Hash, Recorded, 0)
         else if Found.Mark <> ' ' then
           { The user's elsewhere by now. }
           AddPath(FSubmodulesStale, JoinRel(Rel, Path));
@@ -8116,25 +8148,43 @@ end;
 
 { git says "Not possible to fast-forward" for --ff-only and pull.ff=only,
   and "divergent branches" when it is told nothing. A rebase the config
-  asks for stashes local changes as Pull Rebase does. }
+  asks for stashes local changes as Pull Rebase does. With
+  submodule.recurse set git would check the submodules out itself, one
+  the user keeps at another commit too: that is FollowSubmodules' to do,
+  and only the fetch goes into them, as the config has it. }
 function TGittanRepo.PullOnly(AMode: TGittanPullMode; out ADiverged: boolean): boolean;
+var
+  Alone: TStringArray;
+  Value, Err: string;
 begin
   ADiverged := False;
+  Alone := nil;
+  if RunGitIn(FRoot, ['config', '--type=bool', 'submodule.recurse'], Value, Err) and
+    (Trim(Value) = 'true') then
+  begin
+    { submodule.recurse is fetch.recurseSubmodules' value too, unless that
+      has its own; the last of the two given counts. }
+    if not RunGitIn(FRoot, ['config', 'fetch.recurseSubmodules'], Value, Err) or
+      (Trim(Value) = '') then
+      Value := 'true';
+    Alone := ['-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=' + Trim(Value)];
+  end;
   case AMode of
     pmMerge:
-      Result := RunRemote(WithConflictStyle(FRoot, ['pull', '--progress', '--no-rebase', '--ff',
-        '--no-edit']));
+      Result := RunRemote(Concat(Alone, WithConflictStyle(FRoot, ['pull', '--progress',
+        '--no-rebase', '--ff', '--no-edit'])));
     pmRebase:
-      Result := RunRemote(WithConflictStyle(FRoot, ['pull', '--progress', '--rebase',
-        '--autostash']));
+      Result := RunRemote(Concat(Alone, WithConflictStyle(FRoot, ['pull', '--progress',
+        '--rebase', '--autostash'])));
     else
       if PullRebases(FRoot, Branch) then
-        Result := RunRemote(WithConflictStyle(FRoot, ['pull', '--progress', '--autostash',
-          '--no-edit']))
+        Result := RunRemote(Concat(Alone, WithConflictStyle(FRoot, ['pull', '--progress',
+          '--autostash', '--no-edit'])))
       else if PullConfigured(FRoot, Branch) then
-        Result := RunRemote(WithConflictStyle(FRoot, ['pull', '--progress', '--no-edit']))
+        Result := RunRemote(Concat(Alone, WithConflictStyle(FRoot, ['pull', '--progress',
+          '--no-edit'])))
       else
-        Result := RunRemote(['pull', '--progress', '--ff-only']);
+        Result := RunRemote(Concat(Alone, TStringArray(['pull', '--progress', '--ff-only'])));
   end;
   if not Result then
     ADiverged := (Pos('Not possible to fast-forward', FError) > 0) or
@@ -12297,11 +12347,36 @@ begin
   end;
 end;
 
-{ Whether git, or the folder it is in, says there is no APath in ARef
-  ('' for the work tree): False also when that cannot be told. }
-function TGittanRepo.IsAbsent(const APath, ARef: string): boolean;
+{ HEAD is a branch with no commit yet: its name read and no ref of
+  that name there. A HEAD that could not be read is not, or a
+  rev-parse that failed for a moment would commit every other file
+  as deleted. }
+function TGittanRepo.HeadUnborn: boolean;
 var
-  Output: string;
+  Ref, Listed: string;
+begin
+  Result := RunGit(FRoot, ['symbolic-ref', '-q', 'HEAD'], Ref);
+  Ref := Trim(Ref);
+  Result := Result and (Ref <> '') and
+    RunGit(FRoot, ['for-each-ref', '--format=%(refname)', Ref], Listed) and
+    (Trim(Listed) = '');
+end;
+
+{ The mode git has for APath in the tree of ARef, '' for none there.
+  False when it cannot tell. }
+function TGittanRepo.TreeMode(const APath, ARef: string; out AMode: string): boolean;
+begin
+  AMode := '';
+  Result := (ARef <> '') and (ARef[1] <> '-') and RunGit(FRoot, ['--literal-pathspecs',
+    'ls-tree', '-z', ARef, '--', APath], AMode);
+  { "<mode> <type> <id>\t<path>" }
+  AMode := Copy(AMode, 1, Pos(' ', AMode) - 1);
+end;
+
+{ Whether the folder APath is in says there is no APath in the work tree:
+  False also when that cannot be told. }
+function TGittanRepo.IsAbsent(const APath: string): boolean;
+var
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
   Info: Stat;
   {$ELSE}
@@ -12309,9 +12384,6 @@ var
   Code: longint;
   {$ENDIF}
 begin
-  if ARef <> '' then
-    Exit((ARef[1] <> '-') and RunGit(FRoot, ['--literal-pathspecs', 'ls-tree', '-z', ARef,
-      '--', APath], Output) and (Output = ''));
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
   Result := (FpLStat(FullPath(APath), Info) <> 0) and
     ((fpgeterrno = ESysENOENT) or (fpgeterrno = ESysENOTDIR));
@@ -12332,7 +12404,7 @@ var
   Names: array[0..1] of string;
   Encodings: array[0..1] of string;
   Data: RawByteString;
-  Output, Err, Target, Line: string;
+  Output, Err, Target, Mode, Line: string;
   Size: int64;
   Missing, Wide: boolean;
   Raw: TStringList;
@@ -12365,19 +12437,39 @@ begin
   begin
     Texts[i] := '';
     Encodings[i] := '';
-    if not FileSize(APath, Sides[i], Size, Missing) then
-      { Not on this side, added or deleted; a side that could not be read
-        is no empty one. }
-      if IsAbsent(APath, Sides[i]) then
-        Continue
-      else
+    { Not on this side, added or deleted, is empty; a side that could not
+      be read is not. A link is where it leads, never the text of a file
+      there. }
+    if Sides[i] <> '' then
+    begin
+      if not TreeMode(APath, Sides[i], Mode) then
+        { Before the first commit there is no HEAD, and nothing in it. }
+        if (Sides[i] = 'HEAD') and HeadUnborn then
+          Continue
+        else
+          Exit(False);
+      if Mode = '' then
+        Continue;
+      if Mode = '120000' then
         Exit(False);
-    if Missing or (Size > MaxDecodedBytes) then
+    end
+    else if IsAbsent(APath) then
+      Continue
+    else if LinkTargetAt(FullPath(APath), Target) then
       Exit(False);
-    { A link is where it leads, never the text of a file there. }
-    if (Sides[i] = '') and LinkTargetAt(FullPath(APath), Target) then
+    if not FileSize(APath, Sides[i], Size, Missing) or Missing or (Size > MaxDecodedBytes) then
       Exit(False);
-    if not FileBlob(APath, Sides[i], Data) or (Length(Data) > MaxDecodedBytes) then
+    if Sides[i] <> '' then
+    begin
+      if not FileBlob(APath, Sides[i], Data) then
+        Exit(False);
+    end
+    { No more than that of it, though it grew since it was asked. }
+    else if ReadPlainFileBytes(FullPath(APath), MaxDecodedBytes, Data) then
+      ResolveLfsPointer(Self, Data)
+    else
+      Exit(False);
+    if Length(Data) > MaxDecodedBytes then
       Exit(False);
     if Data = '' then
       Continue;

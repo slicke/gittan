@@ -418,6 +418,12 @@ begin
     ExtUnaskedUses('o.Gittan.fs?.readText("~/a"); Gittan.fs.readText("~/a");', []));
   AssertEquals('a member of something else is not it', '',
     ExtUnaskedUses('panel.Gittan.fs.refresh();', []));
+  AssertEquals('nor with whitespace around the dot', '',
+    ExtUnaskedUses('panel . Gittan.fs.refresh(); panel'#10'  .Gittan . fs.refresh();', []));
+  AssertEquals('a spread and a blank', 'Gittan.fs needs fs',
+    ExtUnaskedUses('f(... Gittan.fs.x);', []));
+  AssertEquals('typeof of it in brackets, then a member', 'Gittan.fs needs fs',
+    ExtUnaskedUses('typeof(Gittan.fs).readText;', []));
   AssertEquals('nor are the dots of a spread', 'Gittan.fs needs fs',
     ExtUnaskedUses('f(...Gittan.fs.x);', []));
   AssertEquals('typeof a member of it guards nothing', 'Gittan.fs needs fs',

@@ -64,7 +64,7 @@ Gittan.commands.register({
       Gittan.ui.alert("No commit has been written to " + DIR + " yet.");
       return;
     }
-    var months = (await Gittan.fs.list(DIR)).filter(function (e) { return !e.dir && /\.md$/.test(e.name); });
+    var months = (await Gittan.fs.list(DIR)).filter(function (e) { return !e.dir && /^\d{4}-\d{2}\.md$/.test(e.name); });
     if (!months.length) {
       Gittan.ui.alert("No commit has been written to " + DIR + " yet.");
       return;
@@ -72,6 +72,6 @@ Gittan.commands.register({
     // The names are years and months, so the last one by name is the newest.
     var newest = months[months.length - 1];
     var text = await Gittan.fs.readText(DIR + "/" + newest.name);
-    Gittan.ui.message({title: newest.name.replace(/\.md$/, ""), text: text.split("\n").slice(-20).join("\n")});
+    Gittan.ui.message({title: newest.name.replace(/\.md$/, ""), text: text.replace(/\n$/, "").split("\n").slice(-20).join("\n")});
   }
 });

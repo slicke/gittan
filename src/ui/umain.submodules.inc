@@ -241,7 +241,6 @@ procedure TRepoFrame.CatchUpAllClick(Sender: TObject);
 var
   Paths: string;
   i: integer;
-  Busy: boolean;
 begin
   Paths := '';
   for i := 0 to Min(High(FSubmodules), High(FSubChanges)) do
@@ -253,14 +252,25 @@ begin
     end;
   if Paths = '' then
     Exit;
-  Busy := not CanSubmoduleAction;
   UpdateSubmodulesAsk(Paths);
   { The click closed the banner, and nothing was done. }
-  if Busy then
-  begin
-    FCatchUpShown := '';
-    ShowCatchUpAll;
-  end;
+  if not SubmoduleUpdateTaken(Paths) then
+    OfferCatchUpAgain;
+end;
+
+{ Whether an update of APath runs, or waits for the background fetch. }
+function TRepoFrame.SubmoduleUpdateTaken(const APath: string): boolean;
+begin
+  Result := ((FRemoteJob <> nil) and (FRemoteJob.Kind = rkSubmoduleUpdate) and
+    (FRemoteJob.Arg = APath)) or
+    (FPendingRemote and (FPendingKind = rkSubmoduleUpdate) and (FPendingArg = APath));
+end;
+
+{ The banner of the ones left behind again, if there still are any. }
+procedure TRepoFrame.OfferCatchUpAgain;
+begin
+  FCatchUpShown := '';
+  ShowCatchUpAll;
 end;
 
 { The paths of an update's job as a text shows them: one, or several
@@ -728,11 +738,13 @@ end;
 
 { Every submodule with APath empty, several with #0 between them. One checked out at another commit
   than the recorded one is moved back by the update, which may be what
-  was not wanted: the user moved it to record the new commit. }
-procedure TRepoFrame.UpdateSubmodulesAsk(const APath: string);
+  was not wanted: the user moved it to record the new commit. AAsked is
+  what the user said yes to already (FSubAsked), before the update had to
+  wait: it is not asked again while it is the same. }
+procedure TRepoFrame.UpdateSubmodulesAsk(const APath, AAsked: string);
 var
   Moved, Nested: TStringList;
-  List: string;
+  List, Path, Hash: string;
   i, Index: integer;
   Seen: boolean;
 begin
@@ -742,6 +754,7 @@ begin
     StatusNote(rsSubBusy, True);
     Exit;
   end;
+  List := '';
   Moved := TStringList.Create;
   Nested := TStringList.Create;
   try
@@ -759,15 +772,18 @@ begin
         again here, from the commit checked out now: a commit made in it
         since the comparison left its folder's time as it was. }
       for i := Moved.Count - 1 downto 0 do
-        if Seen and SubmoduleOnlyBehind(Moved.Names[i]) and
-          SubmoduleBehindRecorded(FRepo.Root, Moved.Names[i], Moved.ValueFromIndex[i]) then
+      begin
+        SplitMoved(Moved[i], Path, Hash);
+        if Seen and SubmoduleOnlyBehind(Path) and
+          SubmoduleBehindRecorded(FRepo.Root, Path, Hash) then
           Moved.Delete(i);
+      end;
       Moved.AddStrings(Nested);
-      List := '';
       for i := 0 to Moved.Count - 1 do
       begin
-        List := List + LineEnding + Moved.Names[i] + '  ' + Copy(Moved.ValueFromIndex[i], 1, 7);
-        Index := SubmoduleAt(Moved.Names[i]);
+        SplitMoved(Moved[i], Path, Hash);
+        List := List + LineEnding + Path + '  ' + Copy(Hash, 1, 7);
+        Index := SubmoduleAt(Path);
         if Index >= 0 then
           List := List + ' → ' + Copy(FSubmodules[Index].Recorded, 1, 7);
       end;
@@ -780,7 +796,7 @@ begin
           List := List + LineEnding + LineEnding;
         List := List + rsSubUpdateUnread;
       end;
-      if (List <> '') and (AskDlg(rsSubUpdateTitle, List, mtWarning, [mrYes, rsSubUpdateAction, mrCancel,
+      if (List <> '') and (List <> AAsked) and (AskDlg(rsSubUpdateTitle, List, mtWarning, [mrYes, rsSubUpdateAction, mrCancel,
         rsCancelButton, 'IsCancel', 'IsDefault'], 0) <> mrYes) then
         Exit;
     end;
@@ -788,6 +804,9 @@ begin
     Nested.Free;
     Moved.Free;
   end;
+  { Unless another waits already, which StartRemote then refuses this for. }
+  if not FPendingRemote then
+    FSubAsked := List;
   StartRemote(rkSubmoduleUpdate, pmAuto, APath);
 end;
 
@@ -860,7 +879,13 @@ var
 begin
   RecheckSubmodules;
   if not AJob.Ok then
+  begin
+    { Less is left of the pull's than was. }
+    if (AJob.Pending <> '') and (AJob.Pending = FPullSubPending) and
+      (AJob.SubmodulePending <> '') then
+      FPullSubPending := AJob.SubmodulePending;
     Exit;
+  end;
   if AJob.Kind = rkSubmoduleAdd then
   begin
     Index := SubmoduleAt(AJob.Path);

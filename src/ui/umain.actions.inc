@@ -1732,6 +1732,16 @@ begin
       not SubmoduleLeftBehind(FStats[i].Path) then
     begin
       SummarySelectFile(Self, FStats[i].Path);
+      { The tree's filter may have left it out, though it is counted. }
+      if (SubmoduleAt(FStats[i].Path) < 0) and ((FileTree.Selected = nil) or
+        (FileTree.Selected.GetTextPath <> FStats[i].Path)) then
+      begin
+        FileTree.Selected := nil;
+        FRepoTree.Selected := nil;
+        FSubTree.Selected := nil;
+        if ShowChanges(FStats[i].Path) then
+          GoToFirstChange;
+      end;
       Exit;
     end;
 end;

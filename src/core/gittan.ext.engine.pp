@@ -2631,8 +2631,10 @@ begin
         (FExtContexts.IndexOf(Ext) < 0) then
         Exit;
     until ExtDropWork(ctx, 50);
-  { Its timers hold values of the context, so they go before it: one made
-    as the wait pumped, too. }
+  { Once more, for what a reaction of it did as the wait pumped. Its
+    timers hold values of the context, so they go before it. }
+  FRegistry.RemoveContext(ctx);
+  FRegistry.RemoveSettingsOf(Ext^.ExtId);
   DropTimersOf(ctx);
   { Out of the list first: a promise task of it then finds no generation
     and leaves its promise alone. }
@@ -3940,7 +3942,7 @@ end;
   files, the message, the commits, the root). }
 function ContentFreePayload(const AJson: string): string;
 const
-  Kept: array[0..3] of string = ('ok', 'kind', 'mode', 'amend');
+  Kept: array[0..4] of string = ('ok', 'kind', 'mode', 'amend', 'submodulesOk');
 var
   Data: TJSONData;
   Reduced: TJSONObject;

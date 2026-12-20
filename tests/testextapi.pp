@@ -67,7 +67,7 @@ type
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF} fpjson, testhelpers;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} fpjson, gittan.textfile, testhelpers;
 
 const
   AllPerms: TExtPermSet = [epData, epUI, epTimers, epNet, epExec, epSettings, epForge];
@@ -742,6 +742,18 @@ end;
 
 { Gittan.fs in the folder of @paths, refused outside it, and its
   native out of the script's reach, so it cannot name another scope. }
+{ The bytes of AFileName in hexadecimal, as no code page shows them. }
+function HexOfFile(const AFileName: string): string;
+var
+  Bytes: RawByteString;
+  i: integer;
+begin
+  Result := '';
+  Bytes := ReadFileBytes(AFileName);
+  for i := 1 to Length(Bytes) do
+    Result := Result + IntToHex(Ord(Bytes[i]), 2);
+end;
+
 procedure TExtApiTest.TestFs;
 var
   Info, Bare: PExtContextInfo;
@@ -765,11 +777,15 @@ begin
     '.then(function () { return Gittan.fs.readText(N + "/n.txt"); })' +
     '.then(function (t) { log.push(String(t === "a\0b\\0c\\")); return Gittan.fs.remove(N + "/a.txt\0x"); })' +
     '.then(function () { log.push("cut"); }, function (e) { log.push(e.message.indexOf("NUL") > 0 ? "refused" : "?"); })' +
+    { And one beyond ASCII and the code page of any Windows as UTF-8. }
+    '.then(function () { return Gittan.fs.writeText(N + "/u.txt", "\u65e5\u00e5"); })' +
+    '.then(function () { return Gittan.fs.appendText(N + "/u.txt", "\u65e5"); })' +
     '.then(function () { globalThis.done = true; });',
     PermBaseline + [epFs], [Notes]);
   WaitFor(Info^.Ctx, 'globalThis.done', 'JSON.stringify(log)');
   AssertEquals('round trip', '["hello world","a.txt","false","refused","true","refused"]',
     EvalIn(Info^.Ctx, 'JSON.stringify(log)'));
+  AssertEquals('UTF-8', 'E697A5C3A5E697A5', HexOfFile(Notes + PathDelim + 'u.txt'));
   AssertEquals('the native is taken', 'undefined', EvalIn(Info^.Ctx, 'typeof fsRun'));
   AssertEquals('its paths', '1', EvalIn(Info^.Ctx, 'String(Gittan.fs.paths.length)'));
   AssertEquals('listed', 'ui,timers,fs', EvalIn(Info^.Ctx, 'Gittan.api.permissions.join(",")'));

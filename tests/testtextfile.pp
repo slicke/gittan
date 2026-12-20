@@ -283,6 +283,13 @@ begin
   AssertTrue(DecodeWideText('h'#0#0#0'i'#0#0#0, Text, Enc));
   AssertEquals('UTF-32LE', Enc);
   AssertEquals('hi', Text);
+  { As UTF-32 both would be U+A0061, where no character is. }
+  AssertTrue(DecodeWideText(Le16('a'#10), Text, Enc));
+  AssertEquals('UTF-16LE', Enc);
+  AssertEquals('a'#10, Text);
+  AssertTrue(DecodeWideText(#0#10#0'a', Text, Enc));
+  AssertEquals('UTF-16BE', Enc);
+  AssertEquals(#10'a', Text);
   AssertFalse('a NUL character', DecodeWideText(Le16('ab') + #0#0 + Le16('cd'), Text, Enc));
   AssertFalse('odd length', DecodeWideText(Le16('ab') + 'c', Text, Enc));
   AssertFalse('plain ASCII', DecodeWideText('hello', Text, Enc));

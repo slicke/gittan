@@ -157,6 +157,7 @@ type
     procedure TestRevertLinks;
     procedure TestFileChangesLoneCR;
     procedure TestDecodedChanges;
+    procedure TestDecodedUnborn;
     procedure TestFileFingerprint;
     procedure TestFileStatStamp;
     procedure TestKernelLinkTarget;
@@ -6589,12 +6590,38 @@ begin
     WriteFile('w.txt', #$FF#$FE + 'a'#0#1#$24#10#0);
     AssertTrue('control: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
     AssertEquals('-a'#$E2#$90#$81'|+a'#$E2#$90#$81'|', Joined(Lines));
+    { A link committed, and a file of text in its place. }
+    WriteFile('target', 'w.txt');
+    Id := Trim(Git(['hash-object', '-w', 'target']));
+    Git(['update-index', '--add', '--cacheinfo', '120000,' + Id + ',link']);
+    Git(['commit', '-q', '-m', 'link']);
+    WriteFile('link', Le16('text'));
+    AssertFalse('a link', FRepo.DecodedChanges('link', False, Lines, Enc));
     { A side git cannot read is no empty one. }
     Id := Trim(Git(['rev-parse', 'HEAD:w.txt']));
     Id := FDir + '/.git/objects/' + Copy(Id, 1, 2) + '/' + Copy(Id, 3, MaxInt);
     FileSetAttr(Id, 0);
     AssertTrue('the object gone', DeleteFile(Id));
     AssertFalse('a side not read', FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+  finally
+    Lines.Free;
+  end;
+end;
+
+{ Before the first commit every file is new. }
+procedure TGitRepoTest.TestDecodedUnborn;
+var
+  Lines: TStringList;
+  Enc: string;
+begin
+  Git(['init', '-q']);
+  WriteFile('w.txt', #$FF#$FE'a'#0'b'#0);
+  Git(['add', 'w.txt']);
+  AssertTrue(FRepo.Open(FDir));
+  Lines := TStringList.Create;
+  try
+    AssertTrue(FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    AssertEquals('+ab|', Joined(Lines));
   finally
     Lines.Free;
   end;

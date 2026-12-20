@@ -551,12 +551,43 @@ end;
 function pathconf(path: PChar; name: cint): clong; cdecl; external 'c';
 {$ENDIF}
 
+{$IFDEF WINDOWS}
+function GetFileInformationByHandleEx(AFile: THandle; AClass: longint; AInfo: pointer;
+  ASize: DWORD): BOOL; stdcall; external 'kernel32';
+
+{ Whether the folder ADir is one of those that tell names apart by case,
+  which a folder may be set to (fsutil, and WSL for its own). False for
+  one that does not answer, a share's or an older Windows's: they do
+  not. }
+function TellsCase(const ADir: string): boolean;
+const
+  CaseSensitiveInfo = 23;
+  ReadAttributes = $80;
+  ShareAll = 7;
+  BackupSemantics = $02000000;
+var
+  Handle: THandle;
+  Flags: DWORD;
+begin
+  Handle := CreateFileW(PWideChar(UnicodeString(ADir)), ReadAttributes, ShareAll, nil,
+    OPEN_EXISTING, BackupSemantics, 0);
+  if Handle = INVALID_HANDLE_VALUE then
+    Exit(False);
+  Flags := 0;
+  Result := GetFileInformationByHandleEx(Handle, CaseSensitiveInfo, @Flags, SizeOf(Flags)) and
+    (Flags and 1 <> 0);
+  CloseHandle(Handle);
+end;
+{$ENDIF}
+
 { Whether names are told apart by case where AReal is, or would be: the
   RTL says they are on macOS, whose volumes ignore case unless made
   otherwise, so the volume of the nearest folder there is asked; one
-  that does not answer tells them apart, which lets in the least. }
+  that does not answer tells them apart, which lets in the least. On
+  Windows each folder has its own say: one on the way that tells them
+  apart has the whole path told apart, which lets in the least too. }
 function IgnoresCase(const AReal: string): boolean;
-{$IFDEF DARWIN}
+{$IF DEFINED(DARWIN)}
 const
   PC_CASE_SENSITIVE = 11;
 var
@@ -576,6 +607,22 @@ begin
     Exit;
   Answer := pathconf(PChar(Path), PC_CASE_SENSITIVE);
   Result := Answer = 0;
+end;
+{$ELSEIF DEFINED(WINDOWS)}
+var
+  Dir, Parent: string;
+begin
+  Dir := ExtractFileDir(ExcludeTrailingPathDelimiter(AReal));
+  while Dir <> '' do
+  begin
+    if TellsCase(Dir) then
+      Exit(False);
+    Parent := ExtractFileDir(ExcludeTrailingPathDelimiter(Dir));
+    if Parent = Dir then
+      Break;
+    Dir := Parent;
+  end;
+  Result := True;
 end;
 {$ELSE}
 begin
@@ -1012,6 +1059,21 @@ begin
   end;
 end;
 
+{ Whether APath is written as a folder, with a separator or a "." after
+  it: to the system a file is nothing by that name, while the real path
+  has lost what was after it. }
+function NamesFolder(const APath: string): boolean;
+var
+  n: integer;
+begin
+  n := Length(APath);
+  if (n > 1) and (APath[n] = '.') then
+    Dec(n)
+  else if n = 1 then
+    Exit(False);
+  Result := (n > 0) and IsSep(APath[n]);
+end;
+
 function ExtFsRun(const APatterns: TStringArray; const AOp, APath, AData: string): string;
 var
   Value: TJSONData;
@@ -1037,7 +1099,7 @@ begin
       Refuse(AOp, 'a path is expected');
     RemovePath(APatterns, Shares, AOp, APath);
   end
-  else if (AOp = 'stat') and (APath <> '') and
+  else if (AOp = 'stat') and (APath <> '') and not NamesFolder(APath) and
     NameInScope(Named) then
     { What is at the name, a link as a link, when the name itself is in
       scope: before where it leads is asked for, which may be outside
@@ -1048,7 +1110,14 @@ begin
   begin
     Real := ScopedPath(APatterns, Shares, AOp, APath,
       (AOp = 'write') or (AOp = 'append') or (AOp = 'mkdir'));
-    if AOp = 'read' then
+    if NamesFolder(APath) and (AOp <> 'mkdir') and (AOp <> 'list') and
+      not DirectoryExists(Real) then
+    begin
+      if AOp <> 'stat' then
+        Refuse(AOp, APath + ' names a folder, and there is none');
+      Value := TJSONNull.Create;
+    end
+    else if AOp = 'read' then
       Value := ReadText(AOp, Real, APath)
     else if (AOp = 'write') or (AOp = 'append') then
       WriteText(AOp, Real, APath, AData, AOp = 'append')

@@ -613,8 +613,10 @@ begin
     end;
     Inc(ACount);
     { Neither the C0 nor the C1 control characters: 80 00 00 00 again and
-      again is an array of numbers. }
-    if ((Code >= $20) and not ((Code >= $7F) and (Code <= $9F)) and (Code <> $FFFD)) or (Code = 9) or
+      again is an array of numbers. Nor the planes with no character in
+      them: 61 00 0A 00 is "a" and a line break in UTF-16, and U+A0061 in
+      UTF-32. }
+    if ((Code >= $20) and not ((Code >= $40000) and (Code <= $DFFFF)) and not ((Code >= $7F) and (Code <= $9F)) and (Code <> $FFFD)) or (Code = 9) or
       (Code = 10) or (Code = 13) then
       Inc(APrintable);
     if AOut then
