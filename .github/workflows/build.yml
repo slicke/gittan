@@ -754,7 +754,11 @@ jobs:
           # twice on 2026-11-12, the log ending at "[TCompiler.Compile]
           # end"): the wrapper runs it in the background, and once the
           # project's compile has ended it is given a minute to exit, then
-          # killed and let through as 217 is.
+          # killed and let through as 217 is. Or it goes quiet halfway (on
+          # 2026-12-19, after a package, until the job's 90 minutes ran
+          # out): with nothing new for ten minutes, where a build that works
+          # is never quiet for one, it is killed with the compiler it
+          # started and fails, so the build below is tried again.
           cat > lazbuild-haiku <<WRAP
           #!/bin/bash
           log=\$(mktemp)
@@ -762,12 +766,14 @@ jobs:
           pid=\$!
           shown=0
           ended=""
+          heard=\$SECONDS
           while kill -0 \$pid 2> /dev/null; do
             sleep 2
             lines=\$(wc -l < "\$log")
             if [ \$lines -gt \$shown ]; then
               tail -n +\$((shown + 1)) "\$log" | head -n \$((lines - shown))
               shown=\$lines
+              heard=\$SECONDS
             fi
             if [ -z "\$ended" ] && grep -q '\[TCompiler.Compile\] end' "\$log"; then ended=\$SECONDS; fi
             if [ -n "\$ended" ] && [ \$((SECONDS - ended)) -ge 60 ]; then
@@ -776,6 +782,15 @@ jobs:
               wait \$pid 2> /dev/null
               rm -f "\$log"
               exit 0
+            fi
+            if [ -z "\$ended" ] && [ \$((SECONDS - heard)) -ge 600 ]; then
+              echo "lazbuild was quiet for ten minutes; killed" >&2
+              kill -9 \$pid 2> /dev/null
+              pkill -9 ppcx64 2> /dev/null
+              pkill -9 fpc 2> /dev/null
+              wait \$pid 2> /dev/null
+              rm -f "\$log"
+              exit 1
             fi
           done
           wait \$pid
@@ -791,7 +806,9 @@ jobs:
           # Gittan.lpi compiles them as its dependencies. lazbuild crashed
           # (access violation) after compiling a package on its own with
           # make deps.
-          for LPK in $VENDOR_PACKAGES; do "$LAZBUILD" --add-package-link "$LPK"; done
+          for LPK in $VENDOR_PACKAGES; do
+            "$LAZBUILD" --add-package-link "$LPK" || "$LAZBUILD" --add-package-link "$LPK"
+          done
           # FPC's programs on Haiku now and then crash on their way out (an
           # access violation in a system library, exit 217): lazbuild after
           # the link, which the wrapper lets through, and fpc itself after a
