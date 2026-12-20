@@ -6192,6 +6192,7 @@ begin
     FMdPreview.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(222, 222, 222), FLinkColor, False);
   FSummary.LinkColor := FLinkColor;
+  FSummary.WarnColor := P.Warning;
   if FDark then
   begin
     FSummary.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,

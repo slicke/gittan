@@ -27,6 +27,18 @@ procedure SmoothRoundRect(ACanvas: TCanvas; const R: TRect; ADiameter: integer;
 procedure SmoothEllipse(ACanvas: TCanvas; const R: TRect; AColor: TColor;
   AScale: double);
 
+const
+  {** The colors of the authors' tiles (AuthorColorIndex), which a white
+    letter reads on in either theme: blue, green, violet, orange, pink,
+    teal, red, slate. }
+  AuthorTileColors: array[0..7] of TColor = ($D67735, $528C2D, $DF5082, $1668C9,
+    $8939BF, $8C8716, $3E45CF, $7B6E63);
+
+{** The tile of an author, ASize across at X, Y: a disc in AColor with
+  AGlyph in white, bold in the canvas's font. }
+procedure SmoothTile(ACanvas: TCanvas; X, Y, ASize: integer; const AGlyph: string;
+  AColor: TColor; AScale: double);
+
 {** A disc ASize across at X, Y in AFill with a check in AInk, its line
   APenWidth wide, as a clean tree shows it. }
 procedure SmoothCheckDisc(ACanvas: TCanvas; X, Y, ASize: integer;
@@ -57,6 +69,17 @@ implementation
 uses
   {$IFDEF LCLCocoa}CocoaGDIObjects,{$ENDIF}
   Math, BGRABitmap, BGRABitmapTypes;
+
+procedure SmoothTile(ACanvas: TCanvas; X, Y, ASize: integer; const AGlyph: string;
+  AColor: TColor; AScale: double);
+begin
+  SmoothEllipse(ACanvas, Rect(X, Y, X + ASize, Y + ASize), AColor, AScale);
+  ACanvas.Font.Style := [fsBold];
+  ACanvas.Font.Color := clWhite;
+  ACanvas.Brush.Style := bsClear;
+  ACanvas.TextOut(X + (ASize - ACanvas.TextWidth(AGlyph)) div 2,
+    Y + (ASize - ACanvas.TextHeight(AGlyph)) div 2, AGlyph);
+end;
 
 function NewLayer(const R: TRect; AScale: double; out S: single): TBGRABitmap;
 begin

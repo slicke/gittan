@@ -62,11 +62,6 @@ const
   ReviewAvatarGap = 8;
   ReviewPartGap = 7;
   ReviewPillPad = 6;
-  { The colors of the authors' tiles (AuthorColorIndex), which a white
-    letter reads on in either theme: blue, green, violet, orange, pink,
-    teal, red, slate. }
-  ReviewAvatarColors: array[0..7] of TColor = ($D67735, $528C2D, $DF5082, $1668C9,
-    $8939BF, $8C8716, $3E45CF, $7B6E63);
   { Room around a card, inside it, and the most it widens to. }
   ReviewMargin = 6;
   ReviewPadX = 12;
@@ -1160,7 +1155,7 @@ var
     if FShown[AGap.Tag].Extension <> '' then
     begin
       Glyph := '⚙';
-      Color := ReviewAvatarColors[High(ReviewAvatarColors)];
+      Color := AuthorTileColors[High(AuthorTileColors)];
     end
     else if FShown[AGap.Tag].Agent <> '' then
     begin
@@ -1170,14 +1165,10 @@ var
     else
     begin
       Glyph := AuthorInitial(AName);
-      Color := ReviewAvatarColors[AuthorColorIndex(AName, Length(ReviewAvatarColors))];
+      Color := AuthorTileColors[AuthorColorIndex(AName, Length(AuthorTileColors))];
     end;
-    SmoothEllipse(C, Rect(X, Y, X + D, Y + D), Color, Ed.GetCanvasScaleFactor);
     ReviewFont(C, rlNote);
-    C.Font.Style := [fsBold];
-    C.Font.Color := clWhite;
-    C.Brush.Style := bsClear;
-    C.TextOut(X + (D - C.TextWidth(Glyph)) div 2, Y + (D - C.TextHeight(Glyph)) div 2, Glyph);
+    SmoothTile(C, X, Y, D, Glyph, Color, Ed.GetCanvasScaleFactor);
   end;
 
   { Text in the font of AKind and AColor at X in the row, cut to what

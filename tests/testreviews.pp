@@ -31,6 +31,8 @@ type
     procedure TestCommentMarkdown;
     procedure TestCommentMarkdownCode;
     procedure TestCommentParts;
+    procedure TestCommentBadge;
+    procedure TestSplitQuotes;
     procedure TestLinkFilePaths;
     procedure TestLinkFilePathsLeftAlone;
     procedure TestTameMarkdown;
@@ -295,6 +297,53 @@ begin
     CommentMarkdown('Write `<details>` here'));
   AssertEquals('a suggestion stays', '```suggestion' + NL + 'x := 1;' + NL + '```',
     CommentMarkdown('```suggestion'#10'x := 1;'#10'```'));
+end;
+
+{ A badge is text of the size around it, without the blanks before it; a
+  <sub> of its own stays. }
+procedure TReviewsTest.TestCommentBadge;
+var
+  P: TGittanCommentParts;
+begin
+  P := CommentParts('<details>'#10'<summary>&nbsp;&nbsp;<sub><picture><source media="x" srcset="y">' +
+    '<img alt="Major" src="z"></picture></sub> · Why</summary>'#10#10'H<sub>2</sub>O'#10'</details>');
+  AssertEquals(2, Length(P));
+  AssertEquals('Major  · Why', P[0].Text);
+  AssertEquals('H<sub>2</sub>O', P[1].Text);
+  AssertEquals('blanks before the first word', 'Go',
+    CommentMarkdown('<picture><img alt="Go"></picture>'));
+  AssertEquals('in a <sup>', 'Checks: Passed  3',
+    CommentMarkdown('Checks: <sup><picture><img alt="Passed"></picture></sup> 3'));
+  AssertEquals('a picture without a text in bold', '**Minor** · **Quick** win',
+    CommentMarkdown('**<picture><img src="x" alt=""></picture> Minor** · **Quick** win'));
+  AssertEquals('nor in a link', '[Go ](https://x.y)',
+    CommentMarkdown('<a href="https://x.y"><picture><img alt="Go"></picture></a>'));
+  AssertEquals('a heading in a quote', '> **Paused**' + LineEnding + '> text',
+    CommentMarkdown('> ## Paused'#10'> text'));
+end;
+
+procedure TReviewsTest.TestSplitQuotes;
+var
+  P: TGittanCommentParts;
+begin
+  P := SplitQuotes(CommentParts('Before'#10'> [!WARNING]'#10'> ## Paused'#10'>'#10'> It is'#10'lazy'#10#10 +
+    'Between'#10#10'> said'#10'> > nested'#10'- after'#10#10'```'#10'> code'#10'```'));
+  AssertEquals(5, Length(P));
+  AssertEquals('Before', P[0].Text);
+  AssertTrue(P[0].Quote = qkNone);
+  AssertTrue(P[1].Quote = qkWarning);
+  AssertEquals('**Paused**' + LineEnding + LineEnding + 'It is' + LineEnding + 'lazy', P[1].Text);
+  AssertEquals('Between', P[2].Text);
+  AssertTrue(P[3].Quote = qkPlain);
+  AssertEquals('said' + LineEnding + '> nested', P[3].Text);
+  AssertTrue(P[4].Quote = qkNone);
+  AssertEquals('- after' + LineEnding + LineEnding + '```' + LineEnding + '> code' + LineEnding +
+    '```', P[4].Text);
+  P := SplitQuotes(CommentParts('> a'#10'<details><summary>S</summary>'#10'> b'#10'</details>'));
+  AssertEquals(3, Length(P));
+  AssertTrue(P[1].Kind = cpDetails);
+  AssertTrue(P[2].Quote = qkPlain);
+  AssertEquals(1, P[2].Depth);
 end;
 
 procedure TReviewsTest.TestCommentParts;

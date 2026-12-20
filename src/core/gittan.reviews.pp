@@ -97,6 +97,10 @@ type
     (its summary). }
   TGittanCommentPartKind = (cpText, cpDetails);
 
+  {** What a part is quoted as (SplitQuotes): not at all, a plain quote,
+    or one of GitHub's alerts ("> [!NOTE]"). }
+  TGittanQuoteKind = (qkNone, qkPlain, qkNote, qkTip, qkImportant, qkWarning, qkCaution);
+
   {** A part of a comment's body. Text is Markdown, or for a cpDetails
     its summary, on one line ("Details" when it has none). A cpDetails
     at Depth d holds the parts after it deeper than d, up to the next
@@ -105,6 +109,7 @@ type
     Kind: TGittanCommentPartKind;
     Depth: integer;
     Text: string;
+    Quote: TGittanQuoteKind;
   end;
   TGittanCommentParts = array of TGittanCommentPart;
 
@@ -113,11 +118,18 @@ type
   out: HTML comments go, an <img> becomes its alt text, an <a href> a
   Markdown link, and the block tags (p, div, table, lists, headings and
   the like) go with a line break or a blank line in their place; a
-  heading is bold, as a card has no room for a big one. Code (fenced or
+  heading is bold, as a card has no room for a big one, and a badge, an
+  <img> in a <sub> or <sup>, text of the size around it. Code (fenced or
   between backticks) is left as it is, and inline tags and anything
   else that looks like a tag (Vec<T>) are left for the Markdown
   converter to pass or show. }
 function CommentParts(const ABody: string): TGittanCommentParts;
+
+{** AParts with each quote in a text ("> ...", not one in a list or in
+  code) a part of its own, without its ">" and, for an alert, without
+  the line that says which it is, so a card can draw its bar. A quote in
+  a quote stays Markdown. }
+function SplitQuotes(const AParts: TGittanCommentParts): TGittanCommentParts;
 
 {** The Markdown of a comment's body with its <details> blocks folded:
   the parts of CommentParts at the top, a block as "▸ " and its summary
@@ -427,7 +439,7 @@ var
   Lines: TStringList;
   Out, Summary, Href, Tag, Name, S, Fence: string;
   i, p, q, Depth: integer;
-  InComment, InSummary, Closing: boolean;
+  InComment, InSummary, Closing, InBadge, AfterPicture: boolean;
   { The parts of the <details> blocks open, innermost last. }
   Open: array of integer;
 
@@ -451,13 +463,72 @@ var
       Out := Out + AText;
   end;
 
+  function EndsIn(const AText: string; AChar: char): boolean;
+  begin
+    Result := (AText <> '') and (AText[Length(AText)] = AChar);
+  end;
+
+  { Whether the text ends with what opens a link or bold text, where a
+    blank would be underlined, or leave the asterisks as they are. }
+  function JustOpened: boolean;
+  var
+    T: string;
+    n: integer;
+  begin
+    if InSummary then
+      T := Summary
+    else
+      T := Out;
+    if EndsIn(T, '[') then
+      Exit(Href <> '');
+    n := Length(T);
+    while (n > 0) and (T[n] = '*') do
+      Dec(n);
+    Result := (n < Length(T)) and ((n = 0) or (T[n] in [' ', #9, #10, #13, '(', '[']));
+  end;
+
+  { Takes a <sub> or <sup> AText ends with away, the blanks of tags that went
+    after it too. }
+  function CutSub(var AText: string): boolean;
+  var
+    T: string;
+  begin
+    T := TrimRight(AText);
+    Result := EndsIn(T, '>') and
+      IsIn(LowerCase(Copy(T, Length(T) - Length('<sub>') + 1, MaxInt)), ['<sub>', '<sup>']);
+    if Result then
+      AText := Copy(T, 1, Length(T) - Length('<sub>'));
+  end;
+
+  { The text of a summary: on one line, without the blanks a bot sets it
+    in with. }
+  function SummaryText(const AText: string): string;
+  const
+    Blanks: array[0..1] of string = ('&nbsp;', #$C2#$A0);
+  var
+    k: integer;
+    Cut: boolean;
+  begin
+    Result := StringReplace(AText, LineEnding, ' ', [rfReplaceAll]);
+    repeat
+      Result := Trim(Result);
+      Cut := False;
+      for k := Low(Blanks) to High(Blanks) do
+        if Copy(Result, 1, Length(Blanks[k])) = Blanks[k] then
+        begin
+          Delete(Result, 1, Length(Blanks[k]));
+          Cut := True;
+        end;
+    until not Cut;
+  end;
+
   { AText with one blank line between paragraphs, none at the start or
     the end, since what was taken out leaves blank lines, and its
     headings bold. Code keeps its own. }
   function Tidy(const AText: string): string;
   var
     L: TStringList;
-    T, Last, Code: string;
+    T, Last, Code, Quote: string;
     k, n: integer;
   begin
     Result := '';
@@ -487,16 +558,27 @@ var
           if Code = '' then
           begin
             T := TrimLeft(L[k]);
+            { What went before the first word leaves blanks. }
+            if (Result = '') and (Length(L[k]) - Length(T) < 4) then
+              L[k] := T;
+            { One in a quote too. }
+            Quote := '';
+            if Length(L[k]) - Length(T) < 4 then
+              while (T <> '') and (T[1] = '>') do
+              begin
+                Quote := Quote + '> ';
+                T := TrimLeft(Copy(T, 2, MaxInt));
+              end;
             n := 1;
             while (n <= Length(T)) and (n <= 6) and (T[n] = '#') do
               Inc(n);
             if (n > 1) and (n <= Length(T)) and (T[n] = ' ') and
-              (Length(L[k]) - Length(T) < 4) then
+              ((Quote <> '') or (Length(L[k]) - Length(T) < 4)) then
             begin
               T := Trim(Copy(T, n + 1, MaxInt));
               while (T <> '') and (T[Length(T)] = '#') do
                 Delete(T, Length(T), 1);
-              L[k] := '**' + Trim(T) + '**';
+              L[k] := Quote + '**' + Trim(T) + '**';
             end;
           end;
         end;
@@ -533,6 +615,8 @@ begin
   Depth := 0;
   InComment := False;
   InSummary := False;
+  InBadge := False;
+  AfterPicture := False;
   Lines := TStringList.Create;
   try
     Lines.Text := ABody;
@@ -595,7 +679,11 @@ begin
         end;
         if S[p] <> '<' then
         begin
-          Emit(S[p]);
+          if not (AfterPicture and (S[p] = ' ') and JustOpened) then
+          begin
+            Emit(S[p]);
+            AfterPicture := False;
+          end;
           Inc(p);
           Continue;
         end;
@@ -653,12 +741,20 @@ begin
           else if Closing and InSummary then
           begin
             InSummary := False;
-            Result[Open[High(Open)]].Text :=
-              Trim(StringReplace(Summary, LineEnding, ' ', [rfReplaceAll]));
+            Result[Open[High(Open)]].Text := SummaryText(Summary);
           end;
         end
         else if Name = 'img' then
-          Emit(TagAttr(Tag, 'alt'))
+        begin
+          if InSummary then
+            InBadge := CutSub(Summary) or InBadge
+          else
+            InBadge := CutSub(Out) or InBadge;
+          AfterPicture := True;
+          Emit(TagAttr(Tag, 'alt'));
+        end
+        else if ((Name = 'sub') or (Name = 'sup')) and Closing and InBadge then
+          InBadge := False
         else if Name = 'a' then
         begin
           if not Closing then
@@ -684,7 +780,12 @@ begin
             Emit('- ');
         end
         else if IsIn(Name, GoneTags) then
-          Emit(' ')
+        begin
+          if JustOpened then
+            AfterPicture := True
+          else
+            Emit(' ');
+        end
         else
           Emit(Tag);
       end;
@@ -698,6 +799,113 @@ begin
   for i := 0 to High(Result) do
     if (Result[i].Kind = cpDetails) and (Result[i].Text = '') then
       Result[i].Text := 'Details';
+end;
+
+function SplitQuotes(const AParts: TGittanCommentParts): TGittanCommentParts;
+const
+  Alerts: array[qkNote..qkCaution] of string = ('[!NOTE]', '[!TIP]', '[!IMPORTANT]',
+    '[!WARNING]', '[!CAUTION]');
+var
+  Lines: TStringList;
+  Text, S, T, Fence, Last: string;
+  Part: TGittanCommentPart;
+  Quote: TGittanQuoteKind;
+  i: integer;
+
+  procedure Flush;
+  var
+    P: TGittanCommentPart;
+  begin
+    P := Part;
+    P.Quote := Quote;
+    P.Text := TrimRight(Text);
+    if (Trim(P.Text) <> '') or (Quote > qkPlain) then
+      Result := Concat(Result, [P]);
+    Text := '';
+    Quote := qkNone;
+  end;
+
+  { Whether the line T goes on the paragraph of the quote before it,
+    though it has no ">". }
+  function GoesOn: boolean;
+  begin
+    Result := (Last <> '') and (T <> '') and (FenceOf(Last) = '') and (FenceOf(S) = '') and
+      not (T[1] in ['#', '-', '*', '+', '|', '0'..'9']);
+  end;
+
+  { Whether T says which alert the quote is. }
+  function IsAlert: boolean;
+  var
+    k: TGittanQuoteKind;
+  begin
+    Result := False;
+    if (Quote <> qkPlain) or (Trim(Text) <> '') then
+      Exit;
+    for k := Low(Alerts) to High(Alerts) do
+      if SameText(Trim(T), Alerts[k]) then
+      begin
+        Quote := k;
+        Exit(True);
+      end;
+  end;
+
+begin
+  Result := nil;
+  Text := '';
+  Quote := qkNone;
+  Lines := TStringList.Create;
+  try
+    for Part in AParts do
+    begin
+      if Part.Kind <> cpText then
+      begin
+        Result := Concat(Result, [Part]);
+        Continue;
+      end;
+      Lines.Text := Part.Text;
+      Fence := '';
+      Last := '';
+      for i := 0 to Lines.Count - 1 do
+      begin
+        S := Lines[i];
+        T := TrimLeft(S);
+        if Fence <> '' then
+        begin
+          if (FenceOf(S) <> '') and (Copy(T, 1, Length(Fence)) = Fence) then
+            Fence := '';
+        end
+        else if (Copy(T, 1, 1) = '>') and (Length(S) - Length(T) < 4) then
+        begin
+          if Quote = qkNone then
+          begin
+            Flush;
+            Quote := qkPlain;
+          end;
+          Delete(T, 1, 1);
+          if Copy(T, 1, 1) = ' ' then
+            Delete(T, 1, 1);
+          Last := Trim(T);
+          if not IsAlert then
+            Text := Text + T + LineEnding
+          else
+            Last := '';
+          Continue;
+        end
+        else
+        begin
+          if (Quote <> qkNone) and not GoesOn then
+            Flush;
+          if Quote = qkNone then
+            Fence := FenceOf(S);
+        end;
+        if (Text <> '') or (T <> '') then
+          Text := Text + S + LineEnding;
+      end;
+      Flush;
+    end;
+  finally
+    Lines.Free;
+  end;
 end;
 
 function CommentMarkdown(const ABody: string): string;
