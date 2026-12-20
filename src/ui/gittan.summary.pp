@@ -1072,6 +1072,7 @@ var
   Box: TGittanSummaryNoteBox;
   Parts: TGittanCommentParts;
   Row: TGittanSummaryNoteRow;
+  Defs: string;
   AnyOpen: boolean;
 begin
   if FNotesWidth = Width then
@@ -1098,12 +1099,20 @@ begin
       Parts := SplitQuotes(CommentParts(FNotes[i].Body));
       FNoteParts[i] := Parts;
       SetLength(FNoteMarkup[i], Length(Parts));
+      { The note's link definitions with each part, wherever they are. }
+      Defs := LinkDefinitions(Parts);
+      if Defs <> '' then
+        Defs := LineEnding + LineEnding + Defs;
       for k := 0 to High(Parts) do
-        if (Parts[k].Kind = cpText) and Assigned(FOnFileExists) then
-          FNoteMarkup[i][k] := MarkdownToInk(LinkFilePaths(TameMarkdown(Parts[k].Text), FOnFileExists),
-            [imoInlineHTML, imoNoFootnotes])
+        if Parts[k].Kind <> cpText then
+          FNoteMarkup[i][k] := MarkdownToInk(TameMarkdown(Parts[k].Text), [imoInlineHTML,
+            imoNoFootnotes])
+        else if Assigned(FOnFileExists) then
+          FNoteMarkup[i][k] := MarkdownToInk(LinkFilePaths(TameMarkdown(Parts[k].Text + Defs),
+            FOnFileExists), [imoInlineHTML, imoNoFootnotes])
         else
-          FNoteMarkup[i][k] := MarkdownToInk(TameMarkdown(Parts[k].Text), [imoInlineHTML, imoNoFootnotes]);
+          FNoteMarkup[i][k] := MarkdownToInk(TameMarkdown(Parts[k].Text + Defs), [imoInlineHTML,
+            imoNoFootnotes]);
     end;
   end;
   SetLength(FNoteBoxes, Length(FNotes));

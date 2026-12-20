@@ -1387,6 +1387,9 @@ type
     FSnapHead: string;
     FAutoFetchTimer: TTimer;
     FPendingRemote: boolean;
+    { The update of submodules RunPendingRemote queued, until it runs:
+      StopRemoteJob drops it as it does FPendingRemote. }
+    FPendingSubQueued: boolean;
     { The background fetch's last try and how many in a row failed (or
       found no remote): the next waits AutoFetchMinutes, doubled for
       each failure up to AutoFetchBackoffMax times. }

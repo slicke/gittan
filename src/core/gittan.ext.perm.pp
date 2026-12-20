@@ -337,6 +337,11 @@ begin
   if not ABefore and (AAt <= Length(ASource)) and IsSpaceChar(ASource[AAt]) or
     ABefore and (AAt > 1) and (AAt - 1 <= Length(ASource)) and IsSpaceChar(ASource[AAt - 1]) then
     Exit(1);
+  { Each of them is of bytes past ASCII: most characters are not, and
+    are past at once. }
+  if not ABefore and ((AAt > Length(ASource)) or (Ord(ASource[AAt]) < $C2)) or
+    ABefore and ((AAt < 2) or (AAt - 1 > Length(ASource)) or (Ord(ASource[AAt - 1]) < $80)) then
+    Exit(0);
   for Blank in WideBlanks do
     if not ABefore and (Copy(ASource, AAt, Length(Blank)) = Blank) or
       ABefore and (AAt > Length(Blank)) and
@@ -495,10 +500,29 @@ var
     name and with a default or not. }
   function IsIt(AStart, AEnd: integer): boolean;
 
+    { Past whitespace and comments. }
     procedure SkipBlank;
+    var
+      Close: integer;
     begin
-      while (AStart < AEnd) and (ASource[AStart] <= ' ') do
-        Inc(AStart);
+      while AStart < AEnd do
+        if BlankAt(ASource, AStart) > 0 then
+          Inc(AStart, BlankAt(ASource, AStart))
+        else if Copy(ASource, AStart, 2) = '/*' then
+        begin
+          Close := PosEx('*/', ASource, AStart + 2);
+          if (Close = 0) or (Close + 2 > AEnd) then
+            AStart := AEnd
+          else
+            AStart := Close + 2;
+        end
+        else if Copy(ASource, AStart, 2) = '//' then
+        begin
+          while (AStart < AEnd) and not (ASource[AStart] in [#10, #13]) do
+            Inc(AStart);
+        end
+        else
+          Break;
     end;
 
     function Name: boolean;

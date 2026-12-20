@@ -416,6 +416,7 @@ type
     function HeadUnborn: boolean;
     { The folder of the submodule ARel, the root for ''. }
     function SubmoduleDir(const ARel: string): string;
+    function FetchTarget(const ASub, ATarget: string): boolean;
     function UpdateMoved(const ARel, APath, AHash, ATarget: string; ADepth: integer): boolean;
     function PinGitlink(const ADir, APath, ATarget: string; out AIndex: string): boolean;
     function UpdateAdded(const ARel, APath, ATarget: string; ADepth: integer): boolean;
@@ -7814,8 +7815,10 @@ begin
   try
     InHead.CaseSensitive := True;
     HeadRead := HeadGitlinks(Dir, InHead, HeadHashes);
-    if not ReadSubmodules(Dir, Items, KnownAfter, Err) then
+    if not ReadSubmodules(Dir, Items, KnownAfter, Err) or not HeadRead then
     begin
+      if Err = '' then
+        Err := SubmodulesUnread;
       { Not the same as none to update. What is to be done is known from
         the gitlinks, if they could be read, and whether it still is, is
         asked when it is tried again. }
@@ -7849,8 +7852,9 @@ begin
       else if (Item.Mark = '-') and (AKnown.IndexOf(Item.Path) < 0) then
       begin
         Added.Add(Item.Path);
-        { The recorded one, as it is not checked out. }
-        AddedHashes.Add(Item.Hash);
+        { What the commit checked out records, as for one moved: not the
+          index's, which another may have changed before the status. }
+        AddedHashes.Add(HeadTarget(Item.Path));
       end;
     Result := not ANoteOnly;
     { After a failure the rest is only noted. }
@@ -8001,6 +8005,40 @@ begin
     FError := SubmodulesUnread;
 end;
 
+{ Whether the submodule at ASub has the commit ATarget, fetched when it
+  has not, as git submodule update fetches it: from its remote, and then
+  the commit itself. False with FError. }
+function TGittanRepo.FetchTarget(const ASub, ATarget: string): boolean;
+var
+  Output, Err, Remote, Named: string;
+
+  function Has: boolean;
+  begin
+    Result := RunGitIn(ASub, ['cat-file', '-e', ATarget + '^{commit}'], Output, Err);
+  end;
+
+begin
+  if Has then
+    Exit(True);
+  RunRemote(['-C', ASub, 'fetch', '--progress']);
+  if Has then
+    Exit(True);
+  { The remote its branch has, else the only one, else origin. }
+  Remote := '';
+  if HeadBranchIn(ASub, Named) and RunGitIn(ASub, ['config', 'branch.' + Trim(Named) +
+    '.remote'], Output, Err) then
+    Remote := Trim(Output);
+  if (Remote = '') and RunGitIn(ASub, ['remote'], Output, Err) and
+    (Pos(#10, Trim(Output)) = 0) then
+    Remote := Trim(Output);
+  if Remote = '' then
+    Remote := 'origin';
+  RunRemote(['-C', ASub, 'fetch', '--progress', Remote, ATarget]);
+  Result := Has;
+  if not Result and (FError = '') then
+    FError := 'The commit ' + ATarget + ' could not be fetched into ' + ASub + '.';
+end;
+
 { Takes the submodule APath of ARel, checked out at AHash, to the
   commit recorded now (ATarget alone, unless it is empty), and the ones
   in it as FollowSubmodules does. }
@@ -8053,8 +8091,21 @@ begin
         AddPath(FSubmodulesStale, JoinRel(ARel, APath));
         Exit(True);
       end;
+      { The commit fetched first, on its own: a fetch may take long, and a
+        commit the user made in it meanwhile is looked for once more
+        right before the checkout, which then fetches nothing. }
+      if not FetchTarget(Sub, Target) then
+      begin
+        AddPending('M', ARel, APath, AHash, Target);
+        Exit(False);
+      end;
+      if HeadIn(Sub) <> AHash then
+      begin
+        AddPath(FSubmodulesStale, JoinRel(ARel, APath));
+        Exit(True);
+      end;
       Result := RunRemote(['-C', Dir, '--literal-pathspecs', 'submodule',
-        'update', '--init', '--progress', '--', APath], True, Index);
+        'update', '--init', '--no-fetch', '--progress', '--', APath], True, Index);
     finally
       SysUtils.DeleteFile(Index);
     end;
@@ -8419,15 +8470,18 @@ end;
   and only the fetch goes into them, as the config has it. Before 2.37
   pull gives its fetch submodule.recurse on the command line, over
   fetch.recurseSubmodules: the fetch that goes into them is then made
-  first, on its own. }
+  after it, on its own: a pull that went well stays done when that
+  fetch fails, as the update fetches what it needs. }
 function TGittanRepo.PullOnly(AMode: TGittanPullMode; out ADiverged: boolean): boolean;
 var
   Alone: TStringArray;
   Value, Err, Version: string;
   Major, Minor: integer;
+  OldGit: boolean;
 begin
   ADiverged := False;
   Alone := nil;
+  OldGit := False;
   if RunGitIn(FRoot, ['config', '--type=bool', 'submodule.recurse'], Value, Err) and
     (Trim(Value) = 'true') then
   begin
@@ -8437,9 +8491,7 @@ begin
       (Trim(Value) = '') then
       Value := 'true';
     Alone := ['-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=' + Trim(Value)];
-    if GitVersion(Version, Major, Minor) and (Major = 2) and (Minor < 37) and
-      not RunRemote(Concat(Alone, TStringArray(['fetch', '--progress']))) then
-      Exit(False);
+    OldGit := GitVersion(Version, Major, Minor) and (Major = 2) and (Minor < 37);
   end;
   case AMode of
     pmMerge:
@@ -8457,6 +8509,12 @@ begin
           '--no-edit'])))
       else
         Result := RunRemote(Concat(Alone, TStringArray(['pull', '--progress', '--ff-only'])));
+  end;
+  if Result and OldGit then
+  begin
+    Err := FError;
+    RunRemote(Concat(Alone, TStringArray(['fetch', '--progress'])));
+    FError := Err;
   end;
   if not Result then
     ADiverged := (Pos('Not possible to fast-forward', FError) > 0) or

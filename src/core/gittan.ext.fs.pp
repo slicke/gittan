@@ -391,7 +391,8 @@ begin
       Inc(At);
       if Part = '..' then
       begin
-        if (AThrough = '') and FileExists(Cur) and not DirectoryExists(Cur) then
+        { A file, or nothing: the system goes back over neither. }
+        if (AThrough = '') and (Length(Cur) > Length(Root)) and not DirectoryExists(Cur) then
           AThrough := Cur;
         Cur := ParentOf(Cur, Root);
         Continue;
@@ -842,7 +843,10 @@ end;
 procedure RefuseThrough(const APatterns: TStringArray; const AOp, APath, AThrough: string);
 begin
   if (AThrough <> '') and ExtPathInScope(APatterns, AThrough, False) then
-    Refuse(AOp, APath + ' goes through ' + AThrough + ', which is no folder');
+    if FileExists(AThrough) then
+      Refuse(AOp, APath + ' goes through ' + AThrough + ', which is no folder')
+    else
+      Refuse(AOp, APath + ' goes through ' + AThrough + ', which is not there');
 end;
 
 { The real path of APath, in scope for AWrite, or an exception. AFolder

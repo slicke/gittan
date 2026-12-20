@@ -930,6 +930,7 @@ var
   Job: TGittanRemoteJob;
 begin
   FPendingRemote := False;
+  FPendingSubQueued := False;
   StopLfsLocks;
   { The Git LFS check reads only, and is dropped rather than waited for. }
   if FLfsCheckJob <> nil then
@@ -1241,7 +1242,10 @@ begin
   { Its question may have to be asked again, which cannot be done from
     the end of a job's thread. }
   else if (FPendingKind = rkSubmoduleUpdate) and (FPendingSubmodules = '') then
-    Application.QueueAsyncCall(@RunPendingSubmodules, 0)
+  begin
+    FPendingSubQueued := True;
+    Application.QueueAsyncCall(@RunPendingSubmodules, 0);
+  end
   else
     StartRemote(FPendingKind, FPendingMode, FPendingArg, FPendingRemoteName,
       FPendingNoVerify, FPendingSubmodules);
@@ -1252,6 +1256,9 @@ end;
   what it would leave is looked at again. }
 procedure TRepoFrame.RunPendingSubmodules(Data: PtrInt);
 begin
+  if not FPendingSubQueued then
+    Exit;
+  FPendingSubQueued := False;
   if FPendingRemote or (FRepo.Root = '') or
     (Copy(FPendingHead, 1, Length(FRepo.Root) + 1) <> FRepo.Root + #0) then
     Exit;

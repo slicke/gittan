@@ -420,6 +420,12 @@ begin
     ExtUnaskedUses('typeof' + #$C2#$A0 + 'Gittan.fs; Gittan.fs.readText("~/a");', []));
   AssertEquals('one around the dot', '',
     ExtUnaskedUses('typeof Gittan' + #$E2#$80#$83 + '.' + #$C2#$A0 + 'fs;', []));
+  AssertEquals('a comment in the binding', '',
+    ExtUnaskedUses('const { /* context */ permissions } = Gittan;' +
+    ' if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('a line comment in it', '',
+    ExtUnaskedUses('const {' + LineEnding + '  // which' + LineEnding + '  permissions } = Gittan;' +
+    ' if (permissions.has("net")) Gittan.net.fetch(u);', []));
   AssertEquals('a tab after typeof guards it', '',
     ExtUnaskedUses('if (typeof'#9'Gittan.net !== "undefined") Gittan.net.fetch(u);', []));
   AssertEquals('typeof in brackets guards it', '',

@@ -35,6 +35,7 @@ type
     procedure TestSplitQuotes;
     procedure TestQuotedCode;
     procedure TestQuoteInList;
+    procedure TestLinkDefinitions;
     procedure TestLinkFilePaths;
     procedure TestLinkFilePathsLeftAlone;
     procedure TestTameMarkdown;
@@ -364,6 +365,12 @@ begin
   AssertEquals('**Heading**', P[0].Text);
   AssertTrue(P[1].Quote = qkNone);
   AssertEquals('Outside', P[1].Text);
+  AssertEquals('C# keeps its hash', '> **C#**', CommentMarkdown('> # C#'));
+  AssertEquals('closing ones go', '**Heading**', CommentMarkdown('# Heading ###'));
+  AssertEquals('a tab is code', #9'print(1)', CommentMarkdown(#9'print(1)'));
+  P := SplitQuotes(CommentParts('>     literal'#10'Outside'));
+  AssertEquals('code goes on no paragraph', 2, Length(P));
+  AssertEquals('Outside', P[1].Text);
   P := SplitQuotes(CommentParts('> Returned'#10'404 Not Found'#10'1. a list'));
   AssertEquals('a number goes on', 2, Length(P));
   AssertEquals('Returned' + LineEnding + '404 Not Found', P[0].Text);
@@ -397,6 +404,15 @@ begin
   P := SplitQuotes(CommentParts('- item'#10#10'text'#10#10'  > out'));
   AssertEquals(2, Length(P));
   AssertTrue(P[1].Quote = qkPlain);
+end;
+
+{ The definitions of the whole text, quoted or not, not those in code. }
+procedure TReviewsTest.TestLinkDefinitions;
+begin
+  AssertEquals('[a]: https://a.example' + LineEnding + '[b]: https://b.example' + LineEnding,
+    LinkDefinitions(SplitQuotes(CommentParts('See [a] and [b].'#10#10'> quoted [a]'#10#10 +
+    '[a]: https://a.example'#10'> [b]: https://b.example'#10#10'```'#10'[c]: https://c.example'#10 +
+    '```'#10'[^1]: a footnote'))));
 end;
 
 procedure TReviewsTest.TestCommentParts;

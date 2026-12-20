@@ -131,6 +131,12 @@ function CommentParts(const ABody: string): TGittanCommentParts;
   a quote stays Markdown. }
 function SplitQuotes(const AParts: TGittanCommentParts): TGittanCommentParts;
 
+{** The link reference definitions ("[label]: url") in the text parts of
+  AParts, quoted or not, outside code, one to a line: to be given with
+  the Markdown of each part, as a link resolves against those of its own
+  text alone. }
+function LinkDefinitions(const AParts: TGittanCommentParts): string;
+
 {** The Markdown of a comment's body with its <details> blocks folded:
   the parts of CommentParts at the top, a block as "▸ " and its summary
   on a line of its own. }
@@ -426,6 +432,19 @@ begin
     Result := Copy(T, 1, n);
 end;
 
+{ How many columns the blanks ABlanks take, a tab to the next of four. }
+function Columns(const ABlanks: string): integer;
+var
+  C: char;
+begin
+  Result := 0;
+  for C in ABlanks do
+    if C = #9 then
+      Result := (Result div 4 + 1) * 4
+    else
+      Inc(Result);
+end;
+
 { ALine without the ">" of the quotes it is in, at most AMax of them, and
   the blank after each; ADepth is how many went. }
 function CutQuotes(const ALine: string; AMax: integer; out ADepth: integer): string;
@@ -470,6 +489,42 @@ begin
   end;
   AFence := FenceOf(CutQuotes(ALine, MaxInt, ADepth));
   Result := AFence <> '';
+end;
+
+function LinkDefinitions(const AParts: TGittanCommentParts): string;
+var
+  Part: TGittanCommentPart;
+  Lines: TStringList;
+  S, T, Fence: string;
+  i, Depth, FenceDepth, Close: integer;
+begin
+  Result := '';
+  Lines := TStringList.Create;
+  try
+    for Part in AParts do
+    begin
+      if Part.Kind <> cpText then
+        Continue;
+      Lines.Text := Part.Text;
+      Fence := '';
+      FenceDepth := 0;
+      for i := 0 to Lines.Count - 1 do
+      begin
+        S := Lines[i];
+        if FencedLine(S, Fence, FenceDepth) then
+          Continue;
+        S := CutQuotes(S, MaxInt, Depth);
+        T := TrimLeft(S);
+        if (Length(S) - Length(T) > 3) or (Copy(T, 1, 1) <> '[') or (Copy(T, 1, 2) = '[^') then
+          Continue;
+        Close := Pos(']:', T);
+        if (Close > 2) and (Trim(Copy(T, Close + 2, MaxInt)) <> '') then
+          Result := Result + Trim(T) + LineEnding;
+      end;
+    end;
+  finally
+    Lines.Free;
+  end;
 end;
 
 function CommentParts(const ABody: string): TGittanCommentParts;
@@ -599,8 +654,9 @@ var
           { A heading, one in a quote too, is bold text: a card has no room
             for a big one. }
           T := TrimLeft(L[k]);
-          { What went before the first word leaves blanks. }
-          if (Result = '') and (Length(L[k]) - Length(T) < 4) then
+          { What went before the first word leaves blanks; four columns,
+            a tab, make code. }
+          if (Result = '') and (Columns(Copy(L[k], 1, Length(L[k]) - Length(T))) < 4) then
             L[k] := T;
           Quote := CutQuotes(L[k], MaxInt, Depth);
           { A line that is not in the quote of the heading before it is
@@ -616,8 +672,12 @@ var
             (Length(Quote) - Length(T) < 4) then
           begin
             T := Trim(Copy(T, n + 1, MaxInt));
-            while (T <> '') and (T[Length(T)] = '#') do
-              Delete(T, Length(T), 1);
+            { Closing hashes, after a blank: C# keeps its own. }
+            n := Length(T);
+            while (n > 0) and (T[n] = '#') do
+              Dec(n);
+            if (n = 0) or (T[n] = ' ') then
+              T := Copy(T, 1, n);
             { Where the quote was set in, as in a list, it stays. }
             L[k] := Copy(L[k], 1, Length(L[k]) - Length(Quote)) + '**' + Trim(T) + '**';
             HeadAt := Depth;
@@ -967,7 +1027,12 @@ begin
           Delete(T, 1, 1);
           if Copy(T, 1, 1) = ' ' then
             Delete(T, 1, 1);
-          Last := Trim(T);
+          { Code set in by four columns starts no paragraph that a line
+            without ">" could go on. }
+          if (Last = '') and (Columns(Copy(T, 1, Length(T) - Length(TrimLeft(T)))) >= 4) then
+            Last := ''
+          else
+            Last := Trim(T);
           if not IsAlert then
             Text := Text + T + LineEnding
           else

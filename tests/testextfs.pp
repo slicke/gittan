@@ -528,6 +528,9 @@ begin
   Refused([P('in')], 'stat', P('in/blocker/../victim'));
   Refused([P('in')], 'remove', P('in/blocker/../victim'));
   AssertEquals('kept', 'old', ReadText([P('in')], P('in/victim')));
+  Msg := Refused([P('in')], 'write', P('in/missing/../victim'), 'new');
+  AssertTrue('nothing there: ' + Msg, Pos('not there', Msg) > 0);
+  AssertEquals('kept', 'old', ReadText([P('in')], P('in/victim')));
   Op([P('in')], 'write', P('in/sub/../victim'), 'new');
   AssertEquals('over a folder', 'new', ReadText([P('in')], P('in/sub/../victim')));
   { Nothing is told of what is outside the paths. }
