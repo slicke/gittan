@@ -335,7 +335,8 @@ type
     FError, FCommitNote: string;
     { Why the submodules a pull moved could not be updated after it, and
       what is left to do (AddPending). }
-    FSubmoduleError, FSubmodulePending, FSubmodulesSkipped, FSubmodulesStale: string;
+    FSubmoduleError, FSubmodulePending, FSubmodulesSkipped, FSubmodulesStale,
+      FSubmodulesNotRedone: string;
     FPushedBranch: string;
     { The index.lock LockIndex holds (FIndexLocked), the index file it
       is the lock of (FIndexTarget, what a link at the index's path
@@ -699,6 +700,10 @@ type
       commit than the pull's is recorded for them by now or the user
       checked them out or moved them. }
     property SubmodulesStale: string read FSubmodulesStale;
+    {** The ones ResumeSubmodules found checked out at their commit after
+      their update had failed there before, as by a hook: what failed is
+      not run again, and is the user's to look at. }
+    property SubmodulesNotRedone: string read FSubmodulesNotRedone;
     {** Pushes the branch to its upstream (`git push <remote>
       refs/heads/<name>:<branch>`), to its pushRemote or remote.pushDefault when one
       is set, and under its own name when the upstream's differs (unless
@@ -7710,6 +7715,7 @@ begin
   FSubmodulePending := '';
   FSubmodulesSkipped := '';
   FSubmodulesStale := '';
+  FSubmodulesNotRedone := '';
   Err := '';
   AtRecorded := TStringList.Create;
   Hashes := TStringList.Create;
@@ -7779,6 +7785,19 @@ var
   Item: TSubmoduleStatus;
   Dir, Recorded, Err: string;
   i, k: integer;
+  InHead, HeadHashes: TStringList;
+  HeadRead: boolean;
+
+  function HeadTarget(const APath: string): string;
+  var
+    n: integer;
+  begin
+    Result := '';
+    n := InHead.IndexOf(APath);
+    if HeadRead and (n >= 0) then
+      Result := HeadHashes[n];
+  end;
+
 begin
   Result := True;
   if ADepth > MaxSubmoduleDepth then
@@ -7790,7 +7809,11 @@ begin
   Added := TStringList.Create;
   AddedHashes := TStringList.Create;
   KnownAfter := TStringList.Create;
+  InHead := TStringList.Create;
+  HeadHashes := TStringList.Create;
   try
+    InHead.CaseSensitive := True;
+    HeadRead := HeadGitlinks(Dir, InHead, HeadHashes);
     if not ReadSubmodules(Dir, Items, KnownAfter, Err) then
     begin
       { Not the same as none to update. What is to be done is known from
@@ -7816,9 +7839,10 @@ begin
         begin
           Moved.Add(Item.Path);
           MovedHashes.Add(Item.Hash);
-          { Now, before any is updated: another may be recorded while the
-            ones before it are, which the pull did not bring. }
-          Targets.Add(RecordedCommit(Dir, Item.Path));
+          { What the commit checked out records, read before the status:
+            not what the index has, which another may have given another
+            since, before or while the ones before it are updated. }
+          Targets.Add(HeadTarget(Item.Path));
         end;
       end
       { One the pull added: not a gitlink before it. }
@@ -7841,6 +7865,8 @@ begin
       else
         AddPending('M', ARel, Moved[i], MovedHashes[i], Targets[i]);
   finally
+    HeadHashes.Free;
+    InHead.Free;
     KnownAfter.Free;
     AddedHashes.Free;
     Added.Free;
@@ -7857,7 +7883,9 @@ const
 { One thing left to do, in the submodule ARel ('' for the repository):
   kind, ARel, path, commit and the commit recorded, each ended by #0,
   which no path has. 'A' is one the pull added, to be checked out with
-  all in it, 'M' one it moved, still to be taken from AHash to ATarget:
+  all in it, 'M' one it moved, still to be taken from AHash to ATarget,
+  'C' one checked out at ATarget whose update failed after that, as by a
+  hook, which a new try does not run again and tells of:
   once another commit is recorded (the user switched branch) the entry is
   of a checkout that is gone (ResumeSubmodules). }
 procedure TGittanRepo.AddPending(AKind: char; const ARel, APath, AHash, ATarget: string);
@@ -8033,16 +8061,21 @@ begin
     if not Result then
     begin
       { A hook that fails after the checkout leaves it at the commit, where
-        a new try finds nothing to do: the ones in it are what is left. }
-      Before := FSubmodulePending;
+        a new try finds nothing to do: that it is checked out and what
+        failed is not done again is noted ('C'), and the ones in it are
+        what is left. }
       Why := FError;
-      if Read and FileExists(IncludeTrailingPathDelimiter(Sub) + '.gitmodules') and
-        RunGitIn(Sub, ['rev-parse', '--verify', '-q', 'HEAD'], Head, Err) and
+      if RunGitIn(Sub, ['rev-parse', '--verify', '-q', 'HEAD'], Head, Err) and
         (Trim(Head) = Target) then
-        FollowSubmodules(JoinRel(ARel, APath), NestAt, NestHashes, NestKnown, ADepth + 1, True);
-      FError := Why;
-      if FSubmodulePending = Before then
+      begin
+        AddPending('C', ARel, APath, AHash, Target);
+        if Read and FileExists(IncludeTrailingPathDelimiter(Sub) + '.gitmodules') then
+          FollowSubmodules(JoinRel(ARel, APath), NestAt, NestHashes, NestKnown, ADepth + 1,
+            True);
+      end
+      else
         AddPending('M', ARel, APath, AHash, Target);
+      FError := Why;
     end
     else if LeftAlone(Sub, Target) then
       { Nothing in it moved either. }
@@ -8135,16 +8168,24 @@ end;
   known or it failed with all checked out, as by a hook. }
 procedure TGittanRepo.NoteBroken(const ARel, APath, ATarget: string; ADepth: integer);
 var
-  Before: string;
+  Before, Sub: string;
   Only: TStringList;
 begin
+  Sub := SubmoduleDir(JoinRel(ARel, APath));
   Before := FSubmodulePending;
   Only := TStringList.Create;
   try
     { lib and Lib are two. }
     Only.CaseSensitive := True;
     Only.Add(APath);
-    if not NoteUnfinished(ARel, Only, ATarget, ADepth) or (FSubmodulePending = Before) then
+    if not NoteUnfinished(ARel, Only, ATarget, ADepth) then
+      AddPending('A', ARel, APath, '', ATarget)
+    { All of it checked out, and a hook failed after: as UpdateMoved
+      notes it. }
+    else if (FSubmodulePending = Before) and not NeverCheckedOut(Sub) and
+      (HeadIn(Sub) = ATarget) then
+      AddPending('C', ARel, APath, '', ATarget)
+    else if FSubmodulePending = Before then
       AddPending('A', ARel, APath, '', ATarget);
   finally
     Only.Free;
@@ -8308,6 +8349,8 @@ begin
     FSubmodulePending := '';
     FSubmodulesSkipped := '';
     FSubmodulesStale := '';
+    FSubmodulesNotRedone := '';
+  FSubmodulesNotRedone := '';
     i := 0;
     while i + PendingFields <= Fields.Count do
     begin
@@ -8334,6 +8377,13 @@ begin
         recorded now is not what was to be checked out. }
       else if (Fields[i + 4] = '') or (Recorded <> Fields[i + 4]) then
         AddPath(FSubmodulesStale, JoinRel(Rel, Path))
+      else if Fields[i] = 'C' then
+      begin
+        if HeadIn(SubmoduleDir(JoinRel(Rel, Path))) = Recorded then
+          AddPath(FSubmodulesNotRedone, JoinRel(Rel, Path))
+        else
+          AddPath(FSubmodulesStale, JoinRel(Rel, Path));
+      end
       else if Fields[i] = 'A' then
       begin
         Only.Clear;
@@ -9378,6 +9428,7 @@ var
 begin
   FSubmodulesSkipped := '';
   FSubmodulesStale := '';
+  FSubmodulesNotRedone := '';
   { Several paths, with #0 between them, which no path has (a line
     break it may): the ones left behind, and not the ones never
     checked out, which every submodule would clone. Taken as they are:
@@ -12669,6 +12720,14 @@ begin
   if FRoot = '' then
     Exit(False);
   DiffSides(Sides[0], Sides[1]);
+  { Each side's tree, once: a HEAD that moves between the look at the
+    size and the read would give another file than the one measured. One
+    that cannot be read (an unborn HEAD) is asked by its name below. }
+  for i := 0 to 1 do
+    if (Sides[i] <> '') and (Sides[i][1] <> '-') and
+      RunGit(FRoot, ['rev-parse', '--verify', '-q', Sides[i] + '^{tree}'], Output) and
+      (Trim(Output) <> '') then
+      Sides[i] := Trim(Output);
   Wide := False;
   HadLeft := False;
   for i := 0 to 1 do

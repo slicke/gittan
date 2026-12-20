@@ -574,9 +574,10 @@ begin
     AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
     AssertTrue('the hook failed it', Repo.SubmoduleError <> '');
     AssertEquals('checked out all the same', HeadOf(UpLib), HeadOf(Lib));
-    AssertEquals('lib/nested', PendingSubmodules(Repo.SubmodulePending));
+    AssertEquals('lib'#0'lib/nested', PendingSubmodules(Repo.SubmodulePending));
     AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
     AssertTrue('nested', FileExists(Lib + PathDelim + 'nested' + PathDelim + 'a.txt'));
+    AssertEquals('what failed is not done again, and said', 'lib', Repo.SubmodulesNotRedone);
   finally
     Repo.Free;
   end;

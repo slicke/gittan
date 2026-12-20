@@ -328,6 +328,23 @@ const
     #$E2#$80#$86, #$E2#$80#$87, #$E2#$80#$88, #$E2#$80#$89, #$E2#$80#$8A, #$E2#$80#$A8,
     #$E2#$80#$A9, #$E2#$80#$AF, #$E2#$81#$9F, #$E3#$80#$80);
 
+{ How long the whitespace that starts at AAt is, or with ABefore the one
+  that ends before it: 0 for none. }
+function BlankAt(const ASource: string; AAt: integer; ABefore: boolean = False): integer;
+var
+  Blank: string;
+begin
+  if not ABefore and (AAt <= Length(ASource)) and IsSpaceChar(ASource[AAt]) or
+    ABefore and (AAt > 1) and (AAt - 1 <= Length(ASource)) and IsSpaceChar(ASource[AAt - 1]) then
+    Exit(1);
+  for Blank in WideBlanks do
+    if not ABefore and (Copy(ASource, AAt, Length(Blank)) = Blank) or
+      ABefore and (AAt > Length(Blank)) and
+      (Copy(ASource, AAt - Length(Blank), Length(Blank)) = Blank) then
+      Exit(Length(Blank));
+  Result := 0;
+end;
+
 { Whether the character that ends before AAt, or with AAfter the one that
   starts there, is of an identifier: a letter beyond ASCII is one too. }
 function IdentBeside(const ASource: string; AAt: integer; AAfter: boolean): boolean;
@@ -366,9 +383,10 @@ var
   Dot: integer;
 begin
   Result := not IdentBeside(ASource, AAt, False);
-  Dot := AAt - 1;
-  while (Dot > 0) and IsSpaceChar(ASource[Dot]) do
-    Dec(Dot);
+  Dot := AAt;
+  while BlankAt(ASource, Dot, True) > 0 do
+    Dec(Dot, BlankAt(ASource, Dot, True));
+  Dec(Dot);
   if Result and (Dot > 0) and (ASource[Dot] = '.') then
     Result := (Dot > 2) and (ASource[Dot - 1] = '.') and (ASource[Dot - 2] = '.');
 end;
@@ -406,8 +424,8 @@ begin
   begin
     Part := AParts[i];
     Start := At;
-    while (At <= Length(ASource)) and IsSpaceChar(ASource[At]) do
-      Inc(At);
+    while BlankAt(ASource, At) > 0 do
+      Inc(At, BlankAt(ASource, At));
     if (i > 0) and (At = Start) and IsIdentChar(AParts[i - 1][Length(AParts[i - 1])]) and
       IsIdentChar(Part[1]) then
       Exit;
@@ -419,8 +437,8 @@ begin
   Result := not IsIdentChar(Last[Length(Last)]) or not IdentBeside(ASource, At, True);
   if Result and AWhole then
   begin
-    while (At <= Length(ASource)) and IsSpaceChar(ASource[At]) do
-      Inc(At);
+    while BlankAt(ASource, At) > 0 do
+      Inc(At, BlankAt(ASource, At));
     Result := (At > Length(ASource)) or not (ASource[At] in ['.', '[']);
   end;
 end;
@@ -558,8 +576,8 @@ var
   procedure SkipBlank;
   begin
     while At <= Length(ASource) do
-      if IsSpaceChar(ASource[At]) then
-        Inc(At)
+      if BlankAt(ASource, At) > 0 then
+        Inc(At, BlankAt(ASource, At))
       else if Copy(ASource, At, 2) = '/*' then
       begin
         At := PosEx('*/', ASource, At + 2);

@@ -416,6 +416,10 @@ begin
     ExtUnaskedUses('if (Gittan.permissions.has(''net'')) Gittan.net.fetch(u);', []));
   AssertEquals('has of another group guards nothing', 'Gittan.net needs net',
     ExtUnaskedUses('if (Gittan.permissions.has("network")) Gittan.net.fetch(u);', []));
+  AssertEquals('a no-break space after typeof guards it', '',
+    ExtUnaskedUses('typeof' + #$C2#$A0 + 'Gittan.fs; Gittan.fs.readText("~/a");', []));
+  AssertEquals('one around the dot', '',
+    ExtUnaskedUses('typeof Gittan' + #$E2#$80#$83 + '.' + #$C2#$A0 + 'fs;', []));
   AssertEquals('a tab after typeof guards it', '',
     ExtUnaskedUses('if (typeof'#9'Gittan.net !== "undefined") Gittan.net.fetch(u);', []));
   AssertEquals('typeof in brackets guards it', '',

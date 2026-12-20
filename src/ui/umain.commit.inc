@@ -1769,6 +1769,7 @@ end;
 procedure TRepoFrame.ShowCommitFailure(const AError: string; APlanned: boolean);
 begin
   FNoticeCommit := True;
+  FRetryNone := False;
   FNoticePlanned := APlanned;
   FStatus.ShowMessage(rsCommitFailed, stBad, StatusErrorSeconds);
   FNotice.DetailFont.Assign(Edit.Font);

@@ -413,7 +413,8 @@ end;
   not told it was updated. }
 function TRepoFrame.SubmodulesDoneText(AJob: TGittanRemoteJob; out AAll: boolean): string;
 begin
-  AAll := (AJob.SubmodulesSkipped = '') and (AJob.SubmodulesStale = '');
+  AAll := (AJob.SubmodulesSkipped = '') and (AJob.SubmodulesStale = '') and
+    (AJob.SubmodulesNotRedone = '');
   Result := '';
   if AJob.SubmodulesStale <> '' then
     Result := Format(rsSubStale, [SubUpdateNames(AJob.SubmodulesStale)]);
@@ -422,6 +423,12 @@ begin
     if Result <> '' then
       Result := Result + '. ';
     Result := Result + Format(rsSubSkipped, [SubUpdateNames(AJob.SubmodulesSkipped)]);
+  end;
+  if AJob.SubmodulesNotRedone <> '' then
+  begin
+    if Result <> '' then
+      Result := Result + '. ';
+    Result := Result + Format(rsSubNotRedone, [SubUpdateNames(AJob.SubmodulesNotRedone)]);
   end;
   if not AAll then
     Exit;
@@ -530,7 +537,7 @@ begin
   FNoticeTimer.Enabled := False;
   NotifyRemoteDone(Job, HookFailed);
   EndDockProgress(Job.Ok and (Job.SubmoduleError = ''));
-  if Job.Ok then
+  if Job.Ok and (Job.SubmoduleError = '') then
     FNotice.Finish
   else
     FNotice.Close;
@@ -826,6 +833,8 @@ begin
   FRetryRefs := AJob.Refs;
   FRetryNoVerify := AJob.NoVerify;
   FRetryPending := AJob.SubmodulePending;
+  FRetryNone := (AJob.Kind = rkSubmoduleUpdate) and (AJob.Pending <> '') and
+    (AJob.SubmodulePending = '');
   FNoticeCommit := False;
   FStatus.ShowMessage(Title, stBad, StatusErrorSeconds);
   FNotice.DetailFont.Assign(Edit.Font);
@@ -834,6 +843,11 @@ begin
   { The hook said no: the same push again without it. }
   if AHookFailed then
     FNotice.SetButtons([Again, rsCopyOutput, rsPushNoVerifyAction])
+  else if FRetryNone then
+  begin
+    FNotice.SetButtons([rsCopyOutput]);
+    StatusNote(rsSubNothingSafe);
+  end
   else
     FNotice.SetButtons([Again, rsCopyOutput]);
 end;
@@ -846,6 +860,9 @@ begin
     StopPush;
     Exit;
   end;
+  { Without Again. }
+  if FRetryNone and (AIndex >= 0) then
+    Inc(AIndex);
   case AIndex of
     0:
       begin

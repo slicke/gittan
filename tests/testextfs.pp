@@ -253,8 +253,8 @@ begin
 end;
 {$ENDIF}
 
-{ A file with a name outside the paths too is not written: that one would
-  change with it. }
+{ A file with a name outside the paths too is neither written, as that
+  one would change with it, nor read, as that one may not be. }
 procedure TExtFsTest.TestHardLink;
 {$IFDEF UNIX}
 begin
@@ -263,6 +263,8 @@ begin
     Ignore('the file system has no hard links');
   AssertTrue(Pos('hard link', Refused([P('in')], 'write', P('in/name'), 'new')) > 0);
   AssertTrue(Pos('hard link', Refused([P('in')], 'append', P('in/name'), 'new')) > 0);
+  AssertTrue(Pos('hard link', Refused([P('in')], 'read', P('in/name'))) > 0);
+  AssertTrue(Pos('hard link', Refused([P('in/name') + ' (read)'], 'read', P('in/name'))) > 0);
   AssertEquals('kept', 'old', ReadFileToString(P('out/secret')));
   Op([P('in')], 'remove', P('in/name'));
   Op([P('in')], 'write', P('in/name'), 'new');

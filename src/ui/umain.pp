@@ -1324,6 +1324,9 @@ type
     FRetrySubmodules: boolean;
     { The failed push skipped the pre-push hook, and Push Again does too. }
     FRetryNoVerify: boolean;
+    { The job failed was a resumed update with nothing left to do again
+      safely, which an ordinary update would not keep to. }
+    FRetryNone: boolean;
     { A Git LFS download's commits, an empty one for the work tree: the
       one StartRemote hands its job (FLfsRefs), the failed one's for Try
       Again (FRetryRefs), and the sides of the image or binary file shown
@@ -4389,6 +4392,9 @@ resourcestring
   rsSubSkipped = 'Not updated, as the repository''s settings say not to: %s';
   rsSubStale = 'Not updated, as the repository or the submodule has been moved to another ' +
     'commit since the pull: %s';
+  rsSubNotRedone = 'Already checked out, and what failed after the checkout before, such as ' +
+    'a hook, was not run again: %s';
+  rsSubNothingSafe = 'Nothing that was left can be done again safely: update it yourself.';
   rsSubUpdateUnread = 'Some of the submodules inside them could not be looked at, so one ' +
     'with commits of its own may not be told of here.';
   rsSubBusy = 'The submodules cannot be updated until what is running is done';

@@ -51,7 +51,8 @@ type
     FRoot, FArg, FRemote, FPath, FBranch, FPullRef, FPending: string;
     FKind: TGittanRemoteKind;
     FMode: TGittanPullMode;
-    FSubmoduleError, FSubmodulePending, FSubmodulesSkipped, FSubmodulesStale: string;
+    FSubmoduleError, FSubmodulePending, FSubmodulesSkipped, FSubmodulesStale,
+      FSubmodulesNotRedone: string;
     FOk, FDiverged, FRejected, FStale, FUnseen, FSubmodules, FNoVerify, FAsk: boolean;
     FHeadRef: string;
     FRefs: TStringArray;
@@ -157,6 +158,8 @@ type
       date for (TGittanRepo.SubmodulesSkipped, SubmodulesStale). }
     property SubmodulesSkipped: string read FSubmodulesSkipped;
     property SubmodulesStale: string read FSubmodulesStale;
+    {** TGittanRepo.SubmodulesNotRedone. }
+    property SubmodulesNotRedone: string read FSubmodulesNotRedone;
     {** What git and the hooks it runs have written so far, as a
       terminal would show it (a progress line written over keeps its
       last state), the newest ProgressKeep bytes of it. }
@@ -471,6 +474,7 @@ begin
               FOk := Repo.UpdateSubmodules(FArg);
             FSubmodulesSkipped := Repo.SubmodulesSkipped;
             FSubmodulesStale := Repo.SubmodulesStale;
+            FSubmodulesNotRedone := Repo.SubmodulesNotRedone;
           end;
         rkSubmoduleAdd: FOk := Repo.AddSubmodule(FArg, FPath, FBranch);
         rkFetchPull: FOk := Repo.FetchPullRequest(FRemote, StrToIntDef(FArg, 0), FPullRef,

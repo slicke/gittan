@@ -76,7 +76,8 @@ type
       folder that cannot be read to its end raises: it is no short one. }
     function Entries: TExtEntries;
     {** The plain file AName, at most AMaxBytes of it. False for one that
-      is larger or not plain; a link raises. }
+      is larger or not plain; a link raises, and so does a file with
+      another name, a hard link, which may be anywhere. }
     function ReadFile(const AName: string; AMaxBytes: Int64; out ABytes: RawByteString): boolean;
     {** AData as the whole of AName, or with AAppend at its end in writes
       that neither truncate nor seek, the file made when it is not there.
@@ -99,7 +100,8 @@ uses
 {$WARN SYMBOL_PLATFORM OFF}
 
 const
-  HardLinked = 'it has another name elsewhere (a hard link), which would change too';
+  HardLinked = 'it has another name elsewhere (a hard link), which may be outside the ' +
+    'paths';
 
 constructor EExtFolder.CreateCode(ACode: longint);
 begin
@@ -435,12 +437,15 @@ function TExtFolder.ReadFile(const AName: string; AMaxBytes: Int64;
   out ABytes: RawByteString): boolean;
 var
   Fd: cint;
+  Info: Stat;
 begin
   { Without waiting: a FIFO would hold the open until a writer came. }
   Fd := OpenAt(AName, O_RDONLY or O_NONBLOCK, 0);
   if Fd < 0 then
     Failed;
   try
+    if (FpFStat(Fd, Info) = 0) and FpS_ISREG(Info.st_mode) and (Info.st_nlink > 1) then
+      raise EExtFolder.Create(HardLinked);
     Result := ReadPlainHandleBytes(Fd, AMaxBytes, ABytes);
   finally
     FpClose(Fd);
@@ -719,10 +724,13 @@ function TExtFolder.ReadFile(const AName: string; AMaxBytes: Int64;
   out ABytes: RawByteString): boolean;
 var
   Folders: integer;
+  Info: TByHandleFileInformation;
 begin
   Folders := Length(FHeld);
   try
     Hold(Below(FPath, AName), True);
+    if GetFileInformationByHandle(FHeld[Folders], Info) and (Info.nNumberOfLinks > 1) then
+      raise EExtFolder.Create(HardLinked);
     Result := ReadPlainFileBytes(Below(FPath, AName), AMaxBytes, ABytes);
   finally
     { The file only while it is read. }

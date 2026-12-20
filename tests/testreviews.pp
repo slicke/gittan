@@ -359,6 +359,15 @@ begin
     CommentMarkdown('> ```'#10'> # literal <div>'#10'> ```'#10'> # Heading'));
   AssertEquals('ends with the quote', '> ```' + LineEnding + '> # a' + LineEnding + '**b**',
     CommentMarkdown('> ```'#10'> # a'#10'# b'));
+  P := SplitQuotes(CommentParts('> # Heading'#10'Outside'));
+  AssertEquals('a heading ends the quote', 2, Length(P));
+  AssertEquals('**Heading**', P[0].Text);
+  AssertTrue(P[1].Quote = qkNone);
+  AssertEquals('Outside', P[1].Text);
+  P := SplitQuotes(CommentParts('> Returned'#10'404 Not Found'#10'1. a list'));
+  AssertEquals('a number goes on', 2, Length(P));
+  AssertEquals('Returned' + LineEnding + '404 Not Found', P[0].Text);
+  AssertEquals('1. a list', P[1].Text);
   P := SplitQuotes(CommentParts('> ```'#10'> a'#10'after'));
   AssertEquals(2, Length(P));
   AssertEquals('```' + LineEnding + 'a', P[0].Text);

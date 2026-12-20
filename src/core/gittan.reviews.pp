@@ -575,7 +575,7 @@ var
   var
     L: TStringList;
     T, Last, Code, Quote: string;
-    k, n, CodeDepth, Depth: integer;
+    k, n, CodeDepth, Depth, HeadAt: integer;
   begin
     Result := '';
     L := TStringList.Create;
@@ -583,6 +583,7 @@ var
       L.Text := AText;
       Code := '';
       CodeDepth := 0;
+      HeadAt := 0;
       Last := '';
       for k := 0 to L.Count - 1 do
       begin
@@ -602,6 +603,11 @@ var
           if (Result = '') and (Length(L[k]) - Length(T) < 4) then
             L[k] := T;
           Quote := CutQuotes(L[k], MaxInt, Depth);
+          { A line that is not in the quote of the heading before it is
+            no more of the quote: as bold text it would be. }
+          if (HeadAt > 0) and (Depth < HeadAt) then
+            Result := Result + LineEnding;
+          HeadAt := 0;
           T := TrimLeft(Quote);
           n := 1;
           while (n <= Length(T)) and (T[n] = '#') and (n < 7) do
@@ -614,6 +620,7 @@ var
               Delete(T, Length(T), 1);
             { Where the quote was set in, as in a list, it stays. }
             L[k] := Copy(L[k], 1, Length(L[k]) - Length(Quote)) + '**' + Trim(T) + '**';
+            HeadAt := Depth;
           end;
         end;
         Last := L[k];
@@ -849,14 +856,6 @@ var
     Quote := qkNone;
   end;
 
-  { Whether the line T goes on the paragraph of the quote before it,
-    though it has no ">". }
-  function GoesOn: boolean;
-  begin
-    Result := (Last <> '') and (T <> '') and (FenceOf(Last) = '') and
-      not (T[1] in ['#', '-', '*', '+', '|', '0'..'9']);
-  end;
-
   { How far in the text of the item is that the line T begins, after
     AIndent blanks; 0 for a line that begins none. }
   function ItemText(AIndent: integer): integer;
@@ -882,6 +881,34 @@ var
     if (Blanks = 0) or (Blanks > 4) then
       Blanks := 1;
     Result := AIndent + n + Blanks;
+  end;
+
+  { Whether the line T goes on the paragraph of the quote before it,
+    though it has no ">": a line of text does, also one that begins with a
+    number; a heading, a rule or an item that may start a list in a
+    paragraph does not, nor a table. }
+  function GoesOn: boolean;
+  var
+    n: integer;
+    Marks: string;
+  begin
+    Result := (Last <> '') and (T <> '') and (FenceOf(Last) = '');
+    if not Result then
+      Exit;
+    n := 0;
+    while (n < Length(T)) and (T[n + 1] = '#') do
+      Inc(n);
+    if (n >= 1) and (n <= 6) and ((n = Length(T)) or (T[n + 1] = ' ')) then
+      Exit(False);
+    Marks := StringReplace(Trim(T), ' ', '', [rfReplaceAll]);
+    if (Length(Marks) >= 3) and (Marks[1] in ['-', '*', '_']) and
+      (Marks = StringOfChar(Marks[1], Length(Marks))) then
+      Exit(False);
+    n := ItemText(0);
+    if (n > 0) and (Trim(Copy(T, n + 1, MaxInt)) <> '') and
+      ((T[1] in ['-', '*', '+']) or (Copy(T, 1, 2) = '1.') or (Copy(T, 1, 2) = '1)')) then
+      Exit(False);
+    Result := T[1] <> '|';
   end;
 
   { Whether T says which alert the quote is. }
