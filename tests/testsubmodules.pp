@@ -56,6 +56,8 @@ type
     procedure TestPullLeavesRecurse;
     procedure TestPullLeavesNewCommit;
     procedure TestPullHookFails;
+    procedure TestPullAddedBreaksOff;
+    procedure TestPullLineBreakPaths;
   end;
 
 implementation
@@ -470,6 +472,87 @@ begin
     Repo.Free;
   end;
 end;
+
+{ A submodule the pull added whose own could not be cloned: what is left
+  is that one, at the commit recorded for it then. }
+procedure TSubmodulesTest.TestPullAddedBreaksOff;
+var
+  UpN, UpLib, Super, Clone, Lib, Pending, Wanted: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpN := NewUp('upn');
+  UpLib := NewUp('uplib');
+  Git(UpLib, ['submodule', 'add', '-q', UpN, 'nested']);
+  Git(UpLib, ['commit', '-q', '-m', 'add nested']);
+  Wanted := HeadOf(UpN);
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Lib := Clone + PathDelim + 'lib';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  AssertTrue('its remote gone', RenameFile(UpN, UpN + '-away'));
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertTrue('could not be cloned', Repo.SubmoduleError <> '');
+    Pending := Repo.SubmodulePending;
+    AssertEquals('lib/nested', PendingSubmodules(Pending));
+    AssertTrue(RenameFile(UpN + '-away', UpN));
+    CommitFile(UpN, 'a.txt', 'second');
+    Git(Lib, ['update-index', '--cacheinfo', '160000,' + HeadOf(UpN) + ',nested']);
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Pending));
+    AssertEquals('another is recorded', 'lib/nested', Repo.SubmodulesStale);
+    AssertFalse('left', FileExists(Lib + PathDelim + 'nested' + PathDelim + 'a.txt'));
+    Git(Lib, ['update-index', '--cacheinfo', '160000,' + Wanted + ',nested']);
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Pending));
+    AssertEquals(Wanted, HeadOf(Lib + PathDelim + 'nested'));
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ Paths with a line break: a and b\nc for a\nb and c are others, though
+  their lines are the same. }
+procedure TSubmodulesTest.TestPullLineBreakPaths;
+{$IFDEF UNIX}
+var
+  Up, Super, Clone: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  Up := NewUp('up');
+  Super := IncludeTrailingPathDelimiter(FDir) + 'super';
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  ForceDirectories(Super);
+  Git(Super, ['init', '-q']);
+  Git(Super, ['submodule', 'add', '-q', '--name', 'one', Up, 'a']);
+  Git(Super, ['submodule', 'add', '-q', '--name', 'two', Up, 'b'#10'c']);
+  Git(Super, ['commit', '-q', '-m', 'add both']);
+  Git(FDir, ['clone', '-q', '--recurse-submodules', Super, Clone]);
+  Git(Super, ['mv', 'a', 'a'#10'b']);
+  Git(Super, ['mv', 'b'#10'c', 'c']);
+  Git(Super, ['commit', '-q', '-m', 'rename both']);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals(Repo.SubmoduleError, '', Repo.SubmoduleError);
+    AssertTrue('c', FileExists(Clone + '/c/a.txt'));
+    AssertTrue('a and b', FileExists(Clone + '/a'#10'b/a.txt'));
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('no name has a line break on Windows');
+end;
+{$ENDIF}
 
 procedure TSubmodulesTest.TestParseConfig;
 var

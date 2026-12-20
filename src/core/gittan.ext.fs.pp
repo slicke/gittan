@@ -145,6 +145,9 @@ function ExtIsPathPattern(const AEntry: string): boolean;
 var
   Pattern: string;
 begin
+  { A NUL would end it for who reads it and for the system, not here. }
+  if Pos(#0, AEntry) > 0 then
+    Exit(False);
   ExtSplitPathEntry(AEntry, Pattern);
   { ~name, another user's home in a shell, is not expanded here. }
   Result := IsAbsolute(ExpandHome(Pattern));

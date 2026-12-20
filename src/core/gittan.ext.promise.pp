@@ -321,6 +321,9 @@ begin
   begin
     if Assigned(APump) then
       APump;
+    { The user quit meanwhile, which waits for nothing. }
+    if ExtHost.Terminated then
+      Break;
     Sleep(2);
   end;
   Result := WorkCount = 0;

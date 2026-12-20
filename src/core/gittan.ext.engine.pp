@@ -120,6 +120,7 @@ TExtContextInfo = record
   Paths: TStringArray;       // @paths: the files and folders Gittan.fs may use
   Unasked: string;           // what it uses that @perms leaves out (ExtUnaskedUses)
   Generation: QWord;         // a number of its own, never reused, unlike Ctx's address
+  Dropping: boolean;         // failed to load: what is left queued of it starts nothing
   { A module entry's text as it was read and hashed, until the module
     loader takes it in place of the file: the import() that loads it is
     a job, which a PumpJobs with jobs of others queued before it may not
@@ -616,6 +617,9 @@ public
         A context made after another has a new number even when it got
         the freed one's address, so a caller keeps it to tell a reload. }
   function GenerationForContext(ctx: JSContext): QWord;
+    {** Whether the extension owning @code(ctx) may start something: it is
+        loaded, or loading, and not being dropped. }
+  function ContextLive(ctx: JSContext): boolean;
     {** What the extension owning @code(ctx) was granted; [] for none. }
   function GrantedForContext(ctx: JSContext): TExtPermSet;
   function ContextInScope(ctx: JSContext; const ARoot, ARemoteUrls: string): boolean;
@@ -2487,6 +2491,18 @@ begin
       Exit(FExtContexts[i]^.Generation);
 end;
 
+function TGittanExtEngine.ContextLive(ctx: JSContext): boolean;
+var
+  i: integer;
+begin
+  Result := False;
+  if (ctx = nil) or (not Assigned(FExtContexts)) then
+    Exit;
+  for i := 0 to FExtContexts.Count - 1 do
+    if (FExtContexts[i] <> nil) and (FExtContexts[i]^.Ctx = ctx) then
+      Exit(not FExtContexts[i]^.Dropping);
+end;
+
 function TGittanExtEngine.ModuleRootForContext(ctx: JSContext): string;
 var
   i: integer;
@@ -2616,6 +2632,7 @@ begin
   if i < 0 then
     Exit;
   ctx := Ext^.Ctx;
+  Ext^.Dropping := True;
   FRegistry.RemoveContext(ctx);
   FRegistry.RemoveSettingsOf(Ext^.ExtId);
   DropTimersOf(ctx);
@@ -2796,6 +2813,7 @@ begin
   Info^.Granted := Granted;
   Inc(FContextGeneration);
   Info^.Generation := FContextGeneration;
+  Info^.Dropping := False;
   Info^.ParseFn := JS_UNDEFINED;
   globalObj := JS_GetGlobalObject(ctx);
   jsonObj := JS_GetPropertyStr(ctx, globalObj, 'JSON');

@@ -412,6 +412,7 @@ begin
   AssertTrue(ExtIsPathPattern('~'));
   AssertTrue(ExtIsPathPattern('~/notes (read)'));
   AssertFalse('not expanded', ExtIsPathPattern('~notes'));
+  AssertFalse('a NUL', ExtIsPathPattern('~/notes'#0'/../private'));
 end;
 
 { What git runs, its hooks and what its config names, is written only

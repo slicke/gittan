@@ -105,6 +105,13 @@ begin
     AssertFalse('a FIFO', ReadPlainFileBytes(Dir + 'fifo', 100, Bytes));
     AssertEquals(0, FpSymlink(PChar(Dir + 'fifo'), PChar(Dir + 'tofifo')));
     AssertFalse('a link to a FIFO', ReadPlainFileBytes(Dir + 'tofifo', 100, Bytes));
+    {$IFDEF LINUX}
+    { Its size is 0. }
+    AssertTrue('of /proc', ReadPlainFileBytes('/proc/version', 4096, Bytes));
+    AssertEquals('Linux', Copy(Bytes, 1, 5));
+    AssertFalse('over the limit', ReadPlainFileBytes('/proc/version', 4, Bytes));
+    AssertEquals('', Bytes);
+    {$ENDIF}
     {$ENDIF}
   finally
     RemoveTree(Dir);
@@ -290,6 +297,9 @@ begin
   AssertTrue(DecodeWideText(#0#10#0'a', Text, Enc));
   AssertEquals('UTF-16BE', Enc);
   AssertEquals(#10'a', Text);
+  AssertTrue(DecodeWideText(#0#1#4#0, Text, Enc));
+  AssertEquals('of both orders the one with a character', 'UTF-32BE', Enc);
+  AssertEquals('U+10400', #$F0#$90#$90#$80, Text);
   AssertFalse('a NUL character', DecodeWideText(Le16('ab') + #0#0 + Le16('cd'), Text, Enc));
   AssertFalse('odd length', DecodeWideText(Le16('ab') + 'c', Text, Enc));
   AssertFalse('plain ASCII', DecodeWideText('hello', Text, Enc));

@@ -424,6 +424,18 @@ begin
     ExtUnaskedUses('f(... Gittan.fs.x);', []));
   AssertEquals('typeof of it in brackets, then a member', 'Gittan.fs needs fs',
     ExtUnaskedUses('typeof(Gittan.fs).readText;', []));
+  AssertEquals('a name that ends in it, beyond ASCII', '',
+    ExtUnaskedUses('const αGittan = {fs: {x: 1}}; αGittan.fs.x; Gittan.fså;', []));
+  AssertEquals('after a byte order mark', 'Gittan.fs needs fs',
+    ExtUnaskedUses(#$EF#$BB#$BF'Gittan.fs.x;', []));
+  AssertEquals('after a blank beyond ASCII', 'Gittan.fs needs fs',
+    ExtUnaskedUses('f('#$C2#$A0'Gittan.fs'#$C2#$A0');', []));
+  AssertEquals('permissions of its own guards nothing', 'Gittan.net needs net',
+    ExtUnaskedUses('const permissions = new Set(["net"]); if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('permissions taken from Gittan guards it', '',
+    ExtUnaskedUses('const { permissions } = Gittan; if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('or by its name', '',
+    ExtUnaskedUses('const permissions = Gittan.permissions; if (permissions.has("net")) Gittan.net.fetch(u);', []));
   AssertEquals('nor are the dots of a spread', 'Gittan.fs needs fs',
     ExtUnaskedUses('f(...Gittan.fs.x);', []));
   AssertEquals('typeof a member of it guards nothing', 'Gittan.fs needs fs',

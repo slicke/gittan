@@ -414,6 +414,8 @@ type
     function SubmoduleDir(const ARel: string): string;
     function UpdateMoved(const ARel, APath, AHash, ATarget: string; ADepth: integer): boolean;
     function FinishAdded(const ARel: string; AOnly: TStrings; ADepth: integer): boolean;
+    function NoteUnfinished(const ARel: string; AOnly: TStrings; ADepth: integer): boolean;
+    procedure NoteBroken(const ARel: string; AOnly: TStrings; ADepth: integer);
   public
     {** Opens the repository that contains ADir. Returns false, with the git
       message in Error, when ADir is not inside a work tree. }
@@ -1924,9 +1926,10 @@ function RemoteUrlsHold(const AUrls, ARepoPath: string): boolean;
 {** The bytes of the file at AFull itself, never those of a file it is
   a link to: False for a symbolic link (on Windows a junction too),
   also one put in the file's place between a look at it and this read,
-  for what is not a plain file (a FIFO, a device; on Unix) and for a
-  file that cannot be read. }
-function ReadOwnBytes(const AFull: string; out ABytes: RawByteString): boolean;
+  for what is not a plain file (a FIFO, a device; on Unix), for one of
+  more than AMaxBytes and for a file that cannot be read. }
+function ReadOwnBytes(const AFull: string; out ABytes: RawByteString;
+  AMaxBytes: int64 = High(int64)): boolean;
 
 {** What tells whether the file at AFull is still what it was, for a
   file of a commit to make: its mode and what it holds (a fast hash of
@@ -5008,12 +5011,12 @@ end;
   that handle; a reparse point that is no link (a file of a cloud
   folder) is opened again the usual way, and read when that is the
   same file. }
-function ReadOwnBytes(const AFull: string; out ABytes: RawByteString): boolean;
+function ReadOwnBytes(const AFull: string; out ABytes: RawByteString;
+  AMaxBytes: int64): boolean;
 {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
 var
   Fd: cint;
   Opened, Named: Stat;
-  Stream: THandleStream;
 begin
   ABytes := '';
   Result := False;
@@ -5030,17 +5033,7 @@ begin
       FpS_ISLNK(Named.st_mode) or (Named.st_ino <> Opened.st_ino) or
       (Named.st_dev <> Opened.st_dev) then
       Exit;
-    Stream := THandleStream.Create(Fd);
-    try
-      SetLength(ABytes, Stream.Size);
-      if Length(ABytes) > 0 then
-        Stream.ReadBuffer(ABytes[1], Length(ABytes));
-      Result := True;
-    except
-      on Exception do
-        ABytes := '';
-    end;
-    Stream.Free;
+    Result := ReadPlainHandleBytes(Fd, AMaxBytes, ABytes);
   finally
     FpClose(Fd);
   end;
@@ -5071,6 +5064,8 @@ var
     Stream := THandleStream.Create(AHandle);
     try
       try
+        if Stream.Size > AMaxBytes then
+          Exit;
         SetLength(ABytes, Stream.Size);
         if Length(ABytes) > 0 then
           Stream.ReadBuffer(ABytes[1], Length(ABytes));
@@ -7688,7 +7683,7 @@ begin
     if not Result or not FileExists(FullPath('.gitmodules')) then
       Exit;
     if LinksRead and IndexGitlinks(FRoot, KnownAfter, RecordedAfter) and
-      (KnownAfter.Text = Known.Text) and (RecordedAfter.Text = Recorded.Text) then
+      KnownAfter.Equals(Known) and RecordedAfter.Equals(Recorded) then
       Exit;
     { Without the state before, every submodule not initialized would
       pass for one the pull added, and one the user moved for one it
@@ -7783,9 +7778,11 @@ begin
       Result := RunRemote(Concat(['-C', Dir, '--literal-pathspecs',
         'submodule', 'update', '--init', '--recursive', '--progress', '--'],
         Added.ToStringArray));
-    if not Result then
+    if ANoteOnly then
       for i := 0 to Added.Count - 1 do
         AddPending('A', ARel, Added[i], '', RecordedCommit(Dir, Added[i]))
+    else if not Result then
+      NoteBroken(ARel, Added, ADepth)
     else if Added.Count > 0 then
       NoteSkipped(ARel, Added, ADepth);
     { After a failure the rest is only noted. }
@@ -7966,7 +7963,7 @@ begin
         Result := FollowSubmodules(JoinRel(ARel, APath), NestAt, NestHashes, NestKnown,
           ADepth + 1)
       else if not (Listed and IndexGitlinks(Sub, After, AfterRecorded) and
-        (After.Text = NestKnown.Text) and (AfterRecorded.Text = NestRecorded.Text)) then
+        After.Equals(NestKnown) and AfterRecorded.Equals(NestRecorded)) then
       begin
         { Which of them were the user's elsewhere is not known: none is
           touched, now or later. }
@@ -7999,6 +7996,56 @@ begin
   if not IsAbsolutePath(Output) then
     Output := IncludeTrailingPathDelimiter(ADir) + Output;
   Result := not FileExists(Output);
+end;
+
+{ Notes what is not checked out yet of the submodules AOnly of ARel
+  (every one for nil), at any depth, each with the commit recorded for it
+  now: one whose checkout broke off below it is not looked through again
+  when it is gone on with, where another may be recorded by then. False
+  when they cannot be read. }
+function TGittanRepo.NoteUnfinished(const ARel: string; AOnly: TStrings;
+  ADepth: integer): boolean;
+var
+  Known: TStringList;
+  Items: TSubmoduleStatuses;
+  Item: TSubmoduleStatus;
+  Dir, Rel, Err: string;
+begin
+  Dir := SubmoduleDir(ARel);
+  if (ADepth > MaxSubmoduleDepth) or
+    not FileExists(IncludeTrailingPathDelimiter(Dir) + '.gitmodules') then
+    Exit(True);
+  Known := TStringList.Create;
+  try
+    Result := ReadSubmodules(Dir, Items, Known, Err);
+    if not Result then
+      Exit;
+    for Item in Items do
+    begin
+      if (AOnly <> nil) and (AOnly.IndexOf(Item.Path) < 0) then
+        Continue;
+      Rel := JoinRel(ARel, Item.Path);
+      if (Item.Mark = '-') or ((Item.Mark = '+') and NeverCheckedOut(SubmoduleDir(Rel))) then
+        AddPending('A', ARel, Item.Path, '', RecordedCommit(Dir, Item.Path))
+      else if (Item.Mark = ' ') and not NoteUnfinished(Rel, nil, ADepth + 1) then
+        AddPending('A', ARel, Item.Path, '', Item.Hash);
+    end;
+  finally
+    Known.Free;
+  end;
+end;
+
+{ After an update of the submodules AOnly of ARel, which a pull added,
+  that failed: what is left of them, or all of them when that is not
+  known or it failed with all checked out, as by a hook. }
+procedure TGittanRepo.NoteBroken(const ARel: string; AOnly: TStrings; ADepth: integer);
+var
+  Before, Path: string;
+begin
+  Before := FSubmodulePending;
+  if not NoteUnfinished(ARel, AOnly, ADepth) or (FSubmodulePending = Before) then
+    for Path in AOnly do
+      AddPending('A', ARel, Path, '', RecordedCommit(SubmoduleDir(ARel), Path));
 end;
 
 { Goes on with the submodules AOnly of ARel (every one for nil), which a
@@ -8049,14 +8096,12 @@ begin
       begin
         Result := RunRemote(['-C', Sub, '--literal-pathspecs', 'submodule', 'update', '--init',
           '--recursive', '--progress', '--', Item.Path]);
+        Only.Clear;
+        Only.Add(Item.Path);
         if Result then
-        begin
-          Only.Clear;
-          Only.Add(Item.Path);
-          NoteSkipped(ARel, Only, ADepth);
-        end
+          NoteSkipped(ARel, Only, ADepth)
         else
-          AddPending('A', ARel, Item.Path, '', RecordedCommit(Sub, Item.Path));
+          NoteBroken(ARel, Only, ADepth);
       end
       else if Item.Mark = ' ' then
       begin
@@ -12406,7 +12451,7 @@ var
   Data: RawByteString;
   Output, Err, Target, Mode, Line: string;
   Size: int64;
-  Missing, Wide: boolean;
+  Missing, Wide, HadLeft: boolean;
   Raw: TStringList;
   Args: array of string;
   Status, i: integer;
@@ -12433,6 +12478,7 @@ begin
     Exit(False);
   DiffSides(Sides[0], Sides[1]);
   Wide := False;
+  HadLeft := False;
   for i := 0 to 1 do
   begin
     Texts[i] := '';
@@ -12452,8 +12498,16 @@ begin
         Continue;
       if Mode = '120000' then
         Exit(False);
+      HadLeft := i = 0;
     end
     else if IsAbsent(APath) then
+      Continue
+    { Taken out of the index and left on the disk: git has it deleted. One
+      the left side does not have either is untracked, and new. }
+    else if HadLeft and not RunGit(FRoot, ['--literal-pathspecs', 'ls-files', '-z', '--',
+      APath], Output, CompareIndex) then
+      Exit(False)
+    else if HadLeft and (Output = '') then
       Continue
     else if LinkTargetAt(FullPath(APath), Target) then
       Exit(False);
@@ -12464,8 +12518,9 @@ begin
       if not FileBlob(APath, Sides[i], Data) then
         Exit(False);
     end
-    { No more than that of it, though it grew since it was asked. }
-    else if ReadPlainFileBytes(FullPath(APath), MaxDecodedBytes, Data) then
+    { No more than that of it, though it grew since it was asked, nor of
+      what a link put there since leads to. }
+    else if ReadOwnBytes(FullPath(APath), Data, MaxDecodedBytes) then
       ResolveLfsPointer(Self, Data)
     else
       Exit(False);

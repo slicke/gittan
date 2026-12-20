@@ -18,8 +18,10 @@ type
   TExtLoaderTest = class(TTestCase)
   private
     { What the tasks of the extension that throws (late) have under way and
-      wrote, and what the others wrote. }
-    FEntered, FWorking, FWrites, FLateWrites: longint;
+      wrote, and what the others wrote. Every test's: the engine keeps the
+      first test's tasks by their names. }
+    class var FEntered, FWorking, FWrites, FLateWrites: longint;
+  private
     FHost: TFakeExtHost;
     FDir: string;
     FSettings: TGittanSettings;
@@ -37,6 +39,7 @@ type
     function LateTask(const ctx: PJSContext; const func: string;
       const params: JSParameters; out res: JSValueVal): boolean;
     procedure AwaitEntered;
+    procedure PumpEngine;
     function SlowTask(const ctx: PJSContext; const func: string;
       const params: JSParameters; out res: JSValueVal): boolean;
   protected
@@ -53,6 +56,7 @@ type
     procedure TestReloadPicksUpEdits;
     procedure TestScriptErrorListed;
     procedure TestThrowDropsWhatWasRegistered;
+    procedure TestThrowStartsNoMore;
     procedure TestThrowEndsItsWork;
     procedure TestCaseTwinRefused;
     procedure TestCaseTwinWithEqualsRefused;
@@ -225,6 +229,42 @@ begin
     ExtEndWork;
   end;
   Result := True;
+end;
+
+procedure TExtLoaderTest.PumpEngine;
+begin
+  TGittanExtEngine.Instance.PumpJobs;
+end;
+
+{ What an extension that threw had queued runs while its work is waited
+  for, and starts nothing more. }
+procedure TExtLoaderTest.TestThrowStartsNoMore;
+begin
+  FWrites := 0;
+  FLateWrites := 0;
+  FEntered := 0;
+  ExtWatchdogMs := 60000;
+  try
+    { More jobs than the load runs: the last of them comes in the wait. }
+    Put('b.js', '/* @name Bee */ lateTask(); lateTask(); Gittan.confirm("entered");' +
+      ' for (var i = 0; i < 100; i++) Promise.resolve().then(function () {' +
+      ' var e = Date.now() + 1; while (Date.now() < e); });' +
+      ' Promise.resolve().then(function () { try { workTask(); Gittan.alert("began"); }' +
+      ' catch (e) { Gittan.alert("refused"); } });' +
+      ' throw new Error("late");');
+    FLoader.OnProvision := @AddWorkTask;
+    FHost.OnConfirm := @AwaitEntered;
+    FHost.OnPump := @PumpEngine;
+    FLoader.Load;
+    FHost.OnPump := nil;
+    FHost.OnConfirm := nil;
+    AssertEquals('what it had begun landed', 2, FLateWrites);
+    AssertTrue('it began no more: ' + FHost.Alerts.CommaText,
+      (FHost.Alerts.IndexOf('refused') >= 0) and (FHost.Alerts.IndexOf('began') < 0));
+    AssertEquals('nor wrote', 0, FWrites);
+  finally
+    ExtWatchdogMs := 10000;
+  end;
 end;
 
 { What an extension that throws began on the disk changes nothing once it

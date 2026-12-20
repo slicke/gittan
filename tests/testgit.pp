@@ -6590,6 +6590,12 @@ begin
     WriteFile('w.txt', #$FF#$FE + 'a'#0#1#$24#10#0);
     AssertTrue('control: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
     AssertEquals('-a'#$E2#$90#$81'|+a'#$E2#$90#$81'|', Joined(Lines));
+    { Out of the index and still on the disk: deleted, to git. }
+    Git(['rm', '-q', '--cached', 'w.txt']);
+    AssertTrue('out of the index: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False,
+      Lines, Enc));
+    AssertEquals('-a'#$E2#$90#$81'|', Joined(Lines));
+    Git(['reset', '-q']);
     { A link committed, and a file of text in its place. }
     WriteFile('target', 'w.txt');
     Id := Trim(Git(['hash-object', '-w', 'target']));

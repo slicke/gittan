@@ -320,6 +320,43 @@ begin
   Result := C in [' ', #9, #10, #11, #12, #13];
 end;
 
+const
+  { What is whitespace to JavaScript beyond ASCII, a byte order mark with
+    it. }
+  WideBlanks: array[0..18] of string = (#$C2#$A0, #$EF#$BB#$BF, #$E1#$9A#$80,
+    #$E2#$80#$80, #$E2#$80#$81, #$E2#$80#$82, #$E2#$80#$83, #$E2#$80#$84, #$E2#$80#$85,
+    #$E2#$80#$86, #$E2#$80#$87, #$E2#$80#$88, #$E2#$80#$89, #$E2#$80#$8A, #$E2#$80#$A8,
+    #$E2#$80#$A9, #$E2#$80#$AF, #$E2#$81#$9F, #$E3#$80#$80);
+
+{ Whether the character that ends before AAt, or with AAfter the one that
+  starts there, is of an identifier: a letter beyond ASCII is one too. }
+function IdentBeside(const ASource: string; AAt: integer; AAfter: boolean): boolean;
+var
+  Blank: string;
+  C: char;
+begin
+  if AAfter then
+  begin
+    if AAt > Length(ASource) then
+      Exit(False);
+    C := ASource[AAt];
+  end
+  else
+  begin
+    if AAt < 2 then
+      Exit(False);
+    C := ASource[AAt - 1];
+  end;
+  if C < #128 then
+    Exit(IsIdentChar(C));
+  for Blank in WideBlanks do
+    if AAfter and (Copy(ASource, AAt, Length(Blank)) = Blank) or
+      not AAfter and (AAt > Length(Blank)) and
+      (Copy(ASource, AAt - Length(Blank), Length(Blank)) = Blank) then
+      Exit(False);
+  Result := True;
+end;
+
 { Whether a name of its own starts at AAt: no identifier character before
   it, and no dot, which would make it a member of something else
   (panel.Gittan, with whitespace around the dot too) unless it is the
@@ -328,7 +365,7 @@ function StartsName(const ASource: string; AAt: integer): boolean;
 var
   Dot: integer;
 begin
-  Result := (AAt = 1) or not IsIdentChar(ASource[AAt - 1]);
+  Result := not IdentBeside(ASource, AAt, False);
   Dot := AAt - 1;
   while (Dot > 0) and IsSpaceChar(ASource[Dot]) do
     Dec(Dot);
@@ -346,8 +383,7 @@ begin
   while At > 0 do
   begin
     After := At + Length(AWord);
-    if StartsName(ASource, At) and
-      ((After > Length(ASource)) or not IsIdentChar(ASource[After])) then
+    if StartsName(ASource, At) and not IdentBeside(ASource, After, True) then
       Exit(True);
     At := PosEx(AWord, ASource, At + 1);
   end;
@@ -380,8 +416,7 @@ begin
     Inc(At, Length(Part));
   end;
   Last := AParts[High(AParts)];
-  Result := (At > Length(ASource)) or not IsIdentChar(Last[Length(Last)]) or
-    not IsIdentChar(ASource[At]);
+  Result := not IsIdentChar(Last[Length(Last)]) or not IdentBeside(ASource, At, True);
   if Result and AWhole then
   begin
     while (At <= Length(ASource)) and IsSpaceChar(ASource[At]) do
@@ -407,9 +442,9 @@ begin
   Result := False;
 end;
 
-{ Whether ASource asks Gittan.permissions.has, or permissions.has as
-  imported, for AGroup, in any quotes and spacing. }
-function HasPermissionGuard(const ASource, AGroup: string): boolean;
+{ Whether ASource asks Gittan.permissions.has for AGroup, or with ABare
+  permissions.has, in any quotes and spacing. }
+function HasPermissionGuard(const ASource, AGroup: string; ABare: boolean): boolean;
 const
   Quotes = '"''`';
 var
@@ -420,7 +455,7 @@ begin
   begin
     Arg := Quotes[i] + AGroup + Quotes[i];
     if HasSequence(ASource, ['Gittan', '.', 'permissions', '.', 'has', '(', Arg, ')']) or
-      HasSequence(ASource, ['permissions', '.', 'has', '(', Arg, ')']) then
+      (ABare and HasSequence(ASource, ['permissions', '.', 'has', '(', Arg, ')'])) then
       Exit(True);
   end;
   Result := False;
@@ -557,15 +592,21 @@ var
   NS: TExtNamespacePerm;
   Imports: TStringArray;
   Name, Member: string;
-  Used: boolean;
+  Used, Bare: boolean;
 begin
   Result := '';
   Imports := GittanImports(ASource);
+  { permissions is Gittan's when it is imported or taken from Gittan; a
+    script may have a set of its own by that name. }
+  Bare := HasSequence(ASource, ['permissions', '=', 'Gittan', '.', 'permissions'], True) or
+    HasSequence(ASource, ['}', '=', 'Gittan'], True);
+  for Name in Imports do
+    Bare := Bare or (Name = 'permissions');
   for NS in ExtNamespacePerms do
   begin
     if NS.Perm in ARequested then
       Continue;
-    if HasPermissionGuard(ASource, PermGroupName[NS.Perm]) then
+    if HasPermissionGuard(ASource, PermGroupName[NS.Perm], Bare) then
       Continue;
     Member := 'Gittan.' + NS.Name;
     if HasSequence(ASource, ['typeof', 'Gittan', '.', NS.Name], True) or

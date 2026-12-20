@@ -222,22 +222,34 @@ function ReadPlainHandleBytes(AHandle: THandle; AMaxBytes: Int64;
   out ABytes: RawByteString): boolean;
 var
   Info: Stat;
-  Stream: THandleStream;
+  Got: Int64;
+  n: TSsize;
 begin
   ABytes := '';
   Result := False;
   if (FpFStat(AHandle, Info) <> 0) or not FpS_ISREG(Info.st_mode) or
     (Info.st_size > AMaxBytes) then
     Exit;
-  Stream := THandleStream.Create(AHandle);
-  try
-    ABytes := ReadStreamBytes(Stream, Info.st_size);
-    Result := True;
-  except
-    on Exception do
-      ABytes := '';
-  end;
-  Stream.Free;
+  { To its end, not to its size: the files of /proc say they are empty,
+    those of /sys that they hold a page. }
+  SetLength(ABytes, Info.st_size + 1);
+  Got := 0;
+  repeat
+    if Got = Length(ABytes) then
+      SetLength(ABytes, Got * 2 + 4096);
+    n := Length(ABytes) - Got;
+    if n > 1 shl 30 then
+      n := 1 shl 30;
+    n := FpRead(AHandle, ABytes[Got + 1], n);
+    if (n < 0) and (fpgeterrno = ESysEINTR) then
+      Continue;
+    if n > 0 then
+      Inc(Got, n);
+  until (n <= 0) or (Got > AMaxBytes);
+  Result := (n = 0) and (Got <= AMaxBytes);
+  if not Result then
+    Got := 0;
+  SetLength(ABytes, Got);
 end;
 {$ENDIF}
 
@@ -679,33 +691,27 @@ begin
     if (Len mod 4 = 0) and (Sniff >= 4) then
     begin
       Sniff := Sniff - Sniff mod 4;
-      Found := True;
-      i := 0;
-      while Found and (i < Sniff) do
-      begin
-        if (b[i + 3] <> 0) or (b[i + 2] > $10) then
-          Found := False;
-        Inc(i, 4);
-      end;
-      if Found then
-        Kind := wkUtf32LE
-      else
+      { Short ones may pass for both, 00 01 04 00, with a character in one
+        of them alone. }
+      for Kind := wkUtf32LE to wkUtf32BE do
       begin
         Found := True;
         i := 0;
         while Found and (i < Sniff) do
         begin
-          if (b[i] <> 0) or (b[i + 1] > $10) then
-            Found := False;
+          if Kind = wkUtf32LE then
+            Found := (b[i + 3] = 0) and (b[i + 2] <= $10)
+          else
+            Found := (b[i] = 0) and (b[i + 1] <= $10);
           Inc(i, 4);
         end;
         if Found then
-          Kind := wkUtf32BE;
-      end;
-      if Found then
-      begin
-        DecodeWide(ABytes, 1, Sniff, Kind, False, Dummy, Count, Printable);
-        Found := Printable >= Count * WidePrintable;
+        begin
+          DecodeWide(ABytes, 1, Sniff, Kind, False, Dummy, Count, Printable);
+          Found := Printable >= Count * WidePrintable;
+        end;
+        if Found then
+          Break;
       end;
     end;
     if not Found and (Len mod 2 = 0) then
