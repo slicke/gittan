@@ -2388,7 +2388,7 @@ type
     procedure MenuGoToRepoSymbolClick(Sender: TObject);
     procedure SymbolBarPick(Sender: TObject; AIndex: integer);
     procedure SymbolBarClose(Sender: TObject);
-    procedure SymbolBarVisibleChange(Sender: TObject);
+    procedure TopRowVisibleChange(Sender: TObject);
     procedure EditMouseMove(Sender: TObject; Shift: TShiftState; X, Y: integer);
     procedure EditMouseLeave(Sender: TObject);
     procedure HoverLookup(Ed: TATSynEdit; const Word: string);
@@ -5278,7 +5278,8 @@ begin
   FSymbolBar.Visible := False;
   FSymbolBar.OnPick := @SymbolBarPick;
   FSymbolBar.OnClose := @SymbolBarClose;
-  FSymbolBar.OnVisibleChange := @SymbolBarVisibleChange;
+  FSymbolBar.OnVisibleChange := @TopRowVisibleChange;
+  FHeader.AddHandlerOnVisibleChanged(@TopRowVisibleChange);
   { The time-lapse bar sits under the editor while a time-lapse plays. }
   FTimelapseBar := TGittanTimelapseBar.Create(Self);
   FTimelapseBar.Parent := EditorPanel;
@@ -6724,7 +6725,7 @@ begin
   PlaceUnderTitleBar;
 end;
 
-procedure TRepoFrame.SymbolBarVisibleChange(Sender: TObject);
+procedure TRepoFrame.TopRowVisibleChange(Sender: TObject);
 begin
   PlaceUnderTitleBar;
 end;
@@ -6753,6 +6754,7 @@ begin
     begin
       FBanner.BorderSpacing.Top := FTitleBarHeight;
       FBanner.Top := 0;
+      FHeader.Top := FBanner.Height;
       FHeader.BorderSpacing.Top := 0;
       FSummaryBox.BorderSpacing.Top := 0;
     end
