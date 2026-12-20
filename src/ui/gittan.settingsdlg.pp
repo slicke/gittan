@@ -434,6 +434,7 @@ type
       settings are generated into (ShowExtInfo), each control's Tag an
       index into FExtDefs; the lists are the caller's (TSettingsValues). }
     FExtList: TCheckListBox;
+    FExtInfoBox: TScrollBox;
     FExtInfo: TLabel;
     FExtResetBtn, FExtFolderBtn, FExtReloadBtn: TButton;
     FExtReload: TSettingsExtReload;
@@ -813,8 +814,18 @@ begin
   FExtList.Height := Scale96ToForm(110);
   FExtList.OnSelectionChange := @ExtListSelect;
   Place(FExtList, 8);
-  FExtInfo := AddLabel('', 8);
+  { As high as its text, up to where it scrolls: many paths would push
+    the buttons off the screen. }
+  FExtInfoBox := TScrollBox.Create(Self);
+  FExtInfoBox.BorderStyle := bsNone;
+  FExtInfoBox.HorzScrollBar.Visible := False;
+  FExtInfoBox.AutoSize := True;
+  FExtInfoBox.Constraints.MaxHeight := Scale96ToForm(150);
+  Place(FExtInfoBox, 8);
+  FBox := FExtInfoBox;
+  FExtInfo := AddLabel('', 0);
   FExtInfo.WordWrap := True;
+  FBox := FExtPage;
   Row := AddRow(8);
   FExtFolderBtn := TButton.Create(Self);
   FExtFolderBtn.Caption := rsExtOpenFolder;
@@ -1293,6 +1304,7 @@ begin
   if not Info.Loaded and (Info.Error <> '') then
     About := About + LineEnding + Format(rsExtNotLoaded, [Info.Error]);
   FExtInfo.Caption := About;
+  FExtInfoBox.VertScrollBar.Position := 0;
   FExtResetBtn.Enabled := Info.Requested * PermPromptable <> [];
   if (FExtResets <> nil) and (FExtResets.IndexOf(Info.Id) >= 0) then
     FExtResetBtn.Enabled := False;

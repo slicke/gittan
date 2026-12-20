@@ -1316,6 +1316,8 @@ end;
   store by hand. }
 procedure TGitRepoTest.TestLfsFiles;
 var
+  Lines: TStringList;
+  Enc: string;
   OldOid, NewOid: string;
   Data: RawByteString;
   Size: int64;
@@ -1404,6 +1406,27 @@ begin
   AssertEquals('old'#0'image', Data);
   AssertTrue(FRepo.FileBlob('art.psd', '', Data));
   AssertEquals('new'#0'img', Data);
+  { By the object's own size, whatever the pointer gives. }
+  Store(OldOid, 'larger than the 9 of its pointer');
+  Store(NewOid, 'larger than the 7 of its pointer');
+  AssertFalse('a commit''s', FRepo.FileBlob('art.psd', 'HEAD', Data, 9));
+  AssertEquals('', Data);
+  AssertFalse('the work tree''s', FRepo.FileBlob('art.psd', '', Data, 9));
+  AssertEquals('', Data);
+  AssertTrue('as large as may be', FRepo.FileBlob('art.psd', 'HEAD', Data, 32));
+  AssertEquals(32, Length(Data));
+  { Text on both sides, read through the pointers. }
+  Store(OldOid, #$FF#$FE'a'#0#10#0);
+  Store(NewOid, #$FF#$FE'b'#0#10#0);
+  Lines := TStringList.Create;
+  try
+    AssertTrue(FRepo.Error, FRepo.DecodedChanges('art.psd', False, Lines, Enc));
+    AssertEquals('-a|+b|', Joined(Lines));
+  finally
+    Lines.Free;
+  end;
+  Store(OldOid, 'old'#0'image');
+  Store(NewOid, 'new'#0'img');
   AssertTrue(FRepo.FileSize('art.psd', 'HEAD', Size, Missing));
   AssertFalse(Missing);
   AssertTrue(FRepo.FileSize('art.psd', 'HEAD', Size));

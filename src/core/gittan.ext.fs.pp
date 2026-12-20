@@ -318,9 +318,10 @@ end;
   AAnyShare, and else at those of AShares alone: following the links of
   a share's folders asks its server, which an extension granted local
   folders, and no net, is not to reach, whether the path names the share
-  or a link on the way leads to it. }
+  or a link on the way leads to it. AThrough is the first file a ".."
+  was taken back over, '' for none: to the system that is no path. }
 function ResolvePath(const APath: string; AAnyShare: boolean; const AShares: TStringArray;
-  out AReal, AError: string): boolean;
+  out AReal, AError, AThrough: string): boolean;
 
   function ShareRefused(const ARoot: string): boolean;
   var
@@ -345,6 +346,7 @@ begin
   Result := False;
   AReal := '';
   AError := '';
+  AThrough := '';
   if Pos(#0, APath) > 0 then
   begin
     AError := 'a path may hold no NUL';
@@ -370,6 +372,8 @@ begin
       Parts.Delete(0);
       if Part = '..' then
       begin
+        if (AThrough = '') and FileExists(Cur) and not DirectoryExists(Cur) then
+          AThrough := Cur;
         Cur := ParentOf(Cur, Root);
         Continue;
       end;
@@ -410,26 +414,31 @@ begin
 end;
 
 function ExtRealPath(const APath: string; out AReal, AError: string): boolean;
+var
+  Through: string;
 begin
-  Result := ResolvePath(APath, True, nil, AReal, AError);
+  Result := ResolvePath(APath, True, nil, AReal, AError, Through);
 end;
 
 { APath with its folders taken to their real path and its last part as
   it is, so a link there is the link, not where it leads; '' when APath
   ends in no name (/, ., .., ~) or its folder has no real path, or one
-  on a share that AAnyShare and AShares (ResolvePath) leave out. }
-function NamedPath(const APath: string; AAnyShare: boolean; const AShares: TStringArray): string;
+  on a share that AAnyShare and AShares (ResolvePath) leave out. AThrough
+  as ResolvePath has it. }
+function NamedPath(const APath: string; AAnyShare: boolean; const AShares: TStringArray;
+  out AThrough: string): string;
 var
   Path, Name, Dir, Err: string;
 begin
   Result := '';
+  AThrough := '';
   Path := ExpandHome(APath);
   while (Length(Path) > 1) and IsSep(Path[Length(Path)]) do
     SetLength(Path, Length(Path) - 1);
   Name := ExtractFileName(Path);
   if (Name = '') or (Name = '.') or (Name = '..') or not IsAbsolute(Path) then
     Exit;
-  if ResolvePath(ExtractFileDir(Path), AAnyShare, AShares, Dir, Err) then
+  if ResolvePath(ExtractFileDir(Path), AAnyShare, AShares, Dir, Err, AThrough) then
     Result := JoinPath(Dir, Name);
 end;
 
@@ -457,10 +466,13 @@ end;
   path, in AReal, and the rest, from the separator before the part with
   the wildcard on, in AWild; False for one that is not absolute. Apart,
   as a folder on the disk may have a * or a ? in its name, which is no
-  wildcard: only those written in @paths are. }
-function SplitPattern(const APattern: string; out AReal, AWild: string): boolean;
+  wildcard: only those written in @paths are. False too for one on, or
+  leading to, a share that AAnyShare and AShares (ResolvePath) leave
+  out. }
+function SplitPattern(const APattern: string; AAnyShare: boolean; const AShares: TStringArray;
+  out AReal, AWild: string): boolean;
 var
-  Full, Root, Rest, Fixed, Real, Err: string;
+  Full, Root, Rest, Fixed, Real, Err, Through: string;
   Parts: TStringList;
   i: integer;
 begin
@@ -489,7 +501,7 @@ begin
   finally
     Parts.Free;
   end;
-  if not ExtRealPath(Fixed, Real, Err) then
+  if not ResolvePath(Fixed, AAnyShare, AShares, Real, Err, Through) then
     Exit;
   AReal := Slashed(Real);
   Result := AReal <> '';
@@ -513,7 +525,7 @@ begin
     if Share <> '' then
       Result := Concat(Result, [Share]);
     Share := '';
-    if SplitPattern(Pattern, Real, Wild) then
+    if SplitPattern(Pattern, True, nil, Real, Wild) then
       Share := UncRoot(Real);
     if Share <> '' then
       Result := Concat(Result, [Share]);
@@ -654,10 +666,13 @@ begin
     IsWild(Copy(Path, Length(Real) + 1, MaxInt), AWild, ANoCase);
 end;
 
-function ExtPathInScope(const APatterns: TStringArray; const AReal: string;
-  AWrite: boolean): boolean;
+{ ExtPathInScope, with the patterns on, or leading to, a share that
+  AAnyShare and AShares (ResolvePath) leave out for none: no server is
+  asked for them. }
+function InScope(const APatterns: TStringArray; const AReal: string; AWrite, AAnyShare: boolean;
+  const AShares: TStringArray): boolean;
 var
-  Entry, Pattern, Real, Wild, Path, Parent: string;
+  Entry, Pattern, Real, Wild, Path, Parent, Through: string;
   Reals, Wilds: TStringArray;
   i: integer;
   NoCase, InGit: boolean;
@@ -673,7 +688,7 @@ begin
     { As the user read it, not where a link of it leads. }
     if InGit and not HasGitPart(Pattern) then
       Continue;
-    if SplitPattern(Pattern, Real, Wild) then
+    if SplitPattern(Pattern, AAnyShare, AShares, Real, Wild) then
     begin
       Reals := Concat(Reals, [Real]);
       Wilds := Concat(Wilds, [Wild]);
@@ -682,7 +697,7 @@ begin
       where it leads, so the link can be removed or looked at. }
     if not HasWild(Pattern) then
     begin
-      Real := Slashed(NamedPath(Trim(Pattern), True, nil));
+      Real := Slashed(NamedPath(Trim(Pattern), AAnyShare, AShares, Through));
       if Real <> '' then
       begin
         Reals := Concat(Reals, [Real]);
@@ -709,6 +724,15 @@ begin
   until False;
 end;
 
+function ExtPathInScope(const APatterns: TStringArray; const AReal: string;
+  AWrite: boolean): boolean;
+begin
+  Result := InScope(APatterns, AReal, AWrite, True, nil);
+end;
+
+{ Asked for the question, so before anything is granted: of the network
+  shares only those the user's own home folder and files are on are
+  looked at. A pattern on another covers none of them. }
 function ExtPathsRunPrograms(const APatterns: TStringArray): boolean;
 const
   { What git and the shells read as they start, under the home folder. }
@@ -722,7 +746,8 @@ begin
     if not ExtSplitPathEntry(Entry, Pattern) and HasGitPart(Pattern) then
       Exit(True);
   for Name in Files do
-    if ExtRealPath('~/' + Name, Real, Err) and ExtPathInScope(APatterns, Real, True) then
+    if ExtRealPath('~/' + Name, Real, Err) and
+      InScope(APatterns, Real, True, False, [UncRoot(ExpandHome('~')), UncRoot(Real)]) then
       Exit(True);
   Result := False;
 end;
@@ -787,16 +812,26 @@ begin
   end;
 end;
 
+{ Refuses APath when it goes back over the file AThrough (ResolvePath),
+  as the system does. One outside the paths is not told of, as that
+  would say what is there. }
+procedure RefuseThrough(const APatterns: TStringArray; const AOp, APath, AThrough: string);
+begin
+  if (AThrough <> '') and ExtPathInScope(APatterns, AThrough, False) then
+    Refuse(AOp, APath + ' goes through ' + AThrough + ', which is no folder');
+end;
+
 { The real path of APath, in scope for AWrite, or an exception. }
 function ScopedPath(const APatterns, AShares: TStringArray; const AOp, APath: string;
   AWrite: boolean): string;
 var
-  Err: string;
+  Err, Through: string;
 begin
   if APath = '' then
     Refuse(AOp, 'a path is expected');
-  if not ResolvePath(APath, False, AShares, Result, Err) then
+  if not ResolvePath(APath, False, AShares, Result, Err, Through) then
     Refuse(AOp, Err);
+  RefuseThrough(APatterns, AOp, APath, Through);
   if not ExtPathInScope(APatterns, Result, AWrite) then
     RefuseScope(APatterns, AOp, APath, Result, AWrite);
 end;
@@ -1022,7 +1057,7 @@ end;
   folder, as it does to the system: nothing else goes then. }
 procedure RemovePath(const APatterns, AShares: TStringArray; const AOp, APath: string);
 var
-  Path, Name, Dir, Target, Err: string;
+  Path, Name, Dir, Target, Err, Through: string;
   Folder: TExtFolder;
   Entry: TExtEntry;
   FolderOnly: boolean;
@@ -1035,8 +1070,9 @@ begin
   Name := ExtractFileName(Path);
   if (Name = '') or (Name = '.') or (Name = '..') or (Path = '~') then
     Refuse(AOp, APath + ' names no file or folder');
-  if not ResolvePath(ExtractFileDir(Path), False, AShares, Dir, Err) then
+  if not ResolvePath(ExtractFileDir(Path), False, AShares, Dir, Err, Through) then
     Refuse(AOp, Err);
+  RefuseThrough(APatterns, AOp, APath, Through);
   Target := JoinPath(Dir, Name);
   if not ExtPathInScope(APatterns, Target, True) then
     RefuseScope(APatterns, AOp, APath, Target, True);
@@ -1085,8 +1121,11 @@ var
   Shares: TStringArray;
 
   function NameInScope(out AName: string): boolean;
+  var
+    Through: string;
   begin
-    AName := NamedPath(APath, False, Shares);
+    AName := NamedPath(APath, False, Shares, Through);
+    RefuseThrough(APatterns, AOp, APath, Through);
     Result := (AName <> '') and ExtPathInScope(APatterns, AName, False);
   end;
 

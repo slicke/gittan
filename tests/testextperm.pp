@@ -434,6 +434,17 @@ begin
     ExtUnaskedUses('const permissions = new Set(["net"]); if (permissions.has("net")) Gittan.net.fetch(u);', []));
   AssertEquals('permissions taken from Gittan guards it', '',
     ExtUnaskedUses('const { permissions } = Gittan; if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('without blanks', '',
+    ExtUnaskedUses('const {permissions}=Gittan; if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('among others', '',
+    ExtUnaskedUses('const {ui: {toast}, permissions = {}, api} = Gittan;' +
+    ' if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('another name taken', 'Gittan.net needs net',
+    ExtUnaskedUses('const { ui } = Gittan; const permissions = new Set(["net"]);' +
+    ' if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('called something else', 'Gittan.net needs net',
+    ExtUnaskedUses('const {permissions: p, ui: {permissions}} = Gittan;' +
+    ' if (permissions.has("net")) Gittan.net.fetch(u);', []));
   AssertEquals('or by its name', '',
     ExtUnaskedUses('const permissions = Gittan.permissions; if (permissions.has("net")) Gittan.net.fetch(u);', []));
   AssertEquals('nor are the dots of a spread', 'Gittan.fs needs fs',

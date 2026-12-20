@@ -1340,6 +1340,9 @@ type
       none; and the header pill that asks it, or shows the file as
       binary again, -1 for none. }
     FDecoded, FPlainPath: string;
+    { The file Show as Binary was asked of, which is not read as text
+      again until another is shown. }
+    FBinaryPath: string;
     FAsTextPill: integer;
     { The background fetch (umain.remote.inc): its job, apart from
       FRemoteJob so the rest of the form is never busy for it, the timer
@@ -6730,7 +6733,10 @@ begin
   PlaceUnderTitleBar;
 end;
 
-{ The banner is the first alTop control of the panel when shown (Top 0
+{ Runs also as the header or the symbol bar is shown or hidden: one shown
+  while the banner is up has the Top of when it was first, and would come
+  before it, under the title bar.
+  The banner is the first alTop control of the panel when shown (Top 0
   puts it before the header), and takes the strip's height as its own
   spacing so the header under it does not leave a gap. The find bar and
   the symbol bar follow the header in that order (a Top past the panel's
@@ -8671,8 +8677,10 @@ begin
   SaveIndex;
   FSummary.Notice := '';
   FCurrentPath := '';
-  { Show as Text was asked of a path of the previous repository. }
+  { Show as Text or as Binary was asked of a path of the previous
+    repository. }
   FPlainPath := '';
+  FBinaryPath := '';
   { The discards, the keeps and the changes left out of the previous
     repository are not for this one. }
   FDiscards := nil;
@@ -9918,6 +9926,8 @@ begin
   FAsTextPill := -1;
   if APath <> FPlainPath then
     FPlainPath := '';
+  if APath <> FBinaryPath then
+    FBinaryPath := '';
   { Before the diff is read: a write meanwhile makes the stamp an older
     one's, and a jump to a line reads the changes again. }
   FFileStamp := ShownFileStamp(IncludeTrailingPathDelimiter(FRepo.Root) +
@@ -9927,8 +9937,9 @@ begin
     { UTF-16 is text, and so is what the user asked to see as text;
       read only: Discard and Leave Out go by the stat, still binary, and
       there is no Edit (SetChangeActions) or blame. }
-    if Binary and not IsImagePath(APath) and
-      FRepo.DecodedChanges(APath, FPlainPath = APath, Lines, Encoding) then
+    if Binary and not IsImagePath(APath) and (FBinaryPath <> APath) and
+      (FRepo.DecodedChanges(APath, False, Lines, Encoding) or (FPlainPath = APath) and
+      FRepo.DecodedChanges(APath, True, Lines, Encoding)) then
     begin
       Binary := False;
       FDecoded := Encoding;

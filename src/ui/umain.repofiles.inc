@@ -896,9 +896,15 @@ begin
   begin
     Path := FCurrentPath;
     if FView = gvBinary then
-      FPlainPath := Path
+    begin
+      FPlainPath := Path;
+      FBinaryPath := '';
+    end
     else
+    begin
       FPlainPath := '';
+      FBinaryPath := Path;
+    end;
     ShowChanges(Path);
     if (FPlainPath = Path) and (FDecoded = '') then
     begin

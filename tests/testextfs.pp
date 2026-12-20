@@ -47,6 +47,7 @@ type
     procedure TestTildeFile;
     procedure TestGitFolder;
     procedure TestRunsPrograms;
+    procedure TestBackOverFile;
     procedure TestWildInFolderName;
     procedure TestFolderSwapped;
     procedure TestNewFileMode;
@@ -449,6 +450,30 @@ begin
   AssertTrue('a hook', ExtPathsRunPrograms(Arr([P('in/repo/.git/hooks')])));
   AssertFalse('notes', ExtPathsRunPrograms(Arr([P('in')])));
   AssertTrue('a startup file', ExtPathsRunPrograms(Arr(['~/notes', '~/.zshrc'])));
+  AssertFalse('a share', ExtPathsRunPrograms(Arr(['\\gittan-test.invalid\share'])));
+end;
+
+{ blocker/../victim is no path to the system when blocker is a file. }
+procedure TExtFsTest.TestBackOverFile;
+var
+  Msg: string;
+begin
+  Put('in/blocker', 'b');
+  Put('in/victim', 'old');
+  Put('out/blocker', 'b');
+  ForceDirectories(P('in/sub'));
+  Msg := Refused([P('in')], 'write', P('in/blocker/../victim'), 'new');
+  AssertTrue('says why: ' + Msg, Pos('no folder', Msg) > 0);
+  Refused([P('in')], 'append', P('in/blocker/../victim'), 'new');
+  Refused([P('in')], 'read', P('in/blocker/../victim'));
+  Refused([P('in')], 'stat', P('in/blocker/../victim'));
+  Refused([P('in')], 'remove', P('in/blocker/../victim'));
+  AssertEquals('kept', 'old', ReadText([P('in')], P('in/victim')));
+  Op([P('in')], 'write', P('in/sub/../victim'), 'new');
+  AssertEquals('over a folder', 'new', ReadText([P('in')], P('in/sub/../victim')));
+  { Nothing is told of what is outside the paths. }
+  AssertEquals('a file there', 'new', ReadText([P('in')], P('out/blocker/../../in/victim')));
+  AssertEquals('nothing there', 'new', ReadText([P('in')], P('out/none/../../in/victim')));
 end;
 
 procedure TExtFsTest.TestListAndStat;

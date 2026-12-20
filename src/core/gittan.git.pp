@@ -1337,9 +1337,11 @@ type
     {** The bytes of APath as it is in the commit ARef (`git cat-file
       blob`, no filter applied), or in the work tree when ARef is empty.
       A Git LFS pointer gives the file it stands for when the local
-      store has it (LfsObjectFile), else the pointer itself. Returns
-      false when the version has no such file. }
-    function FileBlob(const APath, ARef: string; out AData: RawByteString): boolean;
+      store has it (LfsObjectFile), else the pointer itself; one of
+      more than AMaxBytes there is not read. Returns false for that, and
+      when the version has no such file. }
+    function FileBlob(const APath, ARef: string; out AData: RawByteString;
+      AMaxBytes: int64 = High(int64)): boolean;
     {** The size in bytes of APath in the commit ARef (`git cat-file -s`),
       or in the work tree when ARef is empty, without reading it; for a
       Git LFS pointer the size it gives. Returns false when the version
@@ -7554,6 +7556,38 @@ begin
   end;
 end;
 
+{ The submodules in the commit checked out in ARoot, with the commits it
+  has for them, whatever the index has been given since. False when they
+  could not be read. }
+function HeadGitlinks(const ARoot: string; AKnown, AHashes: TStrings): boolean;
+const
+  Link = '160000 commit ';
+var
+  Output, Err, Field: string;
+  Fields: TStringList;
+  Tab: integer;
+begin
+  AKnown.Clear;
+  AHashes.Clear;
+  Result := RunGitIn(ARoot, ['ls-tree', '-r', '-z', 'HEAD'], Output, Err);
+  if not Result then
+    Exit;
+  Fields := TStringList.Create;
+  try
+    SplitNul(Output, Fields);
+    for Field in Fields do
+    begin
+      Tab := Pos(#9, Field);
+      if (Copy(Field, 1, Length(Link)) <> Link) or (Tab = 0) then
+        Continue;
+      AKnown.Add(Copy(Field, Tab + 1, MaxInt));
+      AHashes.Add(Copy(Field, Length(Link) + 1, Tab - Length(Link) - 1));
+    end;
+  finally
+    Fields.Free;
+  end;
+end;
+
 { The commit the index of ARoot records for the submodule APath, '' when
   it has none or is in conflict. False when the index could not be
   read. }
@@ -7743,6 +7777,8 @@ begin
   Added := TStringList.Create;
   KnownAfter := TStringList.Create;
   try
+    { lib and Lib are two. }
+    Added.CaseSensitive := True;
     if not ReadSubmodules(Dir, Items, KnownAfter, Err) then
     begin
       { Not the same as none to update. What is to be done is known from
@@ -8051,47 +8087,69 @@ end;
 { Goes on with the submodules AOnly of ARel (every one for nil), which a
   pull added and whose checkout broke off: the ones not checked out are,
   with all in them, and the ones that are, at the recorded commit, are
-  looked into. One at another commit is the user's by now. }
+  looked into. One at another commit is the user's by now, which
+  SubmodulesStale says. Those in one that is looked into are the ones of
+  the commit it is at: one its index has another commit for, or has
+  alone, was recorded since and is left as well. }
 function TGittanRepo.FinishAdded(const ARel: string; AOnly: TStrings; ADepth: integer): boolean;
 var
-  Paths, Known, Only: TStringList;
+  Known, Only, Hashes, InHead, HeadHashes: TStringList;
   Items: TSubmoduleStatuses;
   Err, Rel, Sub, Before: string;
   Item: TSubmoduleStatus;
+  i, k: integer;
 begin
   Result := True;
   if ADepth > MaxSubmoduleDepth then
     Exit;
-  Paths := TStringList.Create;
+  Hashes := TStringList.Create;
+  InHead := TStringList.Create;
+  HeadHashes := TStringList.Create;
   Known := TStringList.Create;
   Only := TStringList.Create;
   try
+    Only.CaseSensitive := True;
+    Known.CaseSensitive := True;
+    InHead.CaseSensitive := True;
     Sub := SubmoduleDir(ARel);
     if not FileExists(IncludeTrailingPathDelimiter(Sub) + '.gitmodules') then
       Exit;
     if not ReadSubmodules(Sub, Items, Known, Err) then
     begin
-      { Not known to be done; with no path known either the caller notes
-        the one they are in. }
+      { Not known to be done; without AOnly the caller notes the one they
+        are in. }
       FError := Err;
       if AOnly <> nil then
-        Paths.Assign(AOnly)
-      else
-        Paths.Assign(Known);
-      for Rel in Paths do
-        AddPending('A', ARel, Rel, '', RecordedCommit(Sub, Rel));
+        for Rel in AOnly do
+          AddPending('A', ARel, Rel, '', RecordedCommit(Sub, Rel));
+      Exit(False);
+    end;
+    if (AOnly = nil) and not (IndexGitlinks(Sub, Known, Hashes) and
+      HeadGitlinks(Sub, InHead, HeadHashes)) then
+    begin
+      FError := SubmodulesUnread;
       Exit(False);
     end;
     for Item in Items do
     begin
       if (AOnly <> nil) and (AOnly.IndexOf(Item.Path) < 0) then
         Continue;
+      Rel := JoinRel(ARel, Item.Path);
+      if AOnly = nil then
+      begin
+        i := Known.IndexOf(Item.Path);
+        k := InHead.IndexOf(Item.Path);
+        if (i < 0) or (k < 0) or (Hashes[i] <> HeadHashes[k]) then
+        begin
+          AddPath(FSubmodulesStale, Rel);
+          Continue;
+        end;
+      end;
       if not Result then
       begin
         AddPending('A', ARel, Item.Path, '', RecordedCommit(Sub, Item.Path));
         Continue;
       end;
-      Rel := JoinRel(ARel, Item.Path);
       if (Item.Mark = '-') or ((Item.Mark = '+') and NeverCheckedOut(SubmoduleDir(Rel))) then
       begin
         Result := RunRemote(['-C', Sub, '--literal-pathspecs', 'submodule', 'update', '--init',
@@ -8109,12 +8167,16 @@ begin
         Result := FinishAdded(Rel, nil, ADepth + 1);
         if not Result and (FSubmodulePending = Before) then
           AddPending('A', ARel, Item.Path, '', Item.Hash);
-      end;
+      end
+      else
+        AddPath(FSubmodulesStale, Rel);
     end;
   finally
     Only.Free;
     Known.Free;
-    Paths.Free;
+    HeadHashes.Free;
+    InHead.Free;
+    Hashes.Free;
   end;
 end;
 
@@ -11957,17 +12019,24 @@ begin
 end;
 
 { AData read in its place when it is a Git LFS pointer whose object the
-  local store has. }
-procedure ResolveLfsPointer(ARepo: TGittanRepo; var AData: RawByteString);
+  local store has. False, with AData empty, when that has more than
+  AMaxBytes, whatever size the pointer gives: it is not read. }
+function ResolveLfsPointer(ARepo: TGittanRepo; var AData: RawByteString;
+  AMaxBytes: int64 = High(int64)): boolean;
 var
   Oid: string;
   Size: int64;
   Name: string;
 begin
+  Result := True;
   if not ParseLfsPointer(AData, Oid, Size) then
     Exit;
   Name := ARepo.LfsObjectFile(Oid);
-  if (Name <> '') and FileExists(Name) then
+  if (Name = '') or not FileExists(Name) then
+    Exit;
+  if AMaxBytes < High(int64) then
+    Result := ReadPlainFileBytes(Name, AMaxBytes, AData)
+  else
     try
       AData := ReadFileBytes(Name);
     except
@@ -12515,14 +12584,13 @@ begin
       Exit(False);
     if Sides[i] <> '' then
     begin
-      if not FileBlob(APath, Sides[i], Data) then
+      if not FileBlob(APath, Sides[i], Data, MaxDecodedBytes) then
         Exit(False);
     end
     { No more than that of it, though it grew since it was asked, nor of
       what a link put there since leads to. }
-    else if ReadOwnBytes(FullPath(APath), Data, MaxDecodedBytes) then
-      ResolveLfsPointer(Self, Data)
-    else
+    else if not ReadOwnBytes(FullPath(APath), Data, MaxDecodedBytes) or
+      not ResolveLfsPointer(Self, Data, MaxDecodedBytes) then
       Exit(False);
     if Length(Data) > MaxDecodedBytes then
       Exit(False);
@@ -12888,7 +12956,8 @@ begin
   end;
 end;
 
-function TGittanRepo.FileBlob(const APath, ARef: string; out AData: RawByteString): boolean;
+function TGittanRepo.FileBlob(const APath, ARef: string; out AData: RawByteString;
+  AMaxBytes: int64): boolean;
 var
   Output: string;
 begin
@@ -12903,7 +12972,7 @@ begin
     if Result then
     begin
       AData := Output;
-      ResolveLfsPointer(Self, AData);
+      Result := ResolveLfsPointer(Self, AData, AMaxBytes);
     end;
     Exit;
   end;
@@ -12912,7 +12981,7 @@ begin
     Exit;
   try
     AData := ReadFileBytes(FullPath(APath));
-    ResolveLfsPointer(Self, AData);
+    Result := ResolveLfsPointer(Self, AData, AMaxBytes);
   except
     AData := '';
     Result := False;

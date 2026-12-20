@@ -58,6 +58,8 @@ type
     procedure TestPullHookFails;
     procedure TestPullAddedBreaksOff;
     procedure TestPullLineBreakPaths;
+    procedure TestResumeBoundToCommit;
+    procedure TestPullAddedOtherCase;
   end;
 
 implementation
@@ -510,6 +512,79 @@ begin
     Git(Lib, ['update-index', '--cacheinfo', '160000,' + Wanted + ',nested']);
     AssertTrue(Repo.Error, Repo.ResumeSubmodules(Pending));
     AssertEquals(Wanted, HeadOf(Lib + PathDelim + 'nested'));
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ An added one that is checked out is looked into at the commit it is at:
+  another commit staged in it since is not what the pull left to do. One
+  the user took to another commit is said to be left. }
+procedure TSubmodulesTest.TestResumeBoundToCommit;
+var
+  UpN, UpLib, Super, Clone, Lib, Wanted, Pending: string;
+  Repo: TGittanRepo;
+begin
+  AllowFileTransport;
+  UpN := NewUp('upn');
+  UpLib := NewUp('uplib');
+  Git(UpLib, ['submodule', 'add', '-q', UpN, 'nested']);
+  Git(UpLib, ['commit', '-q', '-m', 'add nested']);
+  Wanted := HeadOf(UpN);
+  MakeClone(UpLib, Super, Clone);
+  Lib := Clone + PathDelim + 'lib';
+  Git(Lib, ['submodule', 'deinit', '-q', '-f', 'nested']);
+  Pending := 'A'#0#0'lib'#0#0 + HeadOf(Lib) + #0;
+  CommitFile(UpN, 'a.txt', 'second');
+  Git(Lib, ['update-index', '--cacheinfo', '160000,' + HeadOf(UpN) + ',nested']);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Pending));
+    AssertEquals('another is recorded', 'lib/nested', Repo.SubmodulesStale);
+    AssertFalse('left', FileExists(Lib + PathDelim + 'nested' + PathDelim + 'a.txt'));
+    Git(Lib, ['reset', '-q']);
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Pending));
+    AssertEquals('', Repo.SubmodulesStale);
+    AssertEquals(Wanted, HeadOf(Lib + PathDelim + 'nested'));
+    CommitFile(Lib, 'mine.txt', 'mine');
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Pending));
+    AssertEquals('the user''s by now', 'lib', Repo.SubmodulesStale);
+    AssertTrue('kept', FileExists(Lib + PathDelim + 'mine.txt'));
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ Added lib fails beside a Lib that was never initialized: only lib is
+  left to do. }
+procedure TSubmodulesTest.TestPullAddedOtherCase;
+var
+  Up, UpGone, Super, Clone: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'Probe');
+  if DirectoryExists(IncludeTrailingPathDelimiter(FDir) + 'probe') then
+    Ignore('lib and Lib are one folder here');
+  AllowFileTransport;
+  Up := NewUp('up');
+  UpGone := NewUp('upgone');
+  Super := IncludeTrailingPathDelimiter(FDir) + 'super';
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  ForceDirectories(Super);
+  Git(Super, ['init', '-q']);
+  Git(Super, ['submodule', 'add', '-q', Up, 'Lib']);
+  Git(Super, ['commit', '-q', '-m', 'add Lib']);
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpGone, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  AssertTrue('its remote gone', RenameFile(UpGone, UpGone + '-away'));
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('lib', PendingSubmodules(Repo.SubmodulePending));
   finally
     Repo.Free;
   end;

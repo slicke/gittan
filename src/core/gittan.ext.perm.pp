@@ -425,8 +425,8 @@ begin
   end;
 end;
 
-{ Whether ASource has AParts (see MatchesAt) where its first part begins
-  a name of its own (StartsName). }
+{ Whether ASource has AParts (see MatchesAt) where its first part, when it
+  is a name, begins one of its own (StartsName). }
 function HasSequence(const ASource: string; const AParts: array of string;
   AWhole: boolean = False): boolean;
 var
@@ -435,7 +435,8 @@ begin
   At := Pos(AParts[0], ASource);
   while At > 0 do
   begin
-    if StartsName(ASource, At) and MatchesAt(ASource, At, AParts, AWhole) then
+    if (not IsIdentChar(AParts[0][1]) or StartsName(ASource, At)) and
+      MatchesAt(ASource, At, AParts, AWhole) then
       Exit(True);
     At := PosEx(AParts[0], ASource, At + 1);
   end;
@@ -459,6 +460,71 @@ begin
       Exit(True);
   end;
   Result := False;
+end;
+
+{ Whether ASource has { permissions } = Gittan, with other names beside
+  it or not: one it calls something else there, or { ui } alone, leaves
+  permissions a name of its own. }
+function TakesPermissions(const ASource: string): boolean;
+var
+  At, Open, Depth, Start, i: integer;
+
+  { Whether the property from Start up to i is permissions, by that name
+    and with a default or not. }
+  function IsIt: boolean;
+  var
+    Prop, Local: string;
+    Colon: integer;
+  begin
+    Prop := Copy(ASource, Start, i - Start);
+    if Pos('=', Prop) > 0 then
+      Prop := Copy(Prop, 1, Pos('=', Prop) - 1);
+    Local := Prop;
+    Colon := Pos(':', Prop);
+    if Colon > 0 then
+    begin
+      Local := Copy(Prop, Colon + 1, MaxInt);
+      Prop := Copy(Prop, 1, Colon - 1);
+    end;
+    Result := (Trim(Prop) = 'permissions') and (Trim(Local) = 'permissions');
+  end;
+
+begin
+  Result := False;
+  At := Pos('}', ASource);
+  while At > 0 do
+  begin
+    if MatchesAt(ASource, At, ['}', '=', 'Gittan'], True) then
+    begin
+      { Back to its own brace, over those inside it. }
+      Open := At - 1;
+      Depth := 0;
+      while (Open > 0) and ((ASource[Open] <> '{') or (Depth > 0)) do
+      begin
+        if ASource[Open] = '}' then
+          Inc(Depth)
+        else if ASource[Open] = '{' then
+          Dec(Depth);
+        Dec(Open);
+      end;
+      Start := Open + 1;
+      for i := Start to At do
+        case ASource[i] of
+          '{':
+            Inc(Depth);
+          '}', ',':
+          begin
+            if (Depth = 0) and IsIt then
+              Exit(True);
+            if Depth = 0 then
+              Start := i + 1;
+            if (ASource[i] = '}') and (Depth > 0) then
+              Dec(Depth);
+          end;
+        end;
+    end;
+    At := PosEx('}', ASource, At + 1);
+  end;
 end;
 
 { The names ASource imports from "gittan" with import { a, b as c }. One
@@ -599,7 +665,7 @@ begin
   { permissions is Gittan's when it is imported or taken from Gittan; a
     script may have a set of its own by that name. }
   Bare := HasSequence(ASource, ['permissions', '=', 'Gittan', '.', 'permissions'], True) or
-    HasSequence(ASource, ['}', '=', 'Gittan'], True);
+    TakesPermissions(ASource);
   for Name in Imports do
     Bare := Bare or (Name = 'permissions');
   for NS in ExtNamespacePerms do
