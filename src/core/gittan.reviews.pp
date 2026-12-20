@@ -426,6 +426,52 @@ begin
     Result := Copy(T, 1, n);
 end;
 
+{ ALine without the ">" of the quotes it is in, at most AMax of them, and
+  the blank after each; ADepth is how many went. }
+function CutQuotes(const ALine: string; AMax: integer; out ADepth: integer): string;
+var
+  T: string;
+begin
+  Result := ALine;
+  ADepth := 0;
+  while ADepth < AMax do
+  begin
+    T := TrimLeft(Result);
+    if (T = '') or (T[1] <> '>') or (Length(Result) - Length(T) > 3) then
+      Break;
+    Delete(T, 1, 1);
+    if Copy(T, 1, 1) = ' ' then
+      Delete(T, 1, 1);
+    Result := T;
+    Inc(ADepth);
+  end;
+end;
+
+{ Whether ALine is code or a fence around it, also in a quote. AFence is
+  the fence open before it and after it, '' for none, and ADepth how many
+  quotes that is in: code in a quote ends with the quote. }
+function FencedLine(const ALine: string; var AFence: string; var ADepth: integer): boolean;
+var
+  Rest, Close: string;
+  Depth: integer;
+begin
+  if AFence <> '' then
+  begin
+    Rest := CutQuotes(ALine, ADepth, Depth);
+    if Depth = ADepth then
+    begin
+      { A fence that closes has nothing after it. }
+      Close := FenceOf(Rest);
+      if (Close <> '') and (Copy(Close, 1, Length(AFence)) = AFence) and
+        (Trim(Rest) = Close) then
+        AFence := '';
+      Exit(True);
+    end;
+  end;
+  AFence := FenceOf(CutQuotes(ALine, MaxInt, ADepth));
+  Result := AFence <> '';
+end;
+
 function CommentParts(const ABody: string): TGittanCommentParts;
 const
   { Tags that stand for a blank line, and for a line break. }
@@ -438,7 +484,7 @@ const
 var
   Lines: TStringList;
   Out, Summary, Href, Tag, Name, S, Fence: string;
-  i, p, q, Depth: integer;
+  i, p, q, Depth, FenceDepth: integer;
   InComment, InSummary, Closing, InBadge, AfterPicture: boolean;
   { The parts of the <details> blocks open, innermost last. }
   Open: array of integer;
@@ -529,22 +575,18 @@ var
   var
     L: TStringList;
     T, Last, Code, Quote: string;
-    k, n: integer;
+    k, n, CodeDepth, Depth: integer;
   begin
     Result := '';
     L := TStringList.Create;
     try
       L.Text := AText;
       Code := '';
+      CodeDepth := 0;
       Last := '';
       for k := 0 to L.Count - 1 do
       begin
-        if Code <> '' then
-        begin
-          if (FenceOf(L[k]) <> '') and (Copy(TrimLeft(L[k]), 1, Length(Code)) = Code) then
-            Code := '';
-        end
-        else
+        if not FencedLine(L[k], Code, CodeDepth) then
         begin
           if Trim(L[k]) = '' then
           begin
@@ -553,33 +595,25 @@ var
             Last := '';
             Continue;
           end;
-          Code := FenceOf(L[k]);
-          { A heading is bold text: a card has no room for a big one. }
-          if Code = '' then
+          { A heading, one in a quote too, is bold text: a card has no room
+            for a big one. }
+          T := TrimLeft(L[k]);
+          { What went before the first word leaves blanks. }
+          if (Result = '') and (Length(L[k]) - Length(T) < 4) then
+            L[k] := T;
+          Quote := CutQuotes(L[k], MaxInt, Depth);
+          T := TrimLeft(Quote);
+          n := 1;
+          while (n <= Length(T)) and (T[n] = '#') and (n < 7) do
+            Inc(n);
+          if (n > 1) and (n <= Length(T)) and (T[n] = ' ') and
+            (Length(Quote) - Length(T) < 4) then
           begin
-            T := TrimLeft(L[k]);
-            { What went before the first word leaves blanks. }
-            if (Result = '') and (Length(L[k]) - Length(T) < 4) then
-              L[k] := T;
-            { One in a quote too. }
-            Quote := '';
-            if Length(L[k]) - Length(T) < 4 then
-              while (T <> '') and (T[1] = '>') do
-              begin
-                Quote := Quote + '> ';
-                T := TrimLeft(Copy(T, 2, MaxInt));
-              end;
-            n := 1;
-            while (n <= Length(T)) and (n <= 6) and (T[n] = '#') do
-              Inc(n);
-            if (n > 1) and (n <= Length(T)) and (T[n] = ' ') and
-              ((Quote <> '') or (Length(L[k]) - Length(T) < 4)) then
-            begin
-              T := Trim(Copy(T, n + 1, MaxInt));
-              while (T <> '') and (T[Length(T)] = '#') do
-                Delete(T, Length(T), 1);
-              L[k] := Quote + '**' + Trim(T) + '**';
-            end;
+            T := Trim(Copy(T, n + 1, MaxInt));
+            while (T <> '') and (T[Length(T)] = '#') do
+              Delete(T, Length(T), 1);
+            { Where the quote was set in, as in a list, it stays. }
+            L[k] := Copy(L[k], 1, Length(L[k]) - Length(Quote)) + '**' + Trim(T) + '**';
           end;
         end;
         Last := L[k];
@@ -612,6 +646,7 @@ begin
   Summary := '';
   Href := '';
   Fence := '';
+  FenceDepth := 0;
   Depth := 0;
   InComment := False;
   InSummary := False;
@@ -624,22 +659,10 @@ begin
     begin
       S := Lines[i];
       { A line of code, or the fence around it, as it is. }
-      if not InComment then
+      if not InComment and FencedLine(S, Fence, FenceDepth) then
       begin
-        if Fence <> '' then
-        begin
-          if (FenceOf(S) <> '') and (Copy(TrimLeft(S), 1, Length(Fence)) = Fence) and
-            (Trim(Copy(TrimLeft(S), Length(Fence) + 1, MaxInt)) = '') then
-            Fence := '';
-          Emit(S + LineEnding);
-          Continue;
-        end;
-        if FenceOf(S) <> '' then
-        begin
-          Fence := FenceOf(S);
-          Emit(S + LineEnding);
-          Continue;
-        end;
+        Emit(S + LineEnding);
+        Continue;
       end;
       p := 1;
       while p <= Length(S) do
@@ -810,7 +833,8 @@ var
   Text, S, T, Fence, Last: string;
   Part: TGittanCommentPart;
   Quote: TGittanQuoteKind;
-  i: integer;
+  i, FenceDepth, Indent, Item: integer;
+  Code, QuoteCode, AfterBlank: boolean;
 
   procedure Flush;
   var
@@ -829,8 +853,35 @@ var
     though it has no ">". }
   function GoesOn: boolean;
   begin
-    Result := (Last <> '') and (T <> '') and (FenceOf(Last) = '') and (FenceOf(S) = '') and
+    Result := (Last <> '') and (T <> '') and (FenceOf(Last) = '') and
       not (T[1] in ['#', '-', '*', '+', '|', '0'..'9']);
+  end;
+
+  { How far in the text of the item is that the line T begins, after
+    AIndent blanks; 0 for a line that begins none. }
+  function ItemText(AIndent: integer): integer;
+  var
+    n, Blanks: integer;
+  begin
+    n := 0;
+    if (T <> '') and (T[1] in ['-', '*', '+']) then
+      n := 1
+    else
+    begin
+      while (n < 9) and (n < Length(T)) and (T[n + 1] in ['0'..'9']) do
+        Inc(n);
+      if (n = 0) or (n = Length(T)) or not (T[n + 1] in ['.', ')']) then
+        Exit(0);
+      Inc(n);
+    end;
+    Blanks := 0;
+    while (n + Blanks < Length(T)) and (T[n + Blanks + 1] = ' ') do
+      Inc(Blanks);
+    if (Blanks = 0) and (n < Length(T)) then
+      Exit(0);
+    if (Blanks = 0) or (Blanks > 4) then
+      Blanks := 1;
+    Result := AIndent + n + Blanks;
   end;
 
   { Whether T says which alert the quote is. }
@@ -864,18 +915,23 @@ begin
       end;
       Lines.Text := Part.Text;
       Fence := '';
+      FenceDepth := 0;
       Last := '';
+      Item := 0;
+      AfterBlank := True;
       for i := 0 to Lines.Count - 1 do
       begin
         S := Lines[i];
         T := TrimLeft(S);
-        if Fence <> '' then
+        Indent := Length(S) - Length(T);
+        { A line of code in a quote that has no ">" is after the quote. }
+        QuoteCode := (Fence <> '') and (FenceDepth > 0);
+        Code := FencedLine(S, Fence, FenceDepth) and (FenceDepth = 0);
+        { In the text of a list's item it is the item's. }
+        if not Code and (Copy(T, 1, 1) = '>') and (Indent < 4) and
+          ((Item = 0) or (Indent < Item)) then
         begin
-          if (FenceOf(S) <> '') and (Copy(T, 1, Length(Fence)) = Fence) then
-            Fence := '';
-        end
-        else if (Copy(T, 1, 1) = '>') and (Length(S) - Length(T) < 4) then
-        begin
+          Item := 0;
           if Quote = qkNone then
           begin
             Flush;
@@ -890,14 +946,21 @@ begin
           else
             Last := '';
           Continue;
-        end
-        else
-        begin
-          if (Quote <> qkNone) and not GoesOn then
-            Flush;
-          if Quote = qkNone then
-            Fence := FenceOf(S);
         end;
+        if (Quote <> qkNone) and (Code or QuoteCode or not GoesOn) then
+          Flush;
+        if not Code and (T <> '') and (Quote = qkNone) then
+        begin
+          { The item goes on until a line after a blank one is not set in
+            as its text is. }
+          if (Item > 0) and (Indent < Item) and AfterBlank then
+            Item := 0;
+          if Item = 0 then
+            Item := ItemText(Indent)
+          else if (Indent < Item) and (ItemText(Indent) > 0) then
+            Item := ItemText(Indent);
+        end;
+        AfterBlank := T = '';
         if (Text <> '') or (T <> '') then
           Text := Text + S + LineEnding;
       end;
@@ -1049,10 +1112,11 @@ function LinkFilePaths(const AMarkdown: string; AExists: TGittanPathTest): strin
 var
   Lines: TStringList;
   S, Fence, Path, Code: string;
-  i, p, q, n, k, m, Line, Len: integer;
+  i, p, q, n, k, m, Line, Len, FenceDepth: integer;
 begin
   Result := '';
   Fence := '';
+  FenceDepth := 0;
   Lines := TStringList.Create;
   try
     Lines.Text := AMarkdown;
@@ -1061,17 +1125,8 @@ begin
       S := Lines[i];
       if i > 0 then
         Result := Result + LineEnding;
-      if Fence <> '' then
+      if FencedLine(S, Fence, FenceDepth) then
       begin
-        if (FenceOf(S) <> '') and (Copy(TrimLeft(S), 1, Length(Fence)) = Fence) and
-          (Trim(Copy(TrimLeft(S), Length(Fence) + 1, MaxInt)) = '') then
-          Fence := '';
-        Result := Result + S;
-        Continue;
-      end;
-      if FenceOf(S) <> '' then
-      begin
-        Fence := FenceOf(S);
         Result := Result + S;
         Continue;
       end;

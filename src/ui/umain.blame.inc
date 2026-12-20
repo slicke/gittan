@@ -258,7 +258,8 @@ end;
 { The band's width is in pixels of the editor's font at its zoom, and
   the editor keeps it as set (its own bands are resized from their
   options at every paint). A change of width moves the text, so the
-  wrap info is rebuilt. }
+  wrap info is rebuilt. A decoded file is not blamed (StartBlame), and
+  has no band. }
 procedure TRepoFrame.SetBlameBand(AEd: TATSynEdit);
 var
   Band, W: integer;
@@ -267,7 +268,7 @@ begin
   Band := AEd.Gutter.FindIndexByTag(gutterTagBlame);
   if Band < 0 then
     Exit;
-  Shown := FBlameOn and (FView in [gvChanges, gvHistory]);
+  Shown := FBlameOn and ((FView = gvHistory) or ((FView = gvChanges) and (FDecoded = '')));
   W := (FBlameCols + BlameAgeCols + 4) * EditorCharWidth(AEd);
   if (AEd.Gutter[Band].Visible <> Shown) or (AEd.Gutter[Band].Size <> W) then
   begin

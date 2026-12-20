@@ -33,6 +33,8 @@ type
     procedure TestCommentParts;
     procedure TestCommentBadge;
     procedure TestSplitQuotes;
+    procedure TestQuotedCode;
+    procedure TestQuoteInList;
     procedure TestLinkFilePaths;
     procedure TestLinkFilePathsLeftAlone;
     procedure TestTameMarkdown;
@@ -344,6 +346,48 @@ begin
   AssertTrue(P[1].Kind = cpDetails);
   AssertTrue(P[2].Quote = qkPlain);
   AssertEquals(1, P[2].Depth);
+end;
+
+{ Code in a quote is left as it is, and a fence closes only with nothing
+  after it. }
+procedure TReviewsTest.TestQuotedCode;
+var
+  P: TGittanCommentParts;
+begin
+  AssertEquals('> ```' + LineEnding + '> # literal <div>' + LineEnding + '> ```' + LineEnding +
+    '> **Heading**',
+    CommentMarkdown('> ```'#10'> # literal <div>'#10'> ```'#10'> # Heading'));
+  AssertEquals('ends with the quote', '> ```' + LineEnding + '> # a' + LineEnding + '**b**',
+    CommentMarkdown('> ```'#10'> # a'#10'# b'));
+  P := SplitQuotes(CommentParts('> ```'#10'> a'#10'after'));
+  AssertEquals(2, Length(P));
+  AssertEquals('```' + LineEnding + 'a', P[0].Text);
+  AssertEquals('after', P[1].Text);
+  P := SplitQuotes(CommentParts('```text'#10'```not-a-close'#10'> literal'#10'```'#10'> quoted'));
+  AssertEquals(2, Length(P));
+  AssertTrue(P[0].Quote = qkNone);
+  AssertEquals('```text' + LineEnding + '```not-a-close' + LineEnding + '> literal' + LineEnding +
+    '```', P[0].Text);
+  AssertTrue(P[1].Quote = qkPlain);
+end;
+
+{ A quote in a list's item stays with the list; one after the list does
+  not. }
+procedure TReviewsTest.TestQuoteInList;
+var
+  P: TGittanCommentParts;
+  List: string;
+begin
+  List := '- item'#10#10'  > quoted'#10#10'  continuation';
+  P := SplitQuotes(CommentParts(List));
+  AssertEquals(1, Length(P));
+  AssertEquals(StringReplace(List, #10, LineEnding, [rfReplaceAll]), P[0].Text);
+  P := SplitQuotes(CommentParts('1. item'#10'   > quoted'#10'> out'));
+  AssertEquals(2, Length(P));
+  AssertEquals('out', P[1].Text);
+  P := SplitQuotes(CommentParts('- item'#10#10'text'#10#10'  > out'));
+  AssertEquals(2, Length(P));
+  AssertTrue(P[1].Quote = qkPlain);
 end;
 
 procedure TReviewsTest.TestCommentParts;

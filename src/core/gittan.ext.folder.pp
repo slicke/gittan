@@ -80,7 +80,8 @@ type
     function ReadFile(const AName: string; AMaxBytes: Int64; out ABytes: RawByteString): boolean;
     {** AData as the whole of AName, or with AAppend at its end in writes
       that neither truncate nor seek, the file made when it is not there.
-      False for what is no plain file; a link raises. }
+      False for what is no plain file; a link raises, and so does a file
+      with another name, a hard link, which may be anywhere. }
     function WriteFile(const AName: string; const AData: RawByteString;
       AAppend: boolean): boolean;
     {** Removes AName itself: an empty folder with ADir, else a file or a
@@ -96,6 +97,9 @@ uses
   DateUtils;
 
 {$WARN SYMBOL_PLATFORM OFF}
+
+const
+  HardLinked = 'it has another name elsewhere (a hard link), which would change too';
 
 constructor EExtFolder.CreateCode(ACode: longint);
 begin
@@ -476,6 +480,8 @@ begin
   try
     if (FpFStat(Fd, Info) <> 0) or not FpS_ISREG(Info.st_mode) then
       Exit(False);
+    if Info.st_nlink > 1 then
+      raise EExtFolder.Create(HardLinked);
     if not AAppend and (FpFtruncate(Fd, 0) <> 0) then
       Failed;
     Done := 0;
@@ -735,6 +741,7 @@ var
   Name: UnicodeString;
   Access, Wrote: DWORD;
   Done: SizeInt;
+  Info: TByHandleFileInformation;
 begin
   Name := UnicodeString(Below(FPath, AName));
   { FILE_APPEND_DATA alone: every write goes to the end. Shared for
@@ -755,6 +762,10 @@ begin
       Exit(False);
     if IsLinkAt(Below(FPath, AName)) then
       raise EExtFolder.CreateCode(ERROR_INVALID_NAME);
+    if not GetFileInformationByHandle(H, Info) then
+      Failed;
+    if Info.nNumberOfLinks > 1 then
+      raise EExtFolder.Create(HardLinked);
     { A file of a cloud folder is a reparse point too, whose text comes
       and goes only with an open that minds it. }
     Data := CreateFileW(PWideChar(Name), Access, ShareAllButDelete, nil, OPEN_EXISTING,

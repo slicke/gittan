@@ -7774,7 +7774,7 @@ const
 function TGittanRepo.FollowSubmodules(const ARel: string; AAtRecorded, AHashes,
   AKnown: TStrings; ADepth: integer; ANoteOnly: boolean): boolean;
 var
-  Moved, MovedHashes, Added, AddedHashes, KnownAfter: TStringList;
+  Moved, MovedHashes, Targets, Added, AddedHashes, KnownAfter: TStringList;
   Items: TSubmoduleStatuses;
   Item: TSubmoduleStatus;
   Dir, Recorded, Err: string;
@@ -7786,6 +7786,7 @@ begin
   Dir := SubmoduleDir(ARel);
   Moved := TStringList.Create;
   MovedHashes := TStringList.Create;
+  Targets := TStringList.Create;
   Added := TStringList.Create;
   AddedHashes := TStringList.Create;
   KnownAfter := TStringList.Create;
@@ -7815,6 +7816,9 @@ begin
         begin
           Moved.Add(Item.Path);
           MovedHashes.Add(Item.Hash);
+          { Now, before any is updated: another may be recorded while the
+            ones before it are, which the pull did not bring. }
+          Targets.Add(RecordedCommit(Dir, Item.Path));
         end;
       end
       { One the pull added: not a gitlink before it. }
@@ -7833,13 +7837,14 @@ begin
         AddPending('A', ARel, Added[i], '', AddedHashes[i]);
     for i := 0 to Moved.Count - 1 do
       if Result then
-        Result := UpdateMoved(ARel, Moved[i], MovedHashes[i], '', ADepth)
+        Result := UpdateMoved(ARel, Moved[i], MovedHashes[i], Targets[i], ADepth)
       else
-        AddPending('M', ARel, Moved[i], MovedHashes[i], RecordedCommit(Dir, Moved[i]));
+        AddPending('M', ARel, Moved[i], MovedHashes[i], Targets[i]);
   finally
     KnownAfter.Free;
     AddedHashes.Free;
     Added.Free;
+    Targets.Free;
     MovedHashes.Free;
     Moved.Free;
   end;
@@ -8361,11 +8366,15 @@ end;
   asks for stashes local changes as Pull Rebase does. With
   submodule.recurse set git would check the submodules out itself, one
   the user keeps at another commit too: that is FollowSubmodules' to do,
-  and only the fetch goes into them, as the config has it. }
+  and only the fetch goes into them, as the config has it. Before 2.37
+  pull gives its fetch submodule.recurse on the command line, over
+  fetch.recurseSubmodules: the fetch that goes into them is then made
+  first, on its own. }
 function TGittanRepo.PullOnly(AMode: TGittanPullMode; out ADiverged: boolean): boolean;
 var
   Alone: TStringArray;
-  Value, Err: string;
+  Value, Err, Version: string;
+  Major, Minor: integer;
 begin
   ADiverged := False;
   Alone := nil;
@@ -8378,6 +8387,9 @@ begin
       (Trim(Value) = '') then
       Value := 'true';
     Alone := ['-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=' + Trim(Value)];
+    if GitVersion(Version, Major, Minor) and (Major = 2) and (Minor < 37) and
+      not RunRemote(Concat(Alone, TStringArray(['fetch', '--progress']))) then
+      Exit(False);
   end;
   case AMode of
     pmMerge:
@@ -8514,7 +8526,10 @@ begin
       FError := 'The repository has no remote to push to.';
       Exit;
     end;
-    Result := RunRemote(['push', '--progress', '-u', Remote, 'refs/heads/' + Name]);
+    { To its own name, said: alone, the name would go where
+      remote.<name>.push maps it. }
+    Result := RunRemote(['push', '--progress', '-u', Remote, 'refs/heads/' + Name +
+      ':refs/heads/' + Name]);
   end;
   if not Result then
     ARejected := (Pos('[rejected]', FError) > 0) or (Pos('fetch first', FError) > 0) or

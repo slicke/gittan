@@ -56,6 +56,8 @@ type
     procedure TestNestedLeftOnDisk;
     procedure TestPullLeavesRecurse;
     procedure TestPullLeavesNewCommit;
+    procedure TestPullKeepsTarget;
+    procedure TestPullRecurseOldGit;
     procedure TestPullHookFails;
     procedure TestPullAddedBreaksOff;
     procedure TestPullLineBreakPaths;
@@ -449,6 +451,104 @@ begin
     Repo.Free;
   end;
 end;
+
+{ Another commit recorded for one submodule while the one before it is
+  updated is not the pull's, and it is not taken there. }
+procedure TSubmodulesTest.TestPullKeepsTarget;
+var
+  Up, Super, Clone, Old, Older: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  Up := NewUp('up');
+  Older := HeadOf(Up);
+  CommitFile(Up, 'a.txt', 'second');
+  Super := IncludeTrailingPathDelimiter(FDir) + 'super';
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  ForceDirectories(Super);
+  Git(Super, ['init', '-q']);
+  Git(Super, ['submodule', 'add', '-q', Up, 'a']);
+  Git(Super, ['submodule', 'add', '-q', Up, 'b']);
+  Git(Super, ['commit', '-q', '-m', 'add both']);
+  Git(FDir, ['clone', '-q', '--recurse-submodules', Super, Clone]);
+  Old := HeadOf(Clone + PathDelim + 'b');
+  CommitFile(Up, 'a.txt', 'third');
+  Git(Super + PathDelim + 'a', ['pull', '-q', 'origin', 'HEAD']);
+  Git(Super + PathDelim + 'b', ['pull', '-q', 'origin', 'HEAD']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'move both']);
+  PutCheckoutHook(Clone, 'a', 'unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX; ' +
+    'cd .. && git update-index --cacheinfo 160000,' + Older + ',b');
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('a moved', HeadOf(Up), HeadOf(Clone + PathDelim + 'a'));
+    AssertEquals('b left', Old, HeadOf(Clone + PathDelim + 'b'));
+    AssertEquals('told of', 'b', Repo.SubmodulesStale);
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ A git before 2.37, played by a script: its pull gives the fetch
+  submodule.recurse on the command line, over fetch.recurseSubmodules.
+  A submodule left at its commit is fetched all the same. }
+procedure TSubmodulesTest.TestPullRecurseOldGit;
+{$IFDEF UNIX}
+var
+  Up, Super, Clone, Older, Wrapper: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  Up := NewUp('up');
+  Older := HeadOf(Up);
+  CommitFile(Up, 'a.txt', 'second');
+  MakeClone(Up, Super, Clone);
+  Git(Clone, ['config', 'submodule.recurse', 'true']);
+  Git(Clone + PathDelim + 'lib', ['checkout', '-q', Older]);
+  CommitFile(Up, 'a.txt', 'third');
+  Git(Super + PathDelim + 'lib', ['pull', '-q', 'origin', 'HEAD']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'move lib']);
+  Wrapper := IncludeTrailingPathDelimiter(FDir) + 'oldgit';
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    Add('[ "$1" = --version ] && echo "git version 2.36.6" && exit 0');
+    Add('n=$#');
+    Add('while [ $n -gt 0 ]; do');
+    Add('  a=$1; shift; n=$((n - 1)); set -- "$@" "$a"');
+    Add('  [ "$a" = pull ] && set -- "$@" --recurse-submodules=no');
+    Add('done');
+    Add('exec "' + GitExe + '" "$@"');
+    SaveToFile(Wrapper);
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Wrapper, &755));
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    SetGitExe(Wrapper);
+    try
+      AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    finally
+      SetGitExe('');
+    end;
+    AssertEquals('pulled', HeadOf(Super), HeadOf(Clone));
+    AssertEquals('kept', Older, HeadOf(Clone + PathDelim + 'lib'));
+    Git(Clone + PathDelim + 'lib', ['cat-file', '-e', HeadOf(Up)]);
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the script is for Unix');
+end;
+{$ENDIF}
 
 { A hook that fails once the submodule is checked out fails its update:
   the one it got with that commit is still to be checked out. }

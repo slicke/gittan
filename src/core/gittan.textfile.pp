@@ -222,7 +222,7 @@ function ReadPlainHandleBytes(AHandle: THandle; AMaxBytes: Int64;
   out ABytes: RawByteString): boolean;
 var
   Info: Stat;
-  Got: Int64;
+  Got, Room: Int64;
   n, Want: TSsize;
 begin
   ABytes := '';
@@ -236,7 +236,13 @@ begin
   Got := 0;
   repeat
     if Got = Length(ABytes) then
-      SetLength(ABytes, Got * 2 + 4096);
+    begin
+      { One byte over the limit tells that there is more. }
+      Room := Got * 2 + 4096;
+      if Room > AMaxBytes then
+        Room := AMaxBytes + 1;
+      SetLength(ABytes, Room);
+    end;
     n := Length(ABytes) - Got;
     if n > 1 shl 30 then
       n := 1 shl 30;

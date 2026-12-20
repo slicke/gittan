@@ -560,10 +560,15 @@ end;
 
 { A reaction an extension queued can run after its context was dropped
   (a failed load, an unload), when it has no id: what it stores or shows
-  would be nobody's, and clearing cards with no id clears everyone's. }
+  would be nobody's, and clearing cards with no id clears everyone's. One
+  being dropped has its id until what it began on the disk has ended, and
+  changes nothing more either (ContextLive). }
 function CheckLoaded(res: PJSValue; ctx: JSContext; const AWho: string): boolean;
+var
+  Eng: TGittanExtEngine;
 begin
-  Result := ExtIdOf(ctx) <> '';
+  Eng := EngineOf(ctx);
+  Result := (Eng <> nil) and Eng.ContextLive(ctx) and (ExtIdOf(ctx) <> '');
   if not Result then
     res^ := JS_ThrowError(ctx, RawUtf8(AWho + ': this extension is not loaded'));
 end;

@@ -11,7 +11,7 @@ interface
 uses
   Classes, SysUtils, fpcunit, testregistry, gittan.ext.engine, gittan.ext.host,
   gittan.ext.loader, gittan.ext.perm, gittan.ext.quickjs, gittan.ext.functions,
-  gittan.ext.promise,
+  gittan.ext.promise, gittan.ext.api,
   gittan.settings, testextengine;
 
 type
@@ -34,6 +34,7 @@ type
     procedure AddSlowTask(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
     procedure ReloadAgain;
     procedure AddWorkTask(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
+    procedure AddWorkAndApi(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
     function WorkTask(const ctx: PJSContext; const func: string;
       const params: JSParameters; out res: JSValueVal): boolean;
     function LateTask(const ctx: PJSContext; const func: string;
@@ -59,6 +60,7 @@ type
     procedure TestThrowDropsWhatWasRegistered;
     procedure TestThrowStartsNoMore;
     procedure TestThrowEndsItsWork;
+    procedure TestThrowStoresNoMore;
     procedure TestCaseTwinRefused;
     procedure TestCaseTwinWithEqualsRefused;
     procedure TestNameRefused;
@@ -288,6 +290,40 @@ begin
       (FHost.Alerts.IndexOf('refused') >= 0) and (FHost.Alerts.IndexOf('began') < 0));
     AssertEquals('nor wrote', 0, FWrites);
   finally
+    ExtWatchdogMs := 10000;
+  end;
+end;
+
+procedure TExtLoaderTest.AddWorkAndApi(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
+begin
+  AddWorkTask(AEngine, AExt);
+  RegisterGittanApi(AEngine, AExt, FSettings);
+end;
+
+{ Nor does it store anything, which would outlive it. }
+procedure TExtLoaderTest.TestThrowStoresNoMore;
+begin
+  FWrites := 0;
+  FLateWrites := 0;
+  FEntered := 0;
+  FDropWaits := 0;
+  ExtWatchdogMs := 60000;
+  try
+    Put('b.js', '/* @name Bee */ lateTask(); lateTask(); Gittan.confirm("entered");' +
+      ' for (var i = 0; i < 128; i++) Promise.resolve().then(i % 64 ? function () {} :' +
+      ' function () { var e = Date.now() + 60; while (Date.now() < e); });' +
+      ' Promise.resolve().then(function () { try { Gittan.storage.set("k", "v"); Gittan.alert("began"); }' +
+      ' catch (e) { Gittan.alert("refused"); } });' +
+      ' throw new Error("late");');
+    FLoader.OnProvision := @AddWorkAndApi;
+    FHost.OnConfirm := @AwaitEntered;
+    FHost.OnPump := @PumpEngine;
+    FLoader.Load;
+    AssertTrue('refused: ' + FHost.Alerts.CommaText, FHost.Alerts.IndexOf('refused') >= 0);
+    AssertEquals('nothing stored', '', FSettings.ExtValue('b', 'k'));
+  finally
+    FHost.OnPump := nil;
+    FHost.OnConfirm := nil;
     ExtWatchdogMs := 10000;
   end;
 end;

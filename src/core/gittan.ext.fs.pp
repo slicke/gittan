@@ -314,14 +314,31 @@ begin
   {$ENDIF}
 end;
 
+{ Whether APath is written as a folder, with a separator or a "." after
+  it: to the system a file is nothing by that name, while the real path
+  has lost what was after it. }
+function NamesFolder(const APath: string): boolean;
+var
+  n: integer;
+begin
+  n := Length(APath);
+  if (n > 1) and (APath[n] = '.') then
+    Dec(n)
+  else if n = 1 then
+    Exit(False);
+  Result := (n > 0) and IsSep(APath[n]);
+end;
+
 { ExtRealPath, which looks at any network share on the way with
   AAnyShare, and else at those of AShares alone: following the links of
   a share's folders asks its server, which an extension granted local
   folders, and no net, is not to reach, whether the path names the share
   or a link on the way leads to it. AThrough is the first file a ".."
-  was taken back over, '' for none: to the system that is no path. }
+  was taken back over, '' for none: to the system that is no path.
+  AFolder is whether a link APath ends in is written as leading to a
+  folder (NamesFolder), where a file is nothing either. }
 function ResolvePath(const APath: string; AAnyShare: boolean; const AShares: TStringArray;
-  out AReal, AError, AThrough: string): boolean;
+  out AReal, AError, AThrough: string; out AFolder: boolean): boolean;
 
   function ShareRefused(const ARoot: string): boolean;
   var
@@ -347,6 +364,7 @@ begin
   AReal := '';
   AError := '';
   AThrough := '';
+  AFolder := False;
   if Pos(#0, APath) > 0 then
   begin
     AError := 'a path may hold no NUL';
@@ -392,6 +410,8 @@ begin
           AError := 'the path ' + APath + ' goes through too many links';
           Exit;
         end;
+        if (At = Parts.Count) and NamesFolder(Target) then
+          AFolder := True;
         if IsAbsolute(Target) then
         begin
           SplitRoot(Target, TRoot, TRest);
@@ -417,8 +437,9 @@ end;
 function ExtRealPath(const APath: string; out AReal, AError: string): boolean;
 var
   Through: string;
+  Folder: boolean;
 begin
-  Result := ResolvePath(APath, True, nil, AReal, AError, Through);
+  Result := ResolvePath(APath, True, nil, AReal, AError, Through, Folder);
 end;
 
 { APath with its folders taken to their real path and its last part as
@@ -430,6 +451,7 @@ function NamedPath(const APath: string; AAnyShare: boolean; const AShares: TStri
   out AThrough: string): string;
 var
   Path, Name, Dir, Err: string;
+  Folder: boolean;
 begin
   Result := '';
   AThrough := '';
@@ -439,7 +461,7 @@ begin
   Name := ExtractFileName(Path);
   if (Name = '') or (Name = '.') or (Name = '..') or not IsAbsolute(Path) then
     Exit;
-  if ResolvePath(ExtractFileDir(Path), AAnyShare, AShares, Dir, Err, AThrough) then
+  if ResolvePath(ExtractFileDir(Path), AAnyShare, AShares, Dir, Err, AThrough, Folder) then
     Result := JoinPath(Dir, Name);
 end;
 
@@ -476,6 +498,7 @@ var
   Full, Root, Rest, Fixed, Real, Err, Through: string;
   Parts: TStringList;
   i: integer;
+  Folder: boolean;
 begin
   Result := False;
   AReal := '';
@@ -502,7 +525,7 @@ begin
   finally
     Parts.Free;
   end;
-  if not ResolvePath(Fixed, AAnyShare, AShares, Real, Err, Through) then
+  if not ResolvePath(Fixed, AAnyShare, AShares, Real, Err, Through, Folder) then
     Exit;
   AReal := Slashed(Real);
   Result := AReal <> '';
@@ -822,15 +845,16 @@ begin
     Refuse(AOp, APath + ' goes through ' + AThrough + ', which is no folder');
 end;
 
-{ The real path of APath, in scope for AWrite, or an exception. }
+{ The real path of APath, in scope for AWrite, or an exception. AFolder
+  as ResolvePath has it. }
 function ScopedPath(const APatterns, AShares: TStringArray; const AOp, APath: string;
-  AWrite: boolean): string;
+  AWrite: boolean; out AFolder: boolean): string;
 var
   Err, Through: string;
 begin
   if APath = '' then
     Refuse(AOp, 'a path is expected');
-  if not ResolvePath(APath, False, AShares, Result, Err, Through) then
+  if not ResolvePath(APath, False, AShares, Result, Err, Through, AFolder) then
     Refuse(AOp, Err);
   RefuseThrough(APatterns, AOp, APath, Through);
   if not ExtPathInScope(APatterns, Result, AWrite) then
@@ -1061,7 +1085,7 @@ var
   Path, Name, Dir, Target, Err, Through: string;
   Folder: TExtFolder;
   Entry: TExtEntry;
-  FolderOnly: boolean;
+  FolderOnly, LinkFolder: boolean;
 begin
   Entry := Default(TExtEntry);
   Path := APath;
@@ -1071,7 +1095,7 @@ begin
   Name := ExtractFileName(Path);
   if (Name = '') or (Name = '.') or (Name = '..') or (Path = '~') then
     Refuse(AOp, APath + ' names no file or folder');
-  if not ResolvePath(ExtractFileDir(Path), False, AShares, Dir, Err, Through) then
+  if not ResolvePath(ExtractFileDir(Path), False, AShares, Dir, Err, Through, LinkFolder) then
     Refuse(AOp, Err);
   RefuseThrough(APatterns, AOp, APath, Through);
   Target := JoinPath(Dir, Name);
@@ -1099,27 +1123,13 @@ begin
   end;
 end;
 
-{ Whether APath is written as a folder, with a separator or a "." after
-  it: to the system a file is nothing by that name, while the real path
-  has lost what was after it. }
-function NamesFolder(const APath: string): boolean;
-var
-  n: integer;
-begin
-  n := Length(APath);
-  if (n > 1) and (APath[n] = '.') then
-    Dec(n)
-  else if n = 1 then
-    Exit(False);
-  Result := (n > 0) and IsSep(APath[n]);
-end;
-
 function ExtFsRun(const APatterns: TStringArray; const AOp, APath, AData: string): string;
 var
   Value: TJSONData;
   Envelope: TJSONObject;
   Real, Named: string;
   Shares: TStringArray;
+  Folder: boolean;
 
   function NameInScope(out AName: string): boolean;
   var
@@ -1152,8 +1162,8 @@ begin
   else
   begin
     Real := ScopedPath(APatterns, Shares, AOp, APath,
-      (AOp = 'write') or (AOp = 'append') or (AOp = 'mkdir'));
-    if NamesFolder(APath) and (AOp <> 'mkdir') and (AOp <> 'list') and
+      (AOp = 'write') or (AOp = 'append') or (AOp = 'mkdir'), Folder);
+    if (NamesFolder(APath) or Folder) and (AOp <> 'mkdir') and (AOp <> 'list') and
       not DirectoryExists(Real) then
     begin
       if AOp <> 'stat' then

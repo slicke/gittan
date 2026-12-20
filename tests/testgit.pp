@@ -4598,6 +4598,15 @@ begin
       Trim(Git(['--git-dir=' + Fork, 'rev-parse', 'refs/heads/fresh'])));
     AssertEquals('fresh not on origin', '',
       Trim(Git(['--git-dir=' + Remote, 'branch', '--list', 'fresh'])));
+    { Nor where remote.<name>.push maps it. }
+    Git(['checkout', '-q', '-b', 'topic']);
+    Git(['config', 'remote.origin.push', 'refs/heads/topic:refs/heads/mapped']);
+    AssertTrue(FRepo.Error, FRepo.Push(Rejected));
+    AssertEquals('by its own name', Trim(Git(['rev-parse', 'HEAD'])),
+      Trim(Git(['--git-dir=' + Remote, 'rev-parse', 'refs/heads/topic'])));
+    AssertEquals('not as mapped', '',
+      Trim(Git(['--git-dir=' + Remote, 'branch', '--list', 'mapped'])));
+    Git(['config', '--unset', 'remote.origin.push']);
     Git(['checkout', '-q', 'fix']);
 
     Git(['config', 'push.default', 'upstream']);

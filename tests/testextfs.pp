@@ -52,6 +52,8 @@ type
     procedure TestFolderSwapped;
     procedure TestNewFileMode;
     procedure TestNamedAsFolder;
+    procedure TestLinkNamesFolder;
+    procedure TestHardLink;
     procedure TestCaseOfFolder;
   end;
 
@@ -216,6 +218,61 @@ begin
   Op([P('in')], 'mkdir', P('in/made') + '/');
   AssertTrue('mkdir', DirectoryExists(P('in/made')));
 end;
+
+{ A link written as leading to a folder leads to no file, as the system
+  has it. }
+procedure TExtFsTest.TestLinkNamesFolder;
+{$IFDEF UNIX}
+var
+  Target: string;
+begin
+  Put('in/victim', 'old');
+  Put('in/plain', 'old');
+  for Target in TStringArray.Create('victim/', 'victim/.', P('in/victim') + '/') do
+  begin
+    FpUnlink(P('in/link'));
+    AssertEquals(0, FpSymlink(PChar(Target), PChar(P('in/link'))));
+    Refused([P('in')], 'write', P('in/link'), 'new');
+    Refused([P('in')], 'append', P('in/link'), 'new');
+    Refused([P('in')], 'read', P('in/link'));
+    AssertEquals('kept', 'old', ReadFileToString(P('in/victim')));
+    AssertTrue('the link itself', Op([P('in')], 'stat', P('in/link')) <> 'null');
+  end;
+  { Through another link too. }
+  AssertEquals(0, FpSymlink('link', PChar(P('in/again'))));
+  Refused([P('in')], 'write', P('in/again'), 'new');
+  Op([P('in')], 'remove', P('in/link'));
+  AssertTrue('the link alone went', FileExists(P('in/victim')));
+  AssertEquals(0, FpSymlink('plain', PChar(P('in/link'))));
+  Op([P('in')], 'write', P('in/link'), 'new');
+  AssertEquals('a file''s link', 'new', ReadFileToString(P('in/plain')));
+end;
+{$ELSE}
+begin
+  Ignore('links made on Unix alone');
+end;
+{$ENDIF}
+
+{ A file with a name outside the paths too is not written: that one would
+  change with it. }
+procedure TExtFsTest.TestHardLink;
+{$IFDEF UNIX}
+begin
+  Put('out/secret', 'old');
+  if FpLink(PChar(P('out/secret')), PChar(P('in/name'))) <> 0 then
+    Ignore('the file system has no hard links');
+  AssertTrue(Pos('hard link', Refused([P('in')], 'write', P('in/name'), 'new')) > 0);
+  AssertTrue(Pos('hard link', Refused([P('in')], 'append', P('in/name'), 'new')) > 0);
+  AssertEquals('kept', 'old', ReadFileToString(P('out/secret')));
+  Op([P('in')], 'remove', P('in/name'));
+  Op([P('in')], 'write', P('in/name'), 'new');
+  AssertEquals('a file of its own', 'old', ReadFileToString(P('out/secret')));
+end;
+{$ELSE}
+begin
+  Ignore('hard links made on Unix alone');
+end;
+{$ENDIF}
 
 { On Windows a folder may tell names apart by case, and then a grant of
   one of its names is none of the other. }
