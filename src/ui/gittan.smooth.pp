@@ -14,6 +14,8 @@ unit gittan.smooth;
 interface
 
 uses
+  { First, as it has names of Types and Graphics too. }
+  {$IFDEF LCLCocoa}MacOSAll,{$ENDIF}
   Types, Graphics;
 
 {** Fills R in AColor with corners rounded as RoundRect's with
@@ -46,9 +48,14 @@ procedure SmoothMeet(ACanvas: TCanvas; const R: TRect; AJoin, ACheck, AAlpha: si
 procedure SmoothDashRing(ACanvas: TCanvas; X, Y, ARadius: integer; AWidth: single;
   AColor: TColor; AScale: double);
 
+{** Lays AColor over R, from none of it at the top to all of it at the
+  bottom: the end of a text that goes on. }
+procedure SmoothFade(ACanvas: TCanvas; const R: TRect; AColor: TColor; AScale: double);
+
 implementation
 
 uses
+  {$IFDEF LCLCocoa}CocoaGDIObjects,{$ENDIF}
   Math, BGRABitmap, BGRABitmapTypes;
 
 function NewLayer(const R: TRect; AScale: double; out S: single): TBGRABitmap;
@@ -62,6 +69,55 @@ function Pixel(AColor: TColor): TBGRAPixel;
 begin
   Result := ColorToBGRA(ColorToRGB(AColor));
 end;
+
+procedure SmoothFade(ACanvas: TCanvas; const R: TRect; AColor: TColor; AScale: double);
+{$IFDEF LCLCocoa}
+{ Filled by the canvas, a row at a time: a bitmap's colors are taken to
+  the screen in another color space, and its end would show on what the
+  canvas filled in the same color. }
+var
+  Context: CGContextRef;
+  y: integer;
+begin
+  if (R.Right <= R.Left) or (R.Bottom <= R.Top) then
+    Exit;
+  Context := TCocoaContext(ACanvas.Handle).CGContext;
+  ACanvas.Brush.Style := bsSolid;
+  ACanvas.Brush.Color := AColor;
+  CGContextSaveGState(Context);
+  try
+    for y := R.Top to R.Bottom - 1 do
+    begin
+      CGContextSetAlpha(Context, (y + 1 - R.Top) / (R.Bottom - R.Top));
+      ACanvas.FillRect(R.Left, y, R.Right, y + 1);
+    end;
+  finally
+    CGContextRestoreGState(Context);
+  end;
+end;
+{$ELSE}
+var
+  Bmp: TBGRABitmap;
+  S: single;
+  P: TBGRAPixel;
+  y: integer;
+begin
+  if (R.Right <= R.Left) or (R.Bottom <= R.Top) then
+    Exit;
+  Bmp := NewLayer(R, AScale, S);
+  try
+    P := Pixel(AColor);
+    for y := 0 to Bmp.Height - 1 do
+    begin
+      P.alpha := Round(255 * (y + 1) / Bmp.Height);
+      Bmp.SetHorizLine(0, y, Bmp.Width - 1, P);
+    end;
+    Bmp.Draw(ACanvas, R, False);
+  finally
+    Bmp.Free;
+  end;
+end;
+{$ENDIF}
 
 procedure SmoothRoundRect(ACanvas: TCanvas; const R: TRect; ADiameter: integer;
   AColor: TColor; AScale: double);

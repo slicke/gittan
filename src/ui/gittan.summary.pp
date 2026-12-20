@@ -559,6 +559,8 @@ const
   { How far the text in a <details> block is indented, per level. }
   NoteIndent = 14;
   NoteMaxLines = 12;
+  { The room between a note's text and its Show more or Show less. }
+  NoteMoreGap = 8;
   { The most lines a commit's subject takes in its card. }
   SubjectMaxLines = 3;
 
@@ -997,7 +999,7 @@ end;
   note's parts (CommentParts) as LazInk lays their Markdown out at that
   width, a <details> block as its summary after "▸", and after "▾" with
   the parts in it indented when it is open (FNotesOpen). The text is at
-  most NoteMaxLines lines high with an ellipsis and Show more after,
+  most NoteMaxLines lines high, faded out at its end with Show more after,
   unless a block in it is open, since that was asked for, or Show more
   was clicked (NoteDetailsKey with -1 in FNotesOpen), when Show less
   follows it. }
@@ -1092,7 +1094,7 @@ begin
     if Box.TextHeight > 0 then
       Inc(Box.Height, 4 + Box.TextHeight);
     if Box.Long then
-      Inc(Box.Height, LineHeight);
+      Inc(Box.Height, Px(NoteMoreGap) + LineHeight);
     FNoteBoxes[i] := Box;
     Inc(At, Box.Height + Px(NoteGap));
   end;
@@ -1329,12 +1331,14 @@ begin
     FNoteBoxes[i].MoreRect := Rect(0, 0, 0, 0);
     if FNoteBoxes[i].Long then
     begin
-      At := FNoteBoxes[i].TextRect.Bottom;
+      At := FNoteBoxes[i].TextRect.Bottom + Px(NoteMoreGap);
       if FNoteBoxes[i].Cut then
       begin
-        Canvas.Font.Color := FDim;
-        Canvas.TextOut(X, At, '… ');
-        Inc(X, Canvas.TextWidth('… '));
+        { It ends where it may be in the middle of a line. }
+        R := FNoteBoxes[i].TextRect;
+        R.Top := Max(R.Top, R.Bottom - 2 * LineHeight);
+        SmoothFade(Canvas, R, FSelectedBack, GetCanvasScaleFactor);
+        Canvas.Brush.Style := bsClear;
         Link := rsNoteMore;
       end
       else
