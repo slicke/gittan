@@ -2905,6 +2905,10 @@ type
     procedure OfferCatchUpAgain;
     procedure SelectShownSubmodule;
     function SubmoduleRowText(AIndex: integer): string;
+    function SubmoduleMark(AIndex: integer): string;
+    procedure SubTreeAdvancedCustomDrawItem(Sender: TCustomTreeView;
+      Node: TTreeNode; State: TCustomDrawState; Stage: TCustomDrawStage;
+      var PaintImages, DefaultDraw: boolean);
     procedure FillSubmoduleTree;
     {** Starts a job per submodule. AKeep keeps what the previous jobs
       found shown meanwhile, for a poll. }

@@ -4,12 +4,13 @@
   Under the Config section sits one for the submodules .gitmodules
   names (gittan.submodules), built like it: a header that folds,
   remembered in the settings, over a tree, hidden while there is nothing
-  to list. A row is the submodule's path with the folder icon (dotted
-  when git status reports it changed, its checkout moved off the recorded
-  commit) and, once its job is done, what its remote holds against the
+  to list. A row is the submodule's path, less the folder they all are
+  in, with the folder icon (dotted when git status reports it changed,
+  its checkout moved off the recorded commit) and, once its job is done,
+  a pill at the right end with what its remote holds against the
   recorded commit: "↓3" for three commits the recorded one lacks, "↓"
   for commits not fetched yet, "↑2" for a recorded commit past the
-  remote, "⚠" when the remote could not be asked. One TGittanSubmoduleJob
+  remote, "!" when the remote could not be asked. One TGittanSubmoduleJob
   per submodule asks the remote with ls-remote, so nothing is fetched;
   the jobs run when the list or the recorded commits change, on
   View > Refresh, and SubmodulePoll after the last job of a round
@@ -58,13 +59,17 @@ begin
   FSubTree.Images := TreeImages;
   FSubTree.ReadOnly := True;
   { A flat list: no row has a fold arrow to keep room for. }
-  FSubTree.Options := FileTree.Options - [tvoShowRoot];
-  FSubTree.ScrollBars := FileTree.ScrollBars;
+  FSubTree.Options := FileTree.Options - [tvoShowRoot, tvoAutoItemHeight];
+  { The pills stand at the right edge, so the rows do not scroll sideways. }
+  FSubTree.ScrollBars := ssAutoVertical;
+  FSubTree.OnAdvancedCustomDrawItem := @SubTreeAdvancedCustomDrawItem;
   FSubTree.OnSelectionChanged := @SubTreeSelectionChanged;
   FSubTree.ShowHint := True;
   FSubTree.OnMouseMove := @SubTreeMouseMove;
   FSubTree.OnMouseLeave := @FileTreeMouseLeave;
   FSubTree.Align := alClient;
+  { The icons under the header's chevron, the names under its title. }
+  FSubTree.BorderSpacing.Left := 4;
   FSubTree.Parent := FSubPanel;
   { A right click selects the row, so the menu acts on the one shown. }
   FSubPopup := TPopupMenu.Create(Self);
@@ -320,22 +325,81 @@ begin
   end;
 end;
 
-{ The row of submodule AIndex: its path and what the remote holds. }
+{ The row of submodule AIndex: its path, less the folder every submodule
+  is in (vendor/), which would be the same on each row. The row's hint
+  has the whole path. }
 function TRepoFrame.SubmoduleRowText(AIndex: integer): string;
+begin
+  Result := FSubmodules[AIndex].Path;
+  Delete(Result, 1, Length(SubmoduleFolder(FSubmodules)));
+end;
+
+{ What the remote holds, for the pill at the right end of the row; ''
+  for nothing to tell, or not known yet. }
+function TRepoFrame.SubmoduleMark(AIndex: integer): string;
 var
   Info: TGittanSubmoduleInfo;
 begin
-  Result := FSubmodules[AIndex].Path;
-  if AIndex > High(FSubInfos) then
+  Result := '';
+  if (AIndex < 0) or (AIndex > High(FSubInfos)) then
     Exit;
   Info := FSubInfos[AIndex];
   case Info.State of
-    smBehind: Result := Result + '  ↓' + IntToStr(Info.Behind);
-    smAhead: Result := Result + '  ↑' + IntToStr(Info.Ahead);
-    smDiverged: Result := Result + '  ↓' + IntToStr(Info.Behind) + ' ↑' + IntToStr(Info.Ahead);
-    smNotFetched: Result := Result + '  ↓?';
-    smFailed: Result := Result + '  ⚠';
+    smBehind: Result := '↓' + IntToStr(Info.Behind);
+    smAhead: Result := '↑' + IntToStr(Info.Ahead);
+    smDiverged: Result := '↓' + IntToStr(Info.Behind) + ' ↑' + IntToStr(Info.Ahead);
+    smNotFetched: Result := '↓';
+    smFailed: Result := '!';
   end;
+end;
+
+{ The pill: blue for new commits on the remote, amber when it could not
+  be asked, gray for a recorded commit past it. A name that reaches
+  under it is cut there. }
+procedure TRepoFrame.SubTreeAdvancedCustomDrawItem(Sender: TCustomTreeView;
+  Node: TTreeNode; State: TCustomDrawState; Stage: TCustomDrawStage;
+  var PaintImages, DefaultDraw: boolean);
+var
+  C: TCanvas;
+  R, Pill: TRect;
+  Mark: string;
+  Tint: TColor;
+  i, TextH, TextW: integer;
+begin
+  DefaultDraw := True;
+  if (Stage <> cdPostPaint) or (Node.Data = nil) then
+    Exit;
+  i := integer(PtrUInt(Node.Data)) - 1;
+  Mark := SubmoduleMark(i);
+  if Mark = '' then
+    Exit;
+  case FSubInfos[i].State of
+    smFailed: Tint := Palette.Warning;
+    smAhead: Tint := Palette.Dim;
+  else
+    Tint := FLinkColor;
+  end;
+  C := Sender.Canvas;
+  C.Font := Sender.Font;
+  R := Node.DisplayRect(False);
+  TextH := C.TextHeight('Xg');
+  TextW := C.TextWidth(Mark);
+  Pill.Top := R.Top + (R.Height - TextH) div 2 - 1;
+  Pill.Bottom := Pill.Top + TextH + 2;
+  Pill.Right := Sender.ClientWidth - Px(10);
+  Pill.Left := Pill.Right - Max(Pill.Height, TextW + 2 * Px(6));
+  if Node.DisplayTextRight > Pill.Left - Px(4) then
+  begin
+    C.Brush.Style := bsSolid;
+    C.Brush.Color := Sender.BackgroundColor;
+    C.FillRect(Pill.Left - Px(4), R.Top, Sender.ClientWidth, R.Bottom);
+  end;
+  SmoothRoundRect(C, Pill, Pill.Height, MixColor(Sender.BackgroundColor, Tint, 0.2),
+    Sender.GetCanvasScaleFactor);
+  C.Brush.Style := bsClear;
+  C.Font.Color := Tint;
+  C.TextOut(Pill.Left + (Pill.Width - TextW) div 2, Pill.Top + 1, Mark);
+  C.Brush.Style := bsSolid;
 end;
 
 function CommitCount(ACount: integer): string;
@@ -396,11 +460,16 @@ procedure TRepoFrame.SubTreeMouseMove(Sender: TObject; Shift: TShiftState; X, Y:
 var
   Node: TTreeNode;
   Tip: string;
+  i: integer;
 begin
   Tip := '';
   Node := FSubTree.GetNodeAt(X, Y);
   if (Node <> nil) and (Node.Data <> nil) then
-    Tip := SubmoduleHint(integer(PtrUInt(Node.Data)) - 1);
+  begin
+    i := integer(PtrUInt(Node.Data)) - 1;
+    if (i >= 0) and (i <= High(FSubmodules)) then
+      Tip := TrimRight(FSubmodules[i].Path + LineEnding + SubmoduleHint(i));
+  end;
   SetTreeHint(FSubTree, Node, Tip);
 end;
 
@@ -415,6 +484,9 @@ begin
   FSubTree.BeginUpdate;
   try
     FSubTree.Items.Clear;
+    { Taller than the file tree's, which keep to the font. Set here and
+      not once, as that height follows the screen's DPI. }
+    FSubTree.DefaultItemHeight := Max(Px(22), FileTree.DefaultItemHeight + Px(2));
     Newer := 0;
     for i := 0 to High(FSubmodules) do
     begin
@@ -525,7 +597,6 @@ end;
 procedure TRepoFrame.SubmoduleJobDone(Sender: TObject);
 var
   Job: TGittanSubmoduleJob;
-  Node: TTreeNode;
   i: integer;
   Same, Arrived: boolean;
 begin
@@ -543,11 +614,7 @@ begin
       Arrived := (i <= High(FSubChanges)) and FSubChanges[i].LeftBehind and
         (FSubChanges[i].FromCommit.Hash = '') and (Job.Info.Recorded.Hash <> '');
       FSubInfos[i] := Job.Info;
-      Node := FSubTree.Items.GetFirstNode;
-      while (Node <> nil) and (Node.Data <> Pointer(PtrInt(i + 1))) do
-        Node := Node.GetNextSibling;
-      if Node <> nil then
-        Node.Text := SubmoduleRowText(i);
+      FSubTree.Invalidate;
       if (FView = gvSubmodule) and (FSubShown = FSubmodules[i].Path) and not Same then
         ShowSubmodule(i, FSubSince);
       Break;
