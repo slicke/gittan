@@ -443,6 +443,14 @@ begin
   end;
 end;
 
+{$IFDEF HAIKU}
+var
+  { Haiku finds the end of the file before it locks it, so of two appends
+    at once the second may land on the first (TestAppendRace): they are
+    made one at a time. One of another program is not kept out. }
+  AppendLock: TRTLCriticalSection;
+{$ENDIF}
+
 function TExtFolder.WriteFile(const AName: string; const AData: RawByteString;
   AAppend: boolean): boolean;
 var
@@ -462,6 +470,9 @@ begin
   until (Fd >= 0) or (fpgeterrno <> ESysENOENT) or (Tries = 0);
   if Fd < 0 then
     Failed;
+  {$IFDEF HAIKU}
+  EnterCriticalSection(AppendLock);
+  {$ENDIF}
   try
     if (FpFStat(Fd, Info) <> 0) or not FpS_ISREG(Info.st_mode) then
       Exit(False);
@@ -485,6 +496,9 @@ begin
       Failed;
     Result := True;
   finally
+    {$IFDEF HAIKU}
+    LeaveCriticalSection(AppendLock);
+    {$ENDIF}
     if Fd >= 0 then
       FpClose(Fd);
   end;
@@ -790,6 +804,14 @@ begin
   else if not RemoveDirectoryW(PWideChar(Name)) then
     Failed;
 end;
+{$ENDIF}
+
+{$IFDEF HAIKU}
+initialization
+  InitCriticalSection(AppendLock);
+
+finalization
+  DoneCriticalSection(AppendLock);
 {$ENDIF}
 
 end.
