@@ -341,7 +341,7 @@ var
   Full, Root, Rest, Cur, Next, Target, TRoot, TRest: string;
   Parts: TStringList;
   Part: string;
-  Links: integer;
+  Links, At: integer;
 begin
   Result := False;
   AReal := '';
@@ -366,10 +366,11 @@ begin
     InsertParts(Parts, 0, Rest);
     Cur := Root;
     Links := 0;
-    while Parts.Count > 0 do
+    At := 0;
+    while At < Parts.Count do
     begin
-      Part := Parts[0];
-      Parts.Delete(0);
+      Part := Parts[At];
+      Inc(At);
       if Part = '..' then
       begin
         if (AThrough = '') and FileExists(Cur) and not DirectoryExists(Cur) then
@@ -398,10 +399,10 @@ begin
             Exit;
           Root := TRoot;
           Cur := TRoot;
-          InsertParts(Parts, 0, TRest);
+          InsertParts(Parts, At, TRest);
         end
         else
-          InsertParts(Parts, 0, Target);
+          InsertParts(Parts, At, Target);
         Continue;
       end;
       Cur := Next;

@@ -464,73 +464,85 @@ end;
 
 { Whether ASource has { permissions } = Gittan, with other names beside
   it or not: one it calls something else there, or { ui } alone, leaves
-  permissions a name of its own. }
+  permissions a name of its own. One pass, which keeps for each brace
+  still open where its property began and whether it had permissions: a
+  large script may have many braces before a "= Gittan". }
 function TakesPermissions(const ASource: string): boolean;
 var
-  At, Open, Depth, Start, i: integer;
+  Starts: array of integer;
+  Has: array of boolean;
+  Depth, At: integer;
 
-  { Whether the property from Start up to i is permissions, by that name
-    and with a default or not. }
-  function IsIt: boolean;
-  var
-    Prop, Local: string;
-    Colon: integer;
-  begin
-    Prop := Copy(ASource, Start, i - Start);
-    if Pos('=', Prop) > 0 then
-      Prop := Copy(Prop, 1, Pos('=', Prop) - 1);
-    Local := Prop;
-    Colon := Pos(':', Prop);
-    if Colon > 0 then
+  { Whether the property from AStart up to AEnd is permissions, by that
+    name and with a default or not. }
+  function IsIt(AStart, AEnd: integer): boolean;
+
+    procedure SkipBlank;
     begin
-      Local := Copy(Prop, Colon + 1, MaxInt);
-      Prop := Copy(Prop, 1, Colon - 1);
+      while (AStart < AEnd) and (ASource[AStart] <= ' ') do
+        Inc(AStart);
     end;
-    Result := (Trim(Prop) = 'permissions') and (Trim(Local) = 'permissions');
+
+    function Name: boolean;
+    const
+      Wanted = 'permissions';
+    begin
+      SkipBlank;
+      Result := (AStart + Length(Wanted) <= AEnd) and
+        (CompareByte(ASource[AStart], Wanted[1], Length(Wanted)) = 0);
+      if Result then
+        Inc(AStart, Length(Wanted));
+      SkipBlank;
+    end;
+
+  begin
+    Result := Name;
+    if Result and (AStart < AEnd) and (ASource[AStart] = ':') then
+    begin
+      Inc(AStart);
+      Result := Name;
+    end;
+    Result := Result and ((AStart = AEnd) or (ASource[AStart] = '='));
   end;
 
 begin
   Result := False;
-  At := Pos('}', ASource);
-  while At > 0 do
-  begin
-    if MatchesAt(ASource, At, ['}', '=', 'Gittan'], True) then
-    begin
-      { Back to its own brace, over those inside it. }
-      Open := At - 1;
-      Depth := 0;
-      while (Open > 0) and ((ASource[Open] <> '{') or (Depth > 0)) do
+  Starts := nil;
+  Has := nil;
+  Depth := 0;
+  for At := 1 to Length(ASource) do
+    case ASource[At] of
+      '{':
       begin
-        if ASource[Open] = '}' then
-          Inc(Depth)
-        else if ASource[Open] = '{' then
-          Dec(Depth);
-        Dec(Open);
+        if Depth = Length(Starts) then
+        begin
+          SetLength(Starts, Depth * 2 + 16);
+          SetLength(Has, Length(Starts));
+        end;
+        Starts[Depth] := At + 1;
+        Has[Depth] := False;
+        Inc(Depth);
       end;
-      Start := Open + 1;
-      for i := Start to At do
-        case ASource[i] of
-          '{':
-            Inc(Depth);
-          '}', ',':
+      ',', '}':
+        if Depth > 0 then
+        begin
+          Has[Depth - 1] := Has[Depth - 1] or IsIt(Starts[Depth - 1], At);
+          Starts[Depth - 1] := At + 1;
+          if ASource[At] = '}' then
           begin
-            if (Depth = 0) and IsIt then
+            Dec(Depth);
+            if Has[Depth] and MatchesAt(ASource, At, ['}', '=', 'Gittan'], True) then
               Exit(True);
-            if Depth = 0 then
-              Start := i + 1;
-            if (ASource[i] = '}') and (Depth > 0) then
-              Dec(Depth);
           end;
         end;
     end;
-    At := PosEx('}', ASource, At + 1);
-  end;
 end;
 
-{ The names ASource imports from "gittan" with import { a, b as c }. One
+{ The names ASource imports from "gittan" with import { a, b as c }, and
+  into ALocals what it calls each, at the same index (a and c). One
   pass: what is read for one import is not read again for the next, as a
   large script made by a tool has many words with "import" in them. }
-function GittanImports(const ASource: string): TStringArray;
+function GittanImports(const ASource: string; out ALocals: TStringArray): TStringArray;
 var
   At: integer;
 
@@ -576,13 +588,14 @@ var
 
   { Past the import whose "import" was read; False, with At where the
     reading stopped, when it is none with names from "gittan". }
-  function ReadImport(out ANames: TStringArray): boolean;
+  function ReadImport(out ANames, ACalled: TStringArray): boolean;
   var
-    Name, Part: string;
+    Name, Local, Part: string;
     Start: integer;
   begin
     Result := False;
     ANames := nil;
+    ACalled := nil;
     { A default import and "type" may come before the brace. }
     repeat
       SkipBlank;
@@ -602,6 +615,7 @@ var
       Exit;
     Inc(At);
     Name := '';
+    Local := '';
     repeat
       SkipBlank;
       Start := At;
@@ -614,13 +628,21 @@ var
       { The first word is the name imported, "as" and its alias after it. }
       if (Part <> '') and (Name = '') then
         Name := Part;
+      { The last is what it is called here. }
       if Part <> '' then
+      begin
+        Local := Part;
         Continue;
+      end;
       if not (Cur in [',', '}']) then
         Exit;
       if Name <> '' then
+      begin
         ANames := Concat(ANames, [Name]);
+        ACalled := Concat(ACalled, [Local]);
+      end;
       Name := '';
+      Local := '';
       Inc(At);
       if ASource[At - 1] = '}' then
         Break;
@@ -638,17 +660,21 @@ var
   end;
 
 var
-  Names: TStringArray;
+  Names, Called: TStringArray;
   Own: boolean;
 begin
   Result := nil;
+  ALocals := nil;
   At := Pos('import', ASource);
   while At > 0 do
   begin
     Own := (At = 1) or not (IsIdentChar(ASource[At - 1]) or (ASource[At - 1] in ['.', #128..#255]));
     Inc(At, Length('import'));
-    if Own and not IsIdentChar(Cur) and ReadImport(Names) then
+    if Own and not IsIdentChar(Cur) and ReadImport(Names, Called) then
+    begin
       Result := Concat(Result, Names);
+      ALocals := Concat(ALocals, Called);
+    end;
     At := PosEx('import', ASource, At);
   end;
 end;
@@ -656,18 +682,20 @@ end;
 function ExtUnaskedUses(const ASource: string; const ARequested: TExtPermSet): string;
 var
   NS: TExtNamespacePerm;
-  Imports: TStringArray;
+  Imports, Locals: TStringArray;
+  i: integer;
   Name, Member: string;
   Used, Bare: boolean;
 begin
   Result := '';
-  Imports := GittanImports(ASource);
-  { permissions is Gittan's when it is imported or taken from Gittan; a
-    script may have a set of its own by that name. }
+  Imports := GittanImports(ASource, Locals);
+  { permissions is Gittan's when it is imported or taken from Gittan by
+    that name; a script may have a set of its own by it, also beside an
+    import { permissions as p }. }
   Bare := HasSequence(ASource, ['permissions', '=', 'Gittan', '.', 'permissions'], True) or
     TakesPermissions(ASource);
-  for Name in Imports do
-    Bare := Bare or (Name = 'permissions');
+  for i := 0 to High(Imports) do
+    Bare := Bare or ((Imports[i] = 'permissions') and (Locals[i] = 'permissions'));
   for NS in ExtNamespacePerms do
   begin
     if NS.Perm in ARequested then

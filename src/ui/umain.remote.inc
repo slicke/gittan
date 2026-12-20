@@ -120,10 +120,6 @@ begin
   FRemoteJob.OnOutput := @RemoteJobOutput;
   if AKind = rkLfsFetch then
     FRemoteJob.Refs := FLfsRefs;
-  { The branch pushed, for what is said when it is done: a checkout
-    while it runs moves FBranch. }
-  if AKind in [rkPush, rkForcePush] then
-    FRemoteJob.Branch := FBranch;
   FPushSilent := False;
   FPushStop := False;
   HoldWatcher;
@@ -830,7 +826,6 @@ begin
   FRetryRefs := AJob.Refs;
   FRetryNoVerify := AJob.NoVerify;
   FRetryPending := AJob.SubmodulePending;
-  FRetryWasPending := AJob.Pending <> '';
   FNoticeCommit := False;
   FStatus.ShowMessage(Title, stBad, StatusErrorSeconds);
   FNotice.DetailFont.Assign(Edit.Font);
@@ -877,9 +872,10 @@ begin
           AddSubmoduleAsk(FRetryArg, FRetryPath, FRetryBranch)
         else if FRetryKind = rkFetchPull then
           StartPullFetch(StrToIntDef(FRetryArg, 0), FRetryRemote, FRetryBranch)
-        { Nothing is known to be left of what a pull left: an update of
-          them with all in them, which asks first. }
-        else if FRetryWasPending and (FRetryPending = '') then
+        { An update of them with all in them, which looks first whether it
+          would take the user from a commit: one may have been made since
+          it failed. The rest of a pull's is looked at as it is done. }
+        else if (FRetryKind = rkSubmoduleUpdate) and (FRetryPending = '') then
           UpdateSubmodulesAsk(FRetryArg)
         else if FRetryKind = rkLfsFetch then
           StartLfsDownload(FRetryArg, FRetryRefs)

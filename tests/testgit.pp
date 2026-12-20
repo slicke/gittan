@@ -212,6 +212,7 @@ type
 {** Sets a variable in the test's own environment, where every git the
   tests start finds it. }
 procedure SetTestVariable(const AName, AValue: string);
+procedure UnsetTestVariable(const AName: string);
 
 implementation
 
@@ -4466,6 +4467,7 @@ begin
   try
     Git(['remote', 'add', 'origin', Remote]);
     AssertTrue(FRepo.Error, FRepo.Push(Rejected));
+    AssertEquals('what was pushed', FRepo.Branch, FRepo.PushedBranch);
     AssertTrue('upstream set', FRepo.AheadBehind(Ahead, Behind));
     AssertEquals(0, Ahead);
     WriteFile('a.txt', 'pushed'#10);

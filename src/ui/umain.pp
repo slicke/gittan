@@ -683,10 +683,8 @@ type
       an update of that left, for the notice's Update Again. }
     FPullSubPending, FRetryPending: string;
     { That banner's message, to show it again when its Update could not
-      start, and whether the update in the notice was one of what a pull
-      left. }
+      start. }
     FPullSubTitle, FPullSubDetail: string;
-    FRetryWasPending: boolean;
     FPullNumber: integer;
     { The tree sits in a panel under a filter field (Go > Filter Files):
       FillFileTree keeps only the files whose path holds FTreeFilterText,

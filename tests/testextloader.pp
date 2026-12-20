@@ -20,7 +20,7 @@ type
     { What the tasks of the extension that throws (late) have under way and
       wrote, and what the others wrote. Every test's: the engine keeps the
       first test's tasks by their names. }
-    class var FEntered, FWorking, FWrites, FLateWrites: longint;
+    class var FEntered, FWorking, FWrites, FLateWrites, FDropWaits: longint;
   private
     FHost: TFakeExtHost;
     FDir: string;
@@ -39,6 +39,7 @@ type
     function LateTask(const ctx: PJSContext; const func: string;
       const params: JSParameters; out res: JSValueVal): boolean;
     procedure AwaitEntered;
+    procedure DropWaits;
     procedure PumpEngine;
     function SlowTask(const ctx: PJSContext; const func: string;
       const params: JSParameters; out res: JSValueVal): boolean;
@@ -182,10 +183,13 @@ begin
   AddSlowTask(AEngine, AExt);
 end;
 
-{ One whose write was begun already, and which takes longer than the wait
-  a dropped context starts with: nothing can call it back. }
+{ One whose write was begun already, and which is under way still as the
+  wait a dropped context starts with is over (DropWaits): nothing can
+  call it back. }
 function TExtLoaderTest.LateTask(const ctx: PJSContext; const func: string;
   const params: JSParameters; out res: JSValueVal): boolean;
+var
+  GiveUpAt: QWord;
 begin
   Result := False;
   res := StringToValueVal('');
@@ -193,8 +197,10 @@ begin
     Exit;
   InterlockedIncrement(FWorking);
   InterlockedIncrement(FEntered);
+  GiveUpAt := GetTickCount64 + 20000;
   try
-    Sleep(2500);
+    while (FDropWaits = 0) and (GetTickCount64 < GiveUpAt) do
+      Sleep(2);
     InterlockedIncrement(FLateWrites);
   finally
     InterlockedDecrement(FWorking);
@@ -231,6 +237,13 @@ begin
   Result := True;
 end;
 
+{ The window's loop, first run by a drop once its wait without it is
+  over. }
+procedure TExtLoaderTest.DropWaits;
+begin
+  InterlockedIncrement(FDropWaits);
+end;
+
 { Until the last job has answered, however long the ones before it take. }
 procedure TExtLoaderTest.PumpEngine;
 var
@@ -241,6 +254,7 @@ begin
     TGittanExtEngine.Instance.PumpJobs;
   until (FHost.Alerts.IndexOf('refused') >= 0) or (FHost.Alerts.IndexOf('began') >= 0) or
     (GetTickCount64 >= GiveUpAt);
+  DropWaits;
 end;
 
 { What an extension that threw had queued runs while its work is waited
@@ -250,6 +264,7 @@ begin
   FWrites := 0;
   FLateWrites := 0;
   FEntered := 0;
+  FDropWaits := 0;
   ExtWatchdogMs := 60000;
   try
     { More jobs than the load runs: the last of them comes in the wait. A
@@ -288,6 +303,7 @@ begin
   FWrites := 0;
   FLateWrites := 0;
   FEntered := 0;
+  FDropWaits := 0;
   Put('a.js', '/* @name Ay */ workTask();');
   Put('b.js', '/* @name Bee */ var goOn = function () { Gittan.alert("went on"); };' +
     ' slowTask().then(goOn, goOn); lateTask().then(goOn, goOn); lateTask().then(goOn, goOn);' +
@@ -295,8 +311,11 @@ begin
     ' throw new Error("late");');
   FLoader.OnProvision := @AddWorkTask;
   FHost.OnConfirm := @AwaitEntered;
+  FHost.OnPump := @DropWaits;
   FLoader.Load;
+  FHost.OnPump := nil;
   FHost.OnConfirm := nil;
+  AssertTrue('both were under way as it was dropped', FDropWaits > 0);
   AssertEquals('both were let in', 2, FEntered);
   AssertEquals('none of it under way once it is listed', 0, FWorking);
   AssertEquals('what it had begun landed before that', 2, FLateWrites);

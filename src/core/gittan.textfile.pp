@@ -223,7 +223,7 @@ function ReadPlainHandleBytes(AHandle: THandle; AMaxBytes: Int64;
 var
   Info: Stat;
   Got: Int64;
-  n: TSsize;
+  n, Want: TSsize;
 begin
   ABytes := '';
   Result := False;
@@ -240,9 +240,12 @@ begin
     n := Length(ABytes) - Got;
     if n > 1 shl 30 then
       n := 1 shl 30;
-    n := FpRead(AHandle, ABytes[Got + 1], n);
-    if (n < 0) and (fpgeterrno = ESysEINTR) then
-      Continue;
+    Want := n;
+    { A signal that came first is no end: Continue would go to the loop's
+      condition, which takes it for one. }
+    repeat
+      n := FpRead(AHandle, ABytes[Got + 1], Want);
+    until (n >= 0) or (fpgeterrno <> ESysEINTR);
     if n > 0 then
       Inc(Got, n);
   until (n <= 0) or (Got > AMaxBytes);

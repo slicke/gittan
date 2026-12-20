@@ -29,6 +29,7 @@ type
     procedure TestForgePermission;
     procedure TestPathsDirective;
     procedure TestUnaskedUses;
+    procedure TestManyBraces;
   end;
 
 implementation
@@ -402,6 +403,15 @@ begin
     ExtUnaskedUses('if (Gittan.permissions.has( "net" )) Gittan.net.fetch(u);', []));
   AssertEquals('imported permissions guards it', '',
     ExtUnaskedUses('import { permissions } from "gittan"; if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('imported as something else, permissions its own', 'Gittan.net needs net',
+    ExtUnaskedUses('import { permissions as p } from "gittan"; const permissions = new Set(["net"]);' +
+    ' if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('another import called permissions', 'Gittan.net needs net',
+    ExtUnaskedUses('import { ui as permissions } from "gittan";' +
+    ' if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('imported beside an alias', '',
+    ExtUnaskedUses('import { ui as u, permissions } from "gittan";' +
+    ' if (permissions.has("net")) Gittan.net.fetch(u);', []));
   AssertEquals('has in single quotes guards it', '',
     ExtUnaskedUses('if (Gittan.permissions.has(''net'')) Gittan.net.fetch(u);', []));
   AssertEquals('has of another group guards nothing', 'Gittan.net needs net',
@@ -469,6 +479,28 @@ begin
     'import {fs}from"gittan"', []));
   AssertEquals('only begins like it', '',
     ExtUnaskedUses('importantValue = { fs } from "gittan";', []));
+end;
+
+{ Each brace before a "= Gittan" is looked at once: a script a tool made
+  may have very many. }
+procedure TExtPermTest.TestManyBraces;
+var
+  Script: string;
+  i: integer;
+  Start: QWord;
+begin
+  Script := 'const s = "';
+  for i := 1 to 30000 do
+    Script := Script + '}=Gittan;';
+  for i := 1 to 30000 do
+    Script := Script + '{permissions:';
+  for i := 1 to 30000 do
+    Script := Script + '}=Gittan;';
+  Start := GetTickCount64;
+  AssertEquals('', ExtUnaskedUses(Script + '";', []));
+  AssertTrue('took ' + IntToStr(GetTickCount64 - Start) + ' ms', GetTickCount64 - Start < 5000);
+  AssertEquals('and found after them', '', ExtUnaskedUses(Script + '"; const { permissions } = Gittan;' +
+    ' if (permissions.has("net")) Gittan.net.fetch(u);', []));
 end;
 
 initialization

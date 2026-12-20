@@ -620,15 +620,55 @@ function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): bo
     end;
   end;
 
-  { The submodules that the commit ATarget of ADir records, or its index
+  { The gitlinks staged in ADir that its HEAD does not have so, into
+    APaths and AHashes: a checkout of another commit keeps them, and the
+    update then takes the submodules to them. False when they cannot be
+    told, or one is in conflict. }
+  function StagedLinks(const ADir: string; APaths, AHashes: TStrings): boolean;
+  var
+    Output, Err: string;
+    Fields: TStringList;
+    Meta: TStringArray;
+    i: integer;
+  begin
+    Result := RunGitIn(ADir, ['diff-index', '--cached', '--raw', '-z', '--no-abbrev',
+      '--no-renames', '--ignore-submodules=none', 'HEAD'], Output, Err);
+    if not Result then
+      Exit;
+    Fields := TStringList.Create;
+    try
+      SplitNul(Output, Fields);
+      { ":<mode> <mode staged> <hash> <hash staged> <status>", the path. }
+      i := 0;
+      while i + 1 < Fields.Count do
+      begin
+        Meta := Fields[i].Split([' ']);
+        if (Length(Meta) < 5) or ((Meta[4] = 'U') and
+          ((Meta[0] = ':160000') or (Meta[1] = '160000'))) then
+          Exit(False);
+        if Meta[1] = '160000' then
+        begin
+          APaths.Add(Fields[i + 1]);
+          AHashes.Add(Meta[3]);
+        end;
+        Inc(i, 2);
+      end;
+    finally
+      Fields.Free;
+    end;
+  end;
+
+  { The submodules that the commit ATarget of ADir records, with what is
+    staged over it (StagedLinks), or its index
     for '' (APaths alone when not empty), ARel before their paths; those
     at the top are not told, the caller has them. }
   function Look(const ADir, ARel, ATarget, APaths: string; ADepth: integer): boolean;
   var
     Output, Err, Path, Hash, Head, Sub: string;
-    Fields: TStringList;
+    Fields, Paths, Hashes, Staged, StagedHashes: TStringList;
     Field: string;
     Args: TStringArray;
+    i, k: integer;
   begin
     if ADepth > 16 then
       Exit(False);
@@ -645,7 +685,12 @@ function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): bo
       Exit((ATarget <> '') and not HasCheckedOut(ADir));
     Result := True;
     Fields := TStringList.Create;
+    Paths := TStringList.Create;
+    Hashes := TStringList.Create;
+    Staged := TStringList.Create;
+    StagedHashes := TStringList.Create;
     try
+      Paths.CaseSensitive := True;
       SplitNul(Output, Fields);
       { "160000 <commit> <stage>\t<path>" of the index, "160000 commit
         <commit>\t<path>" of a commit. }
@@ -658,23 +703,47 @@ function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): bo
             Hash := Copy(Hash, 1, Pos(' ', Hash) - 1)
           else
             Hash := Copy(Hash, Pos(' ', Hash) + 1, MaxInt);
-          Sub := IncludeTrailingPathDelimiter(ADir) + SetDirSeparators(Path);
-          { Without a .git of its own git would answer for ADir. }
-          if not IsInitialized(Sub) then
-            Continue;
-          if not RunGitIn(Sub, ['rev-parse', '--verify', '-q', 'HEAD'], Output, Err) then
-          begin
-            Result := False;
-            Continue;
-          end;
-          Head := Trim(Output);
-          if (ADepth > 0) and (Head <> Hash) and
-            not RunGitIn(Sub, ['merge-base', '--is-ancestor', Head, Hash], Output, Err) then
-            AMoved.Add(ARel + Path + '=' + Head);
-          if not Look(Sub, ARel + Path + '/', Hash, '', ADepth + 1) then
-            Result := False;
+          Paths.Add(Path);
+          Hashes.Add(Hash);
         end;
+      if (ATarget <> '') and not StagedLinks(ADir, Staged, StagedHashes) then
+        Result := False;
+      for i := 0 to Staged.Count - 1 do
+      begin
+        k := Paths.IndexOf(Staged[i]);
+        if k >= 0 then
+          Hashes[k] := StagedHashes[i]
+        else
+        begin
+          Paths.Add(Staged[i]);
+          Hashes.Add(StagedHashes[i]);
+        end;
+      end;
+      for i := 0 to Paths.Count - 1 do
+      begin
+        Path := Paths[i];
+        Hash := Hashes[i];
+        Sub := IncludeTrailingPathDelimiter(ADir) + SetDirSeparators(Path);
+        { Without a .git of its own git would answer for ADir. }
+        if not IsInitialized(Sub) then
+          Continue;
+        if not RunGitIn(Sub, ['rev-parse', '--verify', '-q', 'HEAD'], Output, Err) then
+        begin
+          Result := False;
+          Continue;
+        end;
+        Head := Trim(Output);
+        if (ADepth > 0) and (Head <> Hash) and
+          not RunGitIn(Sub, ['merge-base', '--is-ancestor', Head, Hash], Output, Err) then
+          AMoved.Add(ARel + Path + '=' + Head);
+        if not Look(Sub, ARel + Path + '/', Hash, '', ADepth + 1) then
+          Result := False;
+      end;
     finally
+      StagedHashes.Free;
+      Staged.Free;
+      Hashes.Free;
+      Paths.Free;
       Fields.Free;
     end;
   end;

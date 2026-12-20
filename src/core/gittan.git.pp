@@ -336,6 +336,7 @@ type
     { Why the submodules a pull moved could not be updated after it, and
       what is left to do (AddPending). }
     FSubmoduleError, FSubmodulePending, FSubmodulesSkipped, FSubmodulesStale: string;
+    FPushedBranch: string;
     { The index.lock LockIndex holds (FIndexLocked), the index file it
       is the lock of (FIndexTarget, what a link at the index's path
       leads to), and the copy of the index git makes the new one in
@@ -379,7 +380,8 @@ type
     function RunGit(const ADir: string; const AArgs: array of string;
       out AOutput: string; const AIndexFile: string = ''): boolean;
     function ResetToWorkTree(const ATarget: string): boolean;
-    function RunRemote(const AArgs: array of string; ACancellable: boolean = True): boolean;
+    function RunRemote(const AArgs: array of string; ACancellable: boolean = True;
+      const AIndexFile: string = ''): boolean;
     function StoredSize(const APath, ARef: string; out ASize: int64): boolean;
     function LfsPointerAt(const APath, ARef: string; AStoredSize: int64; out AOid: string;
       out ASize: int64): boolean;
@@ -406,16 +408,21 @@ type
     function RefGroups(const AGroups: array of string; const ALists: array of TStrings;
       AFullName: boolean): boolean;
     procedure AddPending(AKind: char; const ARel, APath, AHash, ATarget: string);
-    procedure NoteSkipped(const ARel: string; AOnly: TStrings; ADepth: integer);
+    procedure NoteSkipped(const ARel: string; AOnly: TStrings; ADepth: integer;
+      const ATarget: string = '');
     function IsAbsent(const APath: string): boolean;
     function TreeMode(const APath, ARef: string; out AMode: string): boolean;
     function HeadUnborn: boolean;
     { The folder of the submodule ARel, the root for ''. }
     function SubmoduleDir(const ARel: string): string;
     function UpdateMoved(const ARel, APath, AHash, ATarget: string; ADepth: integer): boolean;
-    function FinishAdded(const ARel: string; AOnly: TStrings; ADepth: integer): boolean;
-    function NoteUnfinished(const ARel: string; AOnly: TStrings; ADepth: integer): boolean;
-    procedure NoteBroken(const ARel: string; AOnly: TStrings; ADepth: integer);
+    function PinGitlink(const ADir, APath, ATarget: string; out AIndex: string): boolean;
+    function UpdateAdded(const ARel, APath, ATarget: string; ADepth: integer): boolean;
+    function FinishAdded(const ARel: string; AOnly: TStrings; const ATarget: string;
+      ADepth: integer): boolean;
+    function NoteUnfinished(const ARel: string; AOnly: TStrings; const ATarget: string;
+      ADepth: integer): boolean;
+    procedure NoteBroken(const ARel, APath, ATarget: string; ADepth: integer);
   public
     {** Opens the repository that contains ADir. Returns false, with the git
       message in Error, when ADir is not inside a work tree. }
@@ -688,11 +695,12 @@ type
       (submodule.<name>.update is none, or it is not active): neither
       updated nor failed. Their paths from the root, #0 between them. }
     property SubmodulesSkipped: string read FSubmodulesSkipped;
-    {** The ones ResumeSubmodules did nothing with, as another commit than
-      the pull's is recorded for them by now or the user moved them. }
+    {** The ones Pull or ResumeSubmodules did nothing with, as another
+      commit than the pull's is recorded for them by now or the user
+      checked them out or moved them. }
     property SubmodulesStale: string read FSubmodulesStale;
     {** Pushes the branch to its upstream (`git push <remote>
-      HEAD:<branch>`), to its pushRemote or remote.pushDefault when one
+      refs/heads/<name>:<branch>`), to its pushRemote or remote.pushDefault when one
       is set, and under its own name when the upstream's differs (unless
       push.default is upstream), or, without an upstream, to a
       branch of the same name on the remote RemoteFor gives, which then
@@ -711,6 +719,9 @@ type
       since the last fetch, AUnseen when the upstream has commits that
       were fetched but never in the branch. }
     function ForcePush(out AStale, AUnseen: boolean): boolean;
+    {** The branch the last Push or ForcePush was of, the one checked out
+      as it began; '' when there was none. }
+    property PushedBranch: string read FPushedBranch;
     {** Pushes the local branch ABranch to a branch of the same name on
       ARemote and makes that its upstream (`git push -u`). }
     function PushBranch(const ABranch, ARemote: string): boolean;
@@ -7181,7 +7192,8 @@ begin
 end;
 
 { With NoVerify a push gets --no-verify right after the command. }
-function TGittanRepo.RunRemote(const AArgs: array of string; ACancellable: boolean): boolean;
+function TGittanRepo.RunRemote(const AArgs: array of string; ACancellable: boolean;
+  const AIndexFile: string): boolean;
 var
   Asked: TGittanCancelEvent;
   Output, Err: string;
@@ -7199,8 +7211,8 @@ begin
   Asked := nil;
   if ACancellable then
     Asked := FCancel;
-  Result := (FRoot <> '') and RunGitEnv(FRoot, Args, RemoteEnvironment(IsPush), Output, Err, '',
-    FOnOutput, Asked);
+  Result := (FRoot <> '') and RunGitEnv(FRoot, Args, RemoteEnvironment(IsPush), Output, Err,
+    AIndexFile, FOnOutput, Asked);
   if not Result then
     FError := AskpassError(Err);
 end;
@@ -7755,14 +7767,14 @@ const
   would check the ones in it out at their recorded commits too, a local
   commit in one of them or one left uninitialized: what each of those
   held before its parent moved is read first, and they are taken as the
-  parent was. One the pull added has nothing of the user's in it, and
-  comes with all of its own. --literal-pathspecs: a path "a*" is no
+  parent was. One the pull added comes with all of its own, unless the
+  user checked it out meanwhile (UpdateAdded). --literal-pathspecs: a path "a*" is no
   pattern that takes "abc" along. With ANoteOnly nothing is updated and
   what would have been is noted to be done. }
 function TGittanRepo.FollowSubmodules(const ARel: string; AAtRecorded, AHashes,
   AKnown: TStrings; ADepth: integer; ANoteOnly: boolean): boolean;
 var
-  Moved, MovedHashes, Added, KnownAfter: TStringList;
+  Moved, MovedHashes, Added, AddedHashes, KnownAfter: TStringList;
   Items: TSubmoduleStatuses;
   Item: TSubmoduleStatus;
   Dir, Recorded, Err: string;
@@ -7775,10 +7787,9 @@ begin
   Moved := TStringList.Create;
   MovedHashes := TStringList.Create;
   Added := TStringList.Create;
+  AddedHashes := TStringList.Create;
   KnownAfter := TStringList.Create;
   try
-    { lib and Lib are two. }
-    Added.CaseSensitive := True;
     if not ReadSubmodules(Dir, Items, KnownAfter, Err) then
     begin
       { Not the same as none to update. What is to be done is known from
@@ -7808,20 +7819,18 @@ begin
       end
       { One the pull added: not a gitlink before it. }
       else if (Item.Mark = '-') and (AKnown.IndexOf(Item.Path) < 0) then
+      begin
         Added.Add(Item.Path);
+        { The recorded one, as it is not checked out. }
+        AddedHashes.Add(Item.Hash);
+      end;
     Result := not ANoteOnly;
-    if Result and (Added.Count > 0) then
-      Result := RunRemote(Concat(['-C', Dir, '--literal-pathspecs',
-        'submodule', 'update', '--init', '--recursive', '--progress', '--'],
-        Added.ToStringArray));
-    if ANoteOnly then
-      for i := 0 to Added.Count - 1 do
-        AddPending('A', ARel, Added[i], '', RecordedCommit(Dir, Added[i]))
-    else if not Result then
-      NoteBroken(ARel, Added, ADepth)
-    else if Added.Count > 0 then
-      NoteSkipped(ARel, Added, ADepth);
     { After a failure the rest is only noted. }
+    for i := 0 to Added.Count - 1 do
+      if Result then
+        Result := UpdateAdded(ARel, Added[i], AddedHashes[i], ADepth)
+      else
+        AddPending('A', ARel, Added[i], '', AddedHashes[i]);
     for i := 0 to Moved.Count - 1 do
       if Result then
         Result := UpdateMoved(ARel, Moved[i], MovedHashes[i], '', ADepth)
@@ -7829,6 +7838,7 @@ begin
         AddPending('M', ARel, Moved[i], MovedHashes[i], RecordedCommit(Dir, Moved[i]));
   finally
     KnownAfter.Free;
+    AddedHashes.Free;
     Added.Free;
     MovedHashes.Free;
     Moved.Free;
@@ -7901,13 +7911,15 @@ end;
 { After an update of the submodules AOnly of ARel (every one for nil)
   that went well: the ones git left alone as it is told to (LeftAlone),
   at any depth, into SubmodulesSkipped. They are no failure, as trying
-  again would do the same, and they are not updated. }
-procedure TGittanRepo.NoteSkipped(const ARel: string; AOnly: TStrings; ADepth: integer);
+  again would do the same, and they are not updated. ATarget is the
+  commit AOnly's were to be taken to, '' for the one recorded now. }
+procedure TGittanRepo.NoteSkipped(const ARel: string; AOnly: TStrings; ADepth: integer;
+  const ATarget: string);
 var
   Items: TSubmoduleStatuses;
   Item: TSubmoduleStatus;
   Known: TStringList;
-  Dir, Rel, Err: string;
+  Dir, Rel, Target, Err: string;
 begin
   Dir := SubmoduleDir(ARel);
   if (ADepth > MaxSubmoduleDepth) or
@@ -7922,8 +7934,11 @@ begin
       if (AOnly <> nil) and (AOnly.IndexOf(Item.Path) < 0) then
         Continue;
       Rel := JoinRel(ARel, Item.Path);
+      Target := ATarget;
+      if (Target = '') and (Item.Mark = '+') then
+        Target := RecordedCommit(Dir, Item.Path);
       if (Item.Mark = '-') or ((Item.Mark = '+') and
-        LeftAlone(SubmoduleDir(Rel), RecordedCommit(Dir, Item.Path))) then
+        LeftAlone(SubmoduleDir(Rel), Target)) then
         AddPath(FSubmodulesSkipped, Rel)
       else if Item.Mark <> 'U' then
         NoteSkipped(Rel, nil, ADepth + 1);
@@ -7931,6 +7946,26 @@ begin
   finally
     Known.Free;
   end;
+end;
+
+{ Makes AIndex, a temporary index with the gitlink of APath at ATarget
+  and nothing else. An update run with it takes the submodule there,
+  whatever the index of ADir is given after the look at it: git gets a
+  path and reads the commit itself. False with FError. }
+function TGittanRepo.PinGitlink(const ADir, APath, ATarget: string;
+  out AIndex: string): boolean;
+var
+  Output, Err: string;
+begin
+  AIndex := TempFileName('gittan-gitlink-');
+  Result := RunGitIn(ADir, ['update-index', '--add', '--cacheinfo', '160000,' + ATarget + ',' +
+    APath], Output, Err, AIndex);
+  if Result then
+    Exit;
+  SysUtils.DeleteFile(AIndex);
+  FError := Trim(Err);
+  if FError = '' then
+    FError := SubmodulesUnread;
 end;
 
 { Takes the submodule APath of ARel, checked out at AHash, to the
@@ -7941,7 +7976,7 @@ function TGittanRepo.UpdateMoved(const ARel, APath, AHash, ATarget: string;
 var
   NestAt, NestHashes, NestKnown, NestRecorded, After, AfterRecorded: TStringList;
   Items: TSubmoduleStatuses;
-  Dir, Sub, Target, Head, Before, Err, Why: string;
+  Dir, Sub, Target, Head, Before, Err, Why, Index: string;
   Read, Listed: boolean;
 begin
   NestAt := TStringList.Create;
@@ -7969,14 +8004,27 @@ begin
     { Asked last: the ones before it may have taken long to fetch, and the
       user committed in this one, or recorded another commit, meanwhile. }
     Target := RecordedCommit(Dir, APath);
-    if not RunGitIn(Sub, ['rev-parse', '--verify', '-q', 'HEAD'], Head, Why) or
-      (Trim(Head) <> AHash) or ((ATarget <> '') and (Target <> ATarget)) then
+    if (Target = '') or ((ATarget <> '') and (Target <> ATarget)) then
     begin
       AddPath(FSubmodulesStale, JoinRel(ARel, APath));
       Exit(True);
     end;
-    Result := RunRemote(['-C', Dir, '--literal-pathspecs', 'submodule',
-      'update', '--init', '--progress', '--', APath]);
+    if not PinGitlink(Dir, APath, Target, Index) then
+    begin
+      AddPending('M', ARel, APath, AHash, Target);
+      Exit(False);
+    end;
+    try
+      if HeadIn(Sub) <> AHash then
+      begin
+        AddPath(FSubmodulesStale, JoinRel(ARel, APath));
+        Exit(True);
+      end;
+      Result := RunRemote(['-C', Dir, '--literal-pathspecs', 'submodule',
+        'update', '--init', '--progress', '--', APath], True, Index);
+    finally
+      SysUtils.DeleteFile(Index);
+    end;
     if not Result then
     begin
       { A hook that fails after the checkout leaves it at the commit, where
@@ -8037,10 +8085,11 @@ end;
 { Notes what is not checked out yet of the submodules AOnly of ARel
   (every one for nil), at any depth, each with the commit recorded for it
   now: one whose checkout broke off below it is not looked through again
-  when it is gone on with, where another may be recorded by then. False
-  when they cannot be read. }
+  when it is gone on with, where another may be recorded by then; AOnly's
+  with ATarget, which they were to be taken to. False when they cannot be
+  read. }
 function TGittanRepo.NoteUnfinished(const ARel: string; AOnly: TStrings;
-  ADepth: integer): boolean;
+  const ATarget: string; ADepth: integer): boolean;
 var
   Known: TStringList;
   Items: TSubmoduleStatuses;
@@ -8062,8 +8111,13 @@ begin
         Continue;
       Rel := JoinRel(ARel, Item.Path);
       if (Item.Mark = '-') or ((Item.Mark = '+') and NeverCheckedOut(SubmoduleDir(Rel))) then
-        AddPending('A', ARel, Item.Path, '', RecordedCommit(Dir, Item.Path))
-      else if (Item.Mark = ' ') and not NoteUnfinished(Rel, nil, ADepth + 1) then
+      begin
+        if AOnly <> nil then
+          AddPending('A', ARel, Item.Path, '', ATarget)
+        else
+          AddPending('A', ARel, Item.Path, '', RecordedCommit(Dir, Item.Path));
+      end
+      else if (Item.Mark = ' ') and not NoteUnfinished(Rel, nil, '', ADepth + 1) then
         AddPending('A', ARel, Item.Path, '', Item.Hash);
     end;
   finally
@@ -8071,17 +8125,84 @@ begin
   end;
 end;
 
-{ After an update of the submodules AOnly of ARel, which a pull added,
-  that failed: what is left of them, or all of them when that is not
+{ After an update of the submodule APath of ARel, which a pull added, to
+  ATarget that failed: what is left of it, or all of it when that is not
   known or it failed with all checked out, as by a hook. }
-procedure TGittanRepo.NoteBroken(const ARel: string; AOnly: TStrings; ADepth: integer);
+procedure TGittanRepo.NoteBroken(const ARel, APath, ATarget: string; ADepth: integer);
 var
-  Before, Path: string;
+  Before: string;
+  Only: TStringList;
 begin
   Before := FSubmodulePending;
-  if not NoteUnfinished(ARel, AOnly, ADepth) or (FSubmodulePending = Before) then
-    for Path in AOnly do
-      AddPending('A', ARel, Path, '', RecordedCommit(SubmoduleDir(ARel), Path));
+  Only := TStringList.Create;
+  try
+    { lib and Lib are two. }
+    Only.CaseSensitive := True;
+    Only.Add(APath);
+    if not NoteUnfinished(ARel, Only, ATarget, ADepth) or (FSubmodulePending = Before) then
+      AddPending('A', ARel, APath, '', ATarget);
+  finally
+    Only.Free;
+  end;
+end;
+
+{ Checks out the submodule APath of ARel, which a pull added, at ATarget
+  with all in it. Looked at right before: the ones before it may have
+  taken long to clone, and the user checked this one out, or recorded
+  another commit, meanwhile. One checked out at ATarget is looked into
+  for what is missing there, one elsewhere is the user's and stays, which
+  SubmodulesStale says. }
+function TGittanRepo.UpdateAdded(const ARel, APath, ATarget: string; ADepth: integer): boolean;
+var
+  Dir, Rel, Sub, Git, Index, Before: string;
+  Only: TStringList;
+begin
+  Dir := SubmoduleDir(ARel);
+  Rel := JoinRel(ARel, APath);
+  Sub := SubmoduleDir(Rel);
+  Git := IncludeTrailingPathDelimiter(Sub) + '.git';
+  if not PinGitlink(Dir, APath, ATarget, Index) then
+  begin
+    AddPending('A', ARel, APath, '', ATarget);
+    Exit(False);
+  end;
+  try
+    if RecordedCommit(Dir, APath) <> ATarget then
+    begin
+      AddPath(FSubmodulesStale, Rel);
+      Exit(True);
+    end;
+    if (FileExists(Git) or DirectoryExists(Git)) and not NeverCheckedOut(Sub) then
+    begin
+      if HeadIn(Sub) <> ATarget then
+      begin
+        AddPath(FSubmodulesStale, Rel);
+        Exit(True);
+      end;
+      Before := FSubmodulePending;
+      Result := FinishAdded(Rel, nil, '', ADepth + 1);
+      if not Result and (FSubmodulePending = Before) then
+        AddPending('A', ARel, APath, '', ATarget);
+      Exit;
+    end;
+    Result := RunRemote(['-C', Dir, '--literal-pathspecs', 'submodule', 'update', '--init',
+      '--recursive', '--progress', '--', APath], True, Index);
+  finally
+    SysUtils.DeleteFile(Index);
+  end;
+  if not Result then
+  begin
+    NoteBroken(ARel, APath, ATarget, ADepth);
+    Exit;
+  end;
+  Only := TStringList.Create;
+  try
+    Only.CaseSensitive := True;
+    Only.Add(APath);
+    NoteSkipped(ARel, Only, ADepth, ATarget);
+  finally
+    Only.Free;
+  end;
 end;
 
 { Goes on with the submodules AOnly of ARel (every one for nil), which a
@@ -8090,12 +8211,14 @@ end;
   looked into. One at another commit is the user's by now, which
   SubmodulesStale says. Those in one that is looked into are the ones of
   the commit it is at: one its index has another commit for, or has
-  alone, was recorded since and is left as well. }
-function TGittanRepo.FinishAdded(const ARel: string; AOnly: TStrings; ADepth: integer): boolean;
+  alone, was recorded since and is left as well. ATarget is the commit
+  the pull recorded for AOnly's. }
+function TGittanRepo.FinishAdded(const ARel: string; AOnly: TStrings; const ATarget: string;
+  ADepth: integer): boolean;
 var
-  Known, Only, Hashes, InHead, HeadHashes: TStringList;
+  Known, Hashes, InHead, HeadHashes: TStringList;
   Items: TSubmoduleStatuses;
-  Err, Rel, Sub, Before: string;
+  Err, Rel, Sub, Target: string;
   Item: TSubmoduleStatus;
   i, k: integer;
 begin
@@ -8106,9 +8229,7 @@ begin
   InHead := TStringList.Create;
   HeadHashes := TStringList.Create;
   Known := TStringList.Create;
-  Only := TStringList.Create;
   try
-    Only.CaseSensitive := True;
     Known.CaseSensitive := True;
     InHead.CaseSensitive := True;
     Sub := SubmoduleDir(ARel);
@@ -8121,7 +8242,7 @@ begin
       FError := Err;
       if AOnly <> nil then
         for Rel in AOnly do
-          AddPending('A', ARel, Rel, '', RecordedCommit(Sub, Rel));
+          AddPending('A', ARel, Rel, '', ATarget);
       Exit(False);
     end;
     if (AOnly = nil) and not (IndexGitlinks(Sub, Known, Hashes) and
@@ -8135,6 +8256,7 @@ begin
       if (AOnly <> nil) and (AOnly.IndexOf(Item.Path) < 0) then
         Continue;
       Rel := JoinRel(ARel, Item.Path);
+      Target := ATarget;
       if AOnly = nil then
       begin
         i := Known.IndexOf(Item.Path);
@@ -8144,35 +8266,16 @@ begin
           AddPath(FSubmodulesStale, Rel);
           Continue;
         end;
+        Target := HeadHashes[k];
       end;
       if not Result then
-      begin
-        AddPending('A', ARel, Item.Path, '', RecordedCommit(Sub, Item.Path));
-        Continue;
-      end;
-      if (Item.Mark = '-') or ((Item.Mark = '+') and NeverCheckedOut(SubmoduleDir(Rel))) then
-      begin
-        Result := RunRemote(['-C', Sub, '--literal-pathspecs', 'submodule', 'update', '--init',
-          '--recursive', '--progress', '--', Item.Path]);
-        Only.Clear;
-        Only.Add(Item.Path);
-        if Result then
-          NoteSkipped(ARel, Only, ADepth)
-        else
-          NoteBroken(ARel, Only, ADepth);
-      end
-      else if Item.Mark = ' ' then
-      begin
-        Before := FSubmodulePending;
-        Result := FinishAdded(Rel, nil, ADepth + 1);
-        if not Result and (FSubmodulePending = Before) then
-          AddPending('A', ARel, Item.Path, '', Item.Hash);
-      end
+        AddPending('A', ARel, Item.Path, '', Target)
+      else if Item.Mark = 'U' then
+        AddPath(FSubmodulesStale, Rel)
       else
-        AddPath(FSubmodulesStale, Rel);
+        Result := UpdateAdded(ARel, Item.Path, Target, ADepth);
     end;
   finally
-    Only.Free;
     Known.Free;
     HeadHashes.Free;
     InHead.Free;
@@ -8230,7 +8333,7 @@ begin
       begin
         Only.Clear;
         Only.Add(Path);
-        Result := FinishAdded(Rel, Only, 0);
+        Result := FinishAdded(Rel, Only, Recorded, 0);
       end
       else
       begin
@@ -8376,6 +8479,7 @@ var
   Name, Remote, Dest: string;
 begin
   ARejected := False;
+  FPushedBranch := '';
   Result := False;
   if FRoot = '' then
     Exit;
@@ -8384,7 +8488,9 @@ begin
     FError := 'HEAD is not on a branch.';
     Exit;
   end;
+  { Pushed by its name: HEAD may be on another by the time git reads it. }
   Name := Trim(Name);
+  FPushedBranch := Name;
   if PushDestination(Name, Remote, Dest) then
   begin
     if Remote = '' then
@@ -8392,7 +8498,7 @@ begin
       FError := 'The repository has no remote to push to.';
       Exit;
     end;
-    Result := RunRemote(['push', '--progress', Remote, 'HEAD:' + Dest]);
+    Result := RunRemote(['push', '--progress', Remote, 'refs/heads/' + Name + ':' + Dest]);
   end
   else
   begin
@@ -8408,7 +8514,7 @@ begin
       FError := 'The repository has no remote to push to.';
       Exit;
     end;
-    Result := RunRemote(['push', '--progress', '-u', Remote, 'HEAD']);
+    Result := RunRemote(['push', '--progress', '-u', Remote, 'refs/heads/' + Name]);
   end;
   if not Result then
     ARejected := (Pos('[rejected]', FError) > 0) or (Pos('fetch first', FError) > 0) or
@@ -8423,6 +8529,7 @@ var
 begin
   AStale := False;
   AUnseen := False;
+  FPushedBranch := '';
   Result := False;
   if FRoot = '' then
     Exit;
@@ -8432,6 +8539,7 @@ begin
     Exit;
   end;
   Name := Trim(Name);
+  FPushedBranch := Name;
   if not (RunGit(FRoot, ['config', 'branch.' + Name + '.remote'], Remote) and
     RunGit(FRoot, ['config', 'branch.' + Name + '.merge'], Merge) and
     (Trim(Remote) <> '') and (Trim(Merge) <> '')) then
@@ -8449,7 +8557,7 @@ begin
     Exit;
   end;
   Result := RunRemote(['push', '--progress', '--force-with-lease', '--force-if-includes',
-    Remote, 'HEAD:' + Dest]);
+    Remote, 'refs/heads/' + Name + ':' + Dest]);
   if not Result then
   begin
     AStale := Pos('stale info', FError) > 0;

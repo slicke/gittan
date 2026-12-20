@@ -464,26 +464,18 @@ procedure TRepoFrame.SetCommitChosen(AIndex: integer; AValue: boolean);
 var
   Path: string;
   i: integer;
-  Touched: boolean;
 begin
   Path := FStats[AIndex].Path;
-  { A submodule left behind is not chosen by default, until the user
-    commits in it: unticked by hand, with all the others at once too, it
-    stays so then. }
-  Touched := not AValue or not CommitChosen(AIndex);
   i := FCommitOn.IndexOf(Path);
   if i >= 0 then
-  begin
     FCommitOn.Delete(i);
-    Touched := True;
-  end;
   i := FCommitOff.IndexOf(Path);
   if i >= 0 then
-  begin
     FCommitOff.Delete(i);
-    Touched := True;
-  end;
-  if (AValue = CommitChosenByDefault(AIndex)) and not (Touched and (SubmoduleAt(Path) >= 0)) then
+  { A submodule's default changes as it is left behind or the user commits
+    in it: what the user set, alone or with all the others, is kept also
+    when it is the default now. }
+  if (AValue = CommitChosenByDefault(AIndex)) and (SubmoduleAt(Path) < 0) then
     Exit;
   if AValue then
     FCommitOn.Add(Path)

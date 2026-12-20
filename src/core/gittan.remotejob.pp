@@ -446,9 +446,17 @@ begin
             FSubmoduleError := Repo.SubmoduleError;
             FSubmodulePending := Repo.SubmodulePending;
           end;
-        rkPush: FOk := Repo.Push(FRejected);
+        rkPush:
+          begin
+            FOk := Repo.Push(FRejected);
+            FBranch := Repo.PushedBranch;
+          end;
         rkDeleteRemote: FOk := Repo.DeleteRemoteBranch(FArg);
-        rkForcePush: FOk := Repo.ForcePush(FStale, FUnseen);
+        rkForcePush:
+          begin
+            FOk := Repo.ForcePush(FStale, FUnseen);
+            FBranch := Repo.PushedBranch;
+          end;
         rkPushBranch: FOk := Repo.PushBranch(FArg, FRemote);
         rkPushTag: FOk := Repo.PushTag(FRemote, FArg);
         rkDeleteRemoteTag: FOk := Repo.DeleteRemoteTag(FRemote, FArg);
