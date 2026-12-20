@@ -22,7 +22,8 @@ type
     procedure Put(const ARel, AText: string);
     procedure JobDone(Sender: TObject);
     procedure JobOutput(Sender: TObject);
-    procedure RunJob(AJob: TGittanCommandJob; AKillAfterMs: integer = 0);
+    procedure RunJob(AJob: TGittanCommandJob; AKillAfterMs: integer = 0;
+      const AKillAt: string = '');
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -107,8 +108,11 @@ end;
 
 { Runs AJob to its end, letting the queued notifications through as
   the application's loop would; with AKillAfterMs it is killed after
-  that long. }
-procedure TRepoCommandsTest.RunJob(AJob: TGittanCommandJob; AKillAfterMs: integer);
+  that long, with AKillAt once it has written that: a shell on a busy
+  machine may take longer than any fixed time to come to its trap, and
+  a signal before it ends the shell at once. }
+procedure TRepoCommandsTest.RunJob(AJob: TGittanCommandJob; AKillAfterMs: integer;
+  const AKillAt: string);
 var
   Waited: integer;
 begin
@@ -120,7 +124,8 @@ begin
   begin
     CheckSynchronize(10);
     Inc(Waited, 10);
-    if (AKillAfterMs > 0) and (Waited >= AKillAfterMs) then
+    if ((AKillAfterMs > 0) and (Waited >= AKillAfterMs)) or
+      ((AKillAt <> '') and (Pos(AKillAt, AJob.Output) > 0)) then
       AJob.Kill;
   end;
   AJob.WaitFor;
@@ -884,10 +889,10 @@ var
 {$endif}
 begin
   {$ifndef windows}
-  Job := TGittanCommandJob.Create(FDir, 'trap "" TERM; sleep 30; echo late');
+  Job := TGittanCommandJob.Create(FDir, 'trap "" TERM; echo ready; sleep 30; echo late');
   try
     Started := GetTickCount64;
-    RunJob(Job, 300);
+    RunJob(Job, 0, 'ready');
     AssertEquals(1, FDone);
     AssertTrue('ended by Kill', Job.Killed);
     AssertTrue('after the grace', GetTickCount64 - Started >= KillGraceMs);
@@ -917,7 +922,7 @@ begin
     '/bin/sh -c ''trap "" TERM; echo child=$$; exec sleep 30'' & wait');
   try
     Started := GetTickCount64;
-    RunJob(Job, 300);
+    RunJob(Job, 0, 'child=');
     AssertEquals(1, FDone);
     AssertTrue('ended by Kill', Job.Killed);
     AssertTrue('after the grace', GetTickCount64 - Started >= KillGraceMs);
