@@ -192,9 +192,13 @@ function MovedSubmodules(const ARoot, APath: string; AMoved: TStrings): boolean;
 
 {** The submodules inside the ones MovedSubmodules looks at, at any
   depth, that an update with --recursive would take off commits of their
-  own: checked out at a commit the one recorded for them does not have.
-  As "<path from ARoot>=<commit>". }
-procedure NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings);
+  own: checked out at a commit that the one the update checks out does not
+  have. That is the one recorded in the commit it takes the submodule
+  around them to, which need not be the one recorded where that is now.
+  As "<path from ARoot>=<commit>". False when some could not be looked
+  at, such as those of a commit that is not fetched yet: then AMoved may
+  lack one. }
+function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): boolean;
 
 {** Whether the submodule at APath of the repository at ARoot, checked
   out at AHead, is behind the commit the index records for it now, with
@@ -522,9 +526,10 @@ end;
 
 function MovedSubmodules(const ARoot, APath: string; AMoved: TStrings): boolean;
 var
-  Output, Err, Staged: string;
+  Output, Err, Staged, Line: string;
   Known, Fields: TStringList;
   Field: string;
+  Args: TStringArray;
 begin
   AMoved.Clear;
   if APath = '' then
@@ -540,12 +545,21 @@ begin
   Fields := TStringList.Create;
   try
     Known.CaseSensitive := True;
-    if RunGitIn(ARoot, ['ls-files', '--stage', '-z'], Staged, Err) then
+    { Those asked about and no other: ParseSubmoduleStatus. }
+    Args := ['--literal-pathspecs', 'ls-files', '--stage', '-z'];
+    if APath <> '' then
+      Args := Concat(Args, ['--'], APath.Split([#0], TStringSplitOptions.ExcludeEmpty));
+    if RunGitIn(ARoot, Args, Staged, Err) then
     begin
       SplitNul(Staged, Fields);
       for Field in Fields do
         if (Copy(Field, 1, 7) = '160000 ') and (Pos(#9, Field) > 0) then
-          Known.Add(Copy(Field, Pos(#9, Field) + 1, MaxInt));
+        begin
+          Line := Copy(Field, Pos(#9, Field) + 1, MaxInt);
+          { A conflict has one for each stage, one after the other. }
+          if (Known.Count = 0) or (Known[Known.Count - 1] <> Line) then
+            Known.Add(Line);
+        end;
     end;
     ParseMovedSubmodules(Output, AMoved, Known);
   finally
@@ -561,51 +575,92 @@ begin
     DirectoryExists(IncludeTrailingPathDelimiter(ADir) + '.git');
 end;
 
-procedure NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings);
+function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): boolean;
 
-  { The submodules of ADir (APaths alone when not empty), ARel before
-    their paths; those at the top are not told, the caller has them. }
-  procedure Look(const ADir, ARel, APaths: string; ADepth: integer);
+  { Whether a submodule the index of ADir has is checked out. }
+  function HasCheckedOut(const ADir: string): boolean;
   var
-    Output, Err, Path, Sub: string;
-    Fields, Moved: TStringList;
+    Output, Err, Field: string;
+    Fields: TStringList;
+  begin
+    if not RunGitIn(ADir, ['ls-files', '--stage', '-z'], Output, Err) then
+      Exit(True);
+    Result := False;
+    Fields := TStringList.Create;
+    try
+      SplitNul(Output, Fields);
+      for Field in Fields do
+        if (Copy(Field, 1, 7) = '160000 ') and IsInitialized(IncludeTrailingPathDelimiter(ADir) +
+          SetDirSeparators(Copy(Field, Pos(#9, Field) + 1, MaxInt))) then
+          Exit(True);
+    finally
+      Fields.Free;
+    end;
+  end;
+
+  { The submodules that the commit ATarget of ADir records, or its index
+    for '' (APaths alone when not empty), ARel before their paths; those
+    at the top are not told, the caller has them. }
+  function Look(const ADir, ARel, ATarget, APaths: string; ADepth: integer): boolean;
+  var
+    Output, Err, Path, Hash, Head, Sub: string;
+    Fields: TStringList;
     Field: string;
     Args: TStringArray;
-    i: integer;
   begin
-    if (ADepth > 16) or not FileExists(IncludeTrailingPathDelimiter(ADir) + SubmodulesFile) then
-      Exit;
-    Fields := TStringList.Create;
-    Moved := TStringList.Create;
-    try
-      if (ADepth > 0) and MovedSubmodules(ADir, '', Moved) then
-        for i := 0 to Moved.Count - 1 do
-          if not SubmoduleBehindRecorded(ADir, Moved.Names[i], Moved.ValueFromIndex[i]) then
-            AMoved.Add(ARel + Moved[i]);
+    if ADepth > 16 then
+      Exit(False);
+    if ATarget = '' then
+    begin
       Args := ['--literal-pathspecs', 'ls-files', '--stage', '-z'];
       if APaths <> '' then
         Args := Concat(Args, ['--'], APaths.Split([#0], TStringSplitOptions.ExcludeEmpty));
-      if not RunGitIn(ADir, Args, Output, Err) then
-        Exit;
+    end
+    else
+      Args := ['ls-tree', '-r', '-z', ATarget];
+    if not RunGitIn(ADir, Args, Output, Err) then
+      { The commit is not there yet: no matter with none to lose. }
+      Exit((ATarget <> '') and not HasCheckedOut(ADir));
+    Result := True;
+    Fields := TStringList.Create;
+    try
       SplitNul(Output, Fields);
+      { "160000 <commit> <stage>\t<path>" of the index, "160000 commit
+        <commit>\t<path>" of a commit. }
       for Field in Fields do
         if Copy(Field, 1, 7) = '160000 ' then
         begin
           Path := Copy(Field, Pos(#9, Field) + 1, MaxInt);
+          Hash := Copy(Field, 8, Pos(#9, Field) - 8);
+          if ATarget = '' then
+            Hash := Copy(Hash, 1, Pos(' ', Hash) - 1)
+          else
+            Hash := Copy(Hash, Pos(' ', Hash) + 1, MaxInt);
           Sub := IncludeTrailingPathDelimiter(ADir) + SetDirSeparators(Path);
           { Without a .git of its own git would answer for ADir. }
-          if IsInitialized(Sub) then
-            Look(Sub, ARel + Path + '/', '', ADepth + 1);
+          if not IsInitialized(Sub) then
+            Continue;
+          if not RunGitIn(Sub, ['rev-parse', '--verify', '-q', 'HEAD'], Output, Err) then
+          begin
+            Result := False;
+            Continue;
+          end;
+          Head := Trim(Output);
+          if (ADepth > 0) and (Head <> Hash) and
+            not RunGitIn(Sub, ['merge-base', '--is-ancestor', Head, Hash], Output, Err) then
+            AMoved.Add(ARel + Path + '=' + Head);
+          if not Look(Sub, ARel + Path + '/', Hash, '', ADepth + 1) then
+            Result := False;
         end;
     finally
-      Moved.Free;
       Fields.Free;
     end;
   end;
 
 begin
   AMoved.Clear;
-  Look(ARoot, '', APath, 0);
+  Result := not FileExists(IncludeTrailingPathDelimiter(ARoot) + SubmodulesFile) or
+    Look(ARoot, '', '', APath, 0);
 end;
 
 function SubmoduleBehindRecorded(const ARoot, APath, AHead: string): boolean;
@@ -819,12 +874,17 @@ begin
   { Only what HEAD records and the index has too: a commit staged for
     the submodule is the user's, and so is a conflict, whose own side is
     HEAD's. A recorded commit the submodule does
-    not have was never checked out there, so it was not moved from. }
+    not have was never checked out there, so it was not moved from.
+    Compared with another commit than HEAD, the two can be the same while
+    HEAD's is not. }
   Result.LeftBehind := (ARight = '') and not ASub.Conflict and (Result.FromHash <> '') and
     (Result.ToHash <> '') and (Result.FromHash <> Result.ToHash) and
     (Result.FromHash = ASub.Recorded) and IsInitialized(Dir) and
     (((Result.Added = 0) and (Result.Removed > 0)) or
     ((Result.FromCommit.Hash = '') and (Result.ToCommit.Hash <> '')));
+  if Result.LeftBehind and (ALeft <> 'HEAD') then
+    Result.LeftBehind := RunGitIn(ARoot, ['ls-tree', '-z', 'HEAD', '--', ASub.Path], Output,
+      Err) and (ParseGitlink(Output) = ASub.Recorded);
 end;
 
 function CheckSubmodule(const ARoot: string; const ASub: TGittanSubmodule;

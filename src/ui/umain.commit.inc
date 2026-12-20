@@ -10,7 +10,8 @@
   git does not track it yet; a click on a box (TTreeView.OnStateClick,
   which leaves the selection alone) or Space on the selected row flips
   it, and a folder's box flips every file under it. Only the flips are
-  kept (FCommitOn, FCommitOff), by path, so they outlive the watcher's
+  kept (and for a submodule, whose default changes with what is checked
+  out in it, what the user last set) (FCommitOn, FCommitOff), by path, so they outlive the watcher's
   refreshes, and are dropped after a commit. The boxes show only while
   the work tree is compared with HEAD: against another base the tree
   is not what would be committed. The commit runs in a thread
@@ -463,15 +464,25 @@ procedure TRepoFrame.SetCommitChosen(AIndex: integer; AValue: boolean);
 var
   Path: string;
   i: integer;
+  Touched: boolean;
 begin
   Path := FStats[AIndex].Path;
+  Touched := CommitChosen(AIndex) <> AValue;
   i := FCommitOn.IndexOf(Path);
   if i >= 0 then
+  begin
     FCommitOn.Delete(i);
+    Touched := True;
+  end;
   i := FCommitOff.IndexOf(Path);
   if i >= 0 then
+  begin
     FCommitOff.Delete(i);
-  if AValue = CommitChosenByDefault(AIndex) then
+    Touched := True;
+  end;
+  { One left behind is not chosen by default, until the user commits in
+    it: unticked by hand it stays so then. }
+  if (AValue = CommitChosenByDefault(AIndex)) and not (Touched and (SubmoduleAt(Path) >= 0)) then
     Exit;
   if AValue then
     FCommitOn.Add(Path)
@@ -1091,6 +1102,7 @@ end;
 procedure TRepoFrame.SkipHooksItemClick(Sender: TObject);
 begin
   FSkipHooks := not FSkipHooks;
+  FSkipHooksSet := True;
   UpdateCommitOptions;
 end;
 
@@ -1122,6 +1134,7 @@ begin
     end;
   if not ChooseCoAuthors(FCoAuthors, Known) then
     Exit;
+  FCoAuthorsSet := True;
   for i := High(FCoAuthors) downto 0 do
     App.Settings.AddCoAuthor(FCoAuthors[i]);
   UpdateCommitOptions;
@@ -1713,7 +1726,7 @@ begin
     after its last commit (a status not read). }
   if FPendingRemote and not Job.Ok then
   begin
-    FPendingRemote := False;
+    DropPendingRemote;
     StatusNote(rsWaitingDropped, True);
   end
   else if FPendingRemote and (FAutoFetchJob = nil) and not FComposing then
@@ -1741,7 +1754,7 @@ begin
       { No ComposeEnd follows to run it: the plan stopped short. }
       if FPendingRemote then
       begin
-        FPendingRemote := False;
+        DropPendingRemote;
         StatusNote(rsComposeWaitingDropped, True);
       end;
       FRetrySkipHooks := coNoVerify in Job.Options;

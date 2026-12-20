@@ -2616,12 +2616,23 @@ begin
   if i < 0 then
     Exit;
   ctx := Ext^.Ctx;
-  { What it began on the disk ends first, and nothing more of it begins:
-    the caller says it is not loaded. }
-  ExtDropWork(ctx, ExtDropWorkWait);
   FRegistry.RemoveContext(ctx);
   FRegistry.RemoveSettingsOf(Ext^.ExtId);
-  { Its timers hold values of the context, so they go before it. }
+  DropTimersOf(ctx);
+  { What it began on the disk ends first, and nothing more of it begins:
+    the caller says it is not loaded. One held up past the wait (a
+    network folder that stalls) is waited for all the same, as an unload
+    does, with the window answering meanwhile. }
+  if not ExtDropWork(ctx, ExtDropWorkWait) then
+    repeat
+      ExtHost.Pump;
+      { Gittan closed meanwhile: the context goes with the rest. }
+      if IsGlobalShutdown or ExtHost.Terminated or (Existing <> Self) or
+        (FExtContexts.IndexOf(Ext) < 0) then
+        Exit;
+    until ExtDropWork(ctx, 50);
+  { Its timers hold values of the context, so they go before it: one made
+    as the wait pumped, too. }
   DropTimersOf(ctx);
   { Out of the list first: a promise task of it then finds no generation
     and leaves its promise alone. }

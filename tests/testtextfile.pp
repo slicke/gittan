@@ -293,6 +293,8 @@ begin
   for i := 1 to 50 do
     Ints := Ints + Chr(i mod 7) + #0#0#0;
   AssertFalse('small numbers', DecodeWideText(Ints, Text, Enc));
+  { As UTF-32 each is U+0080, a control character. }
+  AssertFalse('numbers of 128', DecodeWideText(DupeString(#$80#0#0#0, 64), Text, Enc));
   AssertEquals('', Text);
   AssertEquals('', Enc);
 end;

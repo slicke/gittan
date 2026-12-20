@@ -51,7 +51,7 @@ type
     FRoot, FArg, FRemote, FPath, FBranch, FPullRef, FPending: string;
     FKind: TGittanRemoteKind;
     FMode: TGittanPullMode;
-    FSubmoduleError, FSubmodulePending: string;
+    FSubmoduleError, FSubmodulePending, FSubmodulesSkipped, FSubmodulesStale: string;
     FOk, FDiverged, FRejected, FStale, FUnseen, FSubmodules, FNoVerify, FAsk: boolean;
     FHeadRef: string;
     FRefs: TStringArray;
@@ -152,6 +152,11 @@ type
     {** Then what is left to do, and what is after a submodule update with
       Pending that failed (TGittanRepo.SubmodulePending). }
     property SubmodulePending: string read FSubmodulePending;
+    {** For a submodule update that was done, the ones it left: those git
+      is told not to update, and those what a pull left to do is out of
+      date for (TGittanRepo.SubmodulesSkipped, SubmodulesStale). }
+    property SubmodulesSkipped: string read FSubmodulesSkipped;
+    property SubmodulesStale: string read FSubmodulesStale;
     {** What git and the hooks it runs have written so far, as a
       terminal would show it (a progress line written over keeps its
       last state), the newest ProgressKeep bytes of it. }
@@ -448,13 +453,17 @@ begin
         rkPushTag: FOk := Repo.PushTag(FRemote, FArg);
         rkDeleteRemoteTag: FOk := Repo.DeleteRemoteTag(FRemote, FArg);
         rkSubmoduleUpdate:
-          if FPending <> '' then
           begin
-            FOk := Repo.ResumeSubmodules(FPending);
-            FSubmodulePending := Repo.SubmodulePending;
-          end
-          else
-            FOk := Repo.UpdateSubmodules(FArg);
+            if FPending <> '' then
+            begin
+              FOk := Repo.ResumeSubmodules(FPending);
+              FSubmodulePending := Repo.SubmodulePending;
+            end
+            else
+              FOk := Repo.UpdateSubmodules(FArg);
+            FSubmodulesSkipped := Repo.SubmodulesSkipped;
+            FSubmodulesStale := Repo.SubmodulesStale;
+          end;
         rkSubmoduleAdd: FOk := Repo.AddSubmodule(FArg, FPath, FBranch);
         rkFetchPull: FOk := Repo.FetchPullRequest(FRemote, StrToIntDef(FArg, 0), FPullRef,
             FBranch, FHeadRef);

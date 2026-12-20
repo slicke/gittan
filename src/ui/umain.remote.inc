@@ -373,15 +373,71 @@ end;
   moves none the user did, so nothing is asked. }
 procedure TRepoFrame.PullSubmodulesAgainClick(Sender: TObject);
 begin
-  if (FPullSubPending <> '') and CanSubmoduleAction then
+  if FPullSubPending = '' then
+    Exit;
+  if CanSubmoduleAction then
     StartRemote(rkSubmoduleUpdate, pmAuto, PendingSubmodules(FPullSubPending), '', False,
       FPullSubPending);
+  if ((FRemoteJob <> nil) and (FRemoteJob.Pending = FPullSubPending)) or
+    (FPendingRemote and (FPendingSubmodules = FPullSubPending)) then
+    Exit;
+  { Something else runs, or waits (which StartRemote said): the click
+    closed the banner, and nothing else offers what is left. }
+  if not FPendingRemote then
+    StatusNote(rsSubBusy, True);
+  OfferPullSubmodules;
+end;
+
+{ The banner of what the last pull could not do with the submodules. }
+procedure TRepoFrame.OfferPullSubmodules;
+begin
+  FBanner.CloseAction(@PullSubmodulesAgainClick);
+  if FPullSubPending = '' then
+    Exit;
+  FBanner.DetailFont.Assign(Edit.Font);
+  FBanner.AddAction(FPullSubTitle, FPullSubDetail, bkError, 0, rsSubUpdateAction,
+    @PullSubmodulesAgainClick);
+end;
+
+{ What waited for the background fetch is not run; when it was the
+  banner's update of the submodules, that is offered again. }
+procedure TRepoFrame.DropPendingRemote;
+begin
+  FPendingRemote := False;
+  if (FPendingKind = rkSubmoduleUpdate) and (FPendingSubmodules <> '') and
+    (FPendingSubmodules = FPullSubPending) then
+    OfferPullSubmodules;
+end;
+
+{ What an update of submodules that went well did, and whether it did all
+  it was asked to: what is left is left as it should be, but the user is
+  not told it was updated. }
+function TRepoFrame.SubmodulesDoneText(AJob: TGittanRemoteJob; out AAll: boolean): string;
+begin
+  AAll := (AJob.SubmodulesSkipped = '') and (AJob.SubmodulesStale = '');
+  Result := '';
+  if AJob.SubmodulesStale <> '' then
+    Result := Format(rsSubStale, [SubUpdateNames(AJob.SubmodulesStale)]);
+  if AJob.SubmodulesSkipped <> '' then
+  begin
+    if Result <> '' then
+      Result := Result + '. ';
+    Result := Result + Format(rsSubSkipped, [SubUpdateNames(AJob.SubmodulesSkipped)]);
+  end;
+  if not AAll then
+    Exit;
+  if AJob.Arg = '' then
+    Result := rsSubUpdatedAll
+  else
+    Result := Format(rsSubUpdated, [SubUpdateNames(AJob.Arg)]);
 end;
 
 { What a remote job that went well did, as the banner and the status
   bar say it, for a notice of the system: without the counts the refresh
   after it finds. }
 function TRepoFrame.RemoteDoneText(AJob: TGittanRemoteJob): string;
+var
+  All: boolean;
 begin
   case AJob.Kind of
     rkFetch: Result := rsFetched;
@@ -398,10 +454,7 @@ begin
     rkDeleteRemoteTag: Result := Format(rsDeletedRemoteTag, [AJob.Arg, AJob.Remote]);
     rkClone: Result := Format(rsCloned, [ExtractFileName(ExcludeTrailingPathDelimiter(AJob.Root))]);
     rkSubmoduleUpdate:
-      if AJob.Arg = '' then
-        Result := rsSubUpdatedAll
-      else
-        Result := Format(rsSubUpdated, [SubUpdateNames(AJob.Arg)]);
+      Result := SubmodulesDoneText(AJob, All);
     rkSubmoduleAdd: Result := Format(rsSubAddedOk, [AJob.Path]);
     rkFetchPull: Result := Format(rsFetchedPull, [StrToIntDef(AJob.Arg, 0)]);
     rkLfsFetch: Result := Format(rsLfsDownloaded, [ExtractFileName(AJob.Arg)]);
@@ -599,14 +652,13 @@ begin
             { The next Pull would not take them again: one not checked
               out is no longer new, so Update tries those ones. The
               banner of a pull before would try them too: it goes. }
-            FBanner.CloseAction(@PullSubmodulesAgainClick);
             FPullSubPending := Job.SubmodulePending;
+            FPullSubTitle := Format(rsPulledSubmodulesFailed, [Msg]);
+            FPullSubDetail := Job.SubmoduleError;
             MarkNews;
             FBanner.DetailFont.Assign(Edit.Font);
-            if FPullSubPending <> '' then
-              FBanner.AddAction(Format(rsPulledSubmodulesFailed, [Msg]), Job.SubmoduleError,
-                bkError, 0, rsSubUpdateAction, @PullSubmodulesAgainClick)
-            else
+            OfferPullSubmodules;
+            if FPullSubPending = '' then
               FBanner.Add(Format(rsPulledSubmodulesFailed, [Msg]), Job.SubmoduleError, bkError);
           end
           else if FHasUpstream and (FAhead > 0) and (FBehind = 0) then
@@ -774,6 +826,7 @@ begin
   FRetryRefs := AJob.Refs;
   FRetryNoVerify := AJob.NoVerify;
   FRetryPending := AJob.SubmodulePending;
+  FRetryWasPending := AJob.Pending <> '';
   FNoticeCommit := False;
   FStatus.ShowMessage(Title, stBad, StatusErrorSeconds);
   FNotice.DetailFont.Assign(Edit.Font);
@@ -820,6 +873,10 @@ begin
           AddSubmoduleAsk(FRetryArg, FRetryPath, FRetryBranch)
         else if FRetryKind = rkFetchPull then
           StartPullFetch(StrToIntDef(FRetryArg, 0), FRetryRemote, FRetryBranch)
+        { Nothing is known to be left of what a pull left: an update of
+          them with all in them, which asks first. }
+        else if FRetryWasPending and (FRetryPending = '') then
+          UpdateSubmodulesAsk(FRetryArg)
         else if FRetryKind = rkLfsFetch then
           StartLfsDownload(FRetryArg, FRetryRefs)
         else

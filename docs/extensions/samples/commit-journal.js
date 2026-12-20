@@ -10,23 +10,28 @@ var DIR = "~/notes/commits";
 
 function pad(n) { return (n < 10 ? "0" : "") + n; }
 
-// Your name as git has it in ~/.gitconfig, which this extension may read but not change.
+// Your name as git has it in ~/.gitconfig, which this extension may read but not change. The
+// promise is kept, not the name: a second commit while the file is read waits for the same read.
 var author = null;
-async function authorName() {
-  if (author !== null) return author;
-  author = "";
+function authorName() {
+  if (author === null) author = readAuthor();
+  return author;
+}
+
+async function readAuthor() {
+  var name = "";
   try {
     var text = await Gittan.fs.readText("~/.gitconfig");
     var inUser = false;
     text.split("\n").forEach(function (line) {
       var t = line.trim();
       if (t.charAt(0) === "[") inUser = /^\[user\]/i.test(t);
-      else if (inUser && /^name\s*=/i.test(t)) author = t.replace(/^name\s*=\s*/i, "");
+      else if (inUser && /^name\s*=/i.test(t)) name = t.replace(/^name\s*=\s*/i, "");
     });
   } catch (e) {
     // No ~/.gitconfig (git may keep it in ~/.config/git/config): the lines go without a name.
   }
-  return author;
+  return name;
 }
 
 // A journal kept on a best-effort basis, not a record of every commit: one made while the

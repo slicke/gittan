@@ -17,7 +17,9 @@ uses
 type
   TExtLoaderTest = class(TTestCase)
   private
-    FWorking, FWrites: longint;
+    { What the tasks of the extension that throws (late) have under way and
+      wrote, and what the others wrote. }
+    FEntered, FWorking, FWrites, FLateWrites: longint;
     FHost: TFakeExtHost;
     FDir: string;
     FSettings: TGittanSettings;
@@ -32,6 +34,9 @@ type
     procedure AddWorkTask(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
     function WorkTask(const ctx: PJSContext; const func: string;
       const params: JSParameters; out res: JSValueVal): boolean;
+    function LateTask(const ctx: PJSContext; const func: string;
+      const params: JSParameters; out res: JSValueVal): boolean;
+    procedure AwaitEntered;
     function SlowTask(const ctx: PJSContext; const func: string;
       const params: JSParameters; out res: JSValueVal): boolean;
   protected
@@ -169,6 +174,38 @@ end;
 procedure TExtLoaderTest.AddWorkTask(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
 begin
   AEngine.AddPromise('workTask', @WorkTask, 0, 0, True);
+  AEngine.AddPromise('lateTask', @LateTask, 0, 0, True);
+end;
+
+{ One whose write was begun already, and which takes longer than the wait
+  a dropped context starts with: nothing can call it back. }
+function TExtLoaderTest.LateTask(const ctx: PJSContext; const func: string;
+  const params: JSParameters; out res: JSValueVal): boolean;
+begin
+  Result := False;
+  res := StringToValueVal('');
+  if not ExtBeginWork then
+    Exit;
+  InterlockedIncrement(FWorking);
+  InterlockedIncrement(FEntered);
+  try
+    Sleep(2500);
+    InterlockedIncrement(FLateWrites);
+  finally
+    InterlockedDecrement(FWorking);
+    ExtEndWork;
+  end;
+  Result := True;
+end;
+
+{ Holds the script that asks until both its tasks are let in. }
+procedure TExtLoaderTest.AwaitEntered;
+var
+  GiveUpAt: QWord;
+begin
+  GiveUpAt := GetTickCount64 + 8000;
+  while (FEntered < 2) and (GetTickCount64 < GiveUpAt) do
+    Sleep(2);
 end;
 
 { As Gittan.fs works: let in, then a while before the disk is changed. }
@@ -179,13 +216,11 @@ begin
   res := StringToValueVal('');
   if not ExtBeginWork then
     Exit;
-  InterlockedIncrement(FWorking);
   try
     Sleep(200);
     if not ExtWorkAbandoned then
       InterlockedIncrement(FWrites);
   finally
-    InterlockedDecrement(FWorking);
     ExtEndWork;
   end;
   Result := True;
@@ -199,18 +234,24 @@ var
   GiveUpAt: QWord;
 begin
   FWrites := 0;
+  FLateWrites := 0;
+  FEntered := 0;
   Put('a.js', '/* @name Ay */ workTask();');
-  Put('b.js', '/* @name Bee */ workTask(); workTask(); var e = Date.now() + 50;' +
-    ' while (Date.now() < e); throw new Error("late");');
+  Put('b.js', '/* @name Bee */ lateTask(); lateTask(); Gittan.confirm("entered");' +
+    ' throw new Error("late");');
   FLoader.OnProvision := @AddWorkTask;
+  FHost.OnConfirm := @AwaitEntered;
   FLoader.Load;
+  FHost.OnConfirm := nil;
+  AssertEquals('both were let in', 2, FEntered);
+  AssertEquals('none of it under way once it is listed', 0, FWorking);
+  AssertEquals('what it had begun landed before that', 2, FLateWrites);
   AssertTrue(FLoader.FindInfo('b', Inf));
   AssertFalse('not loaded', Inf.Loaded);
   GiveUpAt := GetTickCount64 + 10000;
   while (ActiveAsyncTaskCount > 0) and (GetTickCount64 < GiveUpAt) do
     CheckSynchronize(10);
   AssertEquals('all ended', 0, ActiveAsyncTaskCount);
-  AssertEquals('none under way', 0, FWorking);
   AssertEquals('the one that loaded alone wrote', 1, FWrites);
 end;
 

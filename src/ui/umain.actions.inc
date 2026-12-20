@@ -1703,7 +1703,20 @@ begin
     if Files[Cat] > 0 then
       FCompositionPopup.Add(CategoryName(Cat), Detail(Added[Cat], Deleted[Cat], Files[Cat]),
         False, Ord(Cat));
+  FCompositionKey := CompositionKey;
   FCompositionPopup.Popup(AScreenRect);
+end;
+
+{ The files SummaryTotalsClick counts, with their lines. }
+function TRepoFrame.CompositionKey: string;
+var
+  i: integer;
+begin
+  Result := '';
+  for i := 0 to High(FStats) do
+    if not SubmoduleLeftBehind(FStats[i].Path) then
+      Result := Result + FStats[i].Path + #0 + IntToStr(FStats[i].Added) + ' ' +
+        IntToStr(FStats[i].Deleted) + #0;
 end;
 
 procedure TRepoFrame.CompositionPopupPick(Sender: TObject; AIndex: integer);

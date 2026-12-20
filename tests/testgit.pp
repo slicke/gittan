@@ -6541,7 +6541,7 @@ procedure TGitRepoTest.TestDecodedChanges;
 
 var
   Lines: TStringList;
-  Enc: string;
+  Enc, Id: string;
 begin
   MakeHistory;
   WriteFile('w.txt', Le16('one'#13#10'two'#13#10));
@@ -6583,6 +6583,18 @@ begin
     AssertTrue('converted: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
     AssertEquals('converted', 'UTF-16LE → UTF-8', Enc);
     AssertEquals('the same text', ' one| two|', Joined(Lines));
+    { A control character and the picture it is shown as are two texts. }
+    WriteFile('w.txt', #$FF#$FE + 'a'#0#1#0#10#0);
+    Commit('control');
+    WriteFile('w.txt', #$FF#$FE + 'a'#0#1#$24#10#0);
+    AssertTrue('control: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    AssertEquals('-a'#$E2#$90#$81'|+a'#$E2#$90#$81'|', Joined(Lines));
+    { A side git cannot read is no empty one. }
+    Id := Trim(Git(['rev-parse', 'HEAD:w.txt']));
+    Id := FDir + '/.git/objects/' + Copy(Id, 1, 2) + '/' + Copy(Id, 3, MaxInt);
+    FileSetAttr(Id, 0);
+    AssertTrue('the object gone', DeleteFile(Id));
+    AssertFalse('a side not read', FRepo.DecodedChanges('w.txt', False, Lines, Enc));
   finally
     Lines.Free;
   end;

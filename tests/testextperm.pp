@@ -416,6 +416,12 @@ begin
     ExtUnaskedUses('const MyGittan = {}; MyGittan.fs?.readText("~/a"); Gittan.fs.readText("~/a");', []));
   AssertEquals('?. of a member named Gittan guards nothing', 'Gittan.fs needs fs',
     ExtUnaskedUses('o.Gittan.fs?.readText("~/a"); Gittan.fs.readText("~/a");', []));
+  AssertEquals('a member of something else is not it', '',
+    ExtUnaskedUses('panel.Gittan.fs.refresh();', []));
+  AssertEquals('nor are the dots of a spread', 'Gittan.fs needs fs',
+    ExtUnaskedUses('f(...Gittan.fs.x);', []));
+  AssertEquals('typeof a member of it guards nothing', 'Gittan.fs needs fs',
+    ExtUnaskedUses('if (typeof Gittan.fs.readText === "function") Gittan.fs.readText("~/a");', []));
   AssertEquals('much whitespace before the module', 'Gittan.fs needs fs',
     ExtUnaskedUses('import { fs } from' + LineEnding + StringOfChar(' ', 24) + '"gittan";', []));
   AssertEquals('much whitespace before from', 'Gittan.fs needs fs',

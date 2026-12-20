@@ -88,7 +88,7 @@ uses
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}BaseUnix,{$ENDIF}
   {$IFDEF WINDOWS}Windows,{$ENDIF}
   { DateUtils for LocalTimeToUniversal: FPC 3.2.2 has it only there. }
-  DateUtils, StrUtils, fpjson, gittan.textfile;
+  DateUtils, StrUtils, fpjson, gittan.ext.folder;
 
 { ---------------------------------------------------------------------------
   Real paths
@@ -450,15 +450,20 @@ begin
     SetLength(Result, Length(Result) - 1);
 end;
 
-{ The pattern with its folders before the first wildcard taken to their
-  real path; '' for one that is not absolute. }
-function RealPattern(const APattern: string): string;
+{ The pattern's folders before its first wildcard, taken to their real
+  path, in AReal, and the rest, from the separator before the part with
+  the wildcard on, in AWild; False for one that is not absolute. Apart,
+  as a folder on the disk may have a * or a ? in its name, which is no
+  wildcard: only those written in @paths are. }
+function SplitPattern(const APattern: string; out AReal, AWild: string): boolean;
 var
-  Full, Root, Rest, Fixed, Wild, Real, Err: string;
+  Full, Root, Rest, Fixed, Real, Err: string;
   Parts: TStringList;
   i: integer;
 begin
-  Result := '';
+  Result := False;
+  AReal := '';
+  AWild := '';
   Full := ExpandHome(Trim(APattern));
   if not IsAbsolute(Full) then
     Exit;
@@ -467,7 +472,6 @@ begin
   try
     InsertParts(Parts, 0, Rest);
     Fixed := Root;
-    Wild := '';
     i := 0;
     while (i < Parts.Count) and not HasWild(Parts[i]) do
     begin
@@ -476,7 +480,7 @@ begin
     end;
     while i < Parts.Count do
     begin
-      Wild := Wild + '/' + Parts[i];
+      AWild := AWild + '/' + Parts[i];
       Inc(i);
     end;
   finally
@@ -484,14 +488,8 @@ begin
   end;
   if not ExtRealPath(Fixed, Real, Err) then
     Exit;
-  Result := Slashed(Real);
-  if Wild <> '' then
-  begin
-    if Result = '/' then
-      Result := Wild
-    else
-      Result := Result + Wild;
-  end;
+  AReal := Slashed(Real);
+  Result := AReal <> '';
 end;
 
 { The network shares the patterns are on, or lead to through the links
@@ -500,7 +498,7 @@ end;
 function PatternShares(const APatterns: TStringArray): TStringArray;
 {$IFDEF WINDOWS}
 var
-  Entry, Pattern, Share: string;
+  Entry, Pattern, Share, Real, Wild: string;
 {$ENDIF}
 begin
   Result := nil;
@@ -511,7 +509,9 @@ begin
     Share := UncRoot(ExpandHome(Pattern));
     if Share <> '' then
       Result := Concat(Result, [Share]);
-    Share := UncRoot(RealPattern(Pattern));
+    Share := '';
+    if SplitPattern(Pattern, Real, Wild) then
+      Share := UncRoot(Real);
     if Share <> '' then
       Result := Concat(Result, [Share]);
   end;
@@ -583,16 +583,38 @@ begin
 end;
 {$ENDIF}
 
+{ Whether APath (Slashed) is AReal with, after it, what the wildcards
+  of AWild take. }
+function MatchesReal(const APath, AReal, AWild: string; ANoCase: boolean): boolean;
+var
+  Path, Real: string;
+begin
+  Path := APath;
+  Real := AReal;
+  if ANoCase then
+  begin
+    Path := AnsiUpperCase(Path);
+    Real := AnsiUpperCase(Real);
+  end;
+  if AWild = '' then
+    Exit(Path = Real);
+  if Real = '/' then
+    Real := '';
+  Result := (Copy(Path, 1, Length(Real)) = Real) and
+    IsWild(Copy(Path, Length(Real) + 1, MaxInt), AWild, ANoCase);
+end;
+
 function ExtPathInScope(const APatterns: TStringArray; const AReal: string;
   AWrite: boolean): boolean;
 var
-  Entry, Pattern, Real, Path, Parent: string;
-  Resolved: TStringArray;
+  Entry, Pattern, Real, Wild, Path, Parent: string;
+  Reals, Wilds: TStringArray;
   i: integer;
   NoCase, InGit: boolean;
 begin
   Result := False;
-  Resolved := nil;
+  Reals := nil;
+  Wilds := nil;
   InGit := AWrite and HasGitPart(AReal);
   for Entry in APatterns do
   begin
@@ -601,26 +623,31 @@ begin
     { As the user read it, not where a link of it leads. }
     if InGit and not HasGitPart(Pattern) then
       Continue;
-    Real := RealPattern(Pattern);
-    if Real <> '' then
-      Resolved := Concat(Resolved, [Real]);
+    if SplitPattern(Pattern, Real, Wild) then
+    begin
+      Reals := Concat(Reals, [Real]);
+      Wilds := Concat(Wilds, [Wild]);
+    end;
     { A pattern that names a link exactly covers the link too, not only
       where it leads, so the link can be removed or looked at. }
     if not HasWild(Pattern) then
     begin
       Real := Slashed(NamedPath(Trim(Pattern), True, nil));
       if Real <> '' then
-        Resolved := Concat(Resolved, [Real]);
+      begin
+        Reals := Concat(Reals, [Real]);
+        Wilds := Concat(Wilds, ['']);
+      end;
     end;
   end;
-  if Length(Resolved) = 0 then
+  if Length(Reals) = 0 then
     Exit;
   { The path and each folder it is in, up to the root. }
   Path := Slashed(AReal);
   NoCase := IgnoresCase(AReal);
   repeat
-    for i := 0 to High(Resolved) do
-      if IsWild(Path, Resolved[i], NoCase) then
+    for i := 0 to High(Reals) do
+      if MatchesReal(Path, Reals[i], Wilds[i], NoCase) then
         Exit(True);
     Parent := Path;
     while (Parent <> '') and (Parent[Length(Parent)] <> '/') do
@@ -663,22 +690,6 @@ begin
       LocalTimeToUniversal(ATime)));
 end;
 
-function EntryJson(const ASR: TSearchRec; AWithName: boolean): TJSONObject;
-var
-  IsDir: boolean;
-begin
-  Result := TJSONObject.Create;
-  IsDir := (ASR.Attr and faDirectory) <> 0;
-  if AWithName then
-    Result.Add('name', ASR.Name);
-  Result.Add('dir', IsDir);
-  if not AWithName then
-    Result.Add('file', not IsDir);
-  Result.Add('link', (ASR.Attr and faSymLink) <> 0);
-  Result.Add('size', ASR.Size);
-  Result.Add('modified', TimeJson(ASR.TimeStamp));
-end;
-
 procedure Refuse(const AOp, AText: string);
 begin
   raise Exception.Create('Gittan.fs.' + AOp + ': ' + AText);
@@ -702,6 +713,28 @@ begin
   if AWrite and ExtPathInScope(APatterns, AReal, False) then
     Refuse(AOp, APath + ' may only be read (@paths)');
   Refuse(AOp, APath + ' is outside the paths this extension may use (@paths)');
+end;
+
+{ The folder AReal is in, held open until it is freed (TExtFolder), with
+  the name of AReal there, '' for a root: what was checked by its path is
+  then worked with in that folder, whatever is put at the path. }
+function FolderOf(const AOp, APath, AReal: string; out AName: string): TExtFolder;
+var
+  Dir: string;
+begin
+  Dir := ExtractFileDir(ExcludeTrailingPathDelimiter(AReal));
+  AName := ExtractFileName(ExcludeTrailingPathDelimiter(AReal));
+  if AName = '' then
+    Dir := AReal;
+  try
+    Result := TExtFolder.Open(Dir);
+  except
+    on E: EExtFolder do
+      if E.NothingThere then
+        Refuse(AOp, 'the folder of ' + APath + ' does not exist')
+      else
+        Refuse(AOp, 'the folder of ' + APath + ' could not be opened: ' + E.Message);
+  end;
 end;
 
 { The real path of APath, in scope for AWrite, or an exception. }
@@ -737,181 +770,117 @@ end;
 function ReadText(const AOp, AReal, APath: string): TJSONData;
 var
   Data: RawByteString;
-  SR: TSearchRec;
+  Folder: TExtFolder;
+  Name: string;
 begin
   if DirectoryExists(AReal) then
     Refuse(AOp, APath + ' is a folder');
   if not FileExists(AReal) then
     Refuse(AOp, APath + ' does not exist');
-  { The open does not wait on a FIFO, and the type and the size are asked
-    of the handle read. }
-  if not ReadPlainFileBytes(AReal, ExtFsReadLimit, Data) then
-  begin
-    if IsSpecialFile(AReal) then
-      Refuse(AOp, APath + ' is no plain file');
-    if (SysUtils.FindFirst(AReal, faAnyFile, SR) = 0) then
+  Data := '';
+  Folder := FolderOf(AOp, APath, AReal, Name);
+  try
     try
-      if SR.Size > ExtFsReadLimit then
-        Refuse(AOp, APath + ' is larger than ' + IntToStr(ExtFsReadLimit shr 20) + ' MB');
-    finally
-      SysUtils.FindClose(SR);
+      { The open does not wait on a FIFO, and the type and the size are
+        asked of the handle read. }
+      if not Folder.ReadFile(Name, ExtFsReadLimit, Data) then
+      begin
+        if IsSpecialFile(AReal) then
+          Refuse(AOp, APath + ' is no plain file');
+        if Folder.Entry(Name).Size > ExtFsReadLimit then
+          Refuse(AOp, APath + ' is larger than ' + IntToStr(ExtFsReadLimit shr 20) + ' MB');
+        Refuse(AOp, APath + ' could not be read');
+      end;
+    except
+      on E: EExtFolder do
+        Refuse(AOp, APath + ' could not be read: ' + E.Message);
     end;
-    Refuse(AOp, APath + ' could not be read');
+  finally
+    Folder.Free;
   end;
   Result := TJSONString.Create(string(Data));
 end;
 
-{ AData at the end of AReal, made when it is not there, in one open that
+{ One open that makes the file when it is not there, and with AAppend
   neither truncates nor seeks: two appends to a file not yet there both
   land, where a check for it and then a create let the second truncate
   what the first wrote. }
-procedure AppendText(const AOp, AReal, APath: string; const AData: RawByteString);
-var
-  Done, N: SizeInt;
-  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
-  Fd: cint;
-  {$ELSE}
-  H: THandle;
-  Wrote: DWORD;
-  {$ENDIF}
-begin
-  CheckCurrent(AOp);
-  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
-  Fd := FpOpen(RawByteString(AReal), O_WRONLY or O_CREAT or O_APPEND or O_NONBLOCK, &644);
-  if Fd < 0 then
-    Refuse(AOp, APath + ' could not be opened: ' + SysErrorMessage(fpgeterrno));
-  try
-    Done := 0;
-    while Done < Length(AData) do
-    begin
-      N := FpWrite(Fd, AData[Done + 1], Length(AData) - Done);
-      if N <= 0 then
-        Refuse(AOp, APath + ' could not be written: ' + SysErrorMessage(fpgeterrno));
-      Inc(Done, N);
-    end;
-  finally
-    FpClose(Fd);
-  end;
-  {$ELSE}
-  { FILE_APPEND_DATA alone: every write goes to the end. Shared for
-    writing, so a second append at once waits for nothing and fails at
-    nothing, its writes after the first's. }
-  H := CreateFileW(PWideChar(UnicodeString(AReal)), FILE_APPEND_DATA,
-    FILE_SHARE_READ or FILE_SHARE_WRITE, nil, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
-  if H = INVALID_HANDLE_VALUE then
-    Refuse(AOp, APath + ' could not be opened: ' + SysErrorMessage(GetLastError));
-  try
-    Done := 0;
-    while Done < Length(AData) do
-    begin
-      if not WriteFile(H, AData[Done + 1], DWORD(Length(AData) - Done), Wrote, nil) or
-        (Wrote = 0) then
-        Refuse(AOp, APath + ' could not be written: ' + SysErrorMessage(GetLastError));
-      N := Wrote;
-      Inc(Done, N);
-    end;
-  finally
-    CloseHandle(H);
-  end;
-  {$ENDIF}
-end;
-
 procedure WriteText(const AOp, AReal, APath, AData: string; AAppend: boolean);
 var
-  F: TFileStream;
-  Data: RawByteString;
-  Dir: string;
+  Folder: TExtFolder;
+  Name: string;
 begin
   if DirectoryExists(AReal) then
     Refuse(AOp, APath + ' is a folder');
   { An open for writing would wait on a FIFO for a reader. }
   if IsSpecialFile(AReal) then
     Refuse(AOp, APath + ' is no plain file');
-  Dir := ExtractFileDir(AReal);
-  if not DirectoryExists(Dir) then
-    Refuse(AOp, 'the folder of ' + APath + ' does not exist');
-  Data := RawByteString(AData);
-  if AAppend then
-  begin
-    AppendText(AOp, AReal, APath, Data);
-    Exit;
-  end;
-  CheckCurrent(AOp);
-  F := TFileStream.Create(AReal, fmCreate);
+  Folder := FolderOf(AOp, APath, AReal, Name);
   try
-    if Length(Data) > 0 then
-      F.WriteBuffer(Data[1], Length(Data));
+    CheckCurrent(AOp);
+    try
+      if not Folder.WriteFile(Name, RawByteString(AData), AAppend) then
+        Refuse(AOp, APath + ' is no plain file');
+    except
+      on E: EExtFolder do
+        Refuse(AOp, APath + ' could not be written: ' + E.Message);
+    end;
   finally
-    F.Free;
+    Folder.Free;
   end;
 end;
 
-{ The error FindFirst gave, which on Unix it leaves in errno. }
-function FindError(ACode: longint): longint;
-begin
-  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
-  Result := fpgeterrno;
-  {$ELSE}
-  Result := ACode;
-  {$ENDIF}
-end;
-
-{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
-{ Whether errno says only that nothing is there. Compared one by one, not
-  as a set: Haiku's error numbers are negative (B_ENTRY_NOT_FOUND), which
-  no set holds, so a missing file was refused there. }
-function NothingThere: boolean;
+function EntryJson(const AEntry: TExtEntry; AWithName: boolean): TJSONObject;
 var
-  Err: longint;
+  IsDir: boolean;
 begin
-  Err := fpgeterrno;
-  Result := (Err = ESysENOENT) or (Err = ESysENOTDIR);
-end;
-{$ENDIF}
-
-{ Whether FindFirst's ACode says only that nothing was found. }
-function NoneFound(ACode: longint): boolean;
-begin
-  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
-  Result := NothingThere;
-  {$ELSE}
-  { ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_NO_MORE_FILES }
-  Result := ACode in [2, 3, 18];
-  {$ENDIF}
+  Result := TJSONObject.Create;
+  IsDir := AEntry.Dir;
+  if AWithName then
+  begin
+    IsDir := IsDir or AEntry.LinkToDir;
+    Result.Add('name', AEntry.Name);
+  end;
+  Result.Add('dir', IsDir);
+  if not AWithName then
+    Result.Add('file', not IsDir);
+  Result.Add('link', AEntry.Link);
+  Result.Add('size', AEntry.Size);
+  Result.Add('modified', TimeJson(AEntry.Modified));
 end;
 
 function ListDir(const AOp, AReal, APath: string): TJSONData;
 var
-  SR: TSearchRec;
+  Folder: TExtFolder;
+  Entries: TExtEntries;
   Names: TStringList;
   Arr: TJSONArray;
   i: integer;
-  Code: longint;
 begin
   if not DirectoryExists(AReal) then
     Refuse(AOp, APath + ' is no folder');
+  { A folder that cannot be read, or not to its end, is no empty or
+    short one. }
+  try
+    Folder := TExtFolder.Open(AReal);
+    try
+      Entries := Folder.Entries;
+    finally
+      Folder.Free;
+    end;
+  except
+    on E: EExtFolder do
+      Refuse(AOp, APath + ' could not be listed: ' + E.Message);
+  end;
   Names := TStringList.Create;
   Arr := TJSONArray.Create;
   try
-    Names.Sorted := True;
-    Names.Duplicates := dupAccept;
-    Names.OwnsObjects := True;
-    Code := SysUtils.FindFirst(JoinPath(AReal, '*'), faAnyFile or faSymLink, SR);
-    if Code = 0 then
-    try
-      repeat
-        if (SR.Name <> '.') and (SR.Name <> '..') then
-          Names.AddObject(SR.Name, EntryJson(SR, True));
-      until SysUtils.FindNext(SR) <> 0;
-    finally
-      SysUtils.FindClose(SR);
-    end
-    { A folder that cannot be read is no empty one. }
-    else if not NoneFound(Code) then
-      Refuse(AOp, APath + ' could not be listed: ' + SysErrorMessage(FindError(Code)));
-    Names.OwnsObjects := False;
+    { With their place in Entries. }
+    for i := 0 to High(Entries) do
+      Names.AddObject(Entries[i].Name, TObject(PtrUInt(i)));
+    Names.Sort;
     for i := 0 to Names.Count - 1 do
-      Arr.Add(TJSONObject(Names.Objects[i]));
+      Arr.Add(EntryJson(Entries[PtrUInt(Names.Objects[i])], True));
     Result := Arr;
     Arr := nil;
   finally
@@ -924,80 +893,95 @@ end;
   * and ? in it no wildcards; an error other than none being there, such
   as a folder that may not be looked in, is refused. }
 function StatPath(const AOp, AReal, APath: string): TJSONData;
-{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
 var
-  Info: Stat;
-  IsDir: boolean;
+  Folder: TExtFolder;
+  Name: string;
 begin
-  if FpLStat(AReal, Info) <> 0 then
-  begin
-    if NothingThere then
-      Exit(TJSONNull.Create);
-    Refuse(AOp, APath + ' could not be looked at: ' + SysErrorMessage(fpgeterrno));
-  end;
-  IsDir := FpS_ISDIR(Info.st_mode);
-  Result := TJSONObject.Create(['dir', IsDir, 'file', not IsDir,
-    'link', FpS_ISLNK(Info.st_mode), 'size', Int64(Info.st_size),
-    'modified', TimeJson(UniversalTimeToLocal(UnixToDateTime(Info.st_mtime)))]);
-end;
-{$ELSE}
-var
-  SR: TSearchRec;
-  Code: longint;
-begin
-  { No name on Windows holds them, and FindFirst would take them as
-    wildcards. }
-  if HasWild(ExtractFileName(AReal)) then
-    Exit(TJSONNull.Create);
-  Code := SysUtils.FindFirst(AReal, faAnyFile or faSymLink, SR);
-  if Code = 0 then
+  Result := nil;
+  Name := ExtractFileName(ExcludeTrailingPathDelimiter(AReal));
   try
-    Exit(EntryJson(SR, False));
-  finally
-    SysUtils.FindClose(SR);
+    if Name = '' then
+      Folder := TExtFolder.Open(AReal)
+    else
+      Folder := TExtFolder.Open(ExtractFileDir(ExcludeTrailingPathDelimiter(AReal)));
+    try
+      Result := EntryJson(Folder.Entry(Name), False);
+    finally
+      Folder.Free;
+    end;
+  except
+    on E: EExtFolder do
+      if E.NothingThere then
+        Result := TJSONNull.Create
+      else
+        Refuse(AOp, APath + ' could not be looked at: ' + E.Message);
   end;
-  { A root, which FindFirst does not name. }
-  if DirectoryExists(AReal) then
-    Exit(TJSONObject.Create(['dir', True, 'file', False, 'link', False, 'size', 0,
-      'modified', TJSONNull.Create]));
-  if not NoneFound(Code) then
-    Refuse(AOp, APath + ' could not be looked at: ' + SysErrorMessage(Code));
-  Result := TJSONNull.Create;
 end;
-{$ENDIF}
+
+type
+  { What MakeDir asks of each folder it is about to make. }
+  TMakeCheck = class
+    Patterns: TStringArray;
+    Op: string;
+    procedure MayMake(const ADir: string);
+  end;
+
+procedure TMakeCheck.MayMake(const ADir: string);
+begin
+  if not ExtPathInScope(Patterns, ADir, True) then
+    Refuse(Op, 'the folder ' + ADir + ' it would make is outside the paths this ' +
+      'extension may use (@paths)');
+  CheckCurrent(Op);
+end;
 
 procedure MakeDir(const APatterns: TStringArray; const AOp, AReal, APath: string);
 var
   Dir: string;
+  Check: TMakeCheck;
 begin
   if FileExists(AReal) and not DirectoryExists(AReal) then
     Refuse(AOp, APath + ' is a file');
-  { Every folder made on the way has to be in scope too. }
-  Dir := AReal;
-  while not DirectoryExists(Dir) do
-  begin
-    if not ExtPathInScope(APatterns, Dir, True) then
-      Refuse(AOp, 'the folder ' + Dir + ' it would make is outside the paths this ' +
-        'extension may use (@paths)');
-    if ExtractFileDir(ExcludeTrailingPathDelimiter(Dir)) = Dir then
-      Break;
-    Dir := ExtractFileDir(ExcludeTrailingPathDelimiter(Dir));
-  end;
   CheckCurrent(AOp);
-  if not ForceDirectories(AReal) then
-    Refuse(AOp, APath + ' could not be made');
+  Check := TMakeCheck.Create;
+  try
+    Check.Patterns := APatterns;
+    Check.Op := AOp;
+    { Every folder made on the way has to be in scope too, all of them
+      before the first is made. }
+    Dir := AReal;
+    while not DirectoryExists(Dir) do
+    begin
+      Check.MayMake(Dir);
+      if ExtractFileDir(ExcludeTrailingPathDelimiter(Dir)) = Dir then
+        Break;
+      Dir := ExtractFileDir(ExcludeTrailingPathDelimiter(Dir));
+    end;
+    try
+      TExtFolder.Make(AReal, @Check.MayMake).Free;
+    except
+      on E: EExtFolder do
+        Refuse(AOp, APath + ' could not be made: ' + E.Message);
+    end;
+  finally
+    Check.Free;
+  end;
 end;
 
 { The entry the path names itself, a link not followed: its folder is
-  taken to its real path, its name kept. }
+  taken to its real path, its name kept. A separator after it names a
+  folder, as it does to the system: nothing else goes then. }
 procedure RemovePath(const APatterns, AShares: TStringArray; const AOp, APath: string);
 var
-  Path, Name, Dir, Target, Err, Ignored: string;
-  IsLink: boolean;
+  Path, Name, Dir, Target, Err: string;
+  Folder: TExtFolder;
+  Entry: TExtEntry;
+  FolderOnly: boolean;
 begin
+  Entry := Default(TExtEntry);
   Path := APath;
   while (Length(Path) > 1) and IsSep(Path[Length(Path)]) do
     SetLength(Path, Length(Path) - 1);
+  FolderOnly := Length(Path) < Length(APath);
   Name := ExtractFileName(Path);
   if (Name = '') or (Name = '.') or (Name = '..') or (Path = '~') then
     Refuse(AOp, APath + ' names no file or folder');
@@ -1006,29 +990,26 @@ begin
   Target := JoinPath(Dir, Name);
   if not ExtPathInScope(APatterns, Target, True) then
     RefuseScope(APatterns, AOp, APath, Target, True);
-  IsLink := LinkTarget(Target, Ignored);
-  CheckCurrent(AOp);
-  if IsLink then
-  begin
-    {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
-    if fpUnlink(RawByteString(Target)) <> 0 then
-    {$ELSE}
-    if not SysUtils.DeleteFile(Target) and not RemoveDir(Target) then
-    {$ENDIF}
-      Refuse(AOp, APath + ' could not be removed');
-  end
-  else if DirectoryExists(Target) then
-  begin
-    if not RemoveDir(Target) then
-      Refuse(AOp, APath + ' could not be removed (a folder has to be empty)');
-  end
-  else if FileExists(Target) then
-  begin
-    if not SysUtils.DeleteFile(Target) then
-      Refuse(AOp, APath + ' could not be removed');
-  end
-  else
-    Refuse(AOp, APath + ' does not exist');
+  try
+    Folder := TExtFolder.Open(Dir);
+    try
+      Entry := Folder.Entry(Name);
+      if FolderOnly and (Entry.Link or not Entry.Dir) then
+        Refuse(AOp, APath + ' is no folder');
+      CheckCurrent(AOp);
+      Folder.Remove(Name, Entry.Dir and not Entry.Link);
+    finally
+      Folder.Free;
+    end;
+  except
+    on E: EExtFolder do
+      if E.NothingThere then
+        Refuse(AOp, APath + ' does not exist')
+      else if Entry.Dir and not Entry.Link then
+        Refuse(AOp, APath + ' could not be removed (a folder has to be empty)')
+      else
+        Refuse(AOp, APath + ' could not be removed: ' + E.Message);
+  end;
 end;
 
 function ExtFsRun(const APatterns: TStringArray; const AOp, APath, AData: string): string;

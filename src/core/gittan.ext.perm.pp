@@ -315,8 +315,18 @@ begin
   Result := C in ['A'..'Z', 'a'..'z', '0'..'9', '_', '$'];
 end;
 
-{ Whether ASource has AWord (an identifier, or ends in one) with no
-  identifier character on either side of it. }
+{ Whether a name of its own starts at AAt: no identifier character before
+  it, and no dot, which would make it a member of something else
+  (panel.Gittan) unless it is the last of a spread's three. }
+function StartsName(const ASource: string; AAt: integer): boolean;
+begin
+  Result := (AAt = 1) or not IsIdentChar(ASource[AAt - 1]);
+  if Result and (AAt > 1) and (ASource[AAt - 1] = '.') then
+    Result := (AAt > 3) and (ASource[AAt - 2] = '.') and (ASource[AAt - 3] = '.');
+end;
+
+{ Whether ASource has AWord (an identifier, or ends in one) where a name
+  of its own starts, with no identifier character after it. }
 function HasWord(const ASource, AWord: string): boolean;
 var
   At, After: integer;
@@ -325,7 +335,7 @@ begin
   while At > 0 do
   begin
     After := At + Length(AWord);
-    if ((At = 1) or not IsIdentChar(ASource[At - 1])) and
+    if StartsName(ASource, At) and
       ((After > Length(ASource)) or not IsIdentChar(ASource[After])) then
       Exit(True);
     At := PosEx(AWord, ASource, At + 1);
@@ -340,8 +350,11 @@ end;
 
 { Whether ASource has AParts one after the other from At, with any
   whitespace between them, and some where two identifiers meet; the
-  last, when it ends in an identifier, with none following it. }
-function MatchesAt(const ASource: string; At: integer; const AParts: array of string): boolean;
+  last, when it ends in an identifier, with none following it, and with
+  AWhole no member of it either (typeof Gittan.fs, not typeof
+  Gittan.fs.readText, which throws without Gittan.fs). }
+function MatchesAt(const ASource: string; At: integer; const AParts: array of string;
+  AWhole: boolean): boolean;
 var
   i, Start: integer;
   Part, Last: string;
@@ -363,19 +376,25 @@ begin
   Last := AParts[High(AParts)];
   Result := (At > Length(ASource)) or not IsIdentChar(Last[Length(Last)]) or
     not IsIdentChar(ASource[At]);
+  if Result and AWhole then
+  begin
+    while (At <= Length(ASource)) and IsSpaceChar(ASource[At]) do
+      Inc(At);
+    Result := (At > Length(ASource)) or not (ASource[At] in ['.', '[']);
+  end;
 end;
 
 { Whether ASource has AParts (see MatchesAt) where its first part begins
-  a name of its own: no identifier character or dot before it. }
-function HasSequence(const ASource: string; const AParts: array of string): boolean;
+  a name of its own (StartsName). }
+function HasSequence(const ASource: string; const AParts: array of string;
+  AWhole: boolean = False): boolean;
 var
   At: integer;
 begin
   At := Pos(AParts[0], ASource);
   while At > 0 do
   begin
-    if ((At = 1) or not (IsIdentChar(ASource[At - 1]) or (ASource[At - 1] = '.'))) and
-      MatchesAt(ASource, At, AParts) then
+    if StartsName(ASource, At) and MatchesAt(ASource, At, AParts, AWhole) then
       Exit(True);
     At := PosEx(AParts[0], ASource, At + 1);
   end;
@@ -543,8 +562,8 @@ begin
     if HasPermissionGuard(ASource, PermGroupName[NS.Perm]) then
       Continue;
     Member := 'Gittan.' + NS.Name;
-    if HasSequence(ASource, ['typeof', 'Gittan', '.', NS.Name]) or
-      HasSequence(ASource, ['typeof', '(', 'Gittan', '.', NS.Name]) or
+    if HasSequence(ASource, ['typeof', 'Gittan', '.', NS.Name], True) or
+      HasSequence(ASource, ['typeof', '(', 'Gittan', '.', NS.Name], True) or
       HasSequence(ASource, ['Gittan', '.', NS.Name, '?.']) then
       Continue;
     { Gittan . fs is Gittan.fs too. }

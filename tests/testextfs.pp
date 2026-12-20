@@ -9,7 +9,7 @@ unit testextfs;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, gittan.ext.fs;
+  Classes, SysUtils, fpcunit, testregistry, gittan.ext.fs, gittan.ext.folder;
 
 type
   TExtFsTest = class(TTestCase)
@@ -47,6 +47,9 @@ type
     procedure TestTildeFile;
     procedure TestGitFolder;
     procedure TestRunsPrograms;
+    procedure TestWildInFolderName;
+    procedure TestFolderSwapped;
+    procedure TestNewFileMode;
   end;
 
 implementation
@@ -458,6 +461,10 @@ begin
   Op([P('in')], 'remove', P('in/full/x'));
   Op([P('in')], 'remove', P('in/full/'));
   AssertFalse('the folder gone', DirectoryExists(P('in/full')));
+  { A separator after the name asks for a folder: a file stays. }
+  Put('in/note.txt', 'n');
+  Refused([P('in')], 'remove', P('in/note.txt') + PathDelim);
+  AssertTrue('the file kept', FileExists(P('in/note.txt')));
   Msg := Refused([P('in')], 'remove', P('in/none'));
   AssertTrue('missing: ' + Msg, Pos('does not exist', Msg) > 0);
   Put('out/keep', 'k');
@@ -675,6 +682,114 @@ begin
     end;
   end;
 end;
+
+{ A * in the name of a folder on the disk is no wildcard: a link of
+  @paths that leads to a*b does not take axb along. }
+procedure TExtFsTest.TestWildInFolderName;
+begin
+  {$IFDEF UNIX}
+  ForceDirectories(FDir + '/out/a*b');
+  ForceDirectories(P('out/axb'));
+  Put('out/axb/secret', 's');
+  AssertEquals(0, fpSymlink(PChar(FDir + '/out/a*b'), PChar(P('in/l'))));
+  Op([P('in/l')], 'write', P('in/l/f'), 'f');
+  AssertTrue('written where the link leads', FileExists(FDir + '/out/a*b/f'));
+  Refused([P('in/l')], 'read', P('out/axb/secret'));
+  { With a wildcard of its own after it, which is one. }
+  Op([P('in/l/*.txt')], 'write', P('in/l/x.txt'), 'x');
+  Refused([P('in/l/*.txt')], 'write', P('out/axb/x.txt'), 'x');
+  { The same for a folder above a link named in a pattern. }
+  AssertEquals(0, fpSymlink('f', PChar(FDir + '/out/a*b/g')));
+  AssertEquals(0, fpSymlink('secret', PChar(P('out/axb/g'))));
+  Refused([P('in/l/g')], 'remove', P('out/axb/g'));
+  {$ENDIF}
+end;
+
+{ A folder that becomes a link after it was opened is still the one that
+  was opened, and one that is a link by the time it is opened is not. }
+procedure TExtFsTest.TestFolderSwapped;
+var
+  Folder: TExtFolder;
+  Data: RawByteString;
+  Refusal: string;
+begin
+  ForceDirectories(FReal + PathDelim + 'in' + PathDelim + 'sub');
+  Put('in/sub/f', 'inside');
+  Put('out/f', 'outside');
+  Folder := TExtFolder.Open(FReal + PathDelim + 'in' + PathDelim + 'sub');
+  try
+    {$IFDEF WINDOWS}
+    AssertFalse('held where it is', RenameFile(P('in/sub'), P('in/moved')));
+    {$ELSE}
+    AssertTrue('moved', RenameFile(P('in/sub'), P('in/moved')));
+    AssertEquals(0, fpSymlink(PChar(P('out')), PChar(P('in/sub'))));
+    {$ENDIF}
+    {$IF DEFINED(WINDOWS) OR DEFINED(LINUX) OR DEFINED(DARWIN)}
+    AssertTrue('read', Folder.ReadFile('f', 100, Data));
+    AssertEquals('of the folder opened', 'inside', string(Data));
+    AssertTrue('written', Folder.WriteFile('new', 'n', False));
+    AssertFalse('not where the link leads', FileExists(P('out/new')));
+    AssertEquals('listed', 2, Length(Folder.Entries));
+    Folder.Remove('f', False);
+    AssertTrue('the one outside kept', FileExists(P('out/f')));
+    {$ENDIF}
+  finally
+    Folder.Free;
+  end;
+  {$IF DEFINED(LINUX) OR DEFINED(DARWIN)}
+  Refusal := '';
+  try
+    TExtFolder.Open(FReal + '/in/sub').Free;
+  except
+    on E: EExtFolder do
+      Refusal := E.Message;
+  end;
+  AssertTrue('a link on the way refused', Refusal <> '');
+  { Nor does the file itself lead out. }
+  AssertEquals(0, fpSymlink(PChar(P('out/f')), PChar(P('in/moved/l'))));
+  Folder := TExtFolder.Open(FReal + '/in/moved');
+  try
+    Refusal := '';
+    try
+      Folder.WriteFile('l', 'x', False);
+    except
+      on E: EExtFolder do
+        Refusal := E.Message;
+    end;
+    AssertTrue('a link for a file refused', Refusal <> '');
+  finally
+    Folder.Free;
+  end;
+  AssertEquals('kept', 'outside', ReadFileToString(P('out/f')));
+  {$ENDIF}
+end;
+
+{ A file and a folder made are the user's to read and write. }
+procedure TExtFsTest.TestNewFileMode;
+{$IFDEF UNIX}
+var
+  Info: Stat;
+  Mask: TMode;
+begin
+  Mask := FpUmask(&022);
+  try
+    Op([P('in')], 'write', P('in/w'), 'w');
+    Op([P('in')], 'append', P('in/a'), 'a');
+    Op([P('in')], 'mkdir', P('in/d/e'));
+  finally
+    FpUmask(Mask);
+  end;
+  AssertEquals(0, FpStat(P('in/w'), Info));
+  AssertEquals('write', &644, Info.st_mode and &777);
+  AssertEquals(0, FpStat(P('in/a'), Info));
+  AssertEquals('append', &644, Info.st_mode and &777);
+  AssertEquals(0, FpStat(P('in/d/e'), Info));
+  AssertEquals('mkdir', &755, Info.st_mode and &777);
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
 
 initialization
   RegisterTest(TExtFsTest);

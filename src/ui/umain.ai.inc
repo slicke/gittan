@@ -1611,6 +1611,8 @@ begin
         enabled while the commits are made, and a change there is for
         a later commit by hand, not for the rest of the plan. }
       FComposeOptionsBack := False;
+      FSkipHooksSet := False;
+      FCoAuthorsSet := False;
       FComposing := True;
       FComposeLeft := Length(FCommitPlan);
       FComposeMade := 0;
@@ -1740,26 +1742,19 @@ end;
   plan was made), when the commit cannot start, and after as many
   commits as the plan had, should one leave its changes behind. }
 { Skip Hooks and the co-authors put back after Commit All, as after a
-  single commit: each only when it is still as the plan was made with
-  it. One changed in the More menu meanwhile was set for the next commit
-  by hand, and stays. }
+  single commit, but for one the user set in the More menu meanwhile:
+  that is for the next commit by hand, also when it is what the plan was
+  made with. }
 procedure TRepoFrame.ComposeOptionsBack;
-var
-  i: integer;
-  Same: boolean;
 begin
   { Once for a run of Commit All, at its last commit or where it ends:
-    what the user sets after that is not held against what the plan
-    was made with a second time. }
+    what the user sets after that is for a commit by hand. }
   if FComposeOptionsBack then
     Exit;
   FComposeOptionsBack := True;
-  if FSkipHooks = FComposeSkipHooks then
+  if not FSkipHooksSet then
     FSkipHooks := False;
-  Same := Length(FCoAuthors) = Length(FComposeCoAuthors);
-  for i := 0 to High(FCoAuthors) do
-    Same := Same and (FCoAuthors[i] = FComposeCoAuthors[i]);
-  if Same then
+  if not FCoAuthorsSet then
     FCoAuthors := nil;
 end;
 
@@ -2224,7 +2219,7 @@ begin
   if FPendingRemote then
     if ANote <> '' then
     begin
-      FPendingRemote := False;
+      DropPendingRemote;
       StatusNote(rsComposeWaitingDropped, True);
     end
     else if (FAutoFetchJob = nil) and (FCommitJob = nil) then

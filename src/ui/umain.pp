@@ -414,6 +414,9 @@ type
     { ComposeOptionsBack put Skip Hooks and the co-authors back for
       this run of Commit All already. }
     FComposeOptionsBack: boolean;
+    { The user has set Skip Hooks or the co-authors since then: also to
+      what the plan was made with, they are for a commit by hand. }
+    FSkipHooksSet, FCoAuthorsSet: boolean;
     FComposeCoAuthors: TStringArray;
     {** The branch Commit All commits on (ComposeBranch), and the changes
       its commit being started was laid out from (ComposeAsSeen). }
@@ -679,6 +682,11 @@ type
       (TGittanRepo.SubmodulePending), for the banner's Update, and what
       an update of that left, for the notice's Update Again. }
     FPullSubPending, FRetryPending: string;
+    { That banner's message, to show it again when its Update could not
+      start, and whether the update in the notice was one of what a pull
+      left. }
+    FPullSubTitle, FPullSubDetail: string;
+    FRetryWasPending: boolean;
     FPullNumber: integer;
     { The tree sits in a panel under a filter field (Go > Filter Files):
       FillFileTree keeps only the files whose path holds FTreeFilterText,
@@ -849,6 +857,8 @@ type
     FSyntaxPopupNames: TStringList;
     { What the change is made of, dropped from the summary's totals. }
     FCompositionPopup: TGittanPopupList;
+    { What it counts (CompositionKey). }
+    FCompositionKey: string;
     { The actions of a base that is a branch compared through the merge
       base with the current one (umain.branches.inc): the list dropped
       from the base label in the summary and the status bar, and the
@@ -2266,6 +2276,10 @@ type
       for the next. }
     procedure ComposeNext;
     procedure ComposeOptionsBack;
+    procedure OfferPullSubmodules;
+    procedure DropPendingRemote;
+    function SubmodulesDoneText(AJob: TGittanRemoteJob; out AAll: boolean): string;
+    function CompositionKey: string;
     procedure KeepComposeShown;
     procedure ComposeNextAsync(Data: PtrInt);
     procedure ComposeEnd(const ANote: string);
@@ -4359,6 +4373,13 @@ resourcestring
   rsNoticeSubUpdatingAll = 'Updating the submodules';
   rsSubUpdated = 'Updated %s';
   rsSubUpdatedAll = 'Updated the submodules';
+  { %s is the paths of the submodules. }
+  rsSubSkipped = 'Not updated, as the repository''s settings say not to: %s';
+  rsSubStale = 'Not updated, as the repository or the submodule has been moved to another ' +
+    'commit since the pull: %s';
+  rsSubUpdateUnread = 'Some of the submodules inside them could not be looked at, so one ' +
+    'with commits of its own may not be told of here.';
+  rsSubBusy = 'The submodules cannot be updated until what is running is done';
   rsSubUpdateFailed = 'The submodule update failed';
   rsLfsDownloadAction = 'Download';
   rsShowAsTextAction = 'Show as Text';
@@ -8984,6 +9005,9 @@ begin
   UpdateCommitState;
   FillRepoFiles;
   FillSubmodules;
+  { Its rows count what was changed before. }
+  if FCompositionPopup.Visible and (CompositionKey <> FCompositionKey) then
+    FCompositionPopup.Close;
   SetLength(Icons, Length(FStats));
   SetLength(Texts, Length(FStats));
   SetLength(Actions, Length(FStats));
@@ -9956,7 +9980,8 @@ begin
       SetLength(FConflictEnds, Length(FConflictStarts));
       for c := 0 to High(FConflictStarts) do
         FConflictEnds[c] := ConflictEnd(FChangeLines, FConflictRoles, FConflictStarts[c]);
-      if Length(FConflictStarts) > 0 then
+      { The merge editor takes no decoded text (CanOpenMerge). }
+      if (Length(FConflictStarts) > 0) and (FDecoded = '') then
         FHeader.SetActions([rsUseMine, rsUseTheirs, rsMarkResolved, rsOpenMerge])
       else
         FHeader.SetActions([rsUseMine, rsUseTheirs, rsMarkResolved]);

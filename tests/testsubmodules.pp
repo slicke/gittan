@@ -21,6 +21,9 @@ type
   protected
     procedure SetUp; override;
     procedure TearDown; override;
+    function NewUp(const AName: string): string;
+    function HeadOf(const ADir: string): string;
+    procedure MakeClone(const AUp: string; out ASuper, AClone: string);
   published
     procedure TestParseConfig;
     procedure TestIndexEntries;
@@ -43,6 +46,10 @@ type
     procedure TestNestedMoved;
     procedure TestStatusLineBreak;
     procedure TestLiteralPaths;
+    procedure TestUpdateNone;
+    procedure TestResumeStale;
+    procedure TestPullUnreadable;
+    procedure TestNestedMovedBack;
   end;
 
 implementation
@@ -111,6 +118,190 @@ begin
   end;
   Git(ADir, ['add', '-A']);
   Git(ADir, ['commit', '-q', '-m', AMessage]);
+end;
+
+{ A repository with one commit, and what is checked out in one. }
+function TSubmodulesTest.NewUp(const AName: string): string;
+begin
+  Result := IncludeTrailingPathDelimiter(FDir) + AName;
+  ForceDirectories(Result);
+  Git(Result, ['init', '-q']);
+  CommitFile(Result, 'a.txt', AName + ' first');
+end;
+
+function TSubmodulesTest.HeadOf(const ADir: string): string;
+begin
+  Result := Trim(Git(ADir, ['rev-parse', 'HEAD']));
+end;
+
+{ A repository with AUp as its submodule lib, and a clone of it with the
+  submodules checked out. }
+procedure TSubmodulesTest.MakeClone(const AUp: string; out ASuper, AClone: string);
+begin
+  ASuper := IncludeTrailingPathDelimiter(FDir) + 'super';
+  AClone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  ForceDirectories(ASuper);
+  Git(ASuper, ['init', '-q']);
+  Git(ASuper, ['submodule', 'add', '-q', AUp, 'lib']);
+  Git(ASuper, ['submodule', 'update', '-q', '--init', '--recursive']);
+  Git(ASuper, ['commit', '-q', '-m', 'add lib']);
+  Git(FDir, ['clone', '-q', '--recurse-submodules', ASuper, AClone]);
+end;
+
+{ One that git is told not to update is neither updated nor failed, so
+  it is not tried again and again, and is told of. }
+procedure TSubmodulesTest.TestUpdateNone;
+var
+  Up, Super, Clone, Lib, Old, Target: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  Up := NewUp('up');
+  MakeClone(Up, Super, Clone);
+  Lib := Clone + PathDelim + 'lib';
+  Old := HeadOf(Lib);
+  Git(Clone, ['config', 'submodule.lib.update', 'none']);
+  CommitFile(Up, 'a.txt', 'second');
+  Git(Super + PathDelim + 'lib', ['pull', '-q', 'origin', 'HEAD']);
+  Target := HeadOf(Super + PathDelim + 'lib');
+  Git(Super, ['commit', '-q', '-a', '-m', 'move lib']);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('no failure', '', Repo.SubmoduleError);
+    AssertEquals('nothing to try again', '', Repo.SubmodulePending);
+    AssertEquals('told of', 'lib', Repo.SubmodulesSkipped);
+    AssertEquals('left', Old, HeadOf(Lib));
+    AssertTrue(Repo.Error, Repo.UpdateSubmodules('lib'));
+    AssertEquals('by name', 'lib', Repo.SubmodulesSkipped);
+    AssertTrue(Repo.Error, Repo.UpdateSubmodules(''));
+    AssertEquals('all', 'lib', Repo.SubmodulesSkipped);
+    Git(Clone, ['config', 'submodule.lib.update', 'checkout']);
+    AssertTrue(Repo.Error, Repo.UpdateSubmodules('lib'));
+    AssertEquals('updated', '', Repo.SubmodulesSkipped);
+    AssertEquals(Target, HeadOf(Lib));
+    { A commit of the user's on top, which a rebase keeps. }
+    CommitFile(Lib, 'mine.txt', 'mine');
+    Git(Clone, ['config', 'submodule.lib.update', 'rebase']);
+    AssertTrue(Repo.Error, Repo.UpdateSubmodules('lib'));
+    AssertEquals('has the recorded commit', '', Repo.SubmodulesSkipped);
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ What a pull left to do is of the commit it recorded: once another is,
+  trying again does nothing. }
+procedure TSubmodulesTest.TestResumeStale;
+var
+  Up, Super, Clone, Lib, SuperLib, Old, Older, Pending: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  Up := NewUp('up');
+  Older := HeadOf(Up);
+  CommitFile(Up, 'a.txt', 'second');
+  MakeClone(Up, Super, Clone);
+  Lib := Clone + PathDelim + 'lib';
+  SuperLib := Super + PathDelim + 'lib';
+  Old := HeadOf(Lib);
+  { The pull itself goes well, the update after it does not. }
+  Git(Clone, ['config', 'fetch.recurseSubmodules', 'false']);
+  { Recorded, and not pushed to up. }
+  CommitFile(SuperLib, 'b.txt', 'not pushed');
+  Git(Super, ['commit', '-q', '-a', '-m', 'move lib']);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    Pending := Repo.SubmodulePending;
+    AssertEquals('lib', PendingSubmodules(Pending));
+    { Another branch records another commit; lib stays where it was. }
+    Git(Clone, ['checkout', '-q', '-b', 'other']);
+    Git(Clone, ['update-index', '--cacheinfo', '160000,' + Older + ',lib']);
+    Git(Clone, ['commit', '-q', '-m', 'lib back']);
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Pending));
+    AssertEquals('stale', 'lib', Repo.SubmodulesStale);
+    AssertEquals('done with', '', Repo.SubmodulePending);
+    AssertEquals('left', Old, HeadOf(Lib));
+    { Back on the branch of the pull it is still to be done. }
+    Git(Clone, ['checkout', '-q', '-']);
+    Git(SuperLib, ['push', '-q', 'origin', 'HEAD:refs/heads/more']);
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Pending));
+    AssertEquals('not stale', '', Repo.SubmodulesStale);
+    AssertEquals('updated', HeadOf(SuperLib), HeadOf(Lib));
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ Submodules whose state cannot be read before a pull that moves one are
+  told of, not taken for none to update; a pull that moves none says
+  nothing. }
+procedure TSubmodulesTest.TestPullUnreadable;
+var
+  Up, Super, Clone, Old: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  Up := NewUp('up');
+  MakeClone(Up, Super, Clone);
+  Old := HeadOf(Clone + PathDelim + 'lib');
+  { No mapping for lib, which ends git submodule status. }
+  Git(Clone, ['config', '-f', '.gitmodules', '--remove-section', 'submodule.lib']);
+  Git(Clone, ['config', '-f', '.gitmodules', 'some.thing', '1']);
+  CommitFile(Super, 'b.txt', 'no submodule moved');
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('none moved', '', Repo.SubmoduleError);
+    CommitFile(Up, 'a.txt', 'second');
+    Git(Super + PathDelim + 'lib', ['pull', '-q', 'origin', 'HEAD']);
+    Git(Super, ['commit', '-q', '-a', '-m', 'move lib']);
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertTrue('told of', Repo.SubmoduleError <> '');
+    AssertEquals('nothing to try again', '', Repo.SubmodulePending);
+    AssertEquals('left', Old, HeadOf(Clone + PathDelim + 'lib'));
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ A submodule that goes forward to a commit which records an older one
+  for the submodule in it takes that one back: it is told of, though it
+  is where it is recorded now. }
+procedure TSubmodulesTest.TestNestedMovedBack;
+var
+  UpN, UpLib, Super, Clone, Older, Newer: string;
+  Moved: TStringList;
+begin
+  AllowFileTransport;
+  UpN := NewUp('upn');
+  Older := HeadOf(UpN);
+  CommitFile(UpN, 'a.txt', 'second');
+  Newer := HeadOf(UpN);
+  UpLib := NewUp('uplib');
+  Git(UpLib, ['submodule', 'add', '-q', UpN, 'nested']);
+  Git(UpLib, ['commit', '-q', '-m', 'add nested']);
+  MakeClone(UpLib, Super, Clone);
+  Git(UpLib + PathDelim + 'nested', ['checkout', '-q', Older]);
+  Git(UpLib, ['commit', '-q', '-a', '-m', 'nested back']);
+  Moved := TStringList.Create;
+  try
+    { As a pull in a terminal leaves it, the commit not fetched yet. }
+    Git(Clone, ['update-index', '--cacheinfo', '160000,' + HeadOf(UpLib) + ',lib']);
+    AssertFalse('what it records is not known', NestedMovedSubmodules(Clone, '', Moved));
+    Git(Clone + PathDelim + 'lib', ['fetch', '-q']);
+    AssertTrue('looked through', NestedMovedSubmodules(Clone, '', Moved));
+    AssertEquals('lib/nested=' + Newer, Trim(Moved.Text));
+  finally
+    Moved.Free;
+  end;
 end;
 
 procedure TSubmodulesTest.TestParseConfig;
@@ -501,19 +692,6 @@ var
   Repo: TGittanRepo;
   Diverged: boolean;
 
-  function NewUp(const AName: string): string;
-  begin
-    Result := IncludeTrailingPathDelimiter(FDir) + AName;
-    ForceDirectories(Result);
-    Git(Result, ['init', '-q']);
-    CommitFile(Result, 'a.txt', AName + ' first');
-  end;
-
-  function HeadOf(const ADir: string): string;
-  begin
-    Result := Trim(Git(ADir, ['rev-parse', 'HEAD']));
-  end;
-
 begin
   AllowFileTransport;
   UpA := NewUp('upa');
@@ -564,19 +742,6 @@ var
   UpN, UpM, UpLib, Super, Clone, Lib, Mine: string;
   Repo: TGittanRepo;
   Diverged: boolean;
-
-  function NewUp(const AName: string): string;
-  begin
-    Result := IncludeTrailingPathDelimiter(FDir) + AName;
-    ForceDirectories(Result);
-    Git(Result, ['init', '-q']);
-    CommitFile(Result, 'a.txt', AName + ' first');
-  end;
-
-  function HeadOf(const ADir: string): string;
-  begin
-    Result := Trim(Git(ADir, ['rev-parse', 'HEAD']));
-  end;
 
 begin
   AllowFileTransport;
@@ -629,19 +794,6 @@ var
   UpN, UpM, UpLib, UpZ, Super, Clone, Lib, Mine, Left: string;
   Repo: TGittanRepo;
   Diverged: boolean;
-
-  function NewUp(const AName: string): string;
-  begin
-    Result := IncludeTrailingPathDelimiter(FDir) + AName;
-    ForceDirectories(Result);
-    Git(Result, ['init', '-q']);
-    CommitFile(Result, 'a.txt', AName + ' first');
-  end;
-
-  function HeadOf(const ADir: string): string;
-  begin
-    Result := Trim(Git(ADir, ['rev-parse', 'HEAD']));
-  end;
 
 begin
   AllowFileTransport;
@@ -705,14 +857,6 @@ var
   UpN, UpLib, Super, Clone, Nested: string;
   Repo: TGittanRepo;
   Diverged: boolean;
-
-  function NewUp(const AName: string): string;
-  begin
-    Result := IncludeTrailingPathDelimiter(FDir) + AName;
-    ForceDirectories(Result);
-    Git(Result, ['init', '-q']);
-    CommitFile(Result, 'a.txt', AName + ' first');
-  end;
 
 begin
   AllowFileTransport;
@@ -810,21 +954,31 @@ var
 begin
   Known := TStringList.Create;
   try
+    { In the order of the index, as git gives them. }
+    Known.Add('b (fork)');
     Known.Add('line');
     Known.Add('line'#10'break');
-    Known.Add('b (fork)');
-    List := ParseSubmoduleStatus('+' + One + ' line'#10'break (heads/main)'#10 +
-      ' ' + Two + ' line'#10'-' + One + ' b (fork)'#10'U' + Two + ' gone'#10 +
-      '+' + Two + ' line (v1)', Known);
-    AssertEquals(4, Length(List));
-    AssertEquals('line'#10'break', List[0].Path);
-    AssertEquals('+', List[0].Mark);
-    AssertEquals(One, List[0].Hash);
+    List := ParseSubmoduleStatus('-' + One + ' b (fork)'#10'U' + Two + ' gone'#10 +
+      ' ' + Two + ' line (v1)'#10'+' + One + ' line'#10'break (heads/main)'#10, Known);
+    AssertEquals(3, Length(List));
+    AssertEquals('b (fork)', List[0].Path);
     AssertEquals('line', List[1].Path);
     AssertEquals(' ', List[1].Mark);
     AssertEquals(Two, List[1].Hash);
-    AssertEquals('b (fork)', List[2].Path);
-    AssertEquals('line', List[3].Path);
+    AssertEquals('line'#10'break', List[2].Path);
+    AssertEquals('+', List[2].Mark);
+    AssertEquals(One, List[2].Hash);
+    { "a (heads/main)" is a on main here, though another has that name. }
+    Known.Clear;
+    Known.Add('a');
+    Known.Add('a (heads/main)');
+    List := ParseSubmoduleStatus(' ' + One + ' a (heads/main)'#10 +
+      '+' + Two + ' a (heads/main) (heads/main)'#10, Known);
+    AssertEquals(2, Length(List));
+    AssertEquals('a', List[0].Path);
+    AssertEquals(One, List[0].Hash);
+    AssertEquals('a (heads/main)', List[1].Path);
+    AssertEquals(Two, List[1].Hash);
     AssertEquals(0, Length(ParseSubmoduleStatus('', Known)));
   finally
     Known.Free;

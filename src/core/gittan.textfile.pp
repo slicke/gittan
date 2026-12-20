@@ -28,6 +28,12 @@ function ReadFileBytes(const AFileName: string): RawByteString;
 function ReadPlainFileBytes(const AFileName: string; AMaxBytes: Int64;
   out ABytes: RawByteString): boolean;
 
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+{** The same of a handle that is open already, which stays open. }
+function ReadPlainHandleBytes(AHandle: THandle; AMaxBytes: Int64;
+  out ABytes: RawByteString): boolean;
+{$ENDIF}
+
 {** Whether AName is a plain file, following a symbolic link: not a
   FIFO, socket or device, whose open or read would wait, nor a folder.
   On Windows, where there are none of those to meet, FileExists. }
@@ -117,7 +123,7 @@ function DecodeWideText(const ABytes: RawByteString; out AUtf8: RawByteString;
 {** S, which is UTF-8, with the C0 control characters other than tab,
   LF and CR, and DEL, shown as their Control Pictures (U+2400 for NUL to
   U+241F, U+2421 for DEL), so a text with stray NULs can be put in the
-  editor and diffed as text. }
+  editor. }
 function ControlPictures(const S: RawByteString): RawByteString;
 
 {** The object TGittanRepo.FileChanges gives the line of a diff that
@@ -211,13 +217,35 @@ begin
   end;
 end;
 
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+function ReadPlainHandleBytes(AHandle: THandle; AMaxBytes: Int64;
+  out ABytes: RawByteString): boolean;
+var
+  Info: Stat;
+  Stream: THandleStream;
+begin
+  ABytes := '';
+  Result := False;
+  if (FpFStat(AHandle, Info) <> 0) or not FpS_ISREG(Info.st_mode) or
+    (Info.st_size > AMaxBytes) then
+    Exit;
+  Stream := THandleStream.Create(AHandle);
+  try
+    ABytes := ReadStreamBytes(Stream, Info.st_size);
+    Result := True;
+  except
+    on Exception do
+      ABytes := '';
+  end;
+  Stream.Free;
+end;
+{$ENDIF}
+
 function ReadPlainFileBytes(const AFileName: string; AMaxBytes: Int64;
   out ABytes: RawByteString): boolean;
 {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
 var
   Fd: cint;
-  Info: Stat;
-  Stream: THandleStream;
 begin
   ABytes := '';
   Result := False;
@@ -229,18 +257,7 @@ begin
   if Fd < 0 then
     Exit;
   try
-    if (FpFStat(Fd, Info) <> 0) or not FpS_ISREG(Info.st_mode) or
-      (Info.st_size > AMaxBytes) then
-      Exit;
-    Stream := THandleStream.Create(Fd);
-    try
-      ABytes := ReadStreamBytes(Stream, Info.st_size);
-      Result := True;
-    except
-      on Exception do
-        ABytes := '';
-    end;
-    Stream.Free;
+    Result := ReadPlainHandleBytes(Fd, AMaxBytes, ABytes);
   finally
     FpClose(Fd);
   end;
@@ -595,7 +612,9 @@ begin
         Code := $FFFD;
     end;
     Inc(ACount);
-    if ((Code >= $20) and (Code <> $7F) and (Code <> $FFFD)) or (Code = 9) or
+    { Neither the C0 nor the C1 control characters: 80 00 00 00 again and
+      again is an array of numbers. }
+    if ((Code >= $20) and not ((Code >= $7F) and (Code <= $9F)) and (Code <> $FFFD)) or (Code = 9) or
       (Code = 10) or (Code = 13) then
       Inc(APrintable);
     if AOut then

@@ -241,6 +241,7 @@ procedure TRepoFrame.CatchUpAllClick(Sender: TObject);
 var
   Paths: string;
   i: integer;
+  Busy: boolean;
 begin
   Paths := '';
   for i := 0 to Min(High(FSubmodules), High(FSubChanges)) do
@@ -250,8 +251,16 @@ begin
         Paths := Paths + #0;
       Paths := Paths + FSubmodules[i].Path;
     end;
-  if Paths <> '' then
-    UpdateSubmodulesAsk(Paths);
+  if Paths = '' then
+    Exit;
+  Busy := not CanSubmoduleAction;
+  UpdateSubmodulesAsk(Paths);
+  { The click closed the banner, and nothing was done. }
+  if Busy then
+  begin
+    FCatchUpShown := '';
+    ShowCatchUpAll;
+  end;
 end;
 
 { The paths of an update's job as a text shows them: one, or several
@@ -508,9 +517,10 @@ var
   Job: TGittanSubmoduleJob;
   Node: TTreeNode;
   i: integer;
-  Same: boolean;
+  Same, Arrived: boolean;
 begin
   Job := TGittanSubmoduleJob(Sender);
+  Arrived := False;
   if FSubJobs.IndexOf(Job) < 0 then
     Exit;
   FSubJobs.Remove(Job);
@@ -520,6 +530,8 @@ begin
     if (FSubmodules[i].Path = Job.Info.Path) and (i <= High(FSubInfos)) then
     begin
       Same := SubmoduleInfoKey(FSubInfos[i]) = SubmoduleInfoKey(Job.Info);
+      Arrived := (i <= High(FSubChanges)) and FSubChanges[i].LeftBehind and
+        (FSubChanges[i].FromCommit.Hash = '') and (Job.Info.Recorded.Hash <> '');
       FSubInfos[i] := Job.Info;
       Node := FSubTree.Items.GetFirstNode;
       while (Node <> nil) and (Node.Data <> Pointer(PtrInt(i + 1))) do
@@ -537,6 +549,11 @@ begin
     ProjectRemotesDone;
     FSubTimer.Enabled := True;
   end;
+  { One whose recorded commit was not in it passed for left behind. Now
+    that the commit is there they are compared again, with the boxes and
+    the summary's rows: the user's commits in it may be what it lacks. }
+  if Arrived then
+    RefreshRepository;
 end;
 
 procedure TRepoFrame.SubTreeSelectionChanged(Sender: TObject);
@@ -680,8 +697,9 @@ end;
 
 function TRepoFrame.CanSubmoduleAction: boolean;
 begin
+  { Nor between two of Commit All's commits, as StartRemote has it. }
   Result := (FRepo <> nil) and (FRepo.Root <> '') and (FRemoteJob = nil) and
-    (FCommitJob = nil);
+    (FCommitJob = nil) and not FComposing;
 end;
 
 procedure TRepoFrame.UpdateSubmoduleItems;
@@ -716,18 +734,24 @@ var
   Moved, Nested: TStringList;
   List: string;
   i, Index: integer;
+  Seen: boolean;
 begin
   if not CanSubmoduleAction then
+  begin
+    { Catch Up stays in the summary meanwhile. }
+    StatusNote(rsSubBusy, True);
     Exit;
+  end;
   Moved := TStringList.Create;
   Nested := TStringList.Create;
   try
     { The update is of the ones inside them too (--recursive): one of
       those with a commit of its own is told as well, also when the one it
-      is in only goes forward. }
-    NestedMovedSubmodules(FRepo.Root, APath, Nested);
+      is in only goes forward. When some could not be looked at, nothing
+      is left out of the question, which says so. }
+    Seen := NestedMovedSubmodules(FRepo.Root, APath, Nested);
     if (MovedSubmodules(FRepo.Root, APath, Moved) and (Moved.Count > 0)) or
-      (Nested.Count > 0) then
+      (Nested.Count > 0) or not Seen then
     begin
       { One left behind by a pull goes forward to what is recorded,
         which is no loss when the recorded commit has all of its
@@ -735,7 +759,7 @@ begin
         again here, from the commit checked out now: a commit made in it
         since the comparison left its folder's time as it was. }
       for i := Moved.Count - 1 downto 0 do
-        if SubmoduleOnlyBehind(Moved.Names[i]) and
+        if Seen and SubmoduleOnlyBehind(Moved.Names[i]) and
           SubmoduleBehindRecorded(FRepo.Root, Moved.Names[i], Moved.ValueFromIndex[i]) then
           Moved.Delete(i);
       Moved.AddStrings(Nested);
@@ -747,8 +771,16 @@ begin
         if Index >= 0 then
           List := List + ' → ' + Copy(FSubmodules[Index].Recorded, 1, 7);
       end;
-      if (Moved.Count > 0) and (AskDlg(rsSubUpdateTitle, rsSubUpdateMoved + LineEnding + List + LineEnding +
-        LineEnding + rsSubUpdateMovedKeep, mtWarning, [mrYes, rsSubUpdateAction, mrCancel,
+      if List <> '' then
+        List := rsSubUpdateMoved + LineEnding + List + LineEnding + LineEnding +
+          rsSubUpdateMovedKeep;
+      if not Seen then
+      begin
+        if List <> '' then
+          List := List + LineEnding + LineEnding;
+        List := List + rsSubUpdateUnread;
+      end;
+      if (List <> '') and (AskDlg(rsSubUpdateTitle, List, mtWarning, [mrYes, rsSubUpdateAction, mrCancel,
         rsCancelButton, 'IsCancel', 'IsDefault'], 0) <> mrYes) then
         Exit;
     end;
@@ -823,6 +855,8 @@ end;
 procedure TRepoFrame.SubmoduleRemoteDone(AJob: TGittanRemoteJob);
 var
   Index: integer;
+  Msg: string;
+  All: boolean;
 begin
   RecheckSubmodules;
   if not AJob.Ok then
@@ -834,10 +868,16 @@ begin
       ShowSubmodule(Index);
     BannerSuccess(Format(rsSubAddedOk, [AJob.Path]));
   end
-  else if AJob.Arg = '' then
-    BannerSuccess(rsSubUpdatedAll)
   else
-    BannerSuccess(Format(rsSubUpdated, [SubUpdateNames(AJob.Arg)]));
+  begin
+    if AJob.Pending = FPullSubPending then
+      FPullSubPending := '';
+    Msg := SubmodulesDoneText(AJob, All);
+    if All then
+      BannerSuccess(Msg)
+    else
+      BannerInfo(Msg);
+  end;
 end;
 
 { The submodule of the section's selected row, -1 for none. }

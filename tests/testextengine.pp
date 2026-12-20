@@ -44,6 +44,8 @@ type
     Messages: TStringList;
     { Run as a permission is asked, while the real host's dialog is up. }
     OnAsk: procedure of object;
+    { Run as Confirm is asked. }
+    OnConfirm: procedure of object;
     { Run as the engine lets the message loop run while it waits. }
     OnPump: procedure of object;
     constructor Create;
@@ -171,6 +173,8 @@ end;
 function TFakeExtHost.Confirm(const AName, AText: string): boolean;
 begin
   Alerts.Add('confirm:' + AText);
+  if Assigned(OnConfirm) then
+    OnConfirm();
   if ConfirmDelay > 0 then
     Sleep(ConfirmDelay);
   Result := ConfirmAnswer;

@@ -154,12 +154,14 @@ With `fs`, an extension reads and writes files outside the repositories, but onl
 Gittan.fs.mkdir("~/notes")           // nothing when it is there already
   .then(function () { return Gittan.fs.appendText("~/notes/log.md", "- started\n"); })
   .then(function () { return Gittan.fs.readText("~/notes/log.md"); })
-  .then(function (text) { Gittan.ui.setStatus(text.length + " characters of notes"); });
-Gittan.fs.list("~/notes").then(function (entries) { /* [{name, dir, link, size, modified}], by name */ });
+  .then(function (text) { Gittan.ui.setStatus(text.length + " characters of notes"); })
+  .then(function () { return Gittan.fs.list("~/notes"); })  // once the folder is there
+  .then(function (entries) { /* [{name, dir, link, size, modified}], by name */ });
 Gittan.fs.stat("~/notes/x.md");      // {dir, file, link, size, modified}, null when nothing is there
 Gittan.fs.exists("~/notes/x.md");    // true or false
 Gittan.fs.mkdir("~/notes/2026/12");  // the folders on the way too
-Gittan.fs.remove("~/notes/old.md");  // a file, a link or an empty folder
+Gittan.fs.remove("~/notes/old.md")   // a file, a link or an empty folder
+  .catch(function (e) { /* rejected when nothing is there */ });
 ```
 
 `@paths` takes patterns separated by commas. For more lines, start each with `@paths` of its own: a line without it is not read as more of them.
@@ -181,7 +183,7 @@ A pattern followed by `(read)` may only be read: `readText`, `list`, `stat` and 
 
 A folder without the mark inside a read-only one may still be written. `samples/commit-journal.js` writes each commit to `~/notes` and reads your name from `~/.gitconfig`, which it may only read.
 
-A path given to `Gittan.fs` is absolute or starts with `~`. Before it is checked, Gittan follows every symbolic link on the way and takes `..` back over the real folder, so a link inside `~/notes` that leads elsewhere cannot be used to get out. `remove` takes a link itself, not what it leads to, and `stat` says `link: true` for a link whose own name is in `@paths`, wherever it leads (so does `exists`, though `read` of one that leads out of `@paths` is refused); a pattern that names a link covers the link and where it leads. On Windows `\` and `/` both separate folders; elsewhere `\` is part of a name. A network path (`\\server\share\...`) is refused unless a pattern is on that share. `appendText` makes the file when it is not there, and two appends at once both land. Text is read and written as UTF-8, and `readText` reads at most 32 MB. Every call comes back as a promise and is rejected with an `Error` that says what is wrong: outside `@paths`, nothing there, a folder where a file was expected, a FIFO or a device where a plain file was expected, a folder that cannot be read. `stat` and `exists` take the name as it is: `*` and `?` in it are no wildcards. A reload, or a permission taken back on the Extensions page, waits for a file operation that has begun however long it takes (after 30 seconds it looks again every second), also one that is still following the links of its path, and one not yet begun is rejected, so nothing an old load wrote lands afterwards.
+A path given to `Gittan.fs` is absolute or starts with `~`. Before it is checked, Gittan follows every symbolic link on the way and takes `..` back over the real folder, so a link inside `~/notes` that leads elsewhere cannot be used to get out. `remove` takes a link itself, not what it leads to, a path with a separator after it (`~/notes/old/`) only when it is a folder, and `stat` says `link: true` for a link whose own name is in `@paths`, wherever it leads (so does `exists`, though `read` of one that leads out of `@paths` is refused); a pattern that names a link covers the link and where it leads. On Windows `\` and `/` both separate folders; elsewhere `\` is part of a name. A network path (`\\server\share\...`) is refused unless a pattern is on that share. `appendText` makes the file when it is not there, and two appends at once both land. Text is read and written as UTF-8, and `readText` reads at most 32 MB. Every call comes back as a promise and is rejected with an `Error` that says what is wrong: outside `@paths`, nothing there, a folder where a file was expected, a FIFO or a device where a plain file was expected, a folder that cannot be read. `stat` and `exists` take the name as it is: `*` and `?` in it are no wildcards. A reload, or a permission taken back on the Extensions page, waits for a file operation that has begun however long it takes (after 30 seconds it looks again every second), also one that is still following the links of its path, and one not yet begun is rejected, so nothing an old load wrote lands afterwards.
 
 What is in a `.git` folder can be read like any other file, but written, made or removed only when the pattern itself names `.git` (`~/kod/app/.git/hooks`), as git runs the hooks and the programs its config names. The question for the permission says so when a pattern does, or when one takes in git's config or a shell's startup file in the home folder.
 

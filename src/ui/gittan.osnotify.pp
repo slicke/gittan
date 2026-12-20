@@ -308,6 +308,15 @@ begin
   TThread.ExecuteInThread(@Reap, P);
 end;
 
+{ The body of a notification is a little HTML to the desktops (the
+  title is not): a <T> in it would be taken for a tag and left out. }
+function BodyMarkup(const S: string): string;
+begin
+  Result := StringReplace(S, '&', '&amp;', [rfReplaceAll]);
+  Result := StringReplace(Result, '<', '&lt;', [rfReplaceAll]);
+  Result := StringReplace(Result, '>', '&gt;', [rfReplaceAll]);
+end;
+
 procedure OsNotify(const ATitle, ABody: string);
 var
   Exe: string;
@@ -315,7 +324,7 @@ begin
   Exe := FindDefaultExecutablePath('notify-send');
   if Exe <> '' then
   begin
-    Detached(Exe, ['--app-name=Gittan', '--icon=gittan', '--', ATitle, ABody]);
+    Detached(Exe, ['--app-name=Gittan', '--icon=gittan', '--', ATitle, BodyMarkup(ABody)]);
     Exit;
   end;
   Exe := FindDefaultExecutablePath('gdbus');
@@ -323,7 +332,7 @@ begin
     Detached(Exe, ['call', '--session', '--dest', 'org.freedesktop.Notifications',
       '--object-path', '/org/freedesktop/Notifications',
       '--method', 'org.freedesktop.Notifications.Notify',
-      '"Gittan"', '0', '"gittan"', GVariantString(ATitle), GVariantString(ABody),
+      '"Gittan"', '0', '"gittan"', GVariantString(ATitle), GVariantString(BodyMarkup(ABody)),
       { The type before it: a bare -1 would be read as an option. }
       '[]', '{}', 'int32 -1']);
 end;
