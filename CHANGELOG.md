@@ -61,6 +61,7 @@
 - The line numbers of the change view have the same margins as the file view's. The editor draws them itself now, through an event that Gittan added to ATSynEdit (`OnCalcLineNumber`). ATSynEdit also has Gittan's fix for a text that showed cut off after another one, and two options of Gittan's that keep a line's strip and number, and the lines down a block of code, off the review comments under it, so Gittan no longer works around any of them (ATSynEdit updated).
 - View > Refresh (Cmd+R on macOS, Ctrl+R elsewhere) also fetches from the remote in the background, so the counts of commits to pull and push are right at once. Before, it showed only what the last fetch knew, up to ten minutes old.
 - A new icon and wordmark: a reindeer whose antlers are git's branch sign, in place of the window with a red and a green line. The dialogs and the welcome view show it too. On macOS its amber tile has a gradient, lighter at the top.
+- In a Dockerfile the shell code after `RUN`, `CMD` and `ENTRYPOINT` is colored as shell, `HEALTHCHECK`, `SHELL` and `STOPSIGNAL` as instructions, and a comment needs no space after its `#`.
 
 ### Fixed
 
