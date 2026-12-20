@@ -231,9 +231,16 @@ begin
   Result := True;
 end;
 
+{ Until the last job has answered, however long the ones before it take. }
 procedure TExtLoaderTest.PumpEngine;
+var
+  GiveUpAt: QWord;
 begin
-  TGittanExtEngine.Instance.PumpJobs;
+  GiveUpAt := GetTickCount64 + 20000;
+  repeat
+    TGittanExtEngine.Instance.PumpJobs;
+  until (FHost.Alerts.IndexOf('refused') >= 0) or (FHost.Alerts.IndexOf('began') >= 0) or
+    (GetTickCount64 >= GiveUpAt);
 end;
 
 { What an extension that threw had queued runs while its work is waited
@@ -245,10 +252,13 @@ begin
   FEntered := 0;
   ExtWatchdogMs := 60000;
   try
-    { More jobs than the load runs: the last of them comes in the wait. }
+    { More jobs than the load runs: the last of them comes in the wait. A
+      pump stops at the 64th once 50 ms have gone, so one in 64 takes its
+      time: each a millisecond would be some 15 on Windows, whose clock
+      steps so, and the load would last until lateTask had ended. }
     Put('b.js', '/* @name Bee */ lateTask(); lateTask(); Gittan.confirm("entered");' +
-      ' for (var i = 0; i < 100; i++) Promise.resolve().then(function () {' +
-      ' var e = Date.now() + 1; while (Date.now() < e); });' +
+      ' for (var i = 0; i < 128; i++) Promise.resolve().then(i % 64 ? function () {} :' +
+      ' function () { var e = Date.now() + 60; while (Date.now() < e); });' +
       ' Promise.resolve().then(function () { try { workTask(); Gittan.alert("began"); }' +
       ' catch (e) { Gittan.alert("refused"); } });' +
       ' throw new Error("late");');
