@@ -7701,6 +7701,47 @@ begin
     not RunGitIn(ADir, ['merge-base', '--is-ancestor', ATarget, Head], Output, Err));
 end;
 
+{ Whether git leaves the submodule APath of the repository at ADir alone
+  in an update: its submodule.<name>.update is none, in the config or
+  else in .gitmodules, or its submodule.<name>.active is false. Then
+  there is nothing to fetch for it either. }
+function UpdateLeftOff(const ADir, APath: string): boolean;
+var
+  Output, Err, Name, Mode: string;
+  Entry: string;
+  Nl: integer;
+begin
+  Result := False;
+  if not RunGitIn(ADir, ['config', '-z', '-f', '.gitmodules', '--get-regexp',
+    '^submodule\..*\.path$'], Output, Err) then
+    Exit;
+  Name := '';
+  for Entry in Output.Split([#0]) do
+  begin
+    Nl := Pos(#10, Entry);
+    if (Nl > 0) and (Copy(Entry, Nl + 1, MaxInt) = APath) then
+    begin
+      { submodule.<name>.path }
+      Name := Copy(Entry, Length('submodule.') + 1, Nl - 1 - Length('submodule.') -
+        Length('.path'));
+      Break;
+    end;
+  end;
+  if Name = '' then
+    Exit;
+  if RunGitIn(ADir, ['config', '--type=bool', '--get', 'submodule.' + Name + '.active'],
+    Output, Err) and (Trim(Output) = 'false') then
+    Exit(True);
+  if RunGitIn(ADir, ['config', '--get', 'submodule.' + Name + '.update'], Output, Err) then
+    Mode := Trim(Output)
+  else if RunGitIn(ADir, ['config', '-f', '.gitmodules', '--get', 'submodule.' + Name +
+    '.update'], Output, Err) then
+    Mode := Trim(Output)
+  else
+    Mode := '';
+  Result := Mode = 'none';
+end;
+
 { Only a submodule that another commit is recorded for after the pull, or
   that it added, is to be updated, so with the same gitlinks before and
   after there is nothing to do, nor to read. }
@@ -7821,12 +7862,17 @@ begin
         Err := SubmodulesUnread;
       { Not the same as none to update. What is to be done is known from
         the gitlinks, if they could be read, and whether it still is, is
-        asked when it is tried again. }
+        asked when it is tried again. The commit each is to go to is the
+        one the commit checked out records, as when the status is read:
+        the index may have another by now, which no pull brought. Without
+        those nothing is noted, as nothing is known to be the pull's. }
       FError := Err;
       for i := 0 to KnownAfter.Count - 1 do
       begin
         k := AAtRecorded.IndexOf(KnownAfter[i]);
-        Recorded := RecordedCommit(Dir, KnownAfter[i]);
+        Recorded := HeadTarget(KnownAfter[i]);
+        if Recorded = '' then
+          Continue;
         if AKnown.IndexOf(KnownAfter[i]) < 0 then
           AddPending('A', ARel, KnownAfter[i], '', Recorded)
         else if (k >= 0) and (AHashes[k] <> Recorded) then
@@ -8094,6 +8140,11 @@ begin
       { The commit fetched first, on its own: a fetch may take long, and a
         commit the user made in it meanwhile is looked for once more
         right before the checkout, which then fetches nothing. }
+      if UpdateLeftOff(Dir, APath) then
+      begin
+        AddPath(FSubmodulesSkipped, JoinRel(ARel, APath));
+        Exit(True);
+      end;
       if not FetchTarget(Sub, Target) then
       begin
         AddPending('M', ARel, APath, AHash, Target);

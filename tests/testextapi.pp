@@ -67,7 +67,7 @@ type
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF} fpjson, gittan.textfile, testhelpers;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} fpjson, gittan.textfile, gittan.ext.folder, testhelpers;
 
 const
   AllPerms: TExtPermSet = [epData, epUI, epTimers, epNet, epExec, epSettings, epForge];
@@ -759,6 +759,8 @@ var
   Info, Bare: PExtContextInfo;
   Notes: string;
 begin
+  if not ExtFolderHeld then
+    Ignore('Gittan.fs works only where a folder is held');
   Notes := IncludeTrailingPathDelimiter(FDir) + 'notes';
   ForceDirectories(Notes);
   Info := Load('notes',

@@ -414,24 +414,6 @@ begin
   Result := Copy(ATag, p, q - p);
 end;
 
-{ The fence a line opens or closes, ``` or ~~~ and longer; '' for a
-  line that is not one. }
-function FenceOf(const ALine: string): string;
-var
-  T: string;
-  n: integer;
-begin
-  Result := '';
-  T := TrimLeft(ALine);
-  if (Length(ALine) - Length(T) > 3) or (Length(T) < 3) or not (T[1] in ['`', '~']) then
-    Exit;
-  n := 1;
-  while (n < Length(T)) and (T[n + 1] = T[1]) do
-    Inc(n);
-  if n >= 3 then
-    Result := Copy(T, 1, n);
-end;
-
 { How many columns the blanks ABlanks take, a tab to the next of four. }
 function Columns(const ABlanks: string): integer;
 var
@@ -445,6 +427,31 @@ begin
       Inc(Result);
 end;
 
+{ How many columns ALine is indented by, ARest being ALine without its
+  leading blanks. }
+function IndentOf(const ALine, ARest: string): integer;
+begin
+  Result := Columns(Copy(ALine, 1, Length(ALine) - Length(ARest)));
+end;
+
+{ The fence a line opens or closes, ``` or ~~~ and longer; '' for a
+  line that is not one. }
+function FenceOf(const ALine: string): string;
+var
+  T: string;
+  n: integer;
+begin
+  Result := '';
+  T := TrimLeft(ALine);
+  if (IndentOf(ALine, T) > 3) or (Length(T) < 3) or not (T[1] in ['`', '~']) then
+    Exit;
+  n := 1;
+  while (n < Length(T)) and (T[n + 1] = T[1]) do
+    Inc(n);
+  if n >= 3 then
+    Result := Copy(T, 1, n);
+end;
+
 { ALine without the ">" of the quotes it is in, at most AMax of them, and
   the blank after each; ADepth is how many went. }
 function CutQuotes(const ALine: string; AMax: integer; out ADepth: integer): string;
@@ -456,7 +463,7 @@ begin
   while ADepth < AMax do
   begin
     T := TrimLeft(Result);
-    if (T = '') or (T[1] <> '>') or (Length(Result) - Length(T) > 3) then
+    if (T = '') or (T[1] <> '>') or (IndentOf(Result, T) > 3) then
       Break;
     Delete(T, 1, 1);
     if Copy(T, 1, 1) = ' ' then
@@ -495,7 +502,7 @@ function LinkDefinitions(const AParts: TGittanCommentParts): string;
 var
   Part: TGittanCommentPart;
   Lines: TStringList;
-  S, T, Fence: string;
+  S, T, Fence, Next: string;
   i, Depth, FenceDepth, Close: integer;
 begin
   Result := '';
@@ -515,11 +522,20 @@ begin
           Continue;
         S := CutQuotes(S, MaxInt, Depth);
         T := TrimLeft(S);
-        if (Length(S) - Length(T) > 3) or (Copy(T, 1, 1) <> '[') or (Copy(T, 1, 2) = '[^') then
+        if (IndentOf(S, T) > 3) or (Copy(T, 1, 1) <> '[') or (Copy(T, 1, 2) = '[^') then
           Continue;
         Close := Pos(']:', T);
-        if (Close > 2) and (Trim(Copy(T, Close + 2, MaxInt)) <> '') then
-          Result := Result + Trim(T) + LineEnding;
+        if Close <= 2 then
+          Continue;
+        if Trim(Copy(T, Close + 2, MaxInt)) <> '' then
+          Result := Result + Trim(T) + LineEnding
+        else if i < Lines.Count - 1 then
+        begin
+          { The address on the next line, put on the label's. }
+          Next := Trim(CutQuotes(Lines[i + 1], MaxInt, Depth));
+          if (Next <> '') and (Next[1] <> '[') and (FenceOf(Next) = '') then
+            Result := Result + Trim(T) + ' ' + Next + LineEnding;
+        end;
       end;
     end;
   finally
@@ -656,7 +672,7 @@ var
           T := TrimLeft(L[k]);
           { What went before the first word leaves blanks; four columns,
             a tab, make code. }
-          if (Result = '') and (Columns(Copy(L[k], 1, Length(L[k]) - Length(T))) < 4) then
+          if (Result = '') and (IndentOf(L[k], T) < 4) then
             L[k] := T;
           Quote := CutQuotes(L[k], MaxInt, Depth);
           { A line that is not in the quote of the heading before it is
@@ -669,7 +685,7 @@ var
           while (n <= Length(T)) and (T[n] = '#') and (n < 7) do
             Inc(n);
           if (n > 1) and (n <= Length(T)) and (T[n] = ' ') and
-            (Length(Quote) - Length(T) < 4) then
+            (IndentOf(Quote, T) < 4) then
           begin
             T := Trim(Copy(T, n + 1, MaxInt));
             { Closing hashes, after a blank: C# keeps its own. }
@@ -1010,7 +1026,7 @@ begin
       begin
         S := Lines[i];
         T := TrimLeft(S);
-        Indent := Length(S) - Length(T);
+        Indent := IndentOf(S, T);
         { A line of code in a quote that has no ">" is after the quote. }
         QuoteCode := (Fence <> '') and (FenceDepth > 0);
         Code := FencedLine(S, Fence, FenceDepth) and (FenceDepth = 0);
@@ -1029,7 +1045,7 @@ begin
             Delete(T, 1, 1);
           { Code set in by four columns starts no paragraph that a line
             without ">" could go on. }
-          if (Last = '') and (Columns(Copy(T, 1, Length(T) - Length(TrimLeft(T)))) >= 4) then
+          if (Last = '') and (IndentOf(T, TrimLeft(T)) >= 4) then
             Last := ''
           else
             Last := Trim(T);

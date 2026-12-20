@@ -495,7 +495,7 @@ end;
   may have very many. }
 procedure TExtPermTest.TestManyBraces;
 var
-  Script: string;
+  Script, Big: string;
   i: integer;
   Start: QWord;
 begin
@@ -511,6 +511,25 @@ begin
   AssertTrue('took ' + IntToStr(GetTickCount64 - Start) + ' ms', GetTickCount64 - Start < 5000);
   AssertEquals('and found after them', '', ExtUnaskedUses(Script + '"; const { permissions } = Gittan;' +
     ' if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  { Each property of nested braces starts in the same comment. }
+  for Script in ['/*', '//'] do
+  begin
+    Big := 'const s="';
+    for i := 1 to 100000 do
+      Big := Big + '{' + Script;
+    if Script = '/*' then
+      Big := Big + '*/'
+    else
+      Big := Big + #10;
+    for i := 1 to 100000 do
+      Big := Big + '}';
+    Start := GetTickCount64;
+    AssertEquals('', ExtUnaskedUses(Big + '";', []));
+    AssertTrue(Script + ' took ' + IntToStr(GetTickCount64 - Start) + ' ms',
+      GetTickCount64 - Start < 5000);
+  end;
+  AssertEquals('"/*/" closes no comment', 'Gittan.net needs net', ExtUnaskedUses(
+    'const { /*/ permissions } = Gittan; */ x } = y; if (permissions.has("net")) Gittan.net.fetch(u);', []));
 end;
 
 initialization

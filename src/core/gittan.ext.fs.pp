@@ -71,6 +71,12 @@ function ExtIsPathPattern(const AEntry: string): boolean;
   empty folder). Raises an Exception whose message says what is wrong. }
 function ExtFsRun(const APatterns: TStringArray; const AOp, APath, AData: string): string;
 
+const
+  {** Why ExtFsRun refuses everything where gittan.ext.folder holds no
+    folder (ExtFolderHeld). }
+  ExtFsUnavailable = 'not on this system, where a folder cannot be held open while ' +
+    'Gittan works in it';
+
 var
   {** Whether the work under way was let in before an unload that began
     since, set by gittan.ext.api (ExtBeginWork's epoch): a write, an
@@ -1146,6 +1152,10 @@ var
 
 begin
   Value := nil;
+  { Checked by the path and done by the path again, another program
+    could put a link on the way between the two: not done at all. }
+  if not ExtFolderHeld then
+    Refuse(AOp, ExtFsUnavailable);
   { The system would take a name up to its NUL: another file. }
   if Pos(#0, APath) > 0 then
     Refuse(AOp, 'a path may hold no NUL');

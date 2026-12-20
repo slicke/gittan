@@ -164,7 +164,8 @@ begin
 end;
 
 { One that git is told not to update is neither updated nor failed, so
-  it is not tried again and again, and is told of. }
+  it is not tried again and again, and is told of; nor is its commit
+  fetched first, which could fail where git would not. }
 procedure TSubmodulesTest.TestUpdateNone;
 var
   Up, Super, Clone, Lib, Old, Target: string;
@@ -181,6 +182,8 @@ begin
   Git(Super + PathDelim + 'lib', ['pull', '-q', 'origin', 'HEAD']);
   Target := HeadOf(Super + PathDelim + 'lib');
   Git(Super, ['commit', '-q', '-a', '-m', 'move lib']);
+  Git(Clone, ['config', 'fetch.recurseSubmodules', 'false']);
+  Git(Lib, ['remote', 'set-url', 'origin', IncludeTrailingPathDelimiter(FDir) + 'gone']);
   Repo := TGittanRepo.Create;
   try
     AssertTrue(Repo.Open(Clone));
@@ -189,6 +192,7 @@ begin
     AssertEquals('nothing to try again', '', Repo.SubmodulePending);
     AssertEquals('told of', 'lib', Repo.SubmodulesSkipped);
     AssertEquals('left', Old, HeadOf(Lib));
+    Git(Lib, ['remote', 'set-url', 'origin', Up]);
     AssertTrue(Repo.Error, Repo.UpdateSubmodules('lib'));
     AssertEquals('by name', 'lib', Repo.SubmodulesSkipped);
     AssertTrue(Repo.Error, Repo.UpdateSubmodules(''));

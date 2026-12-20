@@ -147,6 +147,8 @@ These run off the main thread and come back as promises. A script that runs for 
 
 With `fs`, an extension reads and writes files outside the repositories, but only in the files and folders its `@paths` names. Gittan lists them when it asks for the permission, so you see where it may write before you say yes.
 
+On Haiku and FreeBSD every call of `Gittan.fs` is rejected. There Gittan cannot hold a folder open while it works in it, so another program could put a link in place of a folder between the check of a path and the write, and the write would land outside `@paths`.
+
 ```js
 /* @name Daily notes
    @perms fs

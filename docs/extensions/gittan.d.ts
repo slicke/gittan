@@ -54,7 +54,7 @@ declare namespace Gittan {
 
   interface FsEntry { name: string; dir: boolean; link: boolean; size: number; modified: string | null }
   interface FsStat { dir: boolean; file: boolean; link: boolean; size: number; modified: string | null }
-  /** Needs fs, and only in the files and folders of @paths. A path is absolute or starts with ~; links are followed before it is checked, but stat and exists tell of a link in those paths itself, also one that leads out of them (so readText may still be refused), and remove takes the link, not what it leads to. A separator at the end names a folder, never a file. writeText, appendText, mkdir and remove need a pattern without (read). Rejected with an Error that says why. */
+  /** Needs fs, and only in the files and folders of @paths. A path is absolute or starts with ~; links are followed before it is checked, but stat and exists tell of a link in those paths itself, also one that leads out of them (so readText may still be refused), and remove takes the link, not what it leads to. A separator at the end names a folder, never a file. writeText, appendText, mkdir and remove need a pattern without (read). Rejected with an Error that says why, and always on Haiku and FreeBSD, where a folder cannot be held open while Gittan works in it. */
   const fs: {
     readText(path: string): Promise<string>;
     writeText(path: string, text: string): Promise<void>;

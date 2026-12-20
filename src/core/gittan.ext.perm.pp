@@ -489,12 +489,54 @@ end;
   it or not: one it calls something else there, or { ui } alone, leaves
   permissions a name of its own. One pass, which keeps for each brace
   still open where its property began and whether it had permissions: a
-  large script may have many braces before a "= Gittan". }
+  large script may have many braces before a "= Gittan". Where each
+  comment ends is found once, in Ends, as the properties of nested
+  braces start in the same comment. }
 function TakesPermissions(const ASource: string): boolean;
 var
-  Starts: array of integer;
+  Starts, Ends: array of integer;
   Has: array of boolean;
   Depth, At: integer;
+
+  { Ends at AAt: where the comment that starts there ends (past its
+    "*/", or past the source when it has none; at its line end for //),
+    0 for no comment. Made at the first comment in a property. }
+  function EndOf(AAt: integer): integer;
+  var
+    Lines: array of integer;
+    i, Close, Eol, Len: integer;
+  begin
+    if Ends = nil then
+    begin
+      Len := Length(ASource);
+      { First, from the end, where the first "*/" from each place on ends
+        and where its line ends; then, from the start, the comments, a
+        "/*" closed by a "*/" that starts after it. }
+      SetLength(Ends, Len + 3);
+      SetLength(Lines, Len + 3);
+      Close := Len + 1;
+      Eol := Len + 1;
+      Ends[Len + 1] := Close;
+      Ends[Len + 2] := Close;
+      for i := Len downto 1 do
+      begin
+        if ASource[i] in [#10, #13] then
+          Eol := i;
+        if (i < Len) and (ASource[i] = '*') and (ASource[i + 1] = '/') then
+          Close := i + 2;
+        Ends[i] := Close;
+        Lines[i] := Eol;
+      end;
+      for i := 1 to Len do
+        if (i < Len) and (ASource[i] = '/') and (ASource[i + 1] = '*') then
+          Ends[i] := Ends[i + 2]
+        else if (i < Len) and (ASource[i] = '/') and (ASource[i + 1] = '/') then
+          Ends[i] := Lines[i]
+        else
+          Ends[i] := 0;
+    end;
+    Result := Ends[AAt];
+  end;
 
   { Whether the property from AStart up to AEnd is permissions, by that
     name and with a default or not. }
@@ -503,23 +545,18 @@ var
     { Past whitespace and comments. }
     procedure SkipBlank;
     var
-      Close: integer;
+      Past: integer;
     begin
       while AStart < AEnd do
         if BlankAt(ASource, AStart) > 0 then
           Inc(AStart, BlankAt(ASource, AStart))
-        else if Copy(ASource, AStart, 2) = '/*' then
+        else if (ASource[AStart] = '/') and (EndOf(AStart) > 0) then
         begin
-          Close := PosEx('*/', ASource, AStart + 2);
-          if (Close = 0) or (Close + 2 > AEnd) then
+          Past := EndOf(AStart);
+          if Past > AEnd then
             AStart := AEnd
           else
-            AStart := Close + 2;
-        end
-        else if Copy(ASource, AStart, 2) = '//' then
-        begin
-          while (AStart < AEnd) and not (ASource[AStart] in [#10, #13]) do
-            Inc(AStart);
+            AStart := Past;
         end
         else
           Break;
@@ -550,6 +587,7 @@ var
 begin
   Result := False;
   Starts := nil;
+  Ends := nil;
   Has := nil;
   Depth := 0;
   for At := 1 to Length(ASource) do

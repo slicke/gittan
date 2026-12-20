@@ -38,7 +38,7 @@ begin
   end;
   { A file git takes for binary has no history of its lines: -L would
     leave out its newest versions and show an older one as the file. }
-  if FDecoded <> '' then
+  if (FView = gvChanges) and (FDecoded <> '') then
   begin
     StatusNote(rsNoHistory);
     Exit;

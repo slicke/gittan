@@ -15,6 +15,7 @@ type
   TExtFsTest = class(TTestCase)
   private
     FDir, FReal: string;
+    procedure NeedHeld;
     function P(const AName: string): string;
     function Op(const APatterns: array of string; const AOp, APath: string;
       const AData: string = ''): string;
@@ -26,6 +27,7 @@ type
     procedure SetUp; override;
     procedure TearDown; override;
   published
+    procedure TestUnavailable;
     procedure TestRealPath;
     procedure TestRealPathThroughLinks;
     procedure TestScope;
@@ -125,6 +127,31 @@ begin
   RemoveTree(FDir);
 end;
 
+{ The operations are refused where no folder is held, so a test of them
+  has nothing to test there. }
+procedure TExtFsTest.NeedHeld;
+begin
+  if not ExtFolderHeld then
+    Ignore('Gittan.fs works only where a folder is held');
+end;
+
+{ Where no folder is held every operation is refused, read too. }
+procedure TExtFsTest.TestUnavailable;
+var
+  Message: string;
+begin
+  if ExtFolderHeld then
+    Exit;
+  Message := '';
+  try
+    ExtFsRun(Arr([FDir]), 'read', P('in/a.txt'), '');
+  except
+    on E: Exception do
+      Message := E.Message;
+  end;
+  AssertTrue(Message, Pos('not on this system', Message) > 0);
+end;
+
 function TExtFsTest.P(const AName: string): string;
 begin
   Result := FDir + PathDelim + SetDirSeparators(AName);
@@ -135,6 +162,7 @@ function TExtFsTest.Op(const APatterns: array of string; const AOp, APath: strin
 var
   Data: TJSONData;
 begin
+  NeedHeld;
   Data := GetJSON(ExtFsRun(Arr(APatterns), AOp, APath, AData));
   try
     Result := TJSONObject(Data).Elements['value'].AsJSON;
@@ -146,6 +174,7 @@ end;
 function TExtFsTest.Refused(const APatterns: array of string; const AOp, APath: string;
   const AData: string): string;
 begin
+  NeedHeld;
   Result := '';
   try
     ExtFsRun(Arr(APatterns), AOp, APath, AData);
@@ -160,6 +189,7 @@ function TExtFsTest.ReadText(const APatterns: array of string; const APath: stri
 var
   Data: TJSONData;
 begin
+  NeedHeld;
   Data := GetJSON(ExtFsRun(Arr(APatterns), 'read', APath, ''));
   try
     Result := TJSONObject(Data).Strings['value'];
@@ -795,6 +825,7 @@ var
   i: integer;
   Path, Text: string;
 begin
+  NeedHeld;
   for i := 1 to 40 do
   begin
     Path := P('in/race' + IntToStr(i) + '.txt');

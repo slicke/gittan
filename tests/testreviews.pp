@@ -385,6 +385,14 @@ begin
   AssertEquals('```text' + LineEnding + '```not-a-close' + LineEnding + '> literal' + LineEnding +
     '```', P[0].Text);
   AssertTrue(P[1].Quote = qkPlain);
+  { A tab indents as four blanks: code, not a quote nor a fence. }
+  P := SplitQuotes(CommentParts(#9'> literal'));
+  AssertEquals(1, Length(P));
+  AssertTrue(P[0].Quote = qkNone);
+  P := SplitQuotes(CommentParts(#9'```'#10'> quoted'));
+  AssertEquals('no fence', 2, Length(P));
+  AssertTrue(P[1].Quote = qkPlain);
+  AssertEquals('no heading', '>  '#9'# literal', CommentMarkdown('>  '#9'# literal'));
 end;
 
 { A quote in a list's item stays with the list; one after the list does
@@ -413,6 +421,9 @@ begin
     LinkDefinitions(SplitQuotes(CommentParts('See [a] and [b].'#10#10'> quoted [a]'#10#10 +
     '[a]: https://a.example'#10'> [b]: https://b.example'#10#10'```'#10'[c]: https://c.example'#10 +
     '```'#10'[^1]: a footnote'))));
+  AssertEquals('none in code', '', LinkDefinitions(CommentParts(#9'[a]: https://a.example')));
+  AssertEquals('the address on the next line', '[docs]: https://example.com' + LineEnding,
+    LinkDefinitions(SplitQuotes(CommentParts('> See [docs].'#10#10'[docs]:'#10'  https://example.com'))));
 end;
 
 procedure TReviewsTest.TestCommentParts;

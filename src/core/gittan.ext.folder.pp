@@ -24,6 +24,12 @@ uses
   {$DEFINE ATCALLS}
 {$ENDIF}
 
+const
+  {** Whether a folder is held here, so that what is done in it is done
+    where its path was checked: false where it goes by the path (Haiku,
+    the BSDs), where gittan.ext.fs refuses every operation. }
+  ExtFolderHeld = {$IF DEFINED(ATCALLS) OR DEFINED(WINDOWS)}True{$ELSE}False{$ENDIF};
+
 type
   {** What the system refused, with its error in Code. }
   EExtFolder = class(Exception)
