@@ -572,6 +572,18 @@ end;
 { The tree, the counts and the graph follow at once; then what came of
   it, or the choice git left to the user. }
 procedure TRepoFrame.RemoteJobDone(Sender: TObject);
+begin
+  if Sender <> FRemoteJob then
+    Exit;
+  RemoteJobEnded(Sender);
+  { An update of submodules that waited for this job (RunPendingSubmodules)
+    runs once nothing else does, which may be a job started above. }
+  if FPendingRemote and (FAutoFetchJob = nil) and (FRemoteJob = nil) and
+    (FCommitJob = nil) and not FComposing then
+    RunPendingRemote;
+end;
+
+procedure TRepoFrame.RemoteJobEnded(Sender: TObject);
 var
   Job: TGittanRemoteJob;
   HookFailed, Always, Stopped: boolean;
@@ -793,6 +805,17 @@ begin
       rsCancelButton, 'IsCancel'], rsPullAlways, Always);
     if Always and (Choice in [mrYes, mrNo]) and not FRepo.SetPullMode(Choice = mrNo) then
       StatusNote(FRepo.Error, True);
+    { The answer was to the branch the pull was of: another checked out
+      since, outside Gittan while it asked, is merged or rebased only
+      when the user says so for it. }
+    if (Choice in [mrYes, mrNo]) and (Job.Checkout <> CheckoutName) then
+    begin
+      Msg := StringReplace(CheckoutName, #1, '', []);
+      if AskDlg(rsPullOtherTitle, Format(rsPullOther, [StringReplace(Job.Checkout, #1, '', []),
+        Msg, Msg]), mtConfirmation, [mrYes, Format(rsPullOtherAction, [Msg]), mrCancel,
+        rsCancelButton, 'IsCancel', 'IsDefault'], 0) <> mrYes then
+        Choice := mrCancel;
+    end;
     case Choice of
       mrYes: StartRemote(rkPull, pmMerge);
       mrNo: StartRemote(rkPull, pmRebase);
@@ -1349,6 +1372,14 @@ begin
   if FPendingRemote or (FRepo.Root = '') or
     (Copy(FPendingHead, 1, Length(FRepo.Root) + 1) <> FRepo.Root + #0) then
     Exit;
+  { A job started before it got here: it waits for that one's end, which
+    runs it as the fetch's end would have (RemoteJobDone, CommitJobDone,
+    ComposeEnd). }
+  if not CanSubmoduleAction then
+  begin
+    FPendingRemote := True;
+    Exit;
+  end;
   UpdateSubmodulesAsk(FPendingArg, FSubAsked);
   if not SubmoduleUpdateTaken(FPendingArg) then
     OfferCatchUpAgain;

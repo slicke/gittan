@@ -609,12 +609,33 @@ end;
   rather a folder refused that need not be than a git directory let
   through. }
 function IsGitDir(const ADir: string): boolean;
+{$IFDEF WINDOWS}
+const
+  { A constant, as FPC 3.2.2 cuts the strings of a for-in literal. }
+  Parts: array[0..3] of string = ('HEAD', 'objects', 'refs', 'commondir');
+{$ENDIF}
 var
   Head: RawByteString;
   Dir: string;
   i: integer;
+  {$IFDEF WINDOWS}
+  Name: string;
+  Attributes: DWORD;
+  {$ENDIF}
 begin
   Dir := IncludeTrailingPathDelimiter(ADir);
+  {$IFDEF WINDOWS}
+  { A link among them may lead to a share, which is not to be asked for
+    one no pattern is on: taken for a git directory's, unread, so it is
+    written only where a pattern names it. Asked of the link itself,
+    which follows nothing. }
+  for Name in Parts do
+  begin
+    Attributes := GetFileAttributesW(PWideChar(UnicodeString(Dir + Name)));
+    if (Attributes <> DWORD(-1)) and (Attributes and FILE_ATTRIBUTE_REPARSE_POINT <> 0) then
+      Exit(True);
+  end;
+  {$ENDIF}
   if not ReadPlainFileBytes(Dir + 'HEAD', 256, Head) then
     if FileExists(Dir + 'HEAD') then
       Head := 'ref: '
@@ -724,6 +745,8 @@ begin
 end;
 {$ENDIF}
 
+function IgnoresCase(const AReal: string): boolean; forward;
+
 { Whether the real path AReal is one of ExtFsGuarded's or in it: by its
   name, and by what each folder on its way is, so no other spelling of
   the name gets past. }
@@ -740,7 +763,7 @@ begin
     for Folder in ExtFsGuarded do
       if ExtRealPath(Folder, Real, Err) then
       begin
-        if InFolder(AReal, Real, True) then
+        if InFolder(AReal, Real, IgnoresCase(AReal)) then
           Exit(True);
         Id := IdentityOf(Real);
         if Id <> '' then

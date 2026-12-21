@@ -364,6 +364,10 @@ type
     {** Shows ANotes, the conversation of a pull request, under the
       heading ATitle; no notes shows none. }
     procedure SetNotes(const ATitle: string; const ANotes: TGittanPullNotes);
+    {** Makes the notes' markup again, as the files their paths link to
+      (OnFileExists) may have come or gone; the layouts of the text stay
+      in their cache. }
+    procedure RelinkNotes;
     {** Counts APulls, the open pull requests waiting for the user's
       review, in a row under the conversation; nil shows none. }
     procedure SetReviewPulls(const APulls: TGittanPullRequests);
@@ -954,6 +958,18 @@ begin
   FNotesWidth := -1;
   FLinkHot := -1;
   FMoreHot := -1;
+  UpdateHeight;
+  Invalidate;
+end;
+
+procedure TGittanSummary.RelinkNotes;
+begin
+  if Length(FNotes) = 0 then
+    Exit;
+  FNoteParts := nil;
+  FNoteMarkup := nil;
+  FNotesWidth := -1;
+  FLinkHot := -1;
   UpdateHeight;
   Invalidate;
 end;

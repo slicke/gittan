@@ -434,6 +434,26 @@ begin
   Result := Columns(Copy(ALine, 1, Length(ALine) - Length(ARest)));
 end;
 
+{ Whether AText, without the blanks it starts with, starts an item of a
+  list: a -, * or +, or a number and . or ), then a blank or nothing. }
+function StartsItem(const AText: string): boolean;
+var
+  n: integer;
+begin
+  n := 0;
+  if (AText <> '') and (AText[1] in ['-', '*', '+']) then
+    n := 1
+  else
+  begin
+    while (n < 9) and (n < Length(AText)) and (AText[n + 1] in ['0'..'9']) do
+      Inc(n);
+    if (n = 0) or (n = Length(AText)) or not (AText[n + 1] in ['.', ')']) then
+      Exit(False);
+    Inc(n);
+  end;
+  Result := (n = Length(AText)) or (AText[n + 1] in [' ', #9]);
+end;
+
 { Whether the line AText, without the blanks it starts with, is a
   heading or a rule: a block of its own, which no line goes on as it
   would on a paragraph. }
@@ -819,8 +839,9 @@ var
             for a big one. }
           T := TrimLeft(L[k]);
           { What went before the first word leaves blanks; four columns,
-            a tab, make code. }
-          if (Result = '') and (IndentOf(L[k], T) < 4) then
+            a tab, make code. Not those of an item: a quote set in after
+            it as far would go into the item, not after the list. }
+          if (Result = '') and (IndentOf(L[k], T) < 4) and not StartsItem(T) then
             L[k] := T;
           Quote := CutQuotes(L[k], MaxInt, Depth);
           { A line that is not in the quote of the heading before it is
@@ -1099,7 +1120,7 @@ var
     AIndent blanks; 0 for a line that begins none. }
   function ItemText(AIndent: integer): integer;
   var
-    n, Blanks: integer;
+    n, Blanks, Column, Width: integer;
   begin
     n := 0;
     if (T <> '') and (T[1] in ['-', '*', '+']) then
@@ -1112,14 +1133,24 @@ var
         Exit(0);
       Inc(n);
     end;
+    { In columns, a tab to the next of four from where it is: "- " and a
+      tab set the text in as far as "-   " does. }
     Blanks := 0;
-    while (n + Blanks < Length(T)) and (T[n + Blanks + 1] = ' ') do
+    Column := AIndent + n;
+    while (n + Blanks < Length(T)) and (T[n + Blanks + 1] in [' ', #9]) do
+    begin
+      if T[n + Blanks + 1] = #9 then
+        Column := Column + 4 - Column mod 4
+      else
+        Inc(Column);
       Inc(Blanks);
-    if (Blanks = 0) and (n < Length(T)) then
+    end;
+    Width := Column - AIndent - n;
+    if (Width = 0) and (n < Length(T)) then
       Exit(0);
-    if (Blanks = 0) or (Blanks > 4) then
-      Blanks := 1;
-    Result := AIndent + n + Blanks;
+    if (Width = 0) or (Width > 4) then
+      Width := 1;
+    Result := AIndent + n + Width;
   end;
 
   { Whether the line T goes on the paragraph of the quote before it,

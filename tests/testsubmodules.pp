@@ -72,6 +72,7 @@ type
     procedure TestPullAddedActivePattern;
     procedure TestPullMovedMeanwhile;
     procedure TestPullAddedInitMeanwhile;
+    procedure TestPullAddedNestedInactive;
     procedure TestNestedTargetUpdate;
   end;
 
@@ -779,6 +780,49 @@ begin
   Ignore('the hook is a shell script');
 end;
 {$ENDIF}
+
+{ lib, which the pull adds, has nested in it, which the user's config
+  says is not active: lib is checked out, nested neither checked out nor
+  made active. }
+procedure TSubmodulesTest.TestPullAddedNestedInactive;
+var
+  UpN, UpLib, Super, Clone, Count: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpN := NewUp('upn');
+  UpLib := NewUp('uplib');
+  Git(UpLib, ['submodule', 'add', '-q', UpN, 'nested']);
+  Git(UpLib, ['commit', '-q', '-m', 'add nested']);
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Count := EnvironmentVariable('GIT_CONFIG_COUNT');
+  SetTestVariable('GIT_CONFIG_KEY_' + Count, 'submodule.nested.active');
+  SetTestVariable('GIT_CONFIG_VALUE_' + Count, 'false');
+  SetTestVariable('GIT_CONFIG_COUNT', IntToStr(StrToInt(Count) + 1));
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    SetTestVariable('GIT_CONFIG_COUNT', Count);
+    AssertEquals('no failure', '', Repo.SubmoduleError);
+    AssertTrue('lib', FileExists(Clone + PathDelim + 'lib' + PathDelim + 'a.txt'));
+    AssertFalse('not nested', FileExists(Clone + PathDelim + 'lib' + PathDelim + 'nested' +
+      PathDelim + 'a.txt'));
+    { git submodule update --recursive registers it, and that makes it
+      active in lib's own config. }
+    AssertEquals('not made active', 'unset', Trim(Git(Clone + PathDelim + 'lib',
+      ['config', '--default', 'unset', '--get', 'submodule.nested.active'])));
+    AssertEquals('told of', 'lib/nested', Repo.SubmodulesSkipped);
+  finally
+    SetTestVariable('GIT_CONFIG_COUNT', Count);
+    Repo.Free;
+  end;
+end;
 
 { submodule.active as patterns: one the pull added that they leave out
   is left as an inactive one is, and one they take in is updated. }

@@ -8557,7 +8557,6 @@ end;
 function TGittanRepo.UpdateAdded(const ARel, APath, ATarget: string; ADepth: integer): boolean;
 var
   Dir, Rel, Sub, Git, Index, Before: string;
-  Only: TStringList;
 begin
   Dir := SubmoduleDir(ARel);
   Rel := JoinRel(ARel, APath);
@@ -8594,8 +8593,11 @@ begin
         AddPending('A', ARel, APath, '', ATarget);
       Exit;
     end;
+    { It alone: --recursive would check out the ones in it that git is
+      told to leave alone too, and make an inactive one active. Those are
+      done one at a time after it, as UpdateAdded sees to each. }
     Result := RunRemote(['-C', Dir, '--literal-pathspecs', 'submodule', 'update', '--init',
-      '--recursive', '--progress', '--', APath], True, Index);
+      '--progress', '--', APath], True, Index);
   finally
     SysUtils.DeleteFile(Index);
   end;
@@ -8604,14 +8606,11 @@ begin
     NoteBroken(ARel, APath, ATarget, ADepth);
     Exit;
   end;
-  Only := TStringList.Create;
-  try
-    Only.CaseSensitive := True;
-    Only.Add(APath);
-    NoteSkipped(ARel, Only, ADepth, ATarget);
-  finally
-    Only.Free;
-  end;
+  { Those git leaves alone in it FinishAdded's UpdateAdded tells of. }
+  Before := FSubmodulePending;
+  Result := FinishAdded(Rel, nil, '', ADepth + 1);
+  if not Result and (FSubmodulePending = Before) then
+    AddPending('A', ARel, APath, '', ATarget);
 end;
 
 { Goes on with the submodules AOnly of ARel (every one for nil), which a

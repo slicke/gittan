@@ -398,6 +398,15 @@ begin
   P := SplitQuotes(CommentParts('* * *'#10'  > quoted'));
   AssertEquals('a rule is no item', 2, Length(P));
   AssertTrue(P[1].Quote = qkPlain);
+  P := SplitQuotes(CommentParts('  - item'#10#10'  > quoted'));
+  AssertEquals('the first line set in', 2, Length(P));
+  AssertTrue(P[1].Quote = qkPlain);
+  P := SplitQuotes(CommentParts('- '#9'item'#10#10'  > quoted'));
+  AssertEquals('a tab after the mark', 2, Length(P));
+  AssertTrue(P[1].Quote = qkPlain);
+  P := SplitQuotes(CommentParts('-   item'#10#10'  > quoted'));
+  AssertEquals('as blanks', 2, Length(P));
+  AssertTrue(P[1].Quote = qkPlain);
   P := SplitQuotes(CommentParts('- item'#10#10'  > in the item'));
   AssertEquals('still in the item', 1, Length(P));
   P := SplitQuotes(CommentParts('> ---'#10'Outside'));

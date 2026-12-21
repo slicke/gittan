@@ -2862,6 +2862,7 @@ type
       const AArg: string = ''; const ARemote: string = ''; ANoVerify: boolean = False;
       const APending: string = '');
     procedure RemoteJobDone(Sender: TObject);
+    procedure RemoteJobEnded(Sender: TObject);
     procedure RemoteJobOutput(Sender: TObject);
     procedure NoticeTimerTimer(Sender: TObject);
     procedure PushTimerTimer(Sender: TObject);
@@ -9009,8 +9010,10 @@ begin
   FUndoHistory.Track(ASnap.RefState, ASnap.Operation <> '');
   UpdateUndoItems;
   ClearBlameCache;
-  { The files a comment's paths link to may have come or gone. }
+  { The files a comment's paths link to may have come or gone, in the
+    cards and in the conversation. }
   FReviewSegments.Clear;
+  FSummary.RelinkNotes;
   FStats := ASnap.Stats;
   FStatsOk := ASnap.Ok;
   FBranch := ASnap.Branch;
@@ -9999,8 +10002,13 @@ begin
     Lines.Free;
   end;
   { The changes kept as code this session are plain lines from here on
-    (see umain.discard.inc). }
-  FKeeps.Apply(APath, FChangeLines, FKeptOf, FKeptOldNum);
+    (see umain.discard.inc). Not in a binary file shown as text: its
+    pairs are of the bytes, and no Unkeep is offered there to show them
+    again, so a pair kept before it was decoded hides nothing. }
+  if FDecoded = '' then
+    FKeeps.Apply(APath, FChangeLines, FKeptOf, FKeptOldNum)
+  else
+    ApplyKeeps(FChangeLines, [], FKeptOf, FKeptOldNum);
   if APath <> FCurrentPath then
     FExpanded := nil;
   { The file may have changed since the head was mapped onto it. }
@@ -10025,9 +10033,10 @@ begin
       { git counts no lines of a binary file. }
       Added := 0;
       Deleted := 0;
-      for c := 0 to FChangeLines.Count - 1 do
-        if FChangeLines[c] <> '' then
-          case FChangeLines[c][1] of
+      { Of the diff as it is, before anything is shown as kept. }
+      for c := 0 to FRawChangeLines.Count - 1 do
+        if FRawChangeLines[c] <> '' then
+          case FRawChangeLines[c][1] of
             '+': Inc(Added);
             '-': Inc(Deleted);
           end;

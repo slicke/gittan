@@ -40,13 +40,27 @@ function configValue(raw) {
   return out.substring(0, keep);
 }
 
-// The lines of a config file as git reads them: one that ends in a backslash (not an escaped
-// one, \\) goes on with the next.
+// Whether a line, with what it goes on from, ends in a backslash that continues it: not an
+// escaped one (\\), nor one in a comment (# or ; outside quotes).
+function continues(line) {
+  var quoted = false;
+  for (var i = 0; i < line.length; i++) {
+    var c = line.charAt(i);
+    if (c === "\\") {
+      if (i === line.length - 1) return true;
+      i++;
+    } else if (c === "\"") quoted = !quoted;
+    else if (!quoted && (c === "#" || c === ";")) return false;
+  }
+  return false;
+}
+
+// The lines of a config file as git reads them: one that ends in such a backslash goes on with
+// the next.
 function configLines(text) {
   var lines = [], cur = "";
   text.replace(/\r\n/g, "\n").split("\n").forEach(function (line) {
-    var slashes = line.length - line.replace(/\\+$/, "").length;
-    if (slashes % 2 === 1) cur += line.substring(0, line.length - 1);
+    if (continues(cur + line)) cur += line.substring(0, line.length - 1);
     else {
       lines.push(cur + line);
       cur = "";
