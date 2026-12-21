@@ -5126,7 +5126,14 @@ var
         while Done < Size do
         begin
           n := Stream.Read(ABytes[Done + 1], Size - Done);
-          if n <= 0 then
+          { An error of the system reads as -1: no part of the file passes
+            for all of it. A file cut short meanwhile ends at 0. }
+          if n < 0 then
+          begin
+            ABytes := '';
+            Exit;
+          end;
+          if n = 0 then
             Break;
           Inc(Done, n);
         end;
@@ -8064,7 +8071,17 @@ begin
       Exit(False);
     end;
     for Item in Items do
-      if Item.Mark = '+' then
+      { One the pull added: not a gitlink before it. Whatever its mark:
+        another program may have checked it out meanwhile, and
+        UpdateAdded finishes it, or tells of it when it is elsewhere. }
+      if (AKnown.IndexOf(Item.Path) < 0) and (Item.Mark <> 'U') then
+      begin
+        Added.Add(Item.Path);
+        { What the commit checked out records, as for one moved: not the
+          index's, which another may have changed before the status. }
+        AddedHashes.Add(HeadTarget(Item.Path));
+      end
+      else if Item.Mark = '+' then
       begin
         k := AAtRecorded.IndexOf(Item.Path);
         if (k >= 0) and (Item.Hash = AHashes[k]) then
@@ -8081,14 +8098,6 @@ begin
           told of, as UpdateMoved tells of one moved after this. }
         else if (k >= 0) and (HeadTarget(Item.Path) <> AHashes[k]) then
           AddPath(FSubmodulesStale, JoinRel(ARel, Item.Path));
-      end
-      { One the pull added: not a gitlink before it. }
-      else if (Item.Mark = '-') and (AKnown.IndexOf(Item.Path) < 0) then
-      begin
-        Added.Add(Item.Path);
-        { What the commit checked out records, as for one moved: not the
-          index's, which another may have changed before the status. }
-        AddedHashes.Add(HeadTarget(Item.Path));
       end;
     Result := not ANoteOnly;
     { After a failure the rest is only noted. }

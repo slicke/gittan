@@ -116,6 +116,9 @@ begin
   FRemoteJob := TGittanRemoteJob.Create(FRepo.Root, AKind, AMode, AArg, ARemote);
   FRemoteJob.NoVerify := ANoVerify;
   FRemoteJob.Pending := APending;
+  { What the user asks to pull, which the job checks is still there. }
+  if AKind = rkPull then
+    FRemoteJob.Checkout := CheckoutName;
   FRemoteJob.OnDone := @RemoteJobDone;
   FRemoteJob.OnOutput := @RemoteJobOutput;
   if AKind = rkLfsFetch then
@@ -394,33 +397,35 @@ begin
     Exit;
   i := FPullSubRoots.IndexOf(FRepo.Root);
   if i >= 0 then
-  begin
-    FPullSubRoots.Delete(i);
-    FPullSubSaved.Delete(i);
-  end;
+    ForgetPullSubPending(i);
   if FPullSubPending = '' then
     Exit;
   FPullSubRoots.Add(FRepo.Root);
-  FPullSubSaved.Add(FPullSubTitle + #1 + FPullSubDetail + #1 + FPullSubPending);
+  FPullSubSaved.Add(FPullSubPending);
+  FPullSubTitles.Add(FPullSubTitle);
+  FPullSubDetails.Add(FPullSubDetail);
+end;
+
+procedure TRepoFrame.ForgetPullSubPending(AIndex: integer);
+begin
+  FPullSubRoots.Delete(AIndex);
+  FPullSubSaved.Delete(AIndex);
+  FPullSubTitles.Delete(AIndex);
+  FPullSubDetails.Delete(AIndex);
 end;
 
 { And offered again once it is open again. }
 procedure TRepoFrame.TakeBackPullSubPending;
 var
   i: integer;
-  Parts: TStringArray;
 begin
   i := FPullSubRoots.IndexOf(FRepo.Root);
   if i < 0 then
     Exit;
-  Parts := FPullSubSaved[i].Split([#1]);
-  FPullSubRoots.Delete(i);
-  FPullSubSaved.Delete(i);
-  if Length(Parts) <> 3 then
-    Exit;
-  FPullSubTitle := Parts[0];
-  FPullSubDetail := Parts[1];
-  FPullSubPending := Parts[2];
+  FPullSubPending := FPullSubSaved[i];
+  FPullSubTitle := FPullSubTitles[i];
+  FPullSubDetail := FPullSubDetails[i];
+  ForgetPullSubPending(i);
   OfferPullSubmodules;
 end;
 
@@ -891,7 +896,8 @@ begin
   FRetryArg := AJob.Arg;
   FRetryRemote := AJob.Remote;
   FRetryRoot := AJob.Root;
-  FRetryCheckout := FBranch;
+  { The checkout the job was of, not what is checked out by now. }
+  FRetryCheckout := AJob.Checkout;
   FRetrySubmodules := AJob.Submodules;
   FRetryPath := AJob.Path;
   FRetryBranch := AJob.Branch;
@@ -964,9 +970,10 @@ begin
         { Another branch checked out since: what was left of the pull
           is of the one before, and a pull of this one, with what it
           does to its submodules, is the user's to say. }
-        else if (FRetryKind = rkPull) and (FRetryCheckout <> FBranch) then
+        else if (FRetryKind = rkPull) and (FRetryCheckout <> CheckoutName) then
         begin
-          if AskDlg(rsPullOtherTitle, Format(rsPullOther, [FRetryCheckout, FBranch, FBranch]),
+          if AskDlg(rsPullOtherTitle, Format(rsPullOther, [StringReplace(FRetryCheckout, #1,
+            '', []), FBranch, FBranch]),
             mtConfirmation, [mrYes, Format(rsPullOtherAction, [FBranch]), mrCancel,
             rsCancelButton, 'IsCancel', 'IsDefault'], 0) = mrYes then
             StartRemote(rkPull, FRetryMode, '', FRetryRemote, FRetryNoVerify, '');
@@ -1287,14 +1294,19 @@ end;
   the branch; for a detached HEAD #1 and its short id in place of the
   branch, so a branch named as that id is another checkout. }
 function TRepoFrame.CheckoutId: string;
+begin
+  Result := FRepo.Root + #0 + CheckoutName;
+end;
+
+{ The branch checked out, or #1 and the commit's short id for none, as
+  TGittanRemoteJob.Checkout has it. }
+function TRepoFrame.CheckoutName: string;
 var
   Detached: boolean;
-  Head: string;
 begin
-  Head := FRepo.Branch(Detached);
+  Result := FRepo.Branch(Detached);
   if Detached then
-    Head := #1 + Head;
-  Result := FRepo.Root + #0 + Head;
+    Result := #1 + Result;
 end;
 
 { The fetch, pull or push asked for while the background fetch ran. }

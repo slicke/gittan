@@ -793,8 +793,8 @@ var
   function Tidy(const AText: string): string;
   var
     L: TStringList;
-    T, Last, Code, Quote: string;
-    k, n, CodeDepth, Depth, HeadAt: integer;
+    T, Last, Code, Quote, Lead, After: string;
+    k, n, CodeDepth, Depth, HeadAt, AfterDepth: integer;
   begin
     Result := '';
     L := TStringList.Create;
@@ -847,7 +847,18 @@ var
               what goes before it. }
             if Quote <> L[k] then
               L[k] := QuoteLead(L[k]);
-            L[k] := Copy(L[k], 1, Length(L[k]) - Length(Quote)) + '**' + Trim(T) + '**';
+            Lead := Copy(L[k], 1, Length(L[k]) - Length(Quote));
+            L[k] := Lead + '**' + Trim(T) + '**';
+            { Code set in after a heading starts its own block; after bold
+              text it would go on its paragraph: a blank line between, in
+              the quote. }
+            if k < L.Count - 1 then
+            begin
+              After := CutQuotes(L[k + 1], MaxInt, AfterDepth);
+              if (AfterDepth >= Depth) and (Trim(After) <> '') and
+                (IndentOf(After, TrimLeft(After)) >= 4) then
+                L[k] := L[k] + LineEnding + TrimRight(Lead);
+            end;
             HeadAt := Depth;
           end;
         end;
@@ -1208,7 +1219,11 @@ begin
             as its text is. }
           if (Item > 0) and (Indent < Item) and AfterBlank then
             Item := 0;
-          if Item = 0 then
+          { A rule or a heading not set in as the item's text is ends the
+            list, and is no item itself, "* * *" neither. }
+          if (Indent < 4) and ((Item = 0) or (Indent < Item)) and HeadingOrRule(T) then
+            Item := 0
+          else if Item = 0 then
             Item := ItemText(Indent)
           else if (Indent < Item) and (ItemText(Indent) > 0) then
             Item := ItemText(Indent);

@@ -685,11 +685,11 @@ type
     { That banner's message, to show it again when its Update could not
       start. }
     FPullSubTitle, FPullSubDetail: string;
-    { What a pull left of each repository opened in this tab before (its
-      root in FPullSubRoots, the banner's title, its detail and the plan
-      in FPullSubSaved, #1 between them), offered again when it opens
-      again: a pull there now may not take those submodules up again. }
-    FPullSubRoots, FPullSubSaved: TStringList;
+    { What a pull left of each repository opened in this tab before, at
+      one index in each: its root, the plan, the banner's title and its
+      detail; offered again when it opens again, as a pull there now may
+      not take those submodules up again. }
+    FPullSubRoots, FPullSubSaved, FPullSubTitles, FPullSubDetails: TStringList;
     FPullNumber: integer;
     { The tree sits in a panel under a filter field (Go > Filter Files):
       FillFileTree keeps only the files whose path holds FTreeFilterText,
@@ -1326,7 +1326,7 @@ type
     { A clone's folder and submodules, for Clone Again; a submodule's
       path and branch, for Try Again after an add. }
     FRetryRoot, FRetryPath, FRetryBranch: string;
-    { What was checked out when a pull failed (FBranch then), which Pull
+    { What the pull that failed was of (its job's Checkout), which Pull
       Again is of. }
     FRetryCheckout: string;
     FRetrySubmodules: boolean;
@@ -1917,6 +1917,7 @@ type
     procedure RunPendingRemote;
     procedure RunPendingSubmodules(Data: PtrInt);
     function CheckoutId: string;
+    function CheckoutName: string;
     procedure ShowBinaryFile(const AFileName: string);
     function SidesShown: boolean;
     function ShowsChangedFile: boolean;
@@ -2876,6 +2877,7 @@ type
     procedure PullSubmodulesAgainClick(Sender: TObject);
     procedure KeepPullSubPending;
     procedure TakeBackPullSubPending;
+    procedure ForgetPullSubPending(AIndex: integer);
     function RemoteDoneText(AJob: TGittanRemoteJob): string;
     function RemoteFailedTitle(AJob: TGittanRemoteJob; AHookFailed: boolean): string;
     function RemoteNoticeTitle: string;
@@ -5165,6 +5167,8 @@ begin
   FPullSubRoots := TStringList.Create;
   FPullSubRoots.CaseSensitive := True;
   FPullSubSaved := TStringList.Create;
+  FPullSubTitles := TStringList.Create;
+  FPullSubDetails := TStringList.Create;
   Application.AddOnIdleHandler(@NavIdle);
   FDroppedCommits := TList.Create;
   FThreadFlips := TStringList.Create;
@@ -5828,6 +5832,8 @@ begin
   FreeAndNil(FNavHistory);
   FreeAndNil(FUndoHistory);
   FreeAndNil(FPullSubSaved);
+  FreeAndNil(FPullSubTitles);
+  FreeAndNil(FPullSubDetails);
   FreeAndNil(FPullSubRoots);
   FreeAndNil(FSubJobs);
   FreeAndNil(FForge);

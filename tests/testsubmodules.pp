@@ -71,6 +71,7 @@ type
     procedure TestNestedStagedRemoved;
     procedure TestPullAddedActivePattern;
     procedure TestPullMovedMeanwhile;
+    procedure TestPullAddedInitMeanwhile;
     procedure TestNestedTargetUpdate;
   end;
 
@@ -717,6 +718,61 @@ begin
     Repo.Free;
   end;
   AssertEquals('kept', Mine, HeadOf(Lib));
+end;
+{$ELSE}
+begin
+  Ignore('the hook is a shell script');
+end;
+{$ENDIF}
+
+{ lib, which the pull adds with nested in it, is checked out by another
+  program while the pull runs (here its post-merge hook, without
+  --recursive): Gittan checks nested out all the same. }
+procedure TSubmodulesTest.TestPullAddedInitMeanwhile;
+{$IFDEF UNIX}
+var
+  UpN, UpLib, Super, Clone, Hook: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+
+  procedure PostMerge(const AScript: string);
+  begin
+    with TStringList.Create do
+    try
+      LineBreak := #10;
+      Add('#!/bin/sh');
+      Add(AScript);
+      SaveToFile(Hook);
+    finally
+      Free;
+    end;
+    AssertEquals(0, FpChmod(Hook, &755));
+  end;
+
+begin
+  AllowFileTransport;
+  UpN := NewUp('upn');
+  UpLib := NewUp('uplib');
+  Git(UpLib, ['submodule', 'add', '-q', UpN, 'nested']);
+  Git(UpLib, ['commit', '-q', '-m', 'add nested']);
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  ForceDirectories(Clone + PathDelim + '.git' + PathDelim + 'hooks');
+  Hook := Clone + PathDelim + '.git' + PathDelim + 'hooks' + PathDelim + 'post-merge';
+  PostMerge('git -c protocol.file.allow=always submodule update -q --init lib');
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('no failure', '', Repo.SubmoduleError);
+    AssertTrue('nested too', FileExists(Clone + PathDelim + 'lib' + PathDelim + 'nested' +
+      PathDelim + 'a.txt'));
+  finally
+    Repo.Free;
+  end;
 end;
 {$ELSE}
 begin

@@ -392,12 +392,25 @@ begin
   P := SplitQuotes(CommentParts(#9'```'#10'> quoted'));
   AssertEquals('no fence', 2, Length(P));
   AssertTrue(P[1].Quote = qkPlain);
+  P := SplitQuotes(CommentParts('- item'#10'* * *'#10'  > quoted'));
+  AssertEquals('a rule ends the list', 2, Length(P));
+  AssertTrue('the quote is one', P[1].Quote = qkPlain);
+  P := SplitQuotes(CommentParts('* * *'#10'  > quoted'));
+  AssertEquals('a rule is no item', 2, Length(P));
+  AssertTrue(P[1].Quote = qkPlain);
+  P := SplitQuotes(CommentParts('- item'#10#10'  > in the item'));
+  AssertEquals('still in the item', 1, Length(P));
   P := SplitQuotes(CommentParts('> ---'#10'Outside'));
   AssertEquals('a rule ends the paragraph', 2, Length(P));
   AssertTrue(P[1].Quote = qkNone);
   { A tab after ">" goes to the next of four columns, of which the ">"
     and its blank take two: what follows is set in by two, no code. }
   AssertEquals('a heading', '> **literal**', CommentMarkdown('>  '#9'# literal'));
+  { Code after a heading stays code, after the bold text too. }
+  AssertEquals('code after', '> **Heading**'#10'>'#10'>     literal',
+    StringReplace(CommentMarkdown('> # Heading'#10'>     literal'), LineEnding, #10, [rfReplaceAll]));
+  AssertEquals('text after', '> **Heading**'#10'> text',
+    StringReplace(CommentMarkdown('> # Heading'#10'> text'), LineEnding, #10, [rfReplaceAll]));
   { The tab grows to more than it was: the ">" stays all the same. }
   AssertEquals('a tab alone', '> **Heading**', CommentMarkdown('>'#9'# Heading'));
   P := SplitQuotes(CommentParts('>'#9'# Heading'));

@@ -604,7 +604,10 @@ end;
 
 { Whether the folder ADir is a git directory, as git tells one: a HEAD
   that names a branch or a commit, and objects and refs, or the commondir
-  of a work tree's. }
+  of a work tree's. A HEAD that cannot be read short (a long ref's name
+  makes it longer than a commit's) is taken for one that names a branch:
+  rather a folder refused that need not be than a git directory let
+  through. }
 function IsGitDir(const ADir: string): boolean;
 var
   Head: RawByteString;
@@ -613,7 +616,10 @@ var
 begin
   Dir := IncludeTrailingPathDelimiter(ADir);
   if not ReadPlainFileBytes(Dir + 'HEAD', 256, Head) then
-    Exit(False);
+    if FileExists(Dir + 'HEAD') then
+      Head := 'ref: '
+    else
+      Exit(False);
   if Copy(Head, 1, 5) <> 'ref: ' then
   begin
     i := 1;
@@ -681,15 +687,80 @@ begin
     (Folder = '/') and (Copy(Path, 1, 1) = '/'));
 end;
 
-{ Whether the real path AReal is one of ExtFsGuarded's or in it. }
+{ What tells the folder or file at APath from every other, whatever name
+  it is reached by (on Windows "gittan." and "gittan " too, and the short
+  name): its device and inode, on Windows its volume and file index. ''
+  when there is nothing there to ask. }
+function IdentityOf(const APath: string): string;
+{$IFDEF WINDOWS}
+const
+  ShareAll = 7;
+  BackupSemantics = $02000000;
+var
+  Handle: THandle;
+  Info: TByHandleFileInformation;
+begin
+  Result := '';
+  Handle := CreateFileW(PWideChar(UnicodeString(APath)), 0, ShareAll, nil, OPEN_EXISTING,
+    BackupSemantics, 0);
+  if Handle = INVALID_HANDLE_VALUE then
+    Exit;
+  try
+    if GetFileInformationByHandle(Handle, Info) then
+      Result := IntToStr(Info.dwVolumeSerialNumber) + ':' + IntToStr(Info.nFileIndexHigh) +
+        ':' + IntToStr(Info.nFileIndexLow);
+  finally
+    CloseHandle(Handle);
+  end;
+end;
+{$ELSE}
+var
+  Info: Stat;
+begin
+  if FpStat(APath, Info) = 0 then
+    Result := IntToStr(Info.st_dev) + ':' + IntToStr(Info.st_ino)
+  else
+    Result := '';
+end;
+{$ENDIF}
+
+{ Whether the real path AReal is one of ExtFsGuarded's or in it: by its
+  name, and by what each folder on its way is, so no other spelling of
+  the name gets past. }
 function IsGuarded(const AReal: string): boolean;
 var
-  Folder, Real, Err: string;
+  Folder, Real, Err, Path, Parent, Id: string;
+  Ids: TStringList;
 begin
-  for Folder in ExtFsGuarded do
-    if ExtRealPath(Folder, Real, Err) and InFolder(AReal, Real, True) then
-      Exit(True);
   Result := False;
+  if Length(ExtFsGuarded) = 0 then
+    Exit;
+  Ids := TStringList.Create;
+  try
+    for Folder in ExtFsGuarded do
+      if ExtRealPath(Folder, Real, Err) then
+      begin
+        if InFolder(AReal, Real, True) then
+          Exit(True);
+        Id := IdentityOf(Real);
+        if Id <> '' then
+          Ids.Add(Id);
+      end;
+    if Ids.Count = 0 then
+      Exit;
+    Path := ExcludeTrailingPathDelimiter(AReal);
+    repeat
+      Id := IdentityOf(Path);
+      if (Id <> '') and (Ids.IndexOf(Id) >= 0) then
+        Exit(True);
+      Parent := ExtractFileDir(Path);
+      if (Parent = Path) or (Parent = '') then
+        Break;
+      Path := Parent;
+    until False;
+  finally
+    Ids.Free;
+  end;
 end;
 
 {$IFDEF DARWIN}

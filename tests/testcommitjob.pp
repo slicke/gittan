@@ -36,6 +36,7 @@ type
     procedure TestAbortFetch;
     procedure TestStopPush;
     procedure TestRemoteJobProgress;
+    procedure TestPullJobChecksCheckout;
     procedure TestTerminalText;
     procedure TestTransferProgress;
   end;
@@ -394,6 +395,32 @@ begin
     raise;
   end;
   RemoveTree(Remote);
+end;
+
+{ A pull asked for on one branch pulls nothing once another is checked
+  out: its Checkout is what it was of. }
+procedure TCommitJobTest.TestPullJobChecksCheckout;
+var
+  Job: TGittanRemoteJob;
+  Branch: string;
+begin
+  WriteFile('a.txt', 'a');
+  Git(['add', '-A']);
+  Git(['commit', '-q', '-m', 'first']);
+  Branch := 'start';
+  Git(['switch', '-q', '-c', Branch]);
+  Git(['switch', '-q', '-c', 'other']);
+  Job := TGittanRemoteJob.Create(FDir, rkPull);
+  try
+    Job.OnDone := @JobDone;
+    Job.Checkout := Branch;
+    RunJob(Job);
+    AssertFalse('not pulled', Job.Ok);
+    AssertTrue(Job.Error, Pos('another branch is checked out', Job.Error) > 0);
+    AssertEquals('what it was of', Branch, Job.Checkout);
+  finally
+    Job.Free;
+  end;
 end;
 
 { A carriage return starts the line over, also across chunks; one before

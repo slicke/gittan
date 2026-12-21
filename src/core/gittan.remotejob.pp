@@ -48,7 +48,7 @@ type
     taken it. One left (Leave) is ended once it has been silent for long. }
   TGittanRemoteJob = class(TGittanJob)
   private
-    FRoot, FArg, FRemote, FPath, FBranch, FPullRef, FPending: string;
+    FRoot, FArg, FRemote, FPath, FBranch, FPullRef, FPending, FCheckout: string;
     FKind: TGittanRemoteKind;
     FMode: TGittanPullMode;
     FSubmoduleError, FSubmodulePending, FSubmodulesSkipped, FSubmodulesStale,
@@ -123,6 +123,11 @@ type
       that (TGittanRepo.ResumeSubmodules), Arg the paths it has; set
       before Start. }
     property Pending: string read FPending write FPending;
+    {** For a pull, what it is of: the branch checked out, or #1 and the
+      commit's short id for a detached HEAD, as the user saw it when the
+      pull was asked for; set before Start. With another checked out by
+      the time it runs, nothing is pulled. '' for no check. }
+    property Checkout: string read FCheckout write FCheckout;
     {** For a pull request fetch, the ref the remote serves its head at. }
     property PullRef: string read FPullRef write FPullRef;
     {** For a Git LFS download, the commits whose version of Arg is
@@ -422,10 +427,23 @@ begin
     FOnOutput(Self);
 end;
 
+{ The branch checked out in ARepo, or #1 and the commit for none
+  (TGittanRemoteJob.Checkout). }
+function CheckoutOf(ARepo: TGittanRepo): string;
+var
+  Detached: boolean;
+begin
+  Result := ARepo.Branch(Detached);
+  if Detached then
+    Result := #1 + Result;
+end;
+
 procedure TGittanRemoteJob.Execute;
 var
   Repo: TGittanRepo;
+  Refused: string;
 begin
+  Refused := '';
   if FKind = rkClone then
   begin
     FOk := CloneRepository(FArg, FRoot, FSubmodules, FError, @Output);
@@ -446,7 +464,14 @@ begin
         rkFetch: FOk := Repo.Fetch;
         rkPull:
           begin
-            FOk := Repo.Pull(FMode, FDiverged);
+            if (FCheckout <> '') and (CheckoutOf(Repo) <> FCheckout) then
+            begin
+              FOk := False;
+              Refused := 'Not pulled: another branch is checked out than the one the ' +
+                'pull was asked for.';
+            end
+            else
+              FOk := Repo.Pull(FMode, FDiverged);
             FSubmoduleError := Repo.SubmoduleError;
             FSubmodulePending := Repo.SubmodulePending;
             FSubmodulesSkipped := Repo.SubmodulesSkipped;
@@ -491,7 +516,9 @@ begin
         rkLfsForceUnlock: FOk := Repo.LfsUnlock(FArg, True);
         rkClone: ;
       end;
-    if not FOk then
+    if not FOk and (Refused <> '') then
+      FError := Refused
+    else if not FOk then
       FError := Repo.Error;
   finally
     Repo.Free;

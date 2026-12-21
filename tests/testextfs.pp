@@ -557,6 +557,11 @@ begin
   Put('in/wt/HEAD', StringOfChar('a', 40) + #10);
   Put('in/wt/commondir', '../store/x.gitdir'#10);
   Refused([P('in')], 'write', P('in/wt/HEAD'), 'x');
+  { A long ref's name, which makes HEAD long. }
+  ForceDirectories(P('in/long/objects'));
+  ForceDirectories(P('in/long/refs'));
+  Put('in/long/HEAD', 'ref: refs/heads/' + StringOfChar('b', 400) + #10);
+  Refused([P('in')], 'write', P('in/long/config'), 'x');
   { A HEAD alone, or one that names nothing, is any file. }
   ForceDirectories(P('in/plain/objects'));
   ForceDirectories(P('in/plain/refs'));
@@ -594,6 +599,11 @@ begin
     Refused([P('in')], 'write', P('in/gittan/extensions/new.js'), 'x');
     Refused([P('in')], 'remove', P('in/gittan/extensions'));
     AssertEquals('beside it', '"mine"', Op([P('in')], 'read', P('in/notes.txt')));
+    {$IFDEF WINDOWS}
+    { Nor by a name Windows takes for it. }
+    Refused([P('in')], 'write', P('in/gittan./state.json'), 'x');
+    Refused([P('in')], 'write', P('in/gittan /state.json'), 'x');
+    {$ENDIF}
     {$IFDEF UNIX}
     { Nor through a link. }
     AssertEquals(0, fpSymlink(PChar(P('in/gittan')), PChar(P('in/way'))));

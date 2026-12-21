@@ -40,12 +40,28 @@ function configValue(raw) {
   return out.substring(0, keep);
 }
 
+// The lines of a config file as git reads them: one that ends in a backslash (not an escaped
+// one, \\) goes on with the next.
+function configLines(text) {
+  var lines = [], cur = "";
+  text.replace(/\r\n/g, "\n").split("\n").forEach(function (line) {
+    var slashes = line.length - line.replace(/\\+$/, "").length;
+    if (slashes % 2 === 1) cur += line.substring(0, line.length - 1);
+    else {
+      lines.push(cur + line);
+      cur = "";
+    }
+  });
+  if (cur !== "") lines.push(cur);
+  return lines;
+}
+
 async function readAuthor() {
   var name = "";
   try {
     var text = await Gittan.fs.readText("~/.gitconfig");
     var inUser = false;
-    text.split("\n").forEach(function (line) {
+    configLines(text).forEach(function (line) {
       var t = line.trim();
       if (t.charAt(0) === "[") inUser = /^\[user\]/i.test(t);
       else if (inUser && /^name\s*=/i.test(t)) name = configValue(t.replace(/^name\s*=\s*/i, ""));
