@@ -685,6 +685,11 @@ type
     { That banner's message, to show it again when its Update could not
       start. }
     FPullSubTitle, FPullSubDetail: string;
+    { What a pull left of each repository opened in this tab before (its
+      root in FPullSubRoots, the banner's title, its detail and the plan
+      in FPullSubSaved, #1 between them), offered again when it opens
+      again: a pull there now may not take those submodules up again. }
+    FPullSubRoots, FPullSubSaved: TStringList;
     FPullNumber: integer;
     { The tree sits in a panel under a filter field (Go > Filter Files):
       FillFileTree keeps only the files whose path holds FTreeFilterText,
@@ -1321,6 +1326,9 @@ type
     { A clone's folder and submodules, for Clone Again; a submodule's
       path and branch, for Try Again after an add. }
     FRetryRoot, FRetryPath, FRetryBranch: string;
+    { What was checked out when a pull failed (FBranch then), which Pull
+      Again is of. }
+    FRetryCheckout: string;
     FRetrySubmodules: boolean;
     { The failed push skipped the pre-push hook, and Push Again does too. }
     FRetryNoVerify: boolean;
@@ -2866,6 +2874,8 @@ type
     procedure EndDockProgress(AOk: boolean);
     procedure NotifyRemoteDone(AJob: TGittanRemoteJob; AHookFailed: boolean);
     procedure PullSubmodulesAgainClick(Sender: TObject);
+    procedure KeepPullSubPending;
+    procedure TakeBackPullSubPending;
     function RemoteDoneText(AJob: TGittanRemoteJob): string;
     function RemoteFailedTitle(AJob: TGittanRemoteJob; AHookFailed: boolean): string;
     function RemoteNoticeTitle: string;
@@ -3726,6 +3736,12 @@ resourcestring
   rsNoVerifyLfs = 'The pre-push hook uploads the Git LFS files too. Without it the remote ' +
     'gets the commits but not the files they point to, until a push with the hook runs.';
   rsPullAgain = 'Pull Again';
+  rsPullOtherTitle = 'Another Branch Is Checked Out';
+  { %s is the branch the pull failed on, then the one checked out now
+    (twice). }
+  rsPullOther = 'The pull that failed was of %s, and %s is checked out now. A pull now ' +
+    'is one of %s, which also updates its submodules.';
+  rsPullOtherAction = 'Pull %s';
   rsFetchAgain = 'Fetch Again';
   rsTryAgain = 'Try Again';
   rsCopyOutput = 'Copy Output';
@@ -5146,6 +5162,9 @@ begin
   FSignCache := TGittanSignatureCache.Create;
   FNavHistory := TGittanNavHistory.Create;
   FUndoHistory := TGittanUndoHistory.Create;
+  FPullSubRoots := TStringList.Create;
+  FPullSubRoots.CaseSensitive := True;
+  FPullSubSaved := TStringList.Create;
   Application.AddOnIdleHandler(@NavIdle);
   FDroppedCommits := TList.Create;
   FThreadFlips := TStringList.Create;
@@ -5808,6 +5827,8 @@ begin
   StopWatcher;
   FreeAndNil(FNavHistory);
   FreeAndNil(FUndoHistory);
+  FreeAndNil(FPullSubSaved);
+  FreeAndNil(FPullSubRoots);
   FreeAndNil(FSubJobs);
   FreeAndNil(FForge);
   ClearRevertUndo;
@@ -8705,6 +8726,7 @@ begin
   ClearRevertUndo;
   UpdateDiscardItems;
   FPullRange := '';
+  KeepPullSubPending;
   FPullSubPending := '';
   FMarkHash := '';
   FSignCache.Clear;
@@ -8865,6 +8887,7 @@ begin
     UpdateRepoListItem;
     ShowSummary;
     StartIndexing;
+    TakeBackPullSubPending;
   end;
   StartWatcher;
   for i := 0 to High(OnOpened) do

@@ -384,6 +384,46 @@ begin
   OfferPullSubmodules;
 end;
 
+{ What the last pull left, kept for the repository open now as another
+  opens in its place. }
+procedure TRepoFrame.KeepPullSubPending;
+var
+  i: integer;
+begin
+  if FRepo.Root = '' then
+    Exit;
+  i := FPullSubRoots.IndexOf(FRepo.Root);
+  if i >= 0 then
+  begin
+    FPullSubRoots.Delete(i);
+    FPullSubSaved.Delete(i);
+  end;
+  if FPullSubPending = '' then
+    Exit;
+  FPullSubRoots.Add(FRepo.Root);
+  FPullSubSaved.Add(FPullSubTitle + #1 + FPullSubDetail + #1 + FPullSubPending);
+end;
+
+{ And offered again once it is open again. }
+procedure TRepoFrame.TakeBackPullSubPending;
+var
+  i: integer;
+  Parts: TStringArray;
+begin
+  i := FPullSubRoots.IndexOf(FRepo.Root);
+  if i < 0 then
+    Exit;
+  Parts := FPullSubSaved[i].Split([#1]);
+  FPullSubRoots.Delete(i);
+  FPullSubSaved.Delete(i);
+  if Length(Parts) <> 3 then
+    Exit;
+  FPullSubTitle := Parts[0];
+  FPullSubDetail := Parts[1];
+  FPullSubPending := Parts[2];
+  OfferPullSubmodules;
+end;
+
 { The banner of what the last pull could not do with the submodules. }
 procedure TRepoFrame.OfferPullSubmodules;
 begin
@@ -493,6 +533,10 @@ begin
     so, and so does the notice. }
   if AJob.Ok and (AJob.SubmoduleError <> '') then
     Body := Format(rsPulledSubmodulesFailed, [RemoteDoneText(AJob)])
+  { One it left as it was, as the banner says too. }
+  else if AJob.Ok and (AJob.Kind = rkPull) and (AJob.SubmodulesStale <> '') then
+    Body := RemoteDoneText(AJob) + LineEnding +
+      Format(rsSubStale, [SubUpdateNames(AJob.SubmodulesStale)])
   else if AJob.Ok then
     Body := RemoteDoneText(AJob)
   else
@@ -673,7 +717,7 @@ begin
             { The next Pull would not take them again: one not checked
               out is no longer new, so Update tries those ones. The
               banner of a pull before would try them too: it goes. }
-            FPullSubPending := Job.SubmodulePending;
+            FPullSubPending := MergePending(Job.SubmodulePending, FPullSubPending);
             FPullSubTitle := Format(rsPulledSubmodulesFailed, [Msg]);
             FPullSubDetail := Job.SubmoduleError;
             MarkNews;
@@ -847,6 +891,7 @@ begin
   FRetryArg := AJob.Arg;
   FRetryRemote := AJob.Remote;
   FRetryRoot := AJob.Root;
+  FRetryCheckout := FBranch;
   FRetrySubmodules := AJob.Submodules;
   FRetryPath := AJob.Path;
   FRetryBranch := AJob.Branch;
@@ -916,6 +961,16 @@ begin
           UpdateSubmodulesAsk(FRetryArg)
         else if FRetryKind = rkLfsFetch then
           StartLfsDownload(FRetryArg, FRetryRefs)
+        { Another branch checked out since: what was left of the pull
+          is of the one before, and a pull of this one, with what it
+          does to its submodules, is the user's to say. }
+        else if (FRetryKind = rkPull) and (FRetryCheckout <> FBranch) then
+        begin
+          if AskDlg(rsPullOtherTitle, Format(rsPullOther, [FRetryCheckout, FBranch, FBranch]),
+            mtConfirmation, [mrYes, Format(rsPullOtherAction, [FBranch]), mrCancel,
+            rsCancelButton, 'IsCancel', 'IsDefault'], 0) = mrYes then
+            StartRemote(rkPull, FRetryMode, '', FRetryRemote, FRetryNoVerify, '');
+        end
         else
         begin
           { What was done before it failed is not done again. }

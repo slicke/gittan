@@ -40,6 +40,7 @@ type
     procedure TestCompare;
     procedure TestParseMoved;
     procedure TestSplitMoved;
+    procedure TestMergePending;
     procedure TestSubmoduleFolder;
     procedure TestUpdateSyncAdd;
     procedure TestPullUpdatesSubmodules;
@@ -68,6 +69,8 @@ type
     procedure TestPullAddedTakenMeanwhile;
     procedure TestNestedStaged;
     procedure TestNestedStagedRemoved;
+    procedure TestPullAddedActivePattern;
+    procedure TestPullMovedMeanwhile;
     procedure TestNestedTargetUpdate;
   end;
 
@@ -667,6 +670,86 @@ begin
     AssertEquals('told of', 'lib', Repo.SubmodulesSkipped);
     AssertFalse('not checked out', FileExists(Clone + PathDelim + 'lib' + PathDelim + 'a.txt'));
     AssertEquals('still inactive', 'false', Trim(Git(Clone, ['config', 'submodule.lib.active'])));
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ lib was at what was recorded, the pull records another, and the user
+  commits in lib while the pull runs (here its post-merge hook): lib is
+  left as it is and told of. }
+procedure TSubmodulesTest.TestPullMovedMeanwhile;
+{$IFDEF UNIX}
+var
+  Up, Super, Clone, Lib, Hook, Mine: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  Up := NewUp('up');
+  MakeClone(Up, Super, Clone);
+  Lib := Clone + PathDelim + 'lib';
+  CommitFile(Up, 'a.txt', 'second');
+  Git(Super + PathDelim + 'lib', ['pull', '-q', 'origin', 'HEAD']);
+  Git(Super, ['commit', '-q', '-am', 'lib moved']);
+  Hook := Clone + PathDelim + '.git' + PathDelim + 'hooks';
+  ForceDirectories(Hook);
+  Hook := Hook + PathDelim + 'post-merge';
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    Add('cd lib && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m mine');
+    SaveToFile(Hook);
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Hook, &755));
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('no failure', '', Repo.SubmoduleError);
+    Mine := HeadOf(Lib);
+    AssertEquals('mine', Trim(Git(Lib, ['log', '-1', '--format=%s'])));
+    AssertEquals('told of', 'lib', Repo.SubmodulesStale);
+  finally
+    Repo.Free;
+  end;
+  AssertEquals('kept', Mine, HeadOf(Lib));
+end;
+{$ELSE}
+begin
+  Ignore('the hook is a shell script');
+end;
+{$ENDIF}
+
+{ submodule.active as patterns: one the pull added that they leave out
+  is left as an inactive one is, and one they take in is updated. }
+procedure TSubmodulesTest.TestPullAddedActivePattern;
+var
+  UpLib, UpOther, Super, Clone: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  UpOther := NewUp('upother');
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['submodule', 'add', '-q', UpOther, 'other']);
+  Git(Super, ['commit', '-q', '-m', 'add lib and other']);
+  Git(Clone, ['config', 'submodule.active', 'oth*']);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('no failure', '', Repo.SubmoduleError);
+    AssertEquals('told of', 'lib', Repo.SubmodulesSkipped);
+    AssertFalse('not checked out', FileExists(Clone + PathDelim + 'lib' + PathDelim + 'a.txt'));
+    AssertTrue('the other is', FileExists(Clone + PathDelim + 'other' + PathDelim + 'a.txt'));
   finally
     Repo.Free;
   end;
@@ -1384,6 +1467,22 @@ begin
 end;
 
 { The last "=" ends the path, which may have some of its own. }
+{ Two pulls' plans as one: the newer's first, and of the older only what
+  the newer has nothing of. }
+procedure TSubmodulesTest.TestMergePending;
+var
+  A, B, C, B2: string;
+begin
+  A := 'M'#0#0'a'#0'1111'#0'2222'#0'a'#9'u'#0;
+  B := 'A'#0#0'b'#0#0'3333'#0'b'#9'u'#0;
+  C := 'M'#0'lib'#0'c'#0'4444'#0'5555'#0#0;
+  B2 := 'M'#0#0'b'#0'3333'#0'6666'#0'b'#9'u'#0;
+  AssertEquals('none before', A, MergePending(A, ''));
+  AssertEquals('none now', '', MergePending('', ''));
+  AssertEquals('the older kept', B2 + A + C, MergePending(B2, A + B + C));
+  AssertEquals('by path', 'b'#0'a'#0'lib/c', PendingSubmodules(MergePending(B2, A + B + C)));
+end;
+
 procedure TSubmodulesTest.TestSplitMoved;
 var
   Path, Hash: string;

@@ -81,6 +81,12 @@ const
     'Gittan works in it';
 
 var
+  {** Folders no operation reaches, nor anything in them, whatever @paths
+    says, set by the host: Gittan's own (settings.json with its keys and
+    the programs it runs, state.json with the grants, the extensions),
+    so an extension with fs alone cannot give itself more. }
+  ExtFsGuarded: TStringArray = nil;
+
   {** Whether the work under way was let in before an unload that began
     since, set by gittan.ext.api (ExtBeginWork's epoch): a write, an
     append, a mkdir or a remove asks it just before it touches the disk,
@@ -675,6 +681,17 @@ begin
     (Folder = '/') and (Copy(Path, 1, 1) = '/'));
 end;
 
+{ Whether the real path AReal is one of ExtFsGuarded's or in it. }
+function IsGuarded(const AReal: string): boolean;
+var
+  Folder, Real, Err: string;
+begin
+  for Folder in ExtFsGuarded do
+    if ExtRealPath(Folder, Real, Err) and InFolder(AReal, Real, True) then
+      Exit(True);
+  Result := False;
+end;
+
 {$IFDEF DARWIN}
 function pathconf(path: PChar; name: cint): clong; cdecl; external 'c';
 {$ENDIF}
@@ -801,6 +818,8 @@ begin
   Result := False;
   Reals := nil;
   Wilds := nil;
+  if IsGuarded(AReal) then
+    Exit;
   NoCase := IgnoresCase(AReal);
   { A git directory by another name is one all the same. }
   GitDir := '';
@@ -913,6 +932,9 @@ end;
 procedure RefuseScope(const APatterns: TStringArray; const AOp, APath, AReal: string;
   AWrite: boolean);
 begin
+  if IsGuarded(AReal) then
+    Refuse(AOp, APath + ' is Gittan''s own (its settings, the grants, the extensions), ' +
+      'which no extension may use');
   if AWrite and (HasGitPart(AReal) or (GitDirOf(AReal) <> '')) and
     ExtPathInScope(APatterns, AReal, False) then
     Refuse(AOp, APath + ' is in a .git folder or another of git''s own, which a path of ' +

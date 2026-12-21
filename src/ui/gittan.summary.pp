@@ -1099,21 +1099,20 @@ begin
       Parts := SplitQuotes(CommentParts(FNotes[i].Body));
       FNoteParts[i] := Parts;
       SetLength(FNoteMarkup[i], Length(Parts));
-      { The note's link definitions with each part, wherever they are. }
+      { The note's link definitions with each part, wherever they are:
+        before its text, so the note's first of a label goes before one
+        the part has again (in a quote), as the first counts, and none
+        lands in a fence the part leaves open. }
       Defs := LinkDefinitions(Parts);
       if Defs <> '' then
-        Defs := LineEnding + LineEnding + Defs;
+        Defs := Defs + LineEnding;
       for k := 0 to High(Parts) do
         if Parts[k].Kind <> cpText then
           FNoteMarkup[i][k] := MarkdownToInk(TameMarkdown(Parts[k].Text), [imoInlineHTML,
             imoNoFootnotes])
         else
         begin
-          { Not into a fence the part leaves open: they would be code. }
-          if EndsInFence(Parts[k].Text) then
-            Body := Parts[k].Text
-          else
-            Body := Parts[k].Text + Defs;
+          Body := Defs + Parts[k].Text;
           if Assigned(FOnFileExists) then
             FNoteMarkup[i][k] := MarkdownToInk(LinkFilePaths(TameMarkdown(Body),
               FOnFileExists), [imoInlineHTML, imoNoFootnotes])

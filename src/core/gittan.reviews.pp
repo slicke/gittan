@@ -137,10 +137,6 @@ function SplitQuotes(const AParts: TGittanCommentParts): TGittanCommentParts;
   text alone. }
 function LinkDefinitions(const AParts: TGittanCommentParts): string;
 
-{** Whether AText ends in a fence it opened, which what is put after it
-  would be in. }
-function EndsInFence(const AText: string): boolean;
-
 {** The Markdown of a comment's body with its <details> blocks folded:
   the parts of CommentParts at the top, a block as "▸ " and its summary
   on a line of its own. }
@@ -557,6 +553,28 @@ function IsDestination(const ADef: string): boolean;
 var
   S, Title: string;
   n: integer;
+
+  { Whether Title ends in AClose, and has none before it but one a
+    backslash escapes: "The \"docs\"". }
+  function Closed(AClose: char): boolean;
+  var
+    i: integer;
+  begin
+    if Title[Length(Title)] <> AClose then
+      Exit(False);
+    i := 2;
+    while i < Length(Title) do
+    begin
+      if Title[i] = '\' then
+        Inc(i)
+      else if (Title[i] = AClose) or (AClose = ')') and (Title[i] = '(') then
+        Exit(False);
+      Inc(i);
+    end;
+    { A backslash before the last escapes it: then it closes nothing. }
+    Result := i = Length(Title);
+  end;
+
 begin
   S := Trim(ADef);
   if S = '' then
@@ -580,9 +598,9 @@ begin
   if not (S[n + 1] in [' ', #9]) or (Length(Title) < 2) then
     Exit(False);
   case Title[1] of
-    '"': Result := (Title[Length(Title)] = '"') and (Pos('"', Copy(Title, 2, Length(Title) - 2)) = 0);
-    '''': Result := (Title[Length(Title)] = '''') and (Pos('''', Copy(Title, 2, Length(Title) - 2)) = 0);
-    '(': Result := (Title[Length(Title)] = ')') and (Pos(')', Copy(Title, 2, Length(Title) - 2)) = 0);
+    '"': Result := Closed('"');
+    '''': Result := Closed('''');
+    '(': Result := Closed(')');
   else
     Result := False;
   end;
@@ -668,25 +686,6 @@ begin
           InParagraph := True;
       end;
     end;
-  finally
-    Lines.Free;
-  end;
-end;
-
-function EndsInFence(const AText: string): boolean;
-var
-  Lines: TStringList;
-  Fence: string;
-  i, FenceDepth: integer;
-begin
-  Lines := TStringList.Create;
-  try
-    Lines.Text := AText;
-    Fence := '';
-    FenceDepth := 0;
-    for i := 0 to Lines.Count - 1 do
-      FencedLine(Lines[i], Fence, FenceDepth);
-    Result := Fence <> '';
   finally
     Lines.Free;
   end;

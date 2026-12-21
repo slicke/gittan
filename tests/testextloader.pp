@@ -73,7 +73,7 @@ type
 implementation
 
 uses
-  testhelpers;
+  testhelpers, gittan.ext.fs;
 
 procedure TExtLoaderTest.SetUp;
 begin
@@ -472,6 +472,14 @@ begin
   FLoader.Reload;
   AssertEquals('not asked again', 1, FHost.Asked.Count);
   AssertTrue('loaded again', FLoader.FindInfo('net', Inf) and Inf.Loaded);
+  { A grant written into state.json gives no more than the file asks. }
+  FSettings.SetExtPerm('net', 'Granted', 'net,exec,fs,settings');
+  FLoader.Reload;
+  AssertTrue(FLoader.FindInfo('net', Inf) and Inf.Loaded);
+  AssertTrue('net still', epNet in Inf.Granted);
+  AssertFalse('no exec', epExec in Inf.Granted);
+  AssertFalse('no settings', epSettings in Inf.Granted);
+  AssertEquals('the folder is Gittan''s', FSettings.Dir, ExtFsGuarded[0]);
   FSettings.ClearExtPerm('net');
   FLoader.Reload;
   AssertEquals('asked after a reset', 2, FHost.Asked.Count);

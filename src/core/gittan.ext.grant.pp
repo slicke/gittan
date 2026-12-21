@@ -52,7 +52,8 @@ begin
     if (storedHash <> '') and (storedHash = Hash) then
     begin
       stored := CSVToPermSet(ASettings.ExtPerm(ExtId, 'Granted'));
-      Result := PermBaseline + (stored * PermPromptable);
+      { No more than the file asks for, whatever state.json says. }
+      Result := PermBaseline + (stored * needed);
       Exit;
     end;
   end;

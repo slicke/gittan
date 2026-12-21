@@ -98,7 +98,7 @@ implementation
 
 uses
   gittan.ext.host, gittan.ext.grant, gittan.ext.modules, gittan.ext.promise, gittan.textfile,
-  gittan.forge;
+  gittan.forge, gittan.ext.fs;
 
 resourcestring
   rsExtReadFailed = 'The extension file could not be read';
@@ -452,6 +452,9 @@ var
   Files, Seen: TStringList;
   FileName: string;
 begin
+  { Gittan.fs reaches none of the settings folder, whose files say what
+    the extensions are granted and what Gittan runs. }
+  ExtFsGuarded := [FSettings.Dir];
   Folder := IncludeTrailingPathDelimiter(Dir);
   Files := TStringList.Create;
   Seen := TStringList.Create;

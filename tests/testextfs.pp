@@ -49,6 +49,7 @@ type
     procedure TestTildeFile;
     procedure TestGitFolder;
     procedure TestGitDirByName;
+    procedure TestGuarded;
     procedure TestRunsPrograms;
     procedure TestBackOverFile;
     procedure TestWildInFolderName;
@@ -570,6 +571,39 @@ begin
   AssertEquals(0, fpSymlink(PChar(P('in/store/x.gitdir')), PChar(P('in/alias'))));
   Refused([P('in/alias')], 'write', P('in/alias/config'), 'x');
   {$ENDIF}
+end;
+
+{ Gittan's own folder is out of reach of every operation, whatever the
+  patterns take in. }
+procedure TExtFsTest.TestGuarded;
+var
+  Msg: string;
+begin
+  ForceDirectories(P('in/gittan/extensions'));
+  Put('in/gittan/state.json', '{}');
+  Put('in/notes.txt', 'mine');
+  ExtFsGuarded := [P('in/gittan')];
+  try
+    Msg := Refused([P('in')], 'write', P('in/gittan/state.json'), '{"x": 1}');
+    AssertTrue('says why: ' + Msg, Pos('Gittan''s own', Msg) > 0);
+    Refused([P('in')], 'read', P('in/gittan/state.json'));
+    Refused([P('in/gittan')], 'read', P('in/gittan/state.json'));
+    Refused([P('in')], 'list', P('in/gittan'));
+    Refused([P('in')], 'stat', P('in/gittan/state.json'));
+    Refused([P('in')], 'remove', P('in/gittan/state.json'));
+    Refused([P('in')], 'write', P('in/gittan/extensions/new.js'), 'x');
+    Refused([P('in')], 'remove', P('in/gittan/extensions'));
+    AssertEquals('beside it', '"mine"', Op([P('in')], 'read', P('in/notes.txt')));
+    {$IFDEF UNIX}
+    { Nor through a link. }
+    AssertEquals(0, fpSymlink(PChar(P('in/gittan')), PChar(P('in/way'))));
+    Refused([P('in')], 'write', P('in/way/state.json'), 'x');
+    {$ENDIF}
+  finally
+    ExtFsGuarded := nil;
+  end;
+  AssertEquals('as it was', '{}', ReadText([P('in')], P('in/gittan/state.json')));
+  AssertFalse('nothing made', FileExists(P('in/gittan/extensions/new.js')));
 end;
 
 procedure TExtFsTest.TestRunsPrograms;

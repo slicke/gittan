@@ -755,7 +755,7 @@ var
   Name: UnicodeString;
   Access, Wrote: DWORD;
   Done: SizeInt;
-  Info: TByHandleFileInformation;
+  Info, Opened: TByHandleFileInformation;
 begin
   Name := UnicodeString(Below(FPath, AName));
   { FILE_APPEND_DATA alone: every write goes to the end. Shared for
@@ -787,6 +787,15 @@ begin
     if Data = INVALID_HANDLE_VALUE then
       Failed;
     try
+      { The name is looked up again for it: a link made of the file in
+        its place meanwhile (a reparse point set on it) would lead this
+        open elsewhere. Only the file looked at is written. }
+      if not GetFileInformationByHandle(Data, Opened) then
+        Failed;
+      if (Opened.dwVolumeSerialNumber <> Info.dwVolumeSerialNumber) or
+        (Opened.nFileIndexHigh <> Info.nFileIndexHigh) or
+        (Opened.nFileIndexLow <> Info.nFileIndexLow) then
+        raise EExtFolder.CreateCode(ERROR_INVALID_NAME);
       if not AAppend and not SetEndOfFile(Data) then
         Failed;
       Done := 0;

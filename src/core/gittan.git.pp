@@ -1839,6 +1839,12 @@ function ParseSubmoduleStatus(const AOutput: string; AKnown: TStrings): TSubmodu
   the root, with #0 between them. }
 function PendingSubmodules(const ASubmodulePending: string): string;
 
+{** What two pulls left to do (SubmodulePending) as one: ANew, then each
+  entry of AOld of a submodule ANew has none of. An entry the commit
+  checked out no longer goes with is told of as out of date when it is
+  tried (ResumeSubmodules), so an old one does no harm. }
+function MergePending(const ANew, AOld: string): string;
+
 {** The branch HEAD is on in ADir, by its full ref with refs/heads/ taken
   off: symbolic-ref --short gives heads/main when a tag main exists too,
   which git switch and branch.<name> config do not take. False when HEAD
@@ -7808,6 +7814,41 @@ begin
   ReadIdentity(ADir, APath, Result);
 end;
 
+{ Whether git takes the submodule APath, named AName, of the repository
+  at ADir for active: its submodule.<name>.active, else whether a pattern
+  of submodule.active takes its path in, else active (git asks whether
+  it has a URL then, which a submodule not yet initialized lacks, and
+  --init gives it one). }
+function IsActive(const ADir, APath, AName: string): boolean;
+var
+  Output, Err, Field: string;
+  Patterns, Args: TStringArray;
+  Fields: TStringList;
+begin
+  if RunGitIn(ADir, ['config', '--type=bool', '--get', 'submodule.' + AName + '.active'],
+    Output, Err) then
+    Exit(Trim(Output) <> 'false');
+  if not RunGitIn(ADir, ['config', '-z', '--get-all', 'submodule.active'], Output, Err) then
+    Exit(True);
+  Patterns := Output.Split([#0], TStringSplitOptions.ExcludeEmpty);
+  if Length(Patterns) = 0 then
+    Exit(True);
+  { The patterns are pathspecs, which ls-files matches as git does. }
+  Args := ['ls-files', '-z', '--'];
+  if not RunGitIn(ADir, Concat(Args, Patterns), Output, Err) then
+    Exit(True);
+  Result := False;
+  Fields := TStringList.Create;
+  try
+    SplitNul(Output, Fields);
+    for Field in Fields do
+      if Field = APath then
+        Exit(True);
+  finally
+    Fields.Free;
+  end;
+end;
+
 function UpdateLeftOff(const ADir, APath: string; AInactive: boolean): boolean;
 var
   Output, Err, Name, Mode: string;
@@ -7816,8 +7857,7 @@ begin
   Name := ModuleName(ADir, APath);
   if Name = '' then
     Exit;
-  if AInactive and RunGitIn(ADir, ['config', '--type=bool', '--get', 'submodule.' + Name +
-    '.active'], Output, Err) and (Trim(Output) = 'false') then
+  if AInactive and not IsActive(ADir, APath, Name) then
     Exit(True);
   if RunGitIn(ADir, ['config', '--get', 'submodule.' + Name + '.update'], Output, Err) then
     Mode := Trim(Output)
@@ -7959,6 +7999,9 @@ const
   user checked it out meanwhile (UpdateAdded). --literal-pathspecs: a path "a*" is no
   pattern that takes "abc" along. With ANoteOnly nothing is updated and
   what would have been is noted to be done. }
+function JoinRel(const ARel, APath: string): string; forward;
+procedure AddPath(var AList: string; const APath: string); forward;
+
 function TGittanRepo.FollowSubmodules(const ARel: string; AAtRecorded, AHashes,
   AKnown: TStrings; ADepth: integer; ANoteOnly: boolean): boolean;
 var
@@ -8032,7 +8075,12 @@ begin
             not what the index has, which another may have given another
             since, before or while the ones before it are updated. }
           Targets.Add(HeadTarget(Item.Path));
-        end;
+        end
+        { At what was recorded before the pull, and the pull recorded
+          another, but the user moved it meanwhile: left as it is, and
+          told of, as UpdateMoved tells of one moved after this. }
+        else if (k >= 0) and (HeadTarget(Item.Path) <> AHashes[k]) then
+          AddPath(FSubmodulesStale, JoinRel(ARel, Item.Path));
       end
       { One the pull added: not a gitlink before it. }
       else if (Item.Mark = '-') and (AKnown.IndexOf(Item.Path) < 0) then
@@ -8119,6 +8167,36 @@ begin
       Inc(i, PendingFields);
     end;
   finally
+    Fields.Free;
+  end;
+end;
+
+function MergePending(const ANew, AOld: string): string;
+var
+  Fields, Seen: TStringList;
+  Field: string;
+  i, k: integer;
+begin
+  Result := ANew;
+  if AOld = '' then
+    Exit;
+  Fields := TStringList.Create;
+  Seen := TStringList.Create;
+  try
+    Seen.CaseSensitive := True;
+    for Field in PendingSubmodules(ANew).Split([#0]) do
+      Seen.Add(Field);
+    SplitNul(AOld, Fields);
+    i := 0;
+    while i + PendingFields <= Fields.Count do
+    begin
+      if Seen.IndexOf(JoinRel(Fields[i + 1], Fields[i + 2])) < 0 then
+        for k := i to i + PendingFields - 1 do
+          Result := Result + Fields[k] + #0;
+      Inc(i, PendingFields);
+    end;
+  finally
+    Seen.Free;
     Fields.Free;
   end;
 end;
@@ -8736,7 +8814,8 @@ end;
   and only the fetch goes into them, as the config has it. Before 2.37
   pull gives its fetch submodule.recurse on the command line, over
   fetch.recurseSubmodules: the fetch that goes into them is then made
-  after it, on its own: a pull that went well stays done when that
+  after it, on its own, and not at all when fetch.recurseSubmodules is
+  off: a pull that went well stays done when that
   fetch fails, as the update fetches what it needs. }
 function TGittanRepo.PullOnly(AMode: TGittanPullMode; out ADiverged: boolean): boolean;
 var
@@ -8757,7 +8836,10 @@ begin
       (Trim(Value) = '') then
       Value := 'true';
     Alone := ['-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=' + Trim(Value)];
-    OldGit := GitVersion(Version, Major, Minor) and (Major = 2) and (Minor < 37);
+    { The fetch after it only when one into the submodules is to be
+      made: with fetch.recurseSubmodules off there is none to make up. }
+    OldGit := not MatchStr(LowerCase(Trim(Value)), ['false', 'no', 'off', '0']) and
+      GitVersion(Version, Major, Minor) and (Major = 2) and (Minor < 37);
   end;
   case AMode of
     pmMerge:

@@ -460,8 +460,14 @@ begin
     LineEnding, LinkDefinitions(CommentParts('[x]: https://x.example "The X"'#10'[y]: https://y.example (y)')));
   AssertEquals('more after the title', '', LinkDefinitions(CommentParts(
     '[x]: https://x.example "The X" and more')));
-  AssertTrue('a fence left open', EndsInFence('a'#10'```'#10'code'));
-  AssertFalse('a fence closed', EndsInFence('a'#10'```'#10'code'#10'```'));
+  AssertEquals('an escaped quote', '[d]: https://d.example "The \"docs\""' + LineEnding,
+    LinkDefinitions(CommentParts('[d]: https://d.example "The \"docs\""')));
+  AssertEquals('an escaped bracket', '[d]: https://d.example (a \) b)' + LineEnding,
+    LinkDefinitions(CommentParts('[d]: https://d.example (a \) b)')));
+  AssertEquals('the last escaped', '', LinkDefinitions(CommentParts(
+    '[d]: https://d.example "open\"')));
+  AssertEquals('one not escaped', '', LinkDefinitions(CommentParts(
+    '[d]: https://d.example "a "b" c"')));
   AssertEquals('the address on the next line', '[docs]: https://example.com' + LineEnding,
     LinkDefinitions(SplitQuotes(CommentParts('> See [docs].'#10#10'[docs]:'#10'  https://example.com'))));
 end;
