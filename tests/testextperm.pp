@@ -30,6 +30,7 @@ type
     procedure TestPathsDirective;
     procedure TestUnaskedUses;
     procedure TestManyBraces;
+    procedure TestBreakPath;
   end;
 
 implementation
@@ -565,6 +566,23 @@ begin
     GetTickCount64 - Start < 5000);
   AssertEquals('"/*/" closes no comment', 'Gittan.net needs net', ExtUnaskedUses(
     'const { /*/ permissions } = Gittan; */ x } = y; if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('a brace in a comment in the binding', '', ExtUnaskedUses(
+    'const { /* } */ permissions } = Gittan; if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('a comment before the member', 'Gittan.fs needs fs',
+    ExtUnaskedUses('typeof Gittan.fs /* c */ .readText;', []));
+  AssertEquals('in brackets too', 'Gittan.fs needs fs',
+    ExtUnaskedUses('typeof (Gittan.fs) // c' + LineEnding + '.readText;', []));
+  AssertEquals('a comment after the guard alone', '',
+    ExtUnaskedUses('typeof Gittan.fs /* c */; Gittan.fs.readText("~/a");', []));
+end;
+
+{ A long path is broken after a separator, else where a character starts. }
+procedure TExtPermTest.TestBreakPath;
+begin
+  AssertEquals('short', '  ~/a', BreakPath('~/a', '  ', 10));
+  AssertEquals('after a separator', '~/notes/' + LineEnding + 'commits', BreakPath('~/notes/commits', '', 10));
+  AssertEquals('none to break at', 'abcdefghij' + LineEnding + 'kl', BreakPath('abcdefghijkl', '', 10));
+  AssertEquals('not in a character', 'abcdefghi' + LineEnding + #$C3#$A9'x', BreakPath('abcdefghi'#$C3#$A9'x', '', 10));
 end;
 
 initialization

@@ -8894,8 +8894,11 @@ begin
     UpdateRepoListItem;
     ShowSummary;
     StartIndexing;
-    TakeBackPullSubPending;
   end;
+  { Its root is this one's whether or not it could be read: what the last
+    pull left is taken back all the same, offered over the error too, so
+    leaving it again keeps it (KeepPullSubPending). }
+  TakeBackPullSubPending;
   StartWatcher;
   for i := 0 to High(OnOpened) do
     OnOpened[i](Self);

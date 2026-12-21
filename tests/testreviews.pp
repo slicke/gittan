@@ -375,6 +375,17 @@ begin
   AssertEquals('a number goes on', 2, Length(P));
   AssertEquals('Returned' + LineEnding + '404 Not Found', P[0].Text);
   AssertEquals('1. a list', P[1].Text);
+  P := SplitQuotes(CommentParts('> Returned'#10'    # retry'));
+  AssertEquals('a marker set in by four goes on', 1, Length(P));
+  AssertTrue(P[0].Quote = qkPlain);
+  P := SplitQuotes(CommentParts('> Returned'#10'# retry'));
+  AssertEquals('one not set in is a heading', 2, Length(P));
+  P := SplitQuotes(CommentParts('> Returned'#10'| pending'));
+  AssertEquals('a | without a table goes on', 1, Length(P));
+  AssertTrue(P[0].Quote = qkPlain);
+  P := SplitQuotes(CommentParts('> Returned'#10'| a | b |'#10'| - | - |'));
+  AssertEquals('a table ends it', 2, Length(P));
+  AssertTrue(P[1].Quote = qkNone);
   P := SplitQuotes(CommentParts('> ```'#10'> a'#10'after'));
   AssertEquals(2, Length(P));
   AssertEquals('```' + LineEnding + 'a', P[0].Text);

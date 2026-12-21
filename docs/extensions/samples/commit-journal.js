@@ -77,8 +77,13 @@ async function readAuthor() {
     var inUser = false;
     configLines(text).forEach(function (line) {
       var t = line.trim();
-      if (t.charAt(0) === "[") inUser = /^\[user\]/i.test(t);
-      else if (inUser && /^name\s*=/i.test(t)) name = configValue(t.replace(/^name\s*=\s*/i, ""));
+      // A section's header may have a setting after it on the same line: [user] name = Alice.
+      var head = /^\[([^\]]*)\]\s*(.*)$/.exec(t);
+      if (head) {
+        inUser = /^user$/i.test(head[1]);
+        t = head[2];
+      }
+      if (inUser && /^name\s*=/i.test(t)) name = configValue(t.replace(/^name\s*=\s*/i, ""));
     });
   } catch (e) {
     // No ~/.gitconfig (git may keep it in ~/.config/git/config): the lines go without a name.

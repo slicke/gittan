@@ -814,7 +814,8 @@ var
   var
     L: TStringList;
     T, Last, Code, Quote, Lead, After: string;
-    k, n, CodeDepth, Depth, HeadAt, AfterDepth: integer;
+    k, n, CodeDepth, Depth, HeadAt, AfterDepth, LastDepth: integer;
+    Broke, Prose, LastProse: boolean;
   begin
     Result := '';
     L := TStringList.Create;
@@ -824,9 +825,12 @@ var
       CodeDepth := 0;
       HeadAt := 0;
       Last := '';
+      Prose := False;
       for k := 0 to L.Count - 1 do
       begin
-        if not FencedLine(L[k], Code, CodeDepth) then
+        LastProse := Prose;
+        Prose := not FencedLine(L[k], Code, CodeDepth);
+        if Prose then
         begin
           if Trim(L[k]) = '' then
           begin
@@ -846,7 +850,8 @@ var
           Quote := CutQuotes(L[k], MaxInt, Depth);
           { A line that is not in the quote of the heading before it is
             no more of the quote: as bold text it would be. }
-          if (HeadAt > 0) and (Depth < HeadAt) then
+          Broke := (HeadAt > 0) and (Depth < HeadAt);
+          if Broke then
             Result := Result + LineEnding;
           HeadAt := 0;
           T := TrimLeft(Quote);
@@ -869,6 +874,15 @@ var
             if Quote <> L[k] then
               L[k] := QuoteLead(L[k]);
             Lead := Copy(L[k], 1, Length(L[k]) - Length(Quote));
+            { One outside the quote of the paragraph before it ends that
+              quote, which bold text would go on as a line without ">"
+              does: a blank line before it. }
+            if not Broke and LastProse and (Last <> '') and (Pos(LineEnding, Last) = 0) then
+            begin
+              CutQuotes(Last, MaxInt, LastDepth);
+              if LastDepth > Depth then
+                Result := Result + LineEnding;
+            end;
             L[k] := Lead + '**' + Trim(T) + '**';
             { Code set in after a heading starts its own block; after bold
               text it would go on its paragraph: a blank line between, in
@@ -1091,6 +1105,26 @@ begin
       Result[i].Text := 'Details';
 end;
 
+{ Whether ALine is the row under the head of a table: only |, -, : and
+  blanks, with a | and a -. }
+function TableRule(const ALine: string): boolean;
+var
+  C: char;
+  Bar, Dash: boolean;
+begin
+  Bar := False;
+  Dash := False;
+  for C in ALine do
+    case C of
+      '|': Bar := True;
+      '-': Dash := True;
+      ':', ' ', #9: ;
+    else
+      Exit(False);
+    end;
+  Result := Bar and Dash;
+end;
+
 function SplitQuotes(const AParts: TGittanCommentParts): TGittanCommentParts;
 const
   Alerts: array[qkNote..qkCaution] of string = ('[!NOTE]', '[!TIP]', '[!IMPORTANT]',
@@ -1155,20 +1189,24 @@ var
 
   { Whether the line T goes on the paragraph of the quote before it,
     though it has no ">": a line of text does, also one that begins with a
-    number; a heading, a rule or an item that may start a list in a
-    paragraph does not, nor a table. }
+    number, and any set in by four columns (Indent), which can be no code
+    there; a heading, a rule or an item that may start a list in a
+    paragraph does not, nor a table: a line with a | first that the row
+    under the head of a table follows. }
   function GoesOn: boolean;
   var
     n: integer;
   begin
     Result := (Last <> '') and (T <> '') and (FenceOf(Last) = '');
+    if Result and (Indent >= 4) then
+      Exit(True);
     if not Result or HeadingOrRule(T) then
       Exit(False);
     n := ItemText(0);
     if (n > 0) and (Trim(Copy(T, n + 1, MaxInt)) <> '') and
       ((T[1] in ['-', '*', '+']) or (Copy(T, 1, 2) = '1.') or (Copy(T, 1, 2) = '1)')) then
       Exit(False);
-    Result := T[1] <> '|';
+    Result := (T[1] <> '|') or (i = Lines.Count - 1) or not TableRule(Lines[i + 1]);
   end;
 
   { Whether T says which alert the quote is. }

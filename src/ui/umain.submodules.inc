@@ -963,7 +963,16 @@ begin
   else
   begin
     if AJob.Pending = FPullSubPending then
-      FPullSubPending := '';
+      FPullSubPending := ''
+    { An update of the user's (Update All, a row's) did what the pull
+      left in the ones it was of, with all in them: only the rest is
+      offered still. }
+    else if (AJob.Pending = '') and (FPullSubPending <> '') then
+    begin
+      FPullSubPending := PendingOutside(FPullSubPending, AJob.Arg);
+      if FPullSubPending = '' then
+        FBanner.CloseAction(@PullSubmodulesAgainClick);
+    end;
     Msg := SubmodulesDoneText(AJob, All);
     if All then
       BannerSuccess(Msg)

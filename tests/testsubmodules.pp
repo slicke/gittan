@@ -48,6 +48,7 @@ type
     procedure TestResumeKeepsNestedWork;
     procedure TestPullAddsFirstNested;
     procedure TestNestedMoved;
+    procedure TestNestedMovedMergeOrUnlisted;
     procedure TestStatusLineBreak;
     procedure TestLiteralPaths;
     procedure TestUpdateNone;
@@ -73,6 +74,7 @@ type
     procedure TestPullMovedMeanwhile;
     procedure TestPullAddedInitMeanwhile;
     procedure TestPullAddedNestedInactive;
+    procedure TestPullAddedCheckedOutWhileFetched;
     procedure TestNestedTargetUpdate;
   end;
 
@@ -823,6 +825,66 @@ begin
     Repo.Free;
   end;
 end;
+
+{ lib, which the pull adds, is cloned but not checked out, as its remote
+  lacks the commit; the user checks it out and commits in it while Update
+  Again fetches that commit (here as the remote is asked for it): the
+  commit stays, and lib is told of as left. }
+procedure TSubmodulesTest.TestPullAddedCheckedOutWhileFetched;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Lib, Pack: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  CommitFile(Super + PathDelim + 'lib', 'b.txt', 'not pushed');
+  Git(Super, ['add', 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Lib := Clone + PathDelim + 'lib';
+  Pack := IncludeTrailingPathDelimiter(FDir) + 'pack.sh';
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    Add('unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE');
+    Add('if [ ! -e "' + FDir + '/done" ]; then');
+    Add('  touch "' + FDir + '/done"');
+    Add('  git -C "' + Lib + '" reset -q --hard');
+    Add('  git -C "' + Lib + '" -c user.name=t -c user.email=t@example.invalid commit -q ' +
+      '--allow-empty -m mine');
+    Add('fi');
+    Add('exec git upload-pack "$@"');
+    SaveToFile(Pack);
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Pack, &755));
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertTrue('the commit is not there', Repo.SubmoduleError <> '');
+    AssertFalse('not checked out', FileExists(Lib + PathDelim + 'b.txt'));
+    Git(Super + PathDelim + 'lib', ['push', '-q', 'origin', 'HEAD:refs/heads/more']);
+    Git(Lib, ['config', 'remote.origin.uploadpack', Pack]);
+    Repo.ResumeSubmodules(Repo.SubmodulePending);
+    AssertEquals('the user''s commit stays', 'mine', Trim(Git(Lib, ['log', '-1', '--format=%s'])));
+    AssertEquals('told of', 'lib', Repo.SubmodulesStale);
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the script is for Unix');
+end;
+{$ENDIF}
 
 { submodule.active as patterns: one the pull added that they leave out
   is left as an inactive one is, and one they take in is updated. }
@@ -1581,6 +1643,10 @@ begin
   AssertEquals('none now', '', MergePending('', ''));
   AssertEquals('the older kept', B2 + A + C, MergePending(B2, A + B + C));
   AssertEquals('by path', 'b'#0'a'#0'lib/c', PendingSubmodules(MergePending(B2, A + B + C)));
+  AssertEquals('every one updated', '', PendingOutside(A + B + C, ''));
+  AssertEquals('one of them', B + C, PendingOutside(A + B + C, 'a'));
+  AssertEquals('in one of them', A + B, PendingOutside(A + B + C, 'x'#0'lib'));
+  AssertEquals('not by its start alone', C, PendingOutside(C, 'li'));
 end;
 
 procedure TSubmodulesTest.TestSplitMoved;
@@ -1874,6 +1940,49 @@ begin
     CommitFile(Super + PathDelim + 'other', 'mine.txt', 'mine');
     NestedMovedSubmodules(Super, 'other', Moved);
     AssertEquals('at the top', 0, Moved.Count);
+  finally
+    Moved.Free;
+  end;
+end;
+
+{ A .gitmodules gone is no reason not to look: git updates one set up
+  before all the same. One merged onto a commit of its own goes on to
+  what the merge records, which is not known before. }
+procedure TSubmodulesTest.TestNestedMovedMergeOrUnlisted;
+var
+  UpN, UpLib, Super, Nested, Mine: string;
+  Moved: TStringList;
+begin
+  AllowFileTransport;
+  UpN := IncludeTrailingPathDelimiter(FDir) + 'upn';
+  UpLib := IncludeTrailingPathDelimiter(FDir) + 'uplib';
+  Super := IncludeTrailingPathDelimiter(FDir) + 'super';
+  ForceDirectories(UpN);
+  ForceDirectories(UpLib);
+  ForceDirectories(Super);
+  Git(UpN, ['init', '-q']);
+  CommitFile(UpN, 'a.txt', 'first');
+  Git(UpLib, ['init', '-q']);
+  Git(UpLib, ['submodule', 'add', '-q', UpN, 'nested']);
+  Git(UpLib, ['commit', '-q', '-m', 'add nested']);
+  Git(Super, ['init', '-q']);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['submodule', 'update', '-q', '--init', '--recursive']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Nested := Super + PathDelim + 'lib' + PathDelim + 'nested';
+  Moved := TStringList.Create;
+  try
+    CommitFile(Nested, 'mine.txt', 'mine');
+    Mine := Trim(Git(Nested, ['rev-parse', 'HEAD']));
+    AssertTrue(DeleteFile(Super + PathDelim + '.gitmodules'));
+    AssertTrue('looked at', NestedMovedSubmodules(Super, 'lib', Moved));
+    AssertEquals('without a .gitmodules', 'lib/nested=' + Mine, Trim(Moved.Text));
+    Git(Super, ['checkout', '-q', '--', '.gitmodules']);
+    Git(Nested, ['checkout', '-q', 'HEAD~1']);
+    CommitFile(Super + PathDelim + 'lib', 'b.txt', 'of lib');
+    AssertTrue('checked out', NestedMovedSubmodules(Super, 'lib', Moved));
+    Git(Super, ['config', 'submodule.lib.update', 'merge']);
+    AssertFalse('merged', NestedMovedSubmodules(Super, 'lib', Moved));
   finally
     Moved.Free;
   end;

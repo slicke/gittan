@@ -105,6 +105,12 @@ function CSVToPermSet(const s: string): TExtPermSet;
 {** Map a name like "net" to epNet. Returns False if unknown. }
 function ParsePermName(const s: string; out g: TExtPermGroup): boolean;
 
+{** APath on lines of at most AMax bytes, each after AIndent, broken
+  after a directory separator where there is one (else where a UTF-8
+  character starts): a label breaks at blanks alone and would cut off a
+  path that has none. }
+function BreakPath(const APath, AIndent: string; AMax: integer): string;
+
 {** What ASource uses that ARequested (@perms) does not give, as
   "Gittan.fs needs fs" lines, '' for nothing: Gittan.<namespace> of
   ExtNamespacePerms, and a namespace imported by name from "gittan". A
@@ -132,6 +138,35 @@ function ExtRepoInScope(const APatterns: TStringArray; const ARoot, ARemoteUrls:
 function ExtForgeInScope(const AForges: TStringArray; const AForgeName: string): boolean;
 
 implementation
+
+function BreakPath(const APath, AIndent: string; AMax: integer): string;
+var
+  Line: string;
+  i, Cut: integer;
+begin
+  Result := '';
+  Line := APath;
+  while Length(Line) > AMax do
+  begin
+    Cut := 0;
+    for i := AMax downto 2 do
+      if Line[i] in AllowDirectorySeparators then
+      begin
+        Cut := i;
+        Break;
+      end;
+    if Cut = 0 then
+    begin
+      Cut := AMax;
+      { Not inside a UTF-8 character: back to the start of the one cut. }
+      while (Cut > 1) and (Ord(Line[Cut + 1]) and $C0 = $80) do
+        Dec(Cut);
+    end;
+    Result := Result + AIndent + Copy(Line, 1, Cut) + LineEnding;
+    Delete(Line, 1, Cut);
+  end;
+  Result := Result + AIndent + Line;
+end;
 
 function ParsePermName(const s: string; out g: TExtPermGroup): boolean;
 var
@@ -421,7 +456,7 @@ end;
 function MatchesAt(const ASource: string; At: integer; const AParts: array of string;
   AWhole: boolean): boolean;
 var
-  i, Start: integer;
+  i, Start, Close: integer;
   Part, Last: string;
 begin
   Result := False;
@@ -442,8 +477,26 @@ begin
   Result := not IsIdentChar(Last[Length(Last)]) or not IdentBeside(ASource, At, True);
   if Result and AWhole then
   begin
-    while BlankAt(ASource, At) > 0 do
-      Inc(At, BlankAt(ASource, At));
+    { Past comments too: typeof Gittan.fs /* c */ .readText is of a
+      member. One not closed runs to the end, after which is nothing. }
+    while At <= Length(ASource) do
+      if BlankAt(ASource, At) > 0 then
+        Inc(At, BlankAt(ASource, At))
+      else if Copy(ASource, At, 2) = '/*' then
+      begin
+        Close := PosEx('*/', ASource, At + 2);
+        if Close = 0 then
+          At := Length(ASource) + 1
+        else
+          At := Close + 2;
+      end
+      else if Copy(ASource, At, 2) = '//' then
+      begin
+        while (At <= Length(ASource)) and not (ASource[At] in [#10, #13]) do
+          Inc(At);
+      end
+      else
+        Break;
     Result := (At > Length(ASource)) or not (ASource[At] in ['.', '[']);
   end;
 end;
@@ -500,7 +553,7 @@ var
 
   { Ends at AAt: where the comment that starts there ends (past its
     "*/", or past the source when it has none; at its line end for //),
-    0 for no comment. Made at the first comment in a property. }
+    0 for no comment. Made at the first "/", which may start one. }
   function EndOf(AAt: integer): integer;
   var
     Lines: array of integer;
@@ -590,7 +643,17 @@ begin
   Ends := nil;
   Has := nil;
   Depth := 0;
-  for At := 1 to Length(ASource) do
+  At := 0;
+  while At < Length(ASource) do
+  begin
+    Inc(At);
+    { A brace or a comma in a comment is none, as one closed in a
+      comment before permissions. }
+    if (ASource[At] = '/') and (EndOf(At) > 0) then
+    begin
+      At := EndOf(At) - 1;
+      Continue;
+    end;
     case ASource[At] of
       '{':
       begin
@@ -616,6 +679,7 @@ begin
           end;
         end;
     end;
+  end;
 end;
 
 { The names ASource imports from "gittan" with import { a, b as c }, and

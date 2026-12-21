@@ -671,12 +671,11 @@ function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): bo
     at the top are not told, the caller has them. }
   function Look(const ADir, ARel, ATarget, APaths: string; ADepth: integer): boolean;
   var
-    Output, Err, Path, Hash, Head, Sub: string;
+    Output, Err, Path, Hash, Head, Sub, Mode: string;
     Fields, Paths, Hashes, Staged, StagedHashes: TStringList;
     Field: string;
     Args: TStringArray;
     i, k: integer;
-    LeftOff: boolean;
   begin
     if ADepth > 16 then
       Exit(False);
@@ -744,9 +743,9 @@ function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): bo
           cannot be told is looked into all the same. }
         if not IsInitialized(Sub) then
           Continue;
-        if not UpdateLeftOffAt(ADir, Path, ATarget, LeftOff) then
+        if not UpdateModeAt(ADir, Path, ATarget, Mode) then
           Result := False
-        else if LeftOff then
+        else if Mode = 'none' then
           Continue;
         if not RunGitIn(Sub, ['rev-parse', '--verify', '-q', 'HEAD'], Output, Err) then
         begin
@@ -757,6 +756,12 @@ function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): bo
         if (ADepth > 0) and (Head <> Hash) and
           not RunGitIn(Sub, ['merge-base', '--is-ancestor', Head, Hash], Output, Err) then
           AMoved.Add(ARel + Path + '=' + Head);
+        { Merged or rebased (or a command of the user's) onto its own
+          commit, it goes on to the ones its outcome records, not Hash's:
+          those in it cannot be told. }
+        if (Mode <> '') and (Mode <> 'checkout') and (Head <> Hash) and
+          FileExists(IncludeTrailingPathDelimiter(Sub) + SubmodulesFile) then
+          Result := False;
         if not Look(Sub, ARel + Path + '/', Hash, '', ADepth + 1) then
           Result := False;
       end;
@@ -771,8 +776,9 @@ function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): bo
 
 begin
   AMoved.Clear;
-  Result := not FileExists(IncludeTrailingPathDelimiter(ARoot) + SubmodulesFile) or
-    Look(ARoot, '', '', APath, 0);
+  { Without a .gitmodules too: git updates one initialized before from
+    its config. }
+  Result := Look(ARoot, '', '', APath, 0);
 end;
 
 function SubmoduleBehindRecorded(const ARoot, APath, AHead: string): boolean;

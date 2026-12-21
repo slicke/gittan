@@ -266,35 +266,8 @@ end;
   broken after a separator: the dialog's label breaks at blanks alone and
   would cut off a path that has none, which is what the user approves. }
 function WrapPath(const APath: string): string;
-const
-  Indent = '      ';
-  MaxLine = 44;
-var
-  Line: string;
-  i, Cut: integer;
 begin
-  Result := '';
-  Line := APath;
-  while Length(Line) > MaxLine do
-  begin
-    Cut := 0;
-    for i := MaxLine downto 2 do
-      if Line[i] in AllowDirectorySeparators then
-      begin
-        Cut := i;
-        Break;
-      end;
-    if Cut = 0 then
-    begin
-      Cut := MaxLine;
-      { Not inside a UTF-8 character: back to the start of the one cut. }
-      while (Cut > 1) and (Ord(Line[Cut + 1]) and $C0 = $80) do
-        Dec(Cut);
-    end;
-    Result := Result + Indent + Copy(Line, 1, Cut) + LineEnding;
-    Delete(Line, 1, Cut);
-  end;
-  Result := Result + Indent + Line;
+  Result := BreakPath(APath, '      ', 44);
 end;
 
 function TGittanExtUIHost.AskPermission(const AName, AFile, AAuthor: string;

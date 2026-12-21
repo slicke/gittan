@@ -973,7 +973,9 @@ end;
 
 { Asked for the question, so before anything is granted: of the network
   shares only those the user's own home folder and files are on are
-  looked at. A pattern on another covers none of them. }
+  looked at. A pattern on another covers none of them, but may be a git
+  directory named apart from its work tree, which is not looked at
+  there: it is warned of all the same. }
 function ExtPathsRunPrograms(const APatterns: TStringArray): boolean;
 const
   { What git and the shells read as they start, under the home folder. }
@@ -981,14 +983,21 @@ const
     '.bashrc', '.bash_profile', '.zshrc', '.zshenv', '.zprofile',
     '.config/fish/config.fish');
 var
-  Entry, Pattern, Name, Real, Wild, Err: string;
+  Entry, Pattern, Name, Real, Wild, Err, Unc: string;
 begin
   for Entry in APatterns do
-    if not ExtSplitPathEntry(Entry, Pattern) and (HasGitPart(Pattern) or
+  begin
+    if ExtSplitPathEntry(Entry, Pattern) then
+      Continue;
+    Unc := UncRoot(ExpandHome(Pattern));
+    if (Unc <> '') and not SameText(Unc, UncRoot(ExpandHome('~'))) then
+      Exit(True);
+    if HasGitPart(Pattern) or
       SplitPattern(Pattern, False, [UncRoot(ExpandHome('~'))], Real, Wild) and
       (GitDirOf(Real) <> '') and HasPart(Pattern, ExtractFileName(GitDirOf(Real)),
-      IgnoresCase(Real))) then
+      IgnoresCase(Real)) then
       Exit(True);
+  end;
   for Name in Files do
     if ExtRealPath('~/' + Name, Real, Err) and
       InScope(APatterns, Real, True, False, [UncRoot(ExpandHome('~')), UncRoot(Real)]) then

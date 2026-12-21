@@ -1267,6 +1267,7 @@ var
   i, Index: integer;
   Info: TGittanExtInfo;
   About: string;
+  Shown: TStringArray;
   Lbl: TLabel;
   Chk: TCheckBox;
   Ed: TEdit;
@@ -1299,7 +1300,16 @@ begin
   if Length(Info.Forges) > 0 then
     About := About + LineEnding + Format(rsExtForgesLine, [ForgeNamesOf(Info.Forges)]);
   if Length(Info.Paths) > 0 then
-    About := About + LineEnding + Format(rsExtPathsLine, [string.Join(', ', Info.Paths)]);
+  begin
+    { Each broken after a separator when long, as the permission's
+      question has it: the label breaks at blanks alone, and its box
+      shows no scroll bar across. }
+    Shown := nil;
+    SetLength(Shown, Length(Info.Paths));
+    for i := 0 to High(Info.Paths) do
+      Shown[i] := BreakPath(Info.Paths[i], '', 44);
+    About := About + LineEnding + Format(rsExtPathsLine, [string.Join(', ', Shown)]);
+  end;
   if Info.Unasked <> '' then
     About := About + LineEnding + Format(rsExtUnaskedLine,
       [StringReplace(Info.Unasked, LineEnding, ', ', [rfReplaceAll])]);

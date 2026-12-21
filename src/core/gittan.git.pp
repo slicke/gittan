@@ -1839,6 +1839,12 @@ function ParseSubmoduleStatus(const AOutput: string; AKnown: TStrings): TSubmodu
   the root, with #0 between them. }
 function PendingSubmodules(const ASubmodulePending: string): string;
 
+{** The entries of APending (TGittanRepo.SubmodulePending) that an update
+  of the submodules APaths (#0 between them, '' for every one) with all
+  in them, which went through, left: those of a submodule that is none
+  of them and in none of them. }
+function PendingOutside(const APending, APaths: string): string;
+
 {** What two pulls left to do (SubmodulePending) as one: ANew, then each
   entry of AOld of a submodule ANew has none of. An entry the commit
   checked out no longer goes with is told of as out of date when it is
@@ -1868,6 +1874,12 @@ function UpdateLeftOff(const ADir, APath: string; AInactive: boolean = True): bo
   has changes of its own, which the checkout keeps or stops at, or a
   file cannot be read. }
 function UpdateLeftOffAt(const ADir, APath, ATarget: string; out ALeftOff: boolean): boolean;
+
+{** The update setting (checkout, merge, rebase, none or a !command; ''
+  for none set) of the submodule APath as UpdateLeftOffAt reads it, none
+  for one the commit ATarget names no submodule there; False, with
+  AMode '', when it cannot be told. }
+function UpdateModeAt(const ADir, APath, ATarget: string; out AMode: string): boolean;
 
 {** Who the submodule APath of the repository at ADir is, as its
   .gitmodules says: its name and its URL, a tab between them; '' when it
@@ -7878,12 +7890,36 @@ end;
 
 function UpdateLeftOffAt(const ADir, APath, ATarget: string; out ALeftOff: boolean): boolean;
 var
-  Output, Err, Head, Target, Name, Url, Mode: string;
+  Mode: string;
 begin
-  ALeftOff := False;
+  Result := UpdateModeAt(ADir, APath, ATarget, Mode);
+  ALeftOff := Mode = 'none';
+end;
+
+{ The setting as the config has it, else the .gitmodules of the work
+  tree, '' for none. }
+function UpdateModeNow(const ADir, APath: string): string;
+var
+  Output, Err, Name: string;
+begin
+  Result := '';
+  Name := ModuleName(ADir, APath);
+  if Name = '' then
+    Exit;
+  if RunGitIn(ADir, ['config', '--get', 'submodule.' + Name + '.update'], Output, Err) or
+    RunGitIn(ADir, ['config', '-f', '.gitmodules', '--get', 'submodule.' + Name + '.update'],
+    Output, Err) then
+    Result := Trim(Output);
+end;
+
+function UpdateModeAt(const ADir, APath, ATarget: string; out AMode: string): boolean;
+var
+  Output, Err, Head, Target, Name, Url: string;
+begin
+  AMode := '';
   if ATarget = '' then
   begin
-    ALeftOff := UpdateLeftOff(ADir, APath, False);
+    AMode := UpdateModeNow(ADir, APath);
     Exit(True);
   end;
   { The .gitmodules of each, '' for none. }
@@ -7897,7 +7933,7 @@ begin
     Target := '';
   if Head = Target then
   begin
-    ALeftOff := UpdateLeftOff(ADir, APath, False);
+    AMode := UpdateModeNow(ADir, APath);
     Exit(True);
   end;
   { Changes of the work tree's or the index's own stop the checkout or
@@ -7908,24 +7944,20 @@ begin
     no gitlink without a name: it stops at it. }
   if Target = '' then
   begin
-    ALeftOff := True;
+    AMode := 'none';
     Exit(True);
   end;
   if not ReadModule(ADir, APath, Name, Url, Target) then
     Exit(False);
   if Name = '' then
   begin
-    ALeftOff := True;
+    AMode := 'none';
     Exit(True);
   end;
-  if RunGitIn(ADir, ['config', '--get', 'submodule.' + Name + '.update'], Output, Err) then
-    Mode := Trim(Output)
-  else if RunGitIn(ADir, ['config', '--blob', Target, '--get', 'submodule.' + Name +
-    '.update'], Output, Err) then
-    Mode := Trim(Output)
-  else
-    Mode := '';
-  ALeftOff := Mode = 'none';
+  if RunGitIn(ADir, ['config', '--get', 'submodule.' + Name + '.update'], Output, Err) or
+    RunGitIn(ADir, ['config', '--blob', Target, '--get', 'submodule.' + Name + '.update'],
+    Output, Err) then
+    AMode := Trim(Output);
   Result := True;
 end;
 
@@ -8173,6 +8205,39 @@ begin
       if Result <> '' then
         Result := Result + #0;
       Result := Result + JoinRel(Fields[i + 1], Fields[i + 2]);
+      Inc(i, PendingFields);
+    end;
+  finally
+    Fields.Free;
+  end;
+end;
+
+function PendingOutside(const APending, APaths: string): string;
+var
+  Fields: TStringList;
+  Paths: TStringArray;
+  Path, Done: string;
+  i, k: integer;
+  Inside: boolean;
+begin
+  Result := '';
+  if APaths = '' then
+    Exit;
+  Paths := APaths.Split([#0], TStringSplitOptions.ExcludeEmpty);
+  Fields := TStringList.Create;
+  try
+    SplitNul(APending, Fields);
+    i := 0;
+    while i + PendingFields <= Fields.Count do
+    begin
+      Path := JoinRel(Fields[i + 1], Fields[i + 2]);
+      Inside := False;
+      for Done in Paths do
+        if (Path = Done) or (Copy(Path, 1, Length(Done) + 1) = Done + '/') then
+          Inside := True;
+      if not Inside then
+        for k := i to i + PendingFields - 1 do
+          Result := Result + Fields[k] + #0;
       Inc(i, PendingFields);
     end;
   finally
@@ -8557,6 +8622,23 @@ end;
 function TGittanRepo.UpdateAdded(const ARel, APath, ATarget: string; ADepth: integer): boolean;
 var
   Dir, Rel, Sub, Git, Index, Before: string;
+  Cloned: boolean;
+
+  { It is checked out now: at ATarget it is looked into, elsewhere it
+    is the user's. }
+  function TakenUp: boolean;
+  begin
+    if HeadIn(Sub) <> ATarget then
+    begin
+      AddPath(FSubmodulesStale, Rel);
+      Exit(True);
+    end;
+    Before := FSubmodulePending;
+    Result := FinishAdded(Rel, nil, '', ADepth + 1);
+    if not Result and (FSubmodulePending = Before) then
+      AddPending('A', ARel, APath, '', ATarget);
+  end;
+
 begin
   Dir := SubmoduleDir(ARel);
   Rel := JoinRel(ARel, APath);
@@ -8580,24 +8662,31 @@ begin
       AddPath(FSubmodulesSkipped, Rel);
       Exit(True);
     end;
-    if (FileExists(Git) or DirectoryExists(Git)) and not NeverCheckedOut(Sub) then
+    Cloned := FileExists(Git) or DirectoryExists(Git);
+    if Cloned and not NeverCheckedOut(Sub) then
+      Exit(TakenUp);
+    { One cloned before and never checked out: the commit fetched first,
+      on its own, as for one moved, since the user may check it out and
+      commit in it while that takes long; looked at once more right
+      before the checkout, which then fetches nothing. }
+    if Cloned then
     begin
-      if HeadIn(Sub) <> ATarget then
+      if not FetchTarget(Sub, ATarget) then
       begin
-        AddPath(FSubmodulesStale, Rel);
-        Exit(True);
-      end;
-      Before := FSubmodulePending;
-      Result := FinishAdded(Rel, nil, '', ADepth + 1);
-      if not Result and (FSubmodulePending = Before) then
         AddPending('A', ARel, APath, '', ATarget);
-      Exit;
-    end;
+        Exit(False);
+      end;
+      if not NeverCheckedOut(Sub) then
+        Exit(TakenUp);
+      Result := RunRemote(['-C', Dir, '--literal-pathspecs', 'submodule', 'update', '--init',
+        '--no-fetch', '--progress', '--', APath], True, Index);
+    end
     { It alone: --recursive would check out the ones in it that git is
       told to leave alone too, and make an inactive one active. Those are
       done one at a time after it, as UpdateAdded sees to each. }
-    Result := RunRemote(['-C', Dir, '--literal-pathspecs', 'submodule', 'update', '--init',
-      '--progress', '--', APath], True, Index);
+    else
+      Result := RunRemote(['-C', Dir, '--literal-pathspecs', 'submodule', 'update', '--init',
+        '--progress', '--', APath], True, Index);
   finally
     SysUtils.DeleteFile(Index);
   end;

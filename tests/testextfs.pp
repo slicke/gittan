@@ -623,7 +623,14 @@ begin
   AssertTrue('a hook', ExtPathsRunPrograms(Arr([P('in/repo/.git/hooks')])));
   AssertFalse('notes', ExtPathsRunPrograms(Arr([P('in')])));
   AssertTrue('a startup file', ExtPathsRunPrograms(Arr(['~/notes', '~/.zshrc'])));
+  { Another share than the home folder's is not looked at, and may hold
+    a git directory named apart: warned of, without asking its server. }
+  {$IFDEF WINDOWS}
+  AssertTrue('a share', ExtPathsRunPrograms(Arr(['\\gittan-test.invalid\share'])));
+  AssertFalse('one read only', ExtPathsRunPrograms(Arr(['\\gittan-test.invalid\share (read)'])));
+  {$ELSE}
   AssertFalse('a share', ExtPathsRunPrograms(Arr(['\\gittan-test.invalid\share'])));
+  {$ENDIF}
 end;
 
 { blocker/../victim is no path to the system when blocker is a file. }
