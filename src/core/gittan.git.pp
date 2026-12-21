@@ -409,6 +409,8 @@ type
     function RefGroups(const AGroups: array of string; const ALists: array of TStrings;
       AFullName: boolean): boolean;
     procedure AddPending(AKind: char; const ARel, APath, AHash, ATarget: string);
+    procedure AddPendingAs(AKind: char; const ARel, APath, AHash, ATarget,
+      AIdentity: string);
     procedure NoteSkipped(const ARel: string; AOnly: TStrings; ADepth: integer;
       const ATarget: string = '');
     function IsAbsent(const APath: string): boolean;
@@ -1842,6 +1844,17 @@ function PendingSubmodules(const ASubmodulePending: string): string;
   which git switch and branch.<name> config do not take. False when HEAD
   is detached. }
 function HeadBranchIn(const ADir: string; out AName: string): boolean;
+
+{** Whether git leaves the submodule APath of the repository at ADir alone
+  in an update: its submodule.<name>.update is none, in the config or
+  else in .gitmodules, or its submodule.<name>.active is false. Then
+  there is nothing to fetch for it, and nothing in it moves. }
+function UpdateLeftOff(const ADir, APath: string): boolean;
+
+{** Who the submodule APath of the repository at ADir is, as its
+  .gitmodules says: its name and its URL, a tab between them; '' when it
+  names none at APath. }
+function SubmoduleIdentity(const ADir, APath: string): string;
 
 {** RunGitIn with the variables AEnv ("NAME=value") set besides those
   Gittan always sets, and AOnOutput told of each piece git writes as it
@@ -5075,19 +5088,31 @@ var
   Data: array of byte;
   Got: cardinal;
 
+  { The size asked once: a file that grows meanwhile is read up to it,
+    one that shrinks as far as it goes, never past AMaxBytes. }
   function ReadFrom(AHandle: THandle): boolean;
   var
     Stream: THandleStream;
+    Size: Int64;
+    Done, n: integer;
   begin
     Result := False;
     Stream := THandleStream.Create(AHandle);
     try
       try
-        if Stream.Size > AMaxBytes then
+        Size := Stream.Size;
+        if (Size < 0) or (Size > AMaxBytes) then
           Exit;
-        SetLength(ABytes, Stream.Size);
-        if Length(ABytes) > 0 then
-          Stream.ReadBuffer(ABytes[1], Length(ABytes));
+        SetLength(ABytes, Size);
+        Done := 0;
+        while Done < Size do
+        begin
+          n := Stream.Read(ABytes[Done + 1], Size - Done);
+          if n <= 0 then
+            Break;
+          Inc(Done, n);
+        end;
+        SetLength(ABytes, Done);
         Result := True;
       except
         on Exception do
@@ -7701,32 +7726,46 @@ begin
     not RunGitIn(ADir, ['merge-base', '--is-ancestor', ATarget, Head], Output, Err));
 end;
 
-{ Whether git leaves the submodule APath of the repository at ADir alone
-  in an update: its submodule.<name>.update is none, in the config or
-  else in .gitmodules, or its submodule.<name>.active is false. Then
-  there is nothing to fetch for it either. }
-function UpdateLeftOff(const ADir, APath: string): boolean;
+{ The name .gitmodules of ADir gives the submodule at APath; '' for
+  none. }
+function ModuleName(const ADir, APath: string): string;
 var
-  Output, Err, Name, Mode: string;
-  Entry: string;
+  Output, Err, Entry: string;
   Nl: integer;
 begin
-  Result := False;
+  Result := '';
   if not RunGitIn(ADir, ['config', '-z', '-f', '.gitmodules', '--get-regexp',
     '^submodule\..*\.path$'], Output, Err) then
     Exit;
-  Name := '';
   for Entry in Output.Split([#0]) do
   begin
     Nl := Pos(#10, Entry);
     if (Nl > 0) and (Copy(Entry, Nl + 1, MaxInt) = APath) then
-    begin
       { submodule.<name>.path }
-      Name := Copy(Entry, Length('submodule.') + 1, Nl - 1 - Length('submodule.') -
-        Length('.path'));
-      Break;
-    end;
+      Exit(Copy(Entry, Length('submodule.') + 1, Nl - 1 - Length('submodule.') -
+        Length('.path')));
   end;
+end;
+
+function SubmoduleIdentity(const ADir, APath: string): string;
+var
+  Name, Output, Err: string;
+begin
+  Name := ModuleName(ADir, APath);
+  if Name = '' then
+    Exit('');
+  if not RunGitIn(ADir, ['config', '-f', '.gitmodules', '--get', 'submodule.' + Name + '.url'],
+    Output, Err) then
+    Output := '';
+  Result := Name + #9 + Trim(Output);
+end;
+
+function UpdateLeftOff(const ADir, APath: string): boolean;
+var
+  Output, Err, Name, Mode: string;
+begin
+  Result := False;
+  Name := ModuleName(ADir, APath);
   if Name = '' then
     Exit;
   if RunGitIn(ADir, ['config', '--type=bool', '--get', 'submodule.' + Name + '.active'],
@@ -7928,11 +7967,12 @@ end;
 
 const
   { The fields of one entry of SubmodulePending. }
-  PendingFields = 5;
+  PendingFields = 6;
 
 { One thing left to do, in the submodule ARel ('' for the repository):
-  kind, ARel, path, commit and the commit recorded, each ended by #0,
-  which no path has. 'A' is one the pull added, to be checked out with
+  kind, ARel, path, commit, the commit recorded and who the submodule is
+  (SubmoduleIdentity, as ARel's .gitmodules has it now), each ended by
+  #0, which no path has. 'A' is one the pull added, to be checked out with
   all in it, 'M' one it moved, still to be taken from AHash to ATarget,
   'C' one checked out at ATarget whose update failed after that, as by a
   hook, which a new try does not run again and tells of:
@@ -7940,8 +7980,15 @@ const
   of a checkout that is gone (ResumeSubmodules). }
 procedure TGittanRepo.AddPending(AKind: char; const ARel, APath, AHash, ATarget: string);
 begin
+  AddPendingAs(AKind, ARel, APath, AHash, ATarget, SubmoduleIdentity(SubmoduleDir(ARel), APath));
+end;
+
+{ AddPending with who the submodule was when it was first noted. }
+procedure TGittanRepo.AddPendingAs(AKind: char; const ARel, APath, AHash, ATarget,
+  AIdentity: string);
+begin
   FSubmodulePending := FSubmodulePending + AKind + #0 + ARel + #0 + APath + #0 + AHash + #0 +
-    ATarget + #0;
+    ATarget + #0 + AIdentity + #0;
 end;
 
 { APath of the submodule ARel, from the root. }
@@ -8223,26 +8270,33 @@ begin
 end;
 
 { Notes what is not checked out yet of the submodules AOnly of ARel
-  (every one for nil), at any depth, each with the commit recorded for it
-  now: one whose checkout broke off below it is not looked through again
-  when it is gone on with, where another may be recorded by then; AOnly's
-  with ATarget, which they were to be taken to. False when they cannot be
-  read. }
+  (every one for nil), at any depth, each with the commit that the commit
+  ARel is checked out at records for it: one whose checkout broke off
+  below it is not looked through again when it is gone on with, where
+  another may be recorded by then. One whose index has another commit
+  for it, as a hook may have staged, is not the pull's and is only told
+  of (SubmodulesStale). AOnly's with ATarget, which they were to be taken
+  to. False when they cannot be read. }
 function TGittanRepo.NoteUnfinished(const ARel: string; AOnly: TStrings;
   const ATarget: string; ADepth: integer): boolean;
 var
-  Known: TStringList;
+  Known, InHead, HeadHashes: TStringList;
   Items: TSubmoduleStatuses;
   Item: TSubmoduleStatus;
-  Dir, Rel, Err: string;
+  Dir, Rel, Err, Target: string;
+  k: integer;
 begin
   Dir := SubmoduleDir(ARel);
   if (ADepth > MaxSubmoduleDepth) or
     not FileExists(IncludeTrailingPathDelimiter(Dir) + '.gitmodules') then
     Exit(True);
   Known := TStringList.Create;
+  InHead := TStringList.Create;
+  HeadHashes := TStringList.Create;
   try
-    Result := ReadSubmodules(Dir, Items, Known, Err);
+    InHead.CaseSensitive := True;
+    Result := ReadSubmodules(Dir, Items, Known, Err) and
+      ((AOnly <> nil) or HeadGitlinks(Dir, InHead, HeadHashes));
     if not Result then
       Exit;
     for Item in Items do
@@ -8250,17 +8304,29 @@ begin
       if (AOnly <> nil) and (AOnly.IndexOf(Item.Path) < 0) then
         Continue;
       Rel := JoinRel(ARel, Item.Path);
-      if (Item.Mark = '-') or ((Item.Mark = '+') and NeverCheckedOut(SubmoduleDir(Rel))) then
+      if AOnly <> nil then
+        Target := ATarget
+      else
       begin
-        if AOnly <> nil then
-          AddPending('A', ARel, Item.Path, '', ATarget)
+        k := InHead.IndexOf(Item.Path);
+        if k >= 0 then
+          Target := HeadHashes[k]
         else
-          AddPending('A', ARel, Item.Path, '', RecordedCommit(Dir, Item.Path));
-      end
+          Target := '';
+        if (Target = '') or (RecordedCommit(Dir, Item.Path) <> Target) then
+        begin
+          AddPath(FSubmodulesStale, Rel);
+          Continue;
+        end;
+      end;
+      if (Item.Mark = '-') or ((Item.Mark = '+') and NeverCheckedOut(SubmoduleDir(Rel))) then
+        AddPending('A', ARel, Item.Path, '', Target)
       else if (Item.Mark = ' ') and not NoteUnfinished(Rel, nil, '', ADepth + 1) then
-        AddPending('A', ARel, Item.Path, '', Item.Hash);
+        AddPending('A', ARel, Item.Path, '', Target);
     end;
   finally
+    HeadHashes.Free;
+    InHead.Free;
     Known.Free;
   end;
 end;
@@ -8431,6 +8497,28 @@ begin
   end;
 end;
 
+{ Whether the commit checked out in ADir records ATarget for APath. }
+function InCheckout(const ADir, APath, ATarget: string): boolean;
+var
+  InHead, HeadHashes: TStringList;
+  k: integer;
+begin
+  InHead := TStringList.Create;
+  HeadHashes := TStringList.Create;
+  try
+    InHead.CaseSensitive := True;
+    Result := HeadGitlinks(ADir, InHead, HeadHashes);
+    if Result then
+    begin
+      k := InHead.IndexOf(APath);
+      Result := (k >= 0) and (HeadHashes[k] = ATarget);
+    end;
+  finally
+    HeadHashes.Free;
+    InHead.Free;
+  end;
+end;
+
 function TGittanRepo.ResumeSubmodules(const APending: string): boolean;
 var
   Fields, Only, Known: TStringList;
@@ -8459,25 +8547,32 @@ begin
       Rel := Fields[i + 1];
       Path := Fields[i + 2];
       if not Result then
-        AddPending(Fields[i][1], Rel, Path, Fields[i + 3], Fields[i + 4])
+        AddPendingAs(Fields[i][1], Rel, Path, Fields[i + 3], Fields[i + 4], Fields[i + 5])
       else if not ReadSubmodules(SubmoduleDir(Rel), Items, Known, Err) and
         FileExists(IncludeTrailingPathDelimiter(SubmoduleDir(Rel)) + '.gitmodules') then
       begin
         FError := Err;
-        AddPending(Fields[i][1], Rel, Path, Fields[i + 3], Fields[i + 4]);
+        AddPendingAs(Fields[i][1], Rel, Path, Fields[i + 3], Fields[i + 4], Fields[i + 5]);
         Result := False;
       end
       else if not ReadRecorded(SubmoduleDir(Rel), Path, Recorded) and
         FileExists(IncludeTrailingPathDelimiter(SubmoduleDir(Rel)) + '.gitmodules') then
       begin
         FError := SubmodulesUnread;
-        AddPending(Fields[i][1], Rel, Path, Fields[i + 3], Fields[i + 4]);
+        AddPendingAs(Fields[i][1], Rel, Path, Fields[i + 3], Fields[i + 4], Fields[i + 5]);
         Result := False;
       end
       { The submodule it is in may be gone, and what the pull recorded
         may be no more: on another branch, after another pull, what is
         recorded now is not what was to be checked out. }
-      else if (Fields[i + 4] = '') or (Recorded <> Fields[i + 4]) then
+      else if (Fields[i + 4] = '') or (Recorded <> Fields[i + 4]) or
+        not InCheckout(SubmoduleDir(Rel), Path, Fields[i + 4]) or
+        (SubmoduleIdentity(SubmoduleDir(Rel), Path) <> Fields[i + 5]) then
+        { Nor is it when the commit checked out where it is records
+          another, as the index may (staged since), or when it is another
+          submodule by now, by name or URL: the same commit at the same
+          path, as on another branch, is not what the user was asked
+          about. }
         AddPath(FSubmodulesStale, JoinRel(Rel, Path))
       else if Fields[i] = 'C' then
       begin

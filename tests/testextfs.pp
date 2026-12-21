@@ -563,9 +563,16 @@ begin
   AssertEquals('kept', 'old', ReadText([P('in')], P('in/victim')));
   Op([P('in')], 'write', P('in/sub/../victim'), 'new');
   AssertEquals('over a folder', 'new', ReadText([P('in')], P('in/sub/../victim')));
-  { Nothing is told of what is outside the paths. }
-  AssertEquals('a file there', 'new', ReadText([P('in')], P('out/blocker/../../in/victim')));
-  AssertEquals('nothing there', 'new', ReadText([P('in')], P('out/none/../../in/victim')));
+  { Refused there too, as the system would, but nothing is told of what
+    is outside the paths. }
+  Msg := Refused([P('in')], 'write', P('out/blocker/../../in/victim'), 'newer');
+  AssertTrue('a file there: ' + Msg, (Pos('outside the paths', Msg) > 0) and (Pos('no folder', Msg) = 0));
+  Msg := Refused([P('in')], 'write', P('out/none/../../in/victim'), 'newer');
+  AssertTrue('nothing there: ' + Msg, (Pos('outside the paths', Msg) > 0) and (Pos('not there', Msg) = 0));
+  Refused([P('in')], 'read', P('out/none/../../in/victim'));
+  Refused([P('in')], 'stat', P('out/none/../../in/victim'));
+  Refused([P('in')], 'remove', P('out/none/../../in/victim'));
+  AssertEquals('kept', 'new', ReadText([P('in')], P('in/victim')));
 end;
 
 procedure TExtFsTest.TestListAndStat;

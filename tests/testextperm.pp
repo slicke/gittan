@@ -528,6 +528,17 @@ begin
     AssertTrue(Script + ' took ' + IntToStr(GetTickCount64 - Start) + ' ms',
       GetTickCount64 - Start < 5000);
   end;
+  { One import with many names, and many imports. }
+  Big := 'import {';
+  for i := 1 to 100000 do
+    Big := Big + 'fs,';
+  Big := Big + 'net} from "gittan";';
+  for i := 1 to 100000 do
+    Big := Big + 'import {ui} from "gittan";';
+  Start := GetTickCount64;
+  AssertEquals('Gittan.fs needs fs' + LineEnding + 'Gittan.net needs net', ExtUnaskedUses(Big, [epUI]));
+  AssertTrue('imports took ' + IntToStr(GetTickCount64 - Start) + ' ms',
+    GetTickCount64 - Start < 5000);
   AssertEquals('"/*/" closes no comment', 'Gittan.net needs net', ExtUnaskedUses(
     'const { /*/ permissions } = Gittan; */ x } = y; if (permissions.has("net")) Gittan.net.fetch(u);', []));
 end;

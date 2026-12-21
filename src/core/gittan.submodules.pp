@@ -724,8 +724,9 @@ function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): bo
         Path := Paths[i];
         Hash := Hashes[i];
         Sub := IncludeTrailingPathDelimiter(ADir) + SetDirSeparators(Path);
-        { Without a .git of its own git would answer for ADir. }
-        if not IsInitialized(Sub) then
+        { Without a .git of its own git would answer for ADir. One git
+          leaves alone moves nothing, in it either. }
+        if not IsInitialized(Sub) or UpdateLeftOff(ADir, Path) then
           Continue;
         if not RunGitIn(Sub, ['rev-parse', '--verify', '-q', 'HEAD'], Output, Err) then
         begin

@@ -1072,7 +1072,7 @@ var
   Box: TGittanSummaryNoteBox;
   Parts: TGittanCommentParts;
   Row: TGittanSummaryNoteRow;
-  Defs: string;
+  Defs, Body: string;
   AnyOpen: boolean;
 begin
   if FNotesWidth = Width then
@@ -1107,12 +1107,20 @@ begin
         if Parts[k].Kind <> cpText then
           FNoteMarkup[i][k] := MarkdownToInk(TameMarkdown(Parts[k].Text), [imoInlineHTML,
             imoNoFootnotes])
-        else if Assigned(FOnFileExists) then
-          FNoteMarkup[i][k] := MarkdownToInk(LinkFilePaths(TameMarkdown(Parts[k].Text + Defs),
-            FOnFileExists), [imoInlineHTML, imoNoFootnotes])
         else
-          FNoteMarkup[i][k] := MarkdownToInk(TameMarkdown(Parts[k].Text + Defs), [imoInlineHTML,
-            imoNoFootnotes]);
+        begin
+          { Not into a fence the part leaves open: they would be code. }
+          if EndsInFence(Parts[k].Text) then
+            Body := Parts[k].Text
+          else
+            Body := Parts[k].Text + Defs;
+          if Assigned(FOnFileExists) then
+            FNoteMarkup[i][k] := MarkdownToInk(LinkFilePaths(TameMarkdown(Body),
+              FOnFileExists), [imoInlineHTML, imoNoFootnotes])
+          else
+            FNoteMarkup[i][k] := MarkdownToInk(TameMarkdown(Body), [imoInlineHTML,
+              imoNoFootnotes]);
+        end;
     end;
   end;
   SetLength(FNoteBoxes, Length(FNotes));

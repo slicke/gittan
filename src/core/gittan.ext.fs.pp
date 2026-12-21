@@ -848,11 +848,16 @@ end;
   would say what is there. }
 procedure RefuseThrough(const APatterns: TStringArray; const AOp, APath, AThrough: string);
 begin
-  if (AThrough <> '') and ExtPathInScope(APatterns, AThrough, False) then
+  if AThrough = '' then
+    Exit;
+  if ExtPathInScope(APatterns, AThrough, False) then
     if FileExists(AThrough) then
       Refuse(AOp, APath + ' goes through ' + AThrough + ', which is no folder')
     else
       Refuse(AOp, APath + ' goes through ' + AThrough + ', which is not there');
+  { The system would refuse it too; why is not told of, as it is outside
+    the paths. }
+  Refuse(AOp, APath + ' is outside the paths this extension may use (@paths)');
 end;
 
 { The real path of APath, in scope for AWrite, or an exception. AFolder

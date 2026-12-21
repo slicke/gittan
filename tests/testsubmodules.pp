@@ -60,6 +60,7 @@ type
     procedure TestPullRecurseOldGit;
     procedure TestPullHookFails;
     procedure TestPullAddedBreaksOff;
+    procedure TestPullAddedHookStages;
     procedure TestPullLineBreakPaths;
     procedure TestResumeBoundToCommit;
     procedure TestPullAddedOtherCase;
@@ -318,6 +319,10 @@ begin
     Git(Clone + PathDelim + 'lib', ['fetch', '-q']);
     AssertTrue('looked through', NestedMovedSubmodules(Clone, '', Moved));
     AssertEquals('lib/nested=' + Newer, Trim(Moved.Text));
+    { One git leaves alone moves nothing in it. }
+    Git(Clone, ['config', 'submodule.lib.update', 'none']);
+    AssertTrue(NestedMovedSubmodules(Clone, '', Moved));
+    AssertEquals('left alone', '', Trim(Moved.Text));
   finally
     Moved.Free;
   end;
@@ -629,12 +634,65 @@ begin
   end;
 end;
 
+{ A submodule the pull added whose checkout hook stages another commit
+  for the one in it and fails: what is left is not that commit, which the
+  pull never recorded, but is told of as recorded since. }
+procedure TSubmodulesTest.TestPullAddedHookStages;
+{$IFDEF UNIX}
+var
+  UpN, UpLib, Super, Clone, Lib, Staged, Count, Templates: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpN := NewUp('upn');
+  UpLib := NewUp('uplib');
+  Git(UpLib, ['submodule', 'add', '-q', UpN, 'nested']);
+  Git(UpLib, ['commit', '-q', '-m', 'add nested']);
+  CommitFile(UpN, 'a.txt', 'second');
+  Staged := HeadOf(UpN);
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Lib := Clone + PathDelim + 'lib';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  { The hook comes with the clone of lib, from the templates. }
+  Templates := IncludeTrailingPathDelimiter(FDir) + 'templates';
+  PutHook(Templates + PathDelim + 'hooks', 'if [ -f .gitmodules ]; then git update-index ' +
+    '--cacheinfo 160000,' + Staged + ',nested; exit 1; fi');
+  Count := EnvironmentVariable('GIT_CONFIG_COUNT');
+  SetTestVariable('GIT_CONFIG_KEY_' + Count, 'init.templateDir');
+  SetTestVariable('GIT_CONFIG_VALUE_' + Count, Templates);
+  SetTestVariable('GIT_CONFIG_COUNT', IntToStr(StrToInt(Count) + 1));
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    SetTestVariable('GIT_CONFIG_COUNT', Count);
+    AssertTrue('the hook failed it', Repo.SubmoduleError <> '');
+    AssertTrue('staged', Pos(Staged, Git(Lib, ['ls-files', '-s', 'nested'])) > 0);
+    AssertEquals('not the pull''s', 'lib', PendingSubmodules(Repo.SubmodulePending));
+    AssertEquals('told of', 'lib/nested', Repo.SubmodulesStale);
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
+    AssertFalse('left', FileExists(Lib + PathDelim + 'nested' + PathDelim + 'a.txt'));
+  finally
+    SetTestVariable('GIT_CONFIG_COUNT', Count);
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the script is for Unix');
+end;
+{$ENDIF}
+
 { An added one that is checked out is looked into at the commit it is at:
   another commit staged in it since is not what the pull left to do. One
   the user took to another commit is said to be left. }
 procedure TSubmodulesTest.TestResumeBoundToCommit;
 var
-  UpN, UpLib, Super, Clone, Lib, Wanted, Pending: string;
+  UpN, UpLib, Super, Clone, Lib, Wanted, Pending, Old: string;
   Repo: TGittanRepo;
 begin
   AllowFileTransport;
@@ -646,12 +704,24 @@ begin
   MakeClone(UpLib, Super, Clone);
   Lib := Clone + PathDelim + 'lib';
   Git(Lib, ['submodule', 'deinit', '-q', '-f', 'nested']);
-  Pending := 'A'#0#0'lib'#0#0 + HeadOf(Lib) + #0;
+  Pending := 'A'#0#0'lib'#0#0 + HeadOf(Lib) + #0 + SubmoduleIdentity(Clone, 'lib') + #0;
   CommitFile(UpN, 'a.txt', 'second');
   Git(Lib, ['update-index', '--cacheinfo', '160000,' + HeadOf(UpN) + ',nested']);
   Repo := TGittanRepo.Create;
   try
     AssertTrue(Repo.Open(Clone));
+    { Another submodule at the same path with the same commit. }
+    Git(Clone, ['config', '-f', '.gitmodules', 'submodule.lib.url', UpLib + '-elsewhere']);
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Pending));
+    AssertEquals('another URL', 'lib', Repo.SubmodulesStale);
+    Git(Clone, ['checkout', '-q', '--', '.gitmodules']);
+    { A commit staged for it that the commit checked out does not record. }
+    Old := HeadOf(Super);
+    Git(Clone, ['update-index', '--cacheinfo', '160000,' + Old + ',lib']);
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules('A'#0#0'lib'#0#0 + Old + #0 +
+      SubmoduleIdentity(Clone, 'lib') + #0));
+    AssertEquals('not in the checkout', 'lib', Repo.SubmodulesStale);
+    Git(Clone, ['reset', '-q']);
     AssertTrue(Repo.Error, Repo.ResumeSubmodules(Pending));
     AssertEquals('another is recorded', 'lib/nested', Repo.SubmodulesStale);
     AssertFalse('left', FileExists(Lib + PathDelim + 'nested' + PathDelim + 'a.txt'));

@@ -392,6 +392,9 @@ begin
   P := SplitQuotes(CommentParts(#9'```'#10'> quoted'));
   AssertEquals('no fence', 2, Length(P));
   AssertTrue(P[1].Quote = qkPlain);
+  P := SplitQuotes(CommentParts('> ---'#10'Outside'));
+  AssertEquals('a rule ends the paragraph', 2, Length(P));
+  AssertTrue(P[1].Quote = qkNone);
   AssertEquals('no heading', '>  '#9'# literal', CommentMarkdown('>  '#9'# literal'));
 end;
 
@@ -422,6 +425,16 @@ begin
     '[a]: https://a.example'#10'> [b]: https://b.example'#10#10'```'#10'[c]: https://c.example'#10 +
     '```'#10'[^1]: a footnote'))));
   AssertEquals('none in code', '', LinkDefinitions(CommentParts(#9'[a]: https://a.example')));
+  AssertEquals('none in a paragraph', '', LinkDefinitions(SplitQuotes(CommentParts(
+    'Example:'#10'[x]: https://example.com'#10#10'> See [x]'))));
+  AssertEquals('after a rule', '[x]: https://x.example' + LineEnding, LinkDefinitions(
+    CommentParts('Text'#10#10'***'#10'[x]: https://x.example')));
+  AssertEquals('one after another, and at a quote''s start', '[a]: https://a.example' +
+    LineEnding + '[b]: https://b.example' + LineEnding + '[c]: https://c.example' + LineEnding,
+    LinkDefinitions(SplitQuotes(CommentParts('Text'#10#10'[a]: https://a.example'#10 +
+    '[b]: https://b.example'#10'Text'#10'> [c]: https://c.example'))));
+  AssertTrue('a fence left open', EndsInFence('a'#10'```'#10'code'));
+  AssertFalse('a fence closed', EndsInFence('a'#10'```'#10'code'#10'```'));
   AssertEquals('the address on the next line', '[docs]: https://example.com' + LineEnding,
     LinkDefinitions(SplitQuotes(CommentParts('> See [docs].'#10#10'[docs]:'#10'  https://example.com'))));
 end;

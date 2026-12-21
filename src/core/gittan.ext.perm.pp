@@ -621,10 +621,25 @@ end;
 { The names ASource imports from "gittan" with import { a, b as c }, and
   into ALocals what it calls each, at the same index (a and c). One
   pass: what is read for one import is not read again for the next, as a
-  large script made by a tool has many words with "import" in them. }
+  large script made by a tool has many words with "import" in them, and
+  the names go into lists that grow by half again, Count of them used:
+  an import may have many names, and a script many imports. }
 function GittanImports(const ASource: string; out ALocals: TStringArray): TStringArray;
 var
-  At: integer;
+  At, Count: integer;
+  Found, Locals: TStringArray;
+
+  procedure Push(const AName, ALocal: string);
+  begin
+    if Count = Length(Found) then
+    begin
+      SetLength(Found, Count + Count div 2 + 16);
+      SetLength(Locals, Length(Found));
+    end;
+    Found[Count] := AName;
+    Locals[Count] := ALocal;
+    Inc(Count);
+  end;
 
   function Cur: char;
   begin
@@ -666,16 +681,15 @@ var
     Result := Copy(ASource, Start, At - Start);
   end;
 
-  { Past the import whose "import" was read; False, with At where the
-    reading stopped, when it is none with names from "gittan". }
-  function ReadImport(out ANames, ACalled: TStringArray): boolean;
+  { Past the import whose "import" was read, its names pushed; False,
+    with At where the reading stopped, when it is none with names from
+    "gittan", and what it pushed taken back by the caller. }
+  function ReadImport: boolean;
   var
     Name, Local, Part: string;
     Start: integer;
   begin
     Result := False;
-    ANames := nil;
-    ACalled := nil;
     { A default import and "type" may come before the brace. }
     repeat
       SkipBlank;
@@ -718,8 +732,7 @@ var
         Exit;
       if Name <> '' then
       begin
-        ANames := Concat(ANames, [Name]);
-        ACalled := Concat(ACalled, [Local]);
+        Push(Name, Local);
       end;
       Name := '';
       Local := '';
@@ -740,23 +753,26 @@ var
   end;
 
 var
-  Names, Called: TStringArray;
   Own: boolean;
+  Before: integer;
 begin
-  Result := nil;
-  ALocals := nil;
+  Found := nil;
+  Locals := nil;
+  Count := 0;
   At := Pos('import', ASource);
   while At > 0 do
   begin
     Own := (At = 1) or not (IsIdentChar(ASource[At - 1]) or (ASource[At - 1] in ['.', #128..#255]));
     Inc(At, Length('import'));
-    if Own and not IsIdentChar(Cur) and ReadImport(Names, Called) then
-    begin
-      Result := Concat(Result, Names);
-      ALocals := Concat(ALocals, Called);
-    end;
+    Before := Count;
+    if not (Own and not IsIdentChar(Cur) and ReadImport) then
+      Count := Before;
     At := PosEx('import', ASource, At);
   end;
+  SetLength(Found, Count);
+  SetLength(Locals, Count);
+  Result := Found;
+  ALocals := Locals;
 end;
 
 function ExtUnaskedUses(const ASource: string; const ARequested: TExtPermSet): string;

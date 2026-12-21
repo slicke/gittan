@@ -137,6 +137,10 @@ function SplitQuotes(const AParts: TGittanCommentParts): TGittanCommentParts;
   text alone. }
 function LinkDefinitions(const AParts: TGittanCommentParts): string;
 
+{** Whether AText ends in a fence it opened, which what is put after it
+  would be in. }
+function EndsInFence(const AText: string): boolean;
+
 {** The Markdown of a comment's body with its <details> blocks folded:
   the parts of CommentParts at the top, a block as "▸ " and its summary
   on a line of its own. }
@@ -434,6 +438,25 @@ begin
   Result := Columns(Copy(ALine, 1, Length(ALine) - Length(ARest)));
 end;
 
+{ Whether the line AText, without the blanks it starts with, is a
+  heading or a rule: a block of its own, which no line goes on as it
+  would on a paragraph. }
+function HeadingOrRule(const AText: string): boolean;
+var
+  n: integer;
+  Marks: string;
+begin
+  n := 0;
+  while (n < Length(AText)) and (AText[n + 1] = '#') do
+    Inc(n);
+  if (n >= 1) and (n <= 6) and ((n = Length(AText)) or (AText[n + 1] in [' ', #9])) then
+    Exit(True);
+  Marks := StringReplace(StringReplace(Trim(AText), ' ', '', [rfReplaceAll]), #9, '',
+    [rfReplaceAll]);
+  Result := (Length(Marks) >= 3) and (Marks[1] in ['-', '*', '_']) and
+    (Marks = StringOfChar(Marks[1], Length(Marks)));
+end;
+
 { The fence a line opens or closes, ``` or ~~~ and longer; '' for a
   line that is not one. }
 function FenceOf(const ALine: string): string;
@@ -503,7 +526,10 @@ var
   Part: TGittanCommentPart;
   Lines: TStringList;
   S, T, Fence, Next: string;
-  i, Depth, FenceDepth, Close: integer;
+  i, Depth, LastDepth, NextDepth, FenceDepth, Close: integer;
+  { Whether the line before was a paragraph's, which a definition
+    cannot interrupt (it is the paragraph's text then). }
+  InParagraph: boolean;
 begin
   Result := '';
   Lines := TStringList.Create;
@@ -515,29 +541,74 @@ begin
       Lines.Text := Part.Text;
       Fence := '';
       FenceDepth := 0;
-      for i := 0 to Lines.Count - 1 do
+      InParagraph := False;
+      LastDepth := 0;
+      i := -1;
+      while i < Lines.Count - 1 do
       begin
+        Inc(i);
         S := Lines[i];
         if FencedLine(S, Fence, FenceDepth) then
+        begin
+          InParagraph := False;
           Continue;
+        end;
         S := CutQuotes(S, MaxInt, Depth);
         T := TrimLeft(S);
-        if (IndentOf(S, T) > 3) or (Copy(T, 1, 1) <> '[') or (Copy(T, 1, 2) = '[^') then
+        { A quote that begins or ends begins a block. }
+        if Depth <> LastDepth then
+          InParagraph := False;
+        LastDepth := Depth;
+        if T = '' then
+        begin
+          InParagraph := False;
+          Continue;
+        end;
+        if not InParagraph and (IndentOf(S, T) > 3) then
+          { Code. }
           Continue;
         Close := Pos(']:', T);
-        if Close <= 2 then
+        if InParagraph or (Copy(T, 1, 1) <> '[') or (Copy(T, 1, 2) = '[^') or (Close <= 2) then
+        begin
+          InParagraph := not HeadingOrRule(T);
           Continue;
+        end;
         if Trim(Copy(T, Close + 2, MaxInt)) <> '' then
           Result := Result + Trim(T) + LineEnding
         else if i < Lines.Count - 1 then
         begin
           { The address on the next line, put on the label's. }
-          Next := Trim(CutQuotes(Lines[i + 1], MaxInt, Depth));
-          if (Next <> '') and (Next[1] <> '[') and (FenceOf(Next) = '') then
+          Next := Trim(CutQuotes(Lines[i + 1], MaxInt, NextDepth));
+          if (Next <> '') and (Next[1] <> '[') and (FenceOf(Next) = '') and
+            (NextDepth = Depth) then
+          begin
             Result := Result + Trim(T) + ' ' + Next + LineEnding;
+            Inc(i);
+          end
+          else
+            InParagraph := True;
         end;
       end;
     end;
+  finally
+    Lines.Free;
+  end;
+end;
+
+function EndsInFence(const AText: string): boolean;
+var
+  Lines: TStringList;
+  Fence: string;
+  i, FenceDepth: integer;
+begin
+  Lines := TStringList.Create;
+  try
+    Lines.Text := AText;
+    Fence := '';
+    FenceDepth := 0;
+    for i := 0 to Lines.Count - 1 do
+      FencedLine(Lines[i], Fence, FenceDepth);
+    Result := Fence <> '';
   finally
     Lines.Free;
   end;
@@ -966,19 +1037,9 @@ var
   function GoesOn: boolean;
   var
     n: integer;
-    Marks: string;
   begin
     Result := (Last <> '') and (T <> '') and (FenceOf(Last) = '');
-    if not Result then
-      Exit;
-    n := 0;
-    while (n < Length(T)) and (T[n + 1] = '#') do
-      Inc(n);
-    if (n >= 1) and (n <= 6) and ((n = Length(T)) or (T[n + 1] = ' ')) then
-      Exit(False);
-    Marks := StringReplace(Trim(T), ' ', '', [rfReplaceAll]);
-    if (Length(Marks) >= 3) and (Marks[1] in ['-', '*', '_']) and
-      (Marks = StringOfChar(Marks[1], Length(Marks))) then
+    if not Result or HeadingOrRule(T) then
       Exit(False);
     n := ItemText(0);
     if (n > 0) and (Trim(Copy(T, n + 1, MaxInt)) <> '') and
@@ -1044,8 +1105,9 @@ begin
           if Copy(T, 1, 1) = ' ' then
             Delete(T, 1, 1);
           { Code set in by four columns starts no paragraph that a line
-            without ">" could go on. }
-          if (Last = '') and (IndentOf(T, TrimLeft(T)) >= 4) then
+            without ">" could go on, nor do a heading and a rule. }
+          if (Last = '') and (IndentOf(T, TrimLeft(T)) >= 4) or
+            HeadingOrRule(TrimLeft(T)) then
             Last := ''
           else
             Last := Trim(T);
