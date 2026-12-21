@@ -847,10 +847,20 @@ var
   startIdx, endIdx: integer;
   prologueLen: integer;
   lines, parts: TStringArray;
-  i, j: integer;
+  i, j, nRepos, nForges, nPaths, pathsNamed: integer;
   trimmed, lc, value: string;
   haveName, named: boolean;
   g: TExtPermGroup;
+
+  { AValue onto the first AN of AList, which grows by half again: a line
+    may name very many, each copied once. }
+  procedure Push(var AList: TStringArray; var AN: integer; const AValue: string);
+  begin
+    if AN = Length(AList) then
+      SetLength(AList, AN + AN div 2 + 4);
+    AList[AN] := AValue;
+    Inc(AN);
+  end;
 
   function DirectiveValue(const Directive: string; out AValue: string): boolean;
   var
@@ -932,6 +942,10 @@ begin
         '(put a blank before the */ that ends it)');
   end;
   haveName := False;
+  nRepos := 0;
+  nForges := 0;
+  nPaths := 0;
+  pathsNamed := 0;
   for i := 0 to High(lines) do
   begin
     trimmed := StripLineDecoration(lines[i]);
@@ -971,7 +985,7 @@ begin
       for j := 0 to High(parts) do
         if Trim(parts[j]) <> '' then
         begin
-          Result.Repos := Concat(Result.Repos, [Trim(parts[j])]);
+          Push(Result.Repos, nRepos, Trim(parts[j]));
           named := True;
         end;
       if not named then
@@ -983,7 +997,7 @@ begin
         registered; an empty line is refused as an empty @repos is. }
       parts := value.Split([',', ' ', #9], TStringSplitOptions.ExcludeEmpty);
       for j := 0 to High(parts) do
-        Result.Forges := Concat(Result.Forges, [LowerCase(parts[j])]);
+        Push(Result.Forges, nForges, LowerCase(parts[j]));
       if Length(parts) = 0 then
         AddError('@forges names no forge');
     end
@@ -993,20 +1007,22 @@ begin
         could count from. }
       named := False;
       parts := value.Split([','], TStringSplitOptions.ExcludeEmpty);
+      { Those past ExtMaxPaths are counted, not kept or looked at: the
+        manifest is refused for them once, below. }
       for j := 0 to High(parts) do
         if Trim(parts[j]) <> '' then
         begin
+          named := True;
+          Inc(pathsNamed);
+          if pathsNamed > ExtMaxPaths then
+            Continue;
           if ExtIsPathPattern(Trim(parts[j])) then
-            Result.Paths := Concat(Result.Paths, [Trim(parts[j])])
+            Push(Result.Paths, nPaths, Trim(parts[j]))
           else
             AddError('@paths: ' + Trim(parts[j]) + ' is not absolute ' + ExtFsAbsoluteHint);
-          named := True;
         end;
       if not named then
         AddError('@paths names no path');
-      if Length(Result.Paths) > ExtMaxPaths then
-        AddError(Format('@paths names %d paths, more than the %d a prompt can show: ' +
-          'name a folder they share', [Length(Result.Paths), ExtMaxPaths]));
     end
     else if (Pos('(c)', lc) = 1) or (Pos('copyright', lc) = 1) then
     begin
@@ -1020,6 +1036,12 @@ begin
       haveName := True;
     end;
   end;
+  SetLength(Result.Repos, nRepos);
+  SetLength(Result.Forges, nForges);
+  SetLength(Result.Paths, nPaths);
+  if pathsNamed > ExtMaxPaths then
+    AddError(Format('@paths names %d paths, more than the %d a prompt can show: ' +
+      'name a folder they share', [pathsNamed, ExtMaxPaths]));
   { fs without @paths would be every file, which an extension has to
     say (@paths / for them, ~ for the home folder); @paths without fs is
     a mistake as well. }

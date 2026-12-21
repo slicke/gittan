@@ -1847,9 +1847,11 @@ function HeadBranchIn(const ADir: string; out AName: string): boolean;
 
 {** Whether git leaves the submodule APath of the repository at ADir alone
   in an update: its submodule.<name>.update is none, in the config or
-  else in .gitmodules, or its submodule.<name>.active is false. Then
-  there is nothing to fetch for it, and nothing in it moves. }
-function UpdateLeftOff(const ADir, APath: string): boolean;
+  else in .gitmodules, or (with AInactive) its submodule.<name>.active is
+  false. Then there is nothing to fetch for it, and nothing in it moves.
+  An update with --init and its path makes an inactive one active again,
+  so a look ahead of such an update leaves AInactive off. }
+function UpdateLeftOff(const ADir, APath: string; AInactive: boolean = True): boolean;
 
 {** Who the submodule APath of the repository at ADir is, as its
   .gitmodules says: its name and its URL, a tab between them; '' when it
@@ -7726,41 +7728,73 @@ begin
     not RunGitIn(ADir, ['merge-base', '--is-ancestor', ATarget, Head], Output, Err));
 end;
 
-{ The name .gitmodules of ADir gives the submodule at APath; '' for
-  none. }
-function ModuleName(const ADir, APath: string): string;
+{ The name .gitmodules of ADir gives the submodule at APath ('' for
+  none) and its URL; False when .gitmodules is there and cannot be read,
+  not the same as naming none. Read whole, as git config with a pattern
+  ends with 1 both for none found and for a file it cannot read. }
+function ReadModule(const ADir, APath: string; out AName, AUrl: string): boolean;
 var
-  Output, Err, Entry: string;
+  Output, Err, Entry, Key: string;
   Nl: integer;
+  Entries: TStringArray;
 begin
-  Result := '';
-  if not RunGitIn(ADir, ['config', '-z', '-f', '.gitmodules', '--get-regexp',
-    '^submodule\..*\.path$'], Output, Err) then
+  AName := '';
+  AUrl := '';
+  if not FileExists(IncludeTrailingPathDelimiter(ADir) + '.gitmodules') then
+    Exit(True);
+  Result := RunGitIn(ADir, ['config', '-z', '-f', '.gitmodules', '--list'], Output, Err);
+  if not Result then
     Exit;
-  for Entry in Output.Split([#0]) do
+  Entries := Output.Split([#0]);
+  for Entry in Entries do
   begin
     Nl := Pos(#10, Entry);
-    if (Nl > 0) and (Copy(Entry, Nl + 1, MaxInt) = APath) then
-      { submodule.<name>.path }
-      Exit(Copy(Entry, Length('submodule.') + 1, Nl - 1 - Length('submodule.') -
-        Length('.path')));
+    Key := Copy(Entry, 1, Nl - 1);
+    if (Nl > 0) and (Copy(Key, 1, Length('submodule.')) = 'submodule.') and
+      (Copy(Key, Length(Key) - Length('.path') + 1, MaxInt) = '.path') and
+      (Copy(Entry, Nl + 1, MaxInt) = APath) then
+    begin
+      AName := Copy(Key, Length('submodule.') + 1, Length(Key) - Length('submodule.') -
+        Length('.path'));
+      Break;
+    end;
   end;
+  if AName = '' then
+    Exit;
+  for Entry in Entries do
+    if Copy(Entry, 1, Length('submodule.' + AName + '.url' + #10)) =
+      'submodule.' + AName + '.url' + #10 then
+      AUrl := Trim(Copy(Entry, Length('submodule.' + AName + '.url' + #10) + 1, MaxInt));
+end;
+
+{ The name .gitmodules of ADir gives the submodule at APath; '' for
+  none, or for one that cannot be read. }
+function ModuleName(const ADir, APath: string): string;
+var
+  Url: string;
+begin
+  if not ReadModule(ADir, APath, Result, Url) then
+    Result := '';
+end;
+
+{ SubmoduleIdentity, False when .gitmodules cannot be read. }
+function ReadIdentity(const ADir, APath: string; out AIdentity: string): boolean;
+var
+  Name, Url: string;
+begin
+  Result := ReadModule(ADir, APath, Name, Url);
+  if Result and (Name <> '') then
+    AIdentity := Name + #9 + Url
+  else
+    AIdentity := '';
 end;
 
 function SubmoduleIdentity(const ADir, APath: string): string;
-var
-  Name, Output, Err: string;
 begin
-  Name := ModuleName(ADir, APath);
-  if Name = '' then
-    Exit('');
-  if not RunGitIn(ADir, ['config', '-f', '.gitmodules', '--get', 'submodule.' + Name + '.url'],
-    Output, Err) then
-    Output := '';
-  Result := Name + #9 + Trim(Output);
+  ReadIdentity(ADir, APath, Result);
 end;
 
-function UpdateLeftOff(const ADir, APath: string): boolean;
+function UpdateLeftOff(const ADir, APath: string; AInactive: boolean): boolean;
 var
   Output, Err, Name, Mode: string;
 begin
@@ -7768,8 +7802,8 @@ begin
   Name := ModuleName(ADir, APath);
   if Name = '' then
     Exit;
-  if RunGitIn(ADir, ['config', '--type=bool', '--get', 'submodule.' + Name + '.active'],
-    Output, Err) and (Trim(Output) = 'false') then
+  if AInactive and RunGitIn(ADir, ['config', '--type=bool', '--get', 'submodule.' + Name +
+    '.active'], Output, Err) and (Trim(Output) = 'false') then
     Exit(True);
   if RunGitIn(ADir, ['config', '--get', 'submodule.' + Name + '.update'], Output, Err) then
     Mode := Trim(Output)
@@ -8386,6 +8420,13 @@ begin
       AddPath(FSubmodulesStale, Rel);
       Exit(True);
     end;
+    { As for one moved: neither checked out (--init would make an
+      inactive one active) nor looked into. }
+    if UpdateLeftOff(Dir, APath) then
+    begin
+      AddPath(FSubmodulesSkipped, Rel);
+      Exit(True);
+    end;
     if (FileExists(Git) or DirectoryExists(Git)) and not NeverCheckedOut(Sub) then
     begin
       if HeadIn(Sub) <> ATarget then
@@ -8497,12 +8538,14 @@ begin
   end;
 end;
 
-{ Whether the commit checked out in ADir records ATarget for APath. }
-function InCheckout(const ADir, APath, ATarget: string): boolean;
+{ The commit the commit checked out in ADir records for APath, '' for
+  none; False when that cannot be read. }
+function ReadCheckoutLink(const ADir, APath: string; out AHash: string): boolean;
 var
   InHead, HeadHashes: TStringList;
   k: integer;
 begin
+  AHash := '';
   InHead := TStringList.Create;
   HeadHashes := TStringList.Create;
   try
@@ -8511,7 +8554,8 @@ begin
     if Result then
     begin
       k := InHead.IndexOf(APath);
-      Result := (k >= 0) and (HeadHashes[k] = ATarget);
+      if k >= 0 then
+        AHash := HeadHashes[k];
     end;
   finally
     HeadHashes.Free;
@@ -8524,7 +8568,7 @@ var
   Fields, Only, Known: TStringList;
   Items: TSubmoduleStatuses;
   Item, Found: TSubmoduleStatus;
-  Rel, Path, Recorded, Err: string;
+  Rel, Path, Recorded, Err, InHead, Identity: string;
   i: integer;
 begin
   Result := True;
@@ -8565,9 +8609,18 @@ begin
       { The submodule it is in may be gone, and what the pull recorded
         may be no more: on another branch, after another pull, what is
         recorded now is not what was to be checked out. }
-      else if (Fields[i + 4] = '') or (Recorded <> Fields[i + 4]) or
-        not InCheckout(SubmoduleDir(Rel), Path, Fields[i + 4]) or
-        (SubmoduleIdentity(SubmoduleDir(Rel), Path) <> Fields[i + 5]) then
+      else if (Fields[i + 4] = '') or (Recorded <> Fields[i + 4]) then
+        AddPath(FSubmodulesStale, JoinRel(Rel, Path))
+      { What is checked out around it and who it is, which a failure to
+        read leaves to the next try. }
+      else if not ReadCheckoutLink(SubmoduleDir(Rel), Path, InHead) or
+        not ReadIdentity(SubmoduleDir(Rel), Path, Identity) then
+      begin
+        FError := SubmodulesUnread;
+        AddPendingAs(Fields[i][1], Rel, Path, Fields[i + 3], Fields[i + 4], Fields[i + 5]);
+        Result := False;
+      end
+      else if (InHead <> Fields[i + 4]) or (Identity <> Fields[i + 5]) then
         { Nor is it when the commit checked out where it is records
           another, as the index may (staged since), or when it is another
           submodule by now, by name or URL: the same commit at the same

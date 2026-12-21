@@ -887,6 +887,7 @@ var
   Data: RawByteString;
   Refusal: string;
 begin
+  NeedHeld;
   ForceDirectories(FReal + PathDelim + 'in' + PathDelim + 'sub');
   Put('in/sub/f', 'inside');
   Put('out/f', 'outside');

@@ -66,6 +66,8 @@ type
     FHotPart: TPart;
     { The row of the list under the mouse, 0 for the newest older one. }
     FHotRow: integer;
+    { The first row of the list in view, when there are more than room. }
+    FListTop: integer;
     FActionRect, FDetailsRect, FCopyRect, FCloseRect, FMoreRect, FCloseAllRect: TRect;
     FDetailFont: TFont;
     FTimer: TTimer;
@@ -77,6 +79,8 @@ type
     procedure ShowCurrent(AKeepList: boolean = False);
     function ToneOf(AKind: TGittanBannerKind): TColor;
     function ListCount: integer;
+    function ShownRows: integer;
+    procedure ClampListTop;
     function RowItem(ARow: integer): integer;
     function RowRect(ARow: integer): TRect;
     function RowCloseRect(ARow: integer): TRect;
@@ -99,6 +103,8 @@ type
     procedure MouseLeave; override;
     procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: integer);
       override;
+    function DoMouseWheel(Shift: TShiftState; WheelDelta: integer;
+      MousePos: TPoint): boolean; override;
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -128,6 +134,9 @@ type
     procedure CloseCurrent;
     {** Closes every message. }
     procedure Clear;
+    {** Measures the height again for the room the parent has: the list
+      of older messages takes at most two thirds of it. }
+    procedure Refit;
     {** Closes every message but those of extensions (AddExtension). }
     procedure ClearAllButExtensions;
     {** The detail's font when unfolded: the editor's, so git's output
@@ -150,6 +159,7 @@ resourcestring
   rsBannerCloseAll = 'Close All';
   rsBannerOneMore = '1 more message';
   rsBannerMoreMessages = '%d more messages';
+  rsBannerListShown = '%d to %d of %d, scroll for the rest';
 
 const
   RowHeight = 36;
@@ -309,6 +319,8 @@ end;
 procedure TGittanBanner.ShowCurrent(AKeepList: boolean);
 begin
   FListed := AKeepList and FListed and (Length(FItems) > 1);
+  if not FListed then
+    FListTop := 0;
   FExpanded := False;
   FTitleCut := False;
   SetHotPart(bpNone);
@@ -373,7 +385,10 @@ begin
   if FExpanded then
     H := H + Min(Length(Unfolded), MaxLines + 1) * LineHeight(FDetailFont) + Px(Pad)
   else if FListed then
-    H := H + (ListCount + 1) * Px(ListRow) + Px(Gap) div 2;
+  begin
+    ClampListTop;
+    H := H + (ShownRows + 1) * Px(ListRow) + Px(Gap) div 2;
+  end;
   if H <> Height then
   begin
     Height := H;
@@ -404,6 +419,35 @@ begin
   Result := Max(0, Length(FItems) - 1);
 end;
 
+{ How many rows of the list there is room for, above Close All: at most
+  two thirds of the parent's height, so the window keeps room for what
+  the banner is over, and Close All stays in view. }
+function TGittanBanner.ShownRows: integer;
+var
+  Room: integer;
+begin
+  Result := ListCount;
+  if (Parent = nil) or (Parent.ClientHeight <= 0) then
+    Exit;
+  Room := Max(1, (Parent.ClientHeight * 2 div 3 - Px(RowHeight) - Px(ListRow) - Px(Gap) div 2) div
+    Px(ListRow));
+  Result := Min(Result, Room);
+end;
+
+procedure TGittanBanner.ClampListTop;
+begin
+  FListTop := Max(0, Min(FListTop, ListCount - ShownRows));
+end;
+
+procedure TGittanBanner.Refit;
+begin
+  if Visible then
+  begin
+    UpdateHeight;
+    Invalidate;
+  end;
+end;
+
 { The index in FItems of the list's row ARow: the newest older one
   first. }
 function TGittanBanner.RowItem(ARow: integer): integer;
@@ -413,8 +457,8 @@ end;
 
 function TGittanBanner.RowRect(ARow: integer): TRect;
 begin
-  Result := Rect(0, Px(RowHeight) + ARow * Px(ListRow), Width,
-    Px(RowHeight) + (ARow + 1) * Px(ListRow));
+  Result := Rect(0, Px(RowHeight) + (ARow - FListTop) * Px(ListRow), Width,
+    Px(RowHeight) + (ARow - FListTop + 1) * Px(ListRow));
 end;
 
 { A row's cross, under the banner's own. }
@@ -505,7 +549,7 @@ var
   begin
     Canvas.Pen.Color := MixColor(Back, FText, 0.12);
     Canvas.Line(Px(Pad), Px(RowHeight) - 1, Width - Px(Pad), Px(RowHeight) - 1);
-    for Row := 0 to ListCount - 1 do
+    for Row := FListTop to FListTop + ShownRows - 1 do
     begin
       Idx := RowItem(Row);
       R := RowRect(Row);
@@ -555,9 +599,17 @@ var
         end;
       end;
     end;
-    { Close All at the right, under the crosses. }
-    R := RowRect(ListCount);
+    { Close All at the right, under the crosses, and which of them are in
+      view at the left when not all are. }
+    R := RowRect(FListTop + ShownRows);
     Canvas.Font.Style := [];
+    if ShownRows < ListCount then
+    begin
+      Canvas.Brush.Style := bsClear;
+      Canvas.Font.Color := FDim;
+      Canvas.TextOut(Px(Pad), R.Top + (Px(ListRow) - Canvas.TextHeight('Xg')) div 2,
+        Format(rsBannerListShown, [FListTop + 1, FListTop + ShownRows, ListCount]));
+    end;
     S := rsBannerCloseAll;
     FCloseAllRect := Rect(FCloseRect.Right - Canvas.TextWidth(S) - 6,
       R.Top + (Px(ListRow) - Px(CloseSize)) div 2, FCloseRect.Right,
@@ -760,8 +812,8 @@ begin
   begin
     if PtInRect(FCloseAllRect, P) then
       Exit(bpCloseAll);
-    Row := (Y - Px(RowHeight)) div Px(ListRow);
-    if (Row >= 0) and (Row < ListCount) then
+    Row := FListTop + (Y - Px(RowHeight)) div Px(ListRow);
+    if (Row >= FListTop) and (Row < FListTop + ShownRows) then
     begin
       ARow := Row;
       if PtInRect(RowCloseRect(Row), P) then
@@ -819,6 +871,24 @@ begin
   SetHotPart(bpNone);
 end;
 
+{ The wheel goes through the list when not all of it is in view. }
+function TGittanBanner.DoMouseWheel(Shift: TShiftState; WheelDelta: integer;
+  MousePos: TPoint): boolean;
+begin
+  if FListed and (ShownRows < ListCount) then
+  begin
+    if WheelDelta > 0 then
+      Dec(FListTop)
+    else if WheelDelta < 0 then
+      Inc(FListTop);
+    ClampListTop;
+    SetHotPart(bpNone);
+    Invalidate;
+    Exit(True);
+  end;
+  Result := inherited DoMouseWheel(Shift, WheelDelta, MousePos);
+end;
+
 procedure TGittanBanner.MouseUp(Button: TMouseButton; Shift: TShiftState;
   X, Y: integer);
 var
@@ -836,6 +906,7 @@ begin
     bpMore:
       begin
         FListed := not FListed;
+        FListTop := 0;
         FExpanded := False;
         UpdateHeight;
         Invalidate;

@@ -61,6 +61,7 @@ type
     procedure TestPullHookFails;
     procedure TestPullAddedBreaksOff;
     procedure TestPullAddedHookStages;
+    procedure TestPullAddedInactive;
     procedure TestPullLineBreakPaths;
     procedure TestResumeBoundToCommit;
     procedure TestPullAddedOtherCase;
@@ -323,6 +324,11 @@ begin
     Git(Clone, ['config', 'submodule.lib.update', 'none']);
     AssertTrue(NestedMovedSubmodules(Clone, '', Moved));
     AssertEquals('left alone', '', Trim(Moved.Text));
+    { An inactive one is not: the update's --init makes it active. }
+    Git(Clone, ['config', '--unset', 'submodule.lib.update']);
+    Git(Clone, ['config', 'submodule.lib.active', 'false']);
+    AssertTrue(NestedMovedSubmodules(Clone, '', Moved));
+    AssertEquals('inactive', 'lib/nested=' + Newer, Trim(Moved.Text));
   finally
     Moved.Free;
   end;
@@ -629,6 +635,36 @@ begin
     Git(Lib, ['update-index', '--cacheinfo', '160000,' + Wanted + ',nested']);
     AssertTrue(Repo.Error, Repo.ResumeSubmodules(Pending));
     AssertEquals(Wanted, HeadOf(Lib + PathDelim + 'nested'));
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ A submodule the pull added that the config makes inactive is left as
+  git leaves it: not checked out, nor made active. }
+procedure TSubmodulesTest.TestPullAddedInactive;
+var
+  UpLib, Super, Clone: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Git(Clone, ['config', 'submodule.lib.active', 'false']);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('no failure', '', Repo.SubmoduleError);
+    AssertEquals('nothing to try again', '', Repo.SubmodulePending);
+    AssertEquals('told of', 'lib', Repo.SubmodulesSkipped);
+    AssertFalse('not checked out', FileExists(Clone + PathDelim + 'lib' + PathDelim + 'a.txt'));
+    AssertEquals('still inactive', 'false', Trim(Git(Clone, ['config', 'submodule.lib.active'])));
   finally
     Repo.Free;
   end;

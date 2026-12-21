@@ -477,11 +477,41 @@ end;
 
 { ALine without the ">" of the quotes it is in, at most AMax of them, and
   the blank after each; ADepth is how many went. }
+{ ALine with each tab of what it starts with, blanks and ">", put as the
+  blanks it takes at its column, a tab to the next of four: a ">" and the
+  blank after it then take what they take of a tab, and the rest stays
+  as far in as it was. }
+function QuoteLead(const ALine: string): string;
+var
+  i, Column: integer;
+begin
+  Result := '';
+  Column := 0;
+  i := 1;
+  while (i <= Length(ALine)) and (ALine[i] in [' ', #9, '>']) do
+  begin
+    if ALine[i] = #9 then
+    begin
+      Result := Result + StringOfChar(' ', 4 - Column mod 4);
+      Inc(Column, 4 - Column mod 4);
+    end
+    else
+    begin
+      Result := Result + ALine[i];
+      Inc(Column);
+    end;
+    Inc(i);
+  end;
+  Result := Result + Copy(ALine, i, MaxInt);
+end;
+
 function CutQuotes(const ALine: string; AMax: integer; out ADepth: integer): string;
 var
   T: string;
 begin
   Result := ALine;
+  if Copy(TrimLeft(ALine), 1, 1) = '>' then
+    Result := QuoteLead(ALine);
   ADepth := 0;
   while ADepth < AMax do
   begin
@@ -519,6 +549,43 @@ begin
   end;
   AFence := FenceOf(CutQuotes(ALine, MaxInt, ADepth));
   Result := AFence <> '';
+end;
+
+{ Whether ADef is a link's address with a title after it or not, and
+  nothing else: <a b> or a word, then "title", 'title' or (title). }
+function IsDestination(const ADef: string): boolean;
+var
+  S, Title: string;
+  n: integer;
+begin
+  S := Trim(ADef);
+  if S = '' then
+    Exit(False);
+  if S[1] = '<' then
+  begin
+    n := Pos('>', S);
+    if (n = 0) or (Pos(#10, Copy(S, 1, n)) > 0) then
+      Exit(False);
+  end
+  else
+  begin
+    n := 1;
+    while (n < Length(S)) and not (S[n + 1] in [' ', #9]) do
+      Inc(n);
+  end;
+  Title := Trim(Copy(S, n + 1, MaxInt));
+  if Title = '' then
+    Exit(True);
+  { The title starts after a blank. }
+  if not (S[n + 1] in [' ', #9]) or (Length(Title) < 2) then
+    Exit(False);
+  case Title[1] of
+    '"': Result := (Title[Length(Title)] = '"') and (Pos('"', Copy(Title, 2, Length(Title) - 2)) = 0);
+    '''': Result := (Title[Length(Title)] = '''') and (Pos('''', Copy(Title, 2, Length(Title) - 2)) = 0);
+    '(': Result := (Title[Length(Title)] = ')') and (Pos(')', Copy(Title, 2, Length(Title) - 2)) = 0);
+  else
+    Result := False;
+  end;
 end;
 
 function LinkDefinitions(const AParts: TGittanCommentParts): string;
@@ -568,26 +635,37 @@ begin
           { Code. }
           Continue;
         Close := Pos(']:', T);
-        if InParagraph or (Copy(T, 1, 1) <> '[') or (Copy(T, 1, 2) = '[^') or (Close <= 2) then
+        { A label has no ] or [ of its own, and an address follows it,
+          with a title or not and nothing more: anything else is the text
+          it was, where it was. }
+        if InParagraph or (Copy(T, 1, 1) <> '[') or (Copy(T, 1, 2) = '[^') or (Close <= 2) or
+          (Pos('[', Copy(T, 2, Close - 2)) > 0) or (Pos(']', Copy(T, 2, Close - 2)) > 0) then
         begin
           InParagraph := not HeadingOrRule(T);
           Continue;
         end;
         if Trim(Copy(T, Close + 2, MaxInt)) <> '' then
-          Result := Result + Trim(T) + LineEnding
+        begin
+          if IsDestination(Copy(T, Close + 2, MaxInt)) then
+            Result := Result + Trim(T) + LineEnding
+          else
+            InParagraph := True;
+        end
         else if i < Lines.Count - 1 then
         begin
           { The address on the next line, put on the label's. }
           Next := Trim(CutQuotes(Lines[i + 1], MaxInt, NextDepth));
           if (Next <> '') and (Next[1] <> '[') and (FenceOf(Next) = '') and
-            (NextDepth = Depth) then
+            (NextDepth = Depth) and IsDestination(Next) then
           begin
             Result := Result + Trim(T) + ' ' + Next + LineEnding;
             Inc(i);
           end
           else
             InParagraph := True;
-        end;
+        end
+        else
+          InParagraph := True;
       end;
     end;
   finally
@@ -1101,6 +1179,7 @@ begin
             Flush;
             Quote := qkPlain;
           end;
+          T := TrimLeft(QuoteLead(S));
           Delete(T, 1, 1);
           if Copy(T, 1, 1) = ' ' then
             Delete(T, 1, 1);

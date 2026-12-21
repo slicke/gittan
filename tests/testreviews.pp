@@ -395,7 +395,16 @@ begin
   P := SplitQuotes(CommentParts('> ---'#10'Outside'));
   AssertEquals('a rule ends the paragraph', 2, Length(P));
   AssertTrue(P[1].Quote = qkNone);
-  AssertEquals('no heading', '>  '#9'# literal', CommentMarkdown('>  '#9'# literal'));
+  { A tab after ">" goes to the next of four columns, of which the ">"
+    and its blank take two: what follows is set in by two, no code. }
+  AssertEquals('a heading', '> **literal**', CommentMarkdown('>  '#9'# literal'));
+  P := SplitQuotes(CommentParts('>'#9'Returned'#10'404 Not Found'));
+  AssertEquals('a tab after the mark', 1, Length(P));
+  AssertTrue(P[0].Quote = qkPlain);
+  AssertEquals('as with blanks', SplitQuotes(CommentParts('>   Returned'#10'404 Not Found'))[0].Text,
+    P[0].Text);
+  AssertEquals('code after a tab and more', 2, Length(SplitQuotes(CommentParts(
+    '>'#9'    code'#10'after'))));
 end;
 
 { A quote in a list's item stays with the list; one after the list does
@@ -433,6 +442,12 @@ begin
     LineEnding + '[b]: https://b.example' + LineEnding + '[c]: https://c.example' + LineEnding,
     LinkDefinitions(SplitQuotes(CommentParts('Text'#10#10'[a]: https://a.example'#10 +
     '[b]: https://b.example'#10'Text'#10'> [c]: https://c.example'))));
+  AssertEquals('not an address', '', LinkDefinitions(SplitQuotes(CommentParts(
+    'Before'#10#10'> Quote'#10#10'[x]: two words'))));
+  AssertEquals('with a title', '[x]: https://x.example "The X"' + LineEnding + '[y]: https://y.example (y)' +
+    LineEnding, LinkDefinitions(CommentParts('[x]: https://x.example "The X"'#10'[y]: https://y.example (y)')));
+  AssertEquals('more after the title', '', LinkDefinitions(CommentParts(
+    '[x]: https://x.example "The X" and more')));
   AssertTrue('a fence left open', EndsInFence('a'#10'```'#10'code'));
   AssertFalse('a fence closed', EndsInFence('a'#10'```'#10'code'#10'```'));
   AssertEquals('the address on the next line', '[docs]: https://example.com' + LineEnding,

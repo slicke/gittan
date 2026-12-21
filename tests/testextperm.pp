@@ -316,6 +316,7 @@ var
   manifest: TExtManifest;
   Many: string;
   i: integer;
+  Start: QWord;
 begin
   manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
     '@perms fs' + LineEnding + '@paths ~/notes, ' + AbsPattern + LineEnding +
@@ -369,6 +370,21 @@ begin
     '*/');
   AssertFalse('one more', manifest.IsValid);
   AssertTrue('says why: ' + manifest.ErrorMessage, Pos('more than', manifest.ErrorMessage) > 0);
+  { Very many are counted, said once, and not kept. }
+  Many := '~';
+  for i := 1 to 100000 do
+    Many := Many + ',~';
+  Start := GetTickCount64;
+  manifest := ParseExtManifest('/*' + LineEnding + '@name Notes' + LineEnding +
+    '@perms fs' + LineEnding + '@paths ' + Many + LineEnding + '@repos ' + Many + LineEnding +
+    '*/');
+  AssertTrue('took ' + IntToStr(GetTickCount64 - Start) + ' ms', GetTickCount64 - Start < 5000);
+  AssertFalse(manifest.IsValid);
+  AssertEquals('said once', 'names 100001 paths', Copy(manifest.ErrorMessage,
+    Pos('names', manifest.ErrorMessage), Length('names 100001 paths')));
+  AssertEquals(1, Length(manifest.ErrorMessage.Split([sLineBreak])));
+  AssertEquals('kept to the limit', ExtMaxPaths, Length(manifest.Paths));
+  AssertEquals('every repository pattern', 100001, Length(manifest.Repos));
 end;
 
 procedure TExtPermTest.TestUnaskedUses;
