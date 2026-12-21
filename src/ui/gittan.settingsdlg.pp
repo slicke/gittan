@@ -825,6 +825,8 @@ begin
   FBox := FExtInfoBox;
   FExtInfo := AddLabel('', 0);
   FExtInfo.WordWrap := True;
+  { An & in a path such as ~/R&D, a name or an error is no accelerator. }
+  FExtInfo.ShowAccelChar := False;
   FBox := FExtPage;
   Row := AddRow(8);
   FExtFolderBtn := TButton.Create(Self);

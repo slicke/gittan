@@ -48,6 +48,7 @@ type
     procedure TestNul;
     procedure TestTildeFile;
     procedure TestGitFolder;
+    procedure TestGitDirByName;
     procedure TestRunsPrograms;
     procedure TestBackOverFile;
     procedure TestWildInFolderName;
@@ -529,6 +530,45 @@ begin
   AssertEquals(0, fpSymlink(PChar(P('in/repo/.git')), PChar(P('in/link'))));
   Refused([P('in')], 'write', P('in/link/config'), 'x');
   Refused([P('in/link')], 'write', P('in/link/config'), 'x');
+  {$ENDIF}
+end;
+
+{ A git directory under another name than .git, told by what is in it,
+  is written only where a pattern names it. }
+procedure TExtFsTest.TestGitDirByName;
+var
+  Msg: string;
+begin
+  ForceDirectories(P('in/store/x.gitdir/objects'));
+  ForceDirectories(P('in/store/x.gitdir/refs'));
+  ForceDirectories(P('in/store/x.gitdir/hooks'));
+  Put('in/store/x.gitdir/HEAD', 'ref: refs/heads/main'#10);
+  Put('in/store/x.gitdir/config', 'old');
+  Msg := Refused([P('in')], 'write', P('in/store/x.gitdir/config'), 'new');
+  AssertTrue('says why: ' + Msg, Pos('git''s own', Msg) > 0);
+  Refused([P('in')], 'write', P('in/store/x.gitdir/hooks/pre-commit'), 'x');
+  Refused([P('in/store/*')], 'write', P('in/store/x.gitdir/config'), 'new');
+  AssertEquals('read', 'old', ReadText([P('in')], P('in/store/x.gitdir/config')));
+  Op([P('in/store/x.gitdir')], 'write', P('in/store/x.gitdir/config'), 'new');
+  Op([P('in/store/x.gitdir/hooks')], 'write', P('in/store/x.gitdir/hooks/pre-commit'), 'x');
+  { A work tree's, with a commit in HEAD. }
+  ForceDirectories(P('in/wt'));
+  Put('in/wt/HEAD', StringOfChar('a', 40) + #10);
+  Put('in/wt/commondir', '../store/x.gitdir'#10);
+  Refused([P('in')], 'write', P('in/wt/HEAD'), 'x');
+  { A HEAD alone, or one that names nothing, is any file. }
+  ForceDirectories(P('in/plain/objects'));
+  ForceDirectories(P('in/plain/refs'));
+  Put('in/plain/HEAD', 'not a head');
+  Op([P('in')], 'write', P('in/plain/HEAD'), 'x');
+  AssertTrue('named', ExtPathsRunPrograms(Arr([P('in/store/x.gitdir')])));
+  AssertTrue('in it', ExtPathsRunPrograms(Arr([P('in/store/x.gitdir/hooks')])));
+  AssertFalse('read only', ExtPathsRunPrograms(Arr([P('in/store/x.gitdir') + ' (read)'])));
+  AssertFalse('around it', ExtPathsRunPrograms(Arr([P('in')])));
+  {$IFDEF UNIX}
+  { A link to it is no way around. }
+  AssertEquals(0, fpSymlink(PChar(P('in/store/x.gitdir')), PChar(P('in/alias'))));
+  Refused([P('in/alias')], 'write', P('in/alias/config'), 'x');
   {$ENDIF}
 end;
 

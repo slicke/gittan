@@ -284,6 +284,13 @@ begin
   AssertTrue(DecodeWideText(Le16('hello, world'#10), Text, Enc));
   AssertEquals('UTF-16LE', Enc);
   AssertEquals('hello, world'#10, Text);
+  { The DE00 of a pair has its zero in the other half. }
+  AssertTrue(DecodeWideText(Le16('hello ') + #$3D#$D8#$00#$DE + Le16(#10), Text, Enc));
+  AssertEquals('UTF-16LE', Enc);
+  AssertEquals('hello '#$F0#$9F#$98#$80#10, Text);
+  AssertTrue(DecodeWideText(#0'h'#0'i'#0'!'#$D8#$3D#$DE#$00, Text, Enc));
+  AssertEquals('UTF-16BE', Enc);
+  AssertEquals('hi!'#$F0#$9F#$98#$80, Text);
   AssertTrue(DecodeWideText(#0'h'#0'i', Text, Enc));
   AssertEquals('UTF-16BE', Enc);
   AssertEquals('hi', Text);

@@ -398,6 +398,18 @@ begin
   { A tab after ">" goes to the next of four columns, of which the ">"
     and its blank take two: what follows is set in by two, no code. }
   AssertEquals('a heading', '> **literal**', CommentMarkdown('>  '#9'# literal'));
+  { The tab grows to more than it was: the ">" stays all the same. }
+  AssertEquals('a tab alone', '> **Heading**', CommentMarkdown('>'#9'# Heading'));
+  P := SplitQuotes(CommentParts('>'#9'# Heading'));
+  AssertEquals(1, Length(P));
+  AssertTrue('still a quote', P[0].Quote = qkPlain);
+  { Set in by four in the quote, the marker is code. }
+  P := SplitQuotes(CommentParts('>     [!WARNING]'#10'>     example'));
+  AssertEquals(1, Length(P));
+  AssertTrue('code is no alert', P[0].Quote = qkPlain);
+  AssertTrue(Pos('[!WARNING]', P[0].Text) > 0);
+  P := SplitQuotes(CommentParts('> [!WARNING]'#10'> example'));
+  AssertTrue('an alert', P[0].Quote = qkWarning);
   P := SplitQuotes(CommentParts('>'#9'Returned'#10'404 Not Found'));
   AssertEquals('a tab after the mark', 1, Length(P));
   AssertTrue(P[0].Quote = qkPlain);

@@ -153,9 +153,10 @@ type
     {** Then what is left to do, and what is after a submodule update with
       Pending that failed (TGittanRepo.SubmodulePending). }
     property SubmodulePending: string read FSubmodulePending;
-    {** For a submodule update that was done, the ones it left: those git
-      is told not to update, and those what a pull left to do is out of
-      date for (TGittanRepo.SubmodulesSkipped, SubmodulesStale). }
+    {** For a submodule update that was done, and the one after a pull,
+      the ones it left: those git is told not to update, and those what
+      was to be done is out of date for (TGittanRepo.SubmodulesSkipped,
+      SubmodulesStale). }
     property SubmodulesSkipped: string read FSubmodulesSkipped;
     property SubmodulesStale: string read FSubmodulesStale;
     {** TGittanRepo.SubmodulesNotRedone. }
@@ -448,6 +449,9 @@ begin
             FOk := Repo.Pull(FMode, FDiverged);
             FSubmoduleError := Repo.SubmoduleError;
             FSubmodulePending := Repo.SubmodulePending;
+            FSubmodulesSkipped := Repo.SubmodulesSkipped;
+            FSubmodulesStale := Repo.SubmodulesStale;
+            FSubmodulesNotRedone := Repo.SubmodulesNotRedone;
           end;
         rkPush:
           begin

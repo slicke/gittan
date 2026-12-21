@@ -1853,6 +1853,16 @@ function HeadBranchIn(const ADir: string; out AName: string): boolean;
   so a look ahead of such an update leaves AInactive off. }
 function UpdateLeftOff(const ADir, APath: string; AInactive: boolean = True): boolean;
 
+{** UpdateLeftOff, with AInactive off as for --init, of the submodule
+  APath as it is once the repository at ADir has checked out ATarget
+  ('' for no checkout): the .gitmodules git reads then is ATarget's (the
+  work tree's when it is the same as HEAD's), and a setting of the
+  config goes before it. False, with ALeftOff off, when it cannot be
+  told: ATarget changes .gitmodules and the work tree's or the index's
+  has changes of its own, which the checkout keeps or stops at, or a
+  file cannot be read. }
+function UpdateLeftOffAt(const ADir, APath, ATarget: string; out ALeftOff: boolean): boolean;
+
 {** Who the submodule APath of the repository at ADir is, as its
   .gitmodules says: its name and its URL, a tab between them; '' when it
   names none at APath. }
@@ -7732,7 +7742,8 @@ end;
   none) and its URL; False when .gitmodules is there and cannot be read,
   not the same as naming none. Read whole, as git config with a pattern
   ends with 1 both for none found and for a file it cannot read. }
-function ReadModule(const ADir, APath: string; out AName, AUrl: string): boolean;
+function ReadModule(const ADir, APath: string; out AName, AUrl: string;
+  const ABlob: string = ''): boolean;
 var
   Output, Err, Entry, Key: string;
   Nl: integer;
@@ -7740,9 +7751,12 @@ var
 begin
   AName := '';
   AUrl := '';
-  if not FileExists(IncludeTrailingPathDelimiter(ADir) + '.gitmodules') then
-    Exit(True);
-  Result := RunGitIn(ADir, ['config', '-z', '-f', '.gitmodules', '--list'], Output, Err);
+  if ABlob <> '' then
+    Result := RunGitIn(ADir, ['config', '-z', '--blob', ABlob, '--list'], Output, Err)
+  else if not FileExists(IncludeTrailingPathDelimiter(ADir) + '.gitmodules') then
+    Exit(True)
+  else
+    Result := RunGitIn(ADir, ['config', '-z', '-f', '.gitmodules', '--list'], Output, Err);
   if not Result then
     Exit;
   Entries := Output.Split([#0]);
@@ -7813,6 +7827,59 @@ begin
   else
     Mode := '';
   Result := Mode = 'none';
+end;
+
+function UpdateLeftOffAt(const ADir, APath, ATarget: string; out ALeftOff: boolean): boolean;
+var
+  Output, Err, Head, Target, Name, Url, Mode: string;
+begin
+  ALeftOff := False;
+  if ATarget = '' then
+  begin
+    ALeftOff := UpdateLeftOff(ADir, APath, False);
+    Exit(True);
+  end;
+  { The .gitmodules of each, '' for none. }
+  if RunGitIn(ADir, ['rev-parse', '--verify', '-q', 'HEAD:.gitmodules'], Output, Err) then
+    Head := Trim(Output)
+  else
+    Head := '';
+  if RunGitIn(ADir, ['rev-parse', '--verify', '-q', ATarget + ':.gitmodules'], Output, Err) then
+    Target := Trim(Output)
+  else
+    Target := '';
+  if Head = Target then
+  begin
+    ALeftOff := UpdateLeftOff(ADir, APath, False);
+    Exit(True);
+  end;
+  { Changes of the work tree's or the index's own stop the checkout or
+    are kept by it: which is not told here. }
+  if not RunGitIn(ADir, ['diff-index', '--quiet', 'HEAD', '--', '.gitmodules'], Output, Err) then
+    Exit(False);
+  { Without a .gitmodules the commit names no submodule, and git moves
+    no gitlink without a name: it stops at it. }
+  if Target = '' then
+  begin
+    ALeftOff := True;
+    Exit(True);
+  end;
+  if not ReadModule(ADir, APath, Name, Url, Target) then
+    Exit(False);
+  if Name = '' then
+  begin
+    ALeftOff := True;
+    Exit(True);
+  end;
+  if RunGitIn(ADir, ['config', '--get', 'submodule.' + Name + '.update'], Output, Err) then
+    Mode := Trim(Output)
+  else if RunGitIn(ADir, ['config', '--blob', Target, '--get', 'submodule.' + Name +
+    '.update'], Output, Err) then
+    Mode := Trim(Output)
+  else
+    Mode := '';
+  ALeftOff := Mode = 'none';
+  Result := True;
 end;
 
 { Only a submodule that another commit is recorded for after the pull, or
@@ -13146,7 +13213,8 @@ begin
 end;
 
 { Only a file under 1024 bytes can be a Git LFS pointer, so the others,
-  of AStoredSize bytes, are not read. }
+  of AStoredSize bytes, are not read; nor past that is a file grown since
+  its size was asked, nor is one that is no plain file of its own. }
 function TGittanRepo.LfsPointerAt(const APath, ARef: string; AStoredSize: int64;
   out AOid: string; out ASize: int64): boolean;
 var
@@ -13162,12 +13230,8 @@ begin
     Result := RunGit(FRoot, ['cat-file', 'blob', ARef + ':' + APath], Output) and
       ParseLfsPointer(Output, AOid, ASize)
   else
-    try
-      Data := ReadFileBytes(FullPath(APath));
-      Result := ParseLfsPointer(Data, AOid, ASize);
-    except
-      Result := False;
-    end;
+    Result := ReadOwnBytes(FullPath(APath), Data, LfsPointerMax - 1) and
+      ParseLfsPointer(Data, AOid, ASize);
 end;
 
 function TGittanRepo.FileSize(const APath, ARef: string; out ASize: int64): boolean;

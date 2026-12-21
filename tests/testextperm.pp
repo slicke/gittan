@@ -410,6 +410,14 @@ begin
     ExtUnaskedUses('import { fs } from "./lib.js";', []));
   AssertEquals('a tab before as', 'Gittan.fs needs fs',
     ExtUnaskedUses('import {fs'#9'as f} from "gittan";', []));
+  AssertEquals('U+00A0 before as', 'Gittan.fs needs fs',
+    ExtUnaskedUses('import {fs'#$C2#$A0'as f} from "gittan";', []));
+  AssertEquals('a byte order mark before import', 'Gittan.fs needs fs',
+    ExtUnaskedUses(#$EF#$BB#$BF'import {fs} from "gittan";', []));
+  AssertEquals('U+00A0 before import', 'Gittan.fs needs fs',
+    ExtUnaskedUses('x;'#$C2#$A0'import {fs} from "gittan";', []));
+  AssertEquals('a letter beyond ASCII is of the name', '',
+    ExtUnaskedUses('import {fs'#$C3#$A9'} from "gittan";', []));
   AssertEquals('a line break before as', 'Gittan.fs needs fs',
     ExtUnaskedUses('import {' + LineEnding + '  fs' + LineEnding + '  as f' + LineEnding +
     '} from "gittan";', []));

@@ -18,6 +18,28 @@ function authorName() {
   return author;
 }
 
+// A value as git reads it: the quotes go, \" \\ \n \t \b escaped, and a # or ; outside
+// quotes the start of a comment. Blanks at the end, outside quotes, go.
+function configValue(raw) {
+  var out = "", quoted = false, keep = 0;
+  for (var i = 0; i < raw.length; i++) {
+    var c = raw.charAt(i);
+    if (c === "\\" && i + 1 < raw.length) {
+      var e = raw.charAt(++i);
+      out += e === "n" ? "\n" : e === "t" ? "\t" : e === "b" ? "\b" : e;
+      keep = out.length;
+    } else if (c === "\"") {
+      quoted = !quoted;
+    } else if (!quoted && (c === "#" || c === ";")) {
+      break;
+    } else {
+      out += c;
+      if (quoted || !/\s/.test(c)) keep = out.length;
+    }
+  }
+  return out.substring(0, keep);
+}
+
 async function readAuthor() {
   var name = "";
   try {
@@ -26,7 +48,7 @@ async function readAuthor() {
     text.split("\n").forEach(function (line) {
       var t = line.trim();
       if (t.charAt(0) === "[") inUser = /^\[user\]/i.test(t);
-      else if (inUser && /^name\s*=/i.test(t)) name = t.replace(/^name\s*=\s*/i, "");
+      else if (inUser && /^name\s*=/i.test(t)) name = configValue(t.replace(/^name\s*=\s*/i, ""));
     });
   } catch (e) {
     // No ~/.gitconfig (git may keep it in ~/.config/git/config): the lines go without a name.

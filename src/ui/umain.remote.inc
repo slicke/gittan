@@ -510,6 +510,16 @@ begin
     OsNotify(Title, Body);
 end;
 
+{ The paths of AList, NUL between them, as an array. }
+function NulListJson(const AList: string): TJSONArray;
+var
+  Path: string;
+begin
+  Result := TJSONArray.Create;
+  for Path in AList.Split([#0], TStringSplitOptions.ExcludeEmpty) do
+    Result.Add(Path);
+end;
+
 { The tree, the counts and the graph follow at once; then what came of
   it, or the choice git left to the user. }
 procedure TRepoFrame.RemoteJobDone(Sender: TObject);
@@ -567,8 +577,12 @@ begin
     ExtEmit('push.after', TJSONObject.Create(['ok', Job.Ok, 'error',
       BoolToStr(Stopped, rsPushStopped, Job.Error), 'kind', ExtRemoteKind(Job.Kind)]))
   else if Job.Kind = rkPull then
+    { One left as it was, as it moved since, is not updated either; one
+      git is told to leave alone is as it should be. }
     ExtEmit('pull.after', TJSONObject.Create(['ok', Job.Ok, 'error', Job.Error,
-      'submodulesOk', Job.SubmoduleError = '', 'submoduleError', Job.SubmoduleError]));
+      'submodulesOk', (Job.SubmoduleError = '') and (Job.SubmodulesStale = ''),
+      'submoduleError', Job.SubmoduleError, 'submodulesStale',
+      NulListJson(Job.SubmodulesStale)]));
   if Stopped then
   begin
     FAfterFetchRef := '';
@@ -667,6 +681,12 @@ begin
             OfferPullSubmodules;
             if FPullSubPending = '' then
               FBanner.Add(Format(rsPulledSubmodulesFailed, [Msg]), Job.SubmoduleError, bkError);
+          end
+          else if Job.SubmodulesStale <> '' then
+          begin
+            { Not updated, so not to be pushed as it is either. }
+            MarkNews;
+            FBanner.Add(Msg, Format(rsSubStale, [SubUpdateNames(Job.SubmodulesStale)]), bkInfo);
           end
           else if FHasUpstream and (FAhead > 0) and (FBehind = 0) then
           begin

@@ -670,13 +670,15 @@ var
         Break;
   end;
 
-  { The identifier at At, '' for none. }
+  { The identifier at At, '' for none: a letter beyond ASCII is of it,
+    a blank beyond ASCII such as U+00A0 ends it. }
   function Word: string;
   var
     Start: integer;
   begin
     Start := At;
-    while (At <= Length(ASource)) and (IsIdentChar(ASource[At]) or (ASource[At] > #127)) do
+    while (At <= Length(ASource)) and (IsIdentChar(ASource[At]) or
+      (ASource[At] > #127) and (BlankAt(ASource, At) = 0)) do
       Inc(At);
     Result := Copy(ASource, Start, At - Start);
   end;
@@ -762,10 +764,11 @@ begin
   At := Pos('import', ASource);
   while At > 0 do
   begin
-    Own := (At = 1) or not (IsIdentChar(ASource[At - 1]) or (ASource[At - 1] in ['.', #128..#255]));
+    { A byte order mark or U+00A0 before it leaves it a word of its own. }
+    Own := not IdentBeside(ASource, At, False) and ((At = 1) or (ASource[At - 1] <> '.'));
     Inc(At, Length('import'));
     Before := Count;
-    if not (Own and not IsIdentChar(Cur) and ReadImport) then
+    if not (Own and not IdentBeside(ASource, At, True) and ReadImport) then
       Count := Before;
     At := PosEx('import', ASource, At);
   end;

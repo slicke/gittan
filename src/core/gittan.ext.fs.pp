@@ -41,14 +41,17 @@ function ExtRealPath(const APath: string; out AReal, AError: string): boolean;
   folder, and the folders of a pattern before its first wildcard are
   taken to their real paths. A pattern that ends in (read) is left out
   for writing, and so is one that names no .git for what is in a .git
-  folder. False when APatterns is empty. }
+  folder, or in a git directory by another name (a bare repository, one
+  of git init --separate-git-dir, told by its HEAD, objects and refs)
+  that the pattern is not in. False when APatterns is empty. }
 function ExtPathInScope(const APatterns: TStringArray; const AReal: string;
   AWrite: boolean = False): boolean;
 
 {** Whether APatterns let an extension write what makes git or a shell run
-  a program: a .git folder (its hooks, its config) one of them names, or
-  git's config or a shell's startup file in the home folder. The question
-  for the permission says so. }
+  a program: a .git folder (its hooks, its config) one of them names or
+  a git directory by another name it is in, or git's config or a shell's
+  startup file in the home folder. The question for the permission says
+  so. }
 function ExtPathsRunPrograms(const APatterns: TStringArray): boolean;
 
 {** The pattern of an entry of @paths without its (read) mark, and
@@ -94,7 +97,7 @@ uses
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}BaseUnix,{$ENDIF}
   {$IFDEF WINDOWS}Windows,{$ENDIF}
   { DateUtils for LocalTimeToUniversal: FPC 3.2.2 has it only there. }
-  DateUtils, StrUtils, fpjson, gittan.ext.folder;
+  DateUtils, StrUtils, fpjson, gittan.ext.folder, gittan.textfile;
 
 { ---------------------------------------------------------------------------
   Real paths
@@ -593,6 +596,85 @@ begin
     end;
 end;
 
+{ Whether the folder ADir is a git directory, as git tells one: a HEAD
+  that names a branch or a commit, and objects and refs, or the commondir
+  of a work tree's. }
+function IsGitDir(const ADir: string): boolean;
+var
+  Head: RawByteString;
+  Dir: string;
+  i: integer;
+begin
+  Dir := IncludeTrailingPathDelimiter(ADir);
+  if not ReadPlainFileBytes(Dir + 'HEAD', 256, Head) then
+    Exit(False);
+  if Copy(Head, 1, 5) <> 'ref: ' then
+  begin
+    i := 1;
+    while (i <= Length(Head)) and (Head[i] in ['0'..'9', 'a'..'f']) do
+      Inc(i);
+    if not (i - 1 in [40, 64]) then
+      Exit(False);
+  end;
+  Result := DirectoryExists(Dir + 'objects') and DirectoryExists(Dir + 'refs') or
+    FileExists(Dir + 'commondir');
+end;
+
+{ The git directory the real path AReal is, or is in, by what is there
+  and not by its name: '' for none. One kept under another name than
+  .git (git init --separate-git-dir, a bare repository) has the hooks
+  and the config that a .git folder has. }
+function GitDirOf(const AReal: string): string;
+var
+  Path, Parent: string;
+begin
+  Result := '';
+  Path := ExcludeTrailingPathDelimiter(AReal);
+  repeat
+    if DirectoryExists(Path) and IsGitDir(Path) then
+      Exit(Path);
+    Parent := ExtractFileDir(Path);
+    if (Parent = Path) or (Parent = '') then
+      Break;
+    Path := Parent;
+  until False;
+end;
+
+{ Whether a part of APath is AName. }
+function HasPart(const APath, AName: string; ANoCase: boolean): boolean;
+var
+  Start, i: integer;
+  Part: string;
+begin
+  Result := False;
+  Start := 1;
+  for i := 1 to Length(APath) + 1 do
+    if (i > Length(APath)) or IsSep(APath[i]) then
+    begin
+      Part := Copy(APath, Start, i - Start);
+      Start := i + 1;
+      if (Part = AName) or ANoCase and SameText(Part, AName) then
+        Exit(True);
+    end;
+end;
+
+{ Whether APath is AFolder or in it. }
+function InFolder(const APath, AFolder: string; ANoCase: boolean): boolean;
+var
+  Path, Folder: string;
+begin
+  Path := Slashed(APath);
+  Folder := Slashed(AFolder);
+  if ANoCase then
+  begin
+    Path := AnsiUpperCase(Path);
+    Folder := AnsiUpperCase(Folder);
+  end;
+  Result := (Folder <> '') and ((Path = Folder) or
+    (Copy(Path, 1, Length(Folder) + 1) = Folder + '/') or
+    (Folder = '/') and (Copy(Path, 1, 1) = '/'));
+end;
+
 {$IFDEF DARWIN}
 function pathconf(path: PChar; name: cint): clong; cdecl; external 'c';
 {$ENDIF}
@@ -703,24 +785,38 @@ end;
 function InScope(const APatterns: TStringArray; const AReal: string; AWrite, AAnyShare: boolean;
   const AShares: TStringArray): boolean;
 var
-  Entry, Pattern, Real, Wild, Path, Parent, Through: string;
+  Entry, Pattern, Real, Wild, Path, Parent, Through, GitDir: string;
   Reals, Wilds: TStringArray;
   i: integer;
   NoCase, InGit: boolean;
+
+  function NamesGitDir(const APattern, APatternReal: string): boolean;
+  begin
+    Result := HasGitPart(APattern) or (GitDir <> '') and
+      HasPart(APattern, ExtractFileName(GitDir), NoCase) and
+      InFolder(APatternReal, GitDir, NoCase);
+  end;
+
 begin
   Result := False;
   Reals := nil;
   Wilds := nil;
-  InGit := AWrite and HasGitPart(AReal);
+  NoCase := IgnoresCase(AReal);
+  { A git directory by another name is one all the same. }
+  GitDir := '';
+  if AWrite then
+    GitDir := GitDirOf(AReal);
+  InGit := AWrite and (HasGitPart(AReal) or (GitDir <> ''));
   for Entry in APatterns do
   begin
     if ExtSplitPathEntry(Entry, Pattern) and AWrite then
       Continue;
-    { As the user read it, not where a link of it leads. }
-    if InGit and not HasGitPart(Pattern) then
-      Continue;
     if SplitPattern(Pattern, AAnyShare, AShares, Real, Wild) then
     begin
+      { The pattern names a .git, or the git directory by its name, as
+        the user read it: not only where a link of it leads. }
+      if InGit and not NamesGitDir(Pattern, Real) then
+        Continue;
       Reals := Concat(Reals, [Real]);
       Wilds := Concat(Wilds, [Wild]);
     end;
@@ -729,6 +825,8 @@ begin
     if not HasWild(Pattern) then
     begin
       Real := Slashed(NamedPath(Trim(Pattern), AAnyShare, AShares, Through));
+      if InGit and not NamesGitDir(Pattern, Real) then
+        Real := '';
       if Real <> '' then
       begin
         Reals := Concat(Reals, [Real]);
@@ -740,7 +838,6 @@ begin
     Exit;
   { The path and each folder it is in, up to the root. }
   Path := Slashed(AReal);
-  NoCase := IgnoresCase(AReal);
   repeat
     for i := 0 to High(Reals) do
       if MatchesReal(Path, Reals[i], Wilds[i], NoCase) then
@@ -771,10 +868,13 @@ const
     '.bashrc', '.bash_profile', '.zshrc', '.zshenv', '.zprofile',
     '.config/fish/config.fish');
 var
-  Entry, Pattern, Name, Real, Err: string;
+  Entry, Pattern, Name, Real, Wild, Err: string;
 begin
   for Entry in APatterns do
-    if not ExtSplitPathEntry(Entry, Pattern) and HasGitPart(Pattern) then
+    if not ExtSplitPathEntry(Entry, Pattern) and (HasGitPart(Pattern) or
+      SplitPattern(Pattern, False, [UncRoot(ExpandHome('~'))], Real, Wild) and
+      (GitDirOf(Real) <> '') and HasPart(Pattern, ExtractFileName(GitDirOf(Real)),
+      IgnoresCase(Real))) then
       Exit(True);
   for Name in Files do
     if ExtRealPath('~/' + Name, Real, Err) and
@@ -813,9 +913,10 @@ end;
 procedure RefuseScope(const APatterns: TStringArray; const AOp, APath, AReal: string;
   AWrite: boolean);
 begin
-  if AWrite and HasGitPart(AReal) and ExtPathInScope(APatterns, AReal, False) then
-    Refuse(AOp, APath + ' is in a .git folder, which a path of @paths has to name ' +
-      'to be written in');
+  if AWrite and (HasGitPart(AReal) or (GitDirOf(AReal) <> '')) and
+    ExtPathInScope(APatterns, AReal, False) then
+    Refuse(AOp, APath + ' is in a .git folder or another of git''s own, which a path of ' +
+      '@paths has to name to be written in');
   if AWrite and ExtPathInScope(APatterns, AReal, False) then
     Refuse(AOp, APath + ' may only be read (@paths)');
   Refuse(AOp, APath + ' is outside the paths this extension may use (@paths)');

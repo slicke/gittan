@@ -67,6 +67,8 @@ type
     procedure TestPullAddedOtherCase;
     procedure TestPullAddedTakenMeanwhile;
     procedure TestNestedStaged;
+    procedure TestNestedStagedRemoved;
+    procedure TestNestedTargetUpdate;
   end;
 
 implementation
@@ -854,6 +856,103 @@ begin
     Git(Clone, ['submodule', 'update', '-q', '--init', '--recursive']);
     AssertEquals('lib went forward', HeadOf(UpLib), HeadOf(Lib));
     AssertEquals('nested went back', Older, HeadOf(Lib + PathDelim + 'nested'));
+  finally
+    Moved.Free;
+  end;
+end;
+
+{ A nested gitlink staged as removed is not moved by the update, though
+  the commit lib goes to has it: its checkout is not told. }
+procedure TSubmodulesTest.TestNestedStagedRemoved;
+var
+  UpN, UpLib, Super, Clone, Lib, Nested, Mine: string;
+  Moved: TStringList;
+begin
+  AllowFileTransport;
+  UpN := NewUp('upn');
+  UpLib := NewUp('uplib');
+  Git(UpLib, ['submodule', 'add', '-q', UpN, 'nested']);
+  Git(UpLib, ['commit', '-q', '-m', 'add nested']);
+  MakeClone(UpLib, Super, Clone);
+  Lib := Clone + PathDelim + 'lib';
+  Nested := Lib + PathDelim + 'nested';
+  CommitFile(Nested, 'c.txt', 'mine');
+  Mine := HeadOf(Nested);
+  CommitFile(UpLib, 'b.txt', 'another file');
+  Git(Lib, ['fetch', '-q']);
+  Git(Clone, ['update-index', '--cacheinfo', '160000,' + HeadOf(UpLib) + ',lib']);
+  Moved := TStringList.Create;
+  try
+    AssertTrue(NestedMovedSubmodules(Clone, '', Moved));
+    AssertEquals('kept, then', 'lib/nested=' + Mine, Trim(Moved.Text));
+    Git(Lib, ['rm', '-q', '--cached', 'nested']);
+    AssertTrue(NestedMovedSubmodules(Clone, '', Moved));
+    AssertEquals('removed', '', Trim(Moved.Text));
+    { As git has it. }
+    Git(Clone, ['submodule', 'update', '-q', '--init', '--recursive']);
+    AssertEquals('lib went forward', HeadOf(UpLib), HeadOf(Lib));
+    AssertEquals('nested stayed', Mine, HeadOf(Nested));
+  finally
+    Moved.Free;
+  end;
+end;
+
+{ Whether git leaves nested alone is of the commit lib goes to: one that
+  sets update=checkout where it was none moves its checkout. }
+procedure TSubmodulesTest.TestNestedTargetUpdate;
+var
+  UpN, UpLib, Super, Clone, Lib, Nested, Mine: string;
+  Moved: TStringList;
+begin
+  AllowFileTransport;
+  UpN := NewUp('upn');
+  UpLib := NewUp('uplib');
+  Git(UpLib, ['submodule', 'add', '-q', UpN, 'nested']);
+  Git(UpLib, ['config', '-f', '.gitmodules', 'submodule.nested.update', 'none']);
+  Git(UpLib, ['commit', '-q', '-am', 'add nested']);
+  MakeClone(UpLib, Super, Clone);
+  Lib := Clone + PathDelim + 'lib';
+  Nested := Lib + PathDelim + 'nested';
+  { Checked out though none, and no setting of the config's: the one of
+    .gitmodules counts. }
+  Git(Lib, ['submodule', 'update', '-q', '--init', '--checkout', 'nested']);
+  Git(Lib, ['config', '--unset', 'submodule.nested.update']);
+  CommitFile(Nested, 'c.txt', 'mine');
+  Mine := HeadOf(Nested);
+  Moved := TStringList.Create;
+  try
+    { A commit that keeps none. }
+    CommitFile(UpLib, 'b.txt', 'another file');
+    Git(Lib, ['fetch', '-q']);
+    Git(Clone, ['update-index', '--cacheinfo', '160000,' + HeadOf(UpLib) + ',lib']);
+    AssertTrue(NestedMovedSubmodules(Clone, '', Moved));
+    AssertEquals('still none', '', Trim(Moved.Text));
+    Git(UpLib, ['config', '-f', '.gitmodules', 'submodule.nested.update', 'checkout']);
+    Git(UpLib, ['commit', '-q', '-am', 'update nested']);
+    Git(Lib, ['fetch', '-q']);
+    Git(Clone, ['update-index', '--cacheinfo', '160000,' + HeadOf(UpLib) + ',lib']);
+    AssertTrue(NestedMovedSubmodules(Clone, '', Moved));
+    AssertEquals('checkout now', 'lib/nested=' + Mine, Trim(Moved.Text));
+    { One the config sets is what git goes by. }
+    Git(Lib, ['config', 'submodule.nested.update', 'none']);
+    AssertTrue(NestedMovedSubmodules(Clone, '', Moved));
+    AssertEquals('the config''s', '', Trim(Moved.Text));
+    Git(Lib, ['config', '--unset', 'submodule.nested.update']);
+    { A .gitmodules changed in lib besides: not told. }
+    with TStringList.Create do
+    try
+      LoadFromFile(Lib + PathDelim + '.gitmodules');
+      Add('# mine');
+      SaveToFile(Lib + PathDelim + '.gitmodules');
+    finally
+      Free;
+    end;
+    AssertFalse('not told', NestedMovedSubmodules(Clone, '', Moved));
+    Git(Lib, ['checkout', '-q', '--', '.gitmodules']);
+    { As git has it. }
+    Git(Clone, ['submodule', 'update', '-q', '--init', '--recursive']);
+    AssertEquals('lib went forward', HeadOf(UpLib), HeadOf(Lib));
+    AssertFalse('nested moved', Mine = HeadOf(Nested));
   finally
     Moved.Free;
   end;

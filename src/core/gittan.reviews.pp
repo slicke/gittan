@@ -843,7 +843,11 @@ var
               Dec(n);
             if (n = 0) or (T[n] = ' ') then
               T := Copy(T, 1, n);
-            { Where the quote was set in, as in a list, it stays. }
+            { Where the quote was set in, as in a list, it stays. Quote is
+              the end of the line with its tabs put as blanks, and so is
+              what goes before it. }
+            if Quote <> L[k] then
+              L[k] := QuoteLead(L[k]);
             L[k] := Copy(L[k], 1, Length(L[k]) - Length(Quote)) + '**' + Trim(T) + '**';
             HeadAt := Depth;
           end;
@@ -1132,7 +1136,8 @@ var
     k: TGittanQuoteKind;
   begin
     Result := False;
-    if (Quote <> qkPlain) or (Trim(Text) <> '') then
+    { Set in by four columns it is code that shows a marker. }
+    if (Quote <> qkPlain) or (Trim(Text) <> '') or (IndentOf(T, TrimLeft(T)) >= 4) then
       Exit;
     for k := Low(Alerts) to High(Alerts) do
       if SameText(Trim(T), Alerts[k]) then

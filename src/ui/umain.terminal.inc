@@ -417,9 +417,11 @@ begin
     if (FEditPath <> '') and Edit.Modified and (ShownRelPath = APath) then
       StatusNote(rsSearchUnsaved, True);
     ShowFileLine(APath, ARow);
-    { An agent's answer without a line is the whole file: ShowFileLine
-      leaves the focus where it was for that one. }
-    if AFocus and (ARow <= 0) and Edit.Visible and (ShownRelPath = APath) and Edit.CanFocus then
+    { An agent's answer without a line is the whole file, and one may
+      name a line the file does not have: ShowFileLine leaves the focus
+      where it was for those. }
+    if AFocus and not Edit.Focused and Edit.Visible and (ShownRelPath = APath) and
+      Edit.CanFocus then
       Edit.SetFocus;
     { The caret at the match: git counts bytes, the editor UTF-16 units. }
     if (ACol > 1) and Edit.Visible and (ShownRelPath = APath) and (Edit.Carets.Count > 0) then

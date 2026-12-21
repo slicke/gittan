@@ -744,13 +744,14 @@ begin
           Inc(Zero1);
         Inc(i, 2);
       end;
-      { Most characters with the zero in one half, none in the other. }
-      if (Zero1 * 2 > Pairs) and (Zero0 = 0) then
+      { Most characters with the zero in one half. The other half may have
+        one now and then, as the DE00 of a pair or U+0100. }
+      if Zero1 * 2 > Pairs then
       begin
         Kind := wkUtf16LE;
         Found := True;
       end
-      else if (Zero0 * 2 > Pairs) and (Zero1 = 0) then
+      else if Zero0 * 2 > Pairs then
       begin
         Kind := wkUtf16BE;
         Found := True;

@@ -622,8 +622,10 @@ function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): bo
 
   { The gitlinks staged in ADir that its HEAD does not have so, into
     APaths and AHashes: a checkout of another commit keeps them, and the
-    update then takes the submodules to them. False when they cannot be
-    told, or one is in conflict. }
+    update then takes the submodules to them. One of HEAD's that is
+    staged as removed (git rm --cached) has '' for its hash: the update
+    leaves its checkout as it is. False when they cannot be told, or one
+    is in conflict. }
   function StagedLinks(const ADir: string; APaths, AHashes: TStrings): boolean;
   var
     Output, Err: string;
@@ -650,6 +652,11 @@ function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): bo
         begin
           APaths.Add(Fields[i + 1]);
           AHashes.Add(Meta[3]);
+        end
+        else if Meta[0] = ':160000' then
+        begin
+          APaths.Add(Fields[i + 1]);
+          AHashes.Add('');
         end;
         Inc(i, 2);
       end;
@@ -669,6 +676,7 @@ function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): bo
     Field: string;
     Args: TStringArray;
     i, k: integer;
+    LeftOff: boolean;
   begin
     if ADepth > 16 then
       Exit(False);
@@ -711,9 +719,14 @@ function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): bo
       for i := 0 to Staged.Count - 1 do
       begin
         k := Paths.IndexOf(Staged[i]);
-        if k >= 0 then
+        if (k >= 0) and (StagedHashes[i] = '') then
+        begin
+          Paths.Delete(k);
+          Hashes.Delete(k);
+        end
+        else if k >= 0 then
           Hashes[k] := StagedHashes[i]
-        else
+        else if StagedHashes[i] <> '' then
         begin
           Paths.Add(Staged[i]);
           Hashes.Add(StagedHashes[i]);
@@ -726,8 +739,14 @@ function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): bo
         Sub := IncludeTrailingPathDelimiter(ADir) + SetDirSeparators(Path);
         { Without a .git of its own git would answer for ADir. One git
           leaves alone moves nothing, in it either; an inactive one does
-          move, as the update's --init makes it active again. }
-        if not IsInitialized(Sub) or UpdateLeftOff(ADir, Path, False) then
+          move, as the update's --init makes it active again. Whether it
+          is left alone is of the commit ADir goes to, and one that
+          cannot be told is looked into all the same. }
+        if not IsInitialized(Sub) then
+          Continue;
+        if not UpdateLeftOffAt(ADir, Path, ATarget, LeftOff) then
+          Result := False
+        else if LeftOff then
           Continue;
         if not RunGitIn(Sub, ['rev-parse', '--verify', '-q', 'HEAD'], Output, Err) then
         begin
