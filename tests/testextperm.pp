@@ -599,6 +599,17 @@ begin
   AssertEquals('nor an escaped slash in a regular expression', '', ExtUnaskedUses(
     'const r = /\/*x/; const {permissions} = Gittan;' +
     ' if (permissions.has("net")) Gittan.net.fetch(r);', []));
+  AssertEquals('a backtick in a regular expression opens no template', '', ExtUnaskedUses(
+    'const tick = /`/;'#10'const { /* } */ permissions } = Gittan;'#10 +
+    'if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('nor one in brackets with a slash, after a word', 'Gittan.fs needs fs', ExtUnaskedUses(
+    'const f = (s) => { return /[/`]/g.test(s) };'#10'// Reads it.'#10'Gittan.fs.readText("~/a");', []));
+  AssertEquals('one that divides begins none', '', ExtUnaskedUses(
+    'const a = b / c, s = `/`, {/* } */ permissions} = Gittan;'#10 +
+    'if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('nor after a bracket', '', ExtUnaskedUses(
+    'const a = (b) / c, d = `${a / 2}/`; const {/* } */ permissions} = Gittan;'#10 +
+    'if (permissions.has("net")) Gittan.net.fetch(u);', []));
   AssertEquals('a quote in a comment opens no string', '', ExtUnaskedUses(
     '/* it''s ` */ const { /* } */ permissions } = Gittan;' +
     ' if (permissions.has("net")) Gittan.net.fetch(u);', []));

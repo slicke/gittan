@@ -382,7 +382,8 @@ type
       out AOutput: string; const AIndexFile: string = ''): boolean;
     function ResetToWorkTree(const ATarget: string): boolean;
     function RunRemote(const AArgs: array of string; ACancellable: boolean = True;
-      const AIndexFile: string = ''; const AConfigDir: string = ''): boolean;
+      const AIndexFile: string = ''; const AConfigDir: string = '';
+      const AMore: TStringArray = nil): boolean;
     function StoredSize(const APath, ARef: string; out ASize: int64): boolean;
     function LfsPointerAt(const APath, ARef: string; AStoredSize: int64; out AOid: string;
       out ASize: int64): boolean;
@@ -694,7 +695,8 @@ type
     {** What is still to do of APending (a SubmodulePending) after an
       UpdateSubmodules(APaths) that went well: the entries of submodules
       that are none of APaths and in none of them, and of its own those
-      that are not at the pull's commit, as git was told to leave them
+      whose update failed at the commit ('C'), which it did not do again,
+      those that are not at the pull's commit, as git was told to leave them
       alone, or that are of another checkout than the one there now. }
     function PendingAfterUpdate(const APending, APaths: string): string;
     {** Why the last Pull could not update the submodules it moved, ''
@@ -7280,9 +7282,10 @@ begin
 end;
 
 { With NoVerify a push gets --no-verify right after the command. AConfigDir
-  is the repository whose config says how ssh is run, '' for this one. }
+  is the repository whose config says how ssh is run, '' for this one,
+  and AMore are variables set besides ("NAME=value"). }
 function TGittanRepo.RunRemote(const AArgs: array of string; ACancellable: boolean;
-  const AIndexFile, AConfigDir: string): boolean;
+  const AIndexFile, AConfigDir: string; const AMore: TStringArray): boolean;
 var
   Asked: TGittanCancelEvent;
   Output, Err: string;
@@ -7304,6 +7307,7 @@ begin
     Environment := RemoteEnvironment(IsPush)
   else
     Environment := RemoteEnvironmentIn(AConfigDir, 0, IsPush, FAsk);
+  Environment := Concat(Environment, AMore);
   Result := (FRoot <> '') and RunGitEnv(FRoot, Args, Environment, Output, Err,
     AIndexFile, FOnOutput, Asked);
   if not Result then
@@ -8490,8 +8494,10 @@ begin
       for Done in Paths do
         if (Path = Done) or (Copy(Path, 1, Length(Done) + 1) = Done + '/') then
           Inside := True;
-      if not Inside or not PendingDone(Fields[i + 1], Fields[i + 2], Fields[i + 4],
-        Fields[i + 5]) then
+      { That a hook failed is told of once Update is asked for what the pull
+        left: an update of the user's does not run it again either. }
+      if not Inside or (Fields[i] = 'C') or
+        not PendingDone(Fields[i + 1], Fields[i + 2], Fields[i + 4], Fields[i + 5]) then
         for k := i to i + PendingFields - 1 do
           Result := Result + Fields[k] + #0;
       Inc(i, PendingFields);
@@ -9062,6 +9068,57 @@ begin
   end;
 end;
 
+{ The settings by which a git run takes the submodule AName, at APath in
+  ADir, alone for active, whatever the config says of the others: AArgs
+  before the command, and AEnv, which takes a name with a "=", as -c does
+  not, and as many as there are, where a command line has its limit on
+  Windows. A git before 2.31 knows no such variables and gets -c: AName
+  with a "=" is left to the config there. False when the config cannot
+  be read. }
+function ActiveAlone(const ADir, AName, APath: string; out AArgs, AEnv: TStringArray): boolean;
+const
+  Prefix = 'submodule.';
+  Suffix = '.active';
+var
+  Output, Err, Version, Key: string;
+  Major, Minor, Count, Status: integer;
+  ByEnv: boolean;
+
+  procedure Put(const AKey, AValue: string);
+  begin
+    if ByEnv then
+    begin
+      AEnv := Concat(AEnv, ['GIT_CONFIG_KEY_' + IntToStr(Count) + '=' + AKey,
+        'GIT_CONFIG_VALUE_' + IntToStr(Count) + '=' + AValue]);
+      Inc(Count);
+    end
+    else if Pos('=', AKey) = 0 then
+      AArgs := Concat(AArgs, ['-c', AKey + '=' + AValue]);
+  end;
+
+begin
+  AArgs := nil;
+  AEnv := nil;
+  { 1 for none set. }
+  Result := RunGitStatus(ADir, ['config', '-z', '--name-only', '--get-regexp',
+    '^submodule\..*\.active$'], [], Output, Err, '', nil, nil, '', Status) and
+    (LogStatus(True, Status) in [0, 1]);
+  if not Result then
+    Exit;
+  ByEnv := GitVersion(Version, Major, Minor) and ((Major > 2) or (Major = 2) and (Minor >= 31));
+  if (Pos('=', AName) > 0) and not ByEnv then
+    Exit;
+  { After those the environment has already. }
+  Count := StrToIntDef(EnvironmentVariable('GIT_CONFIG_COUNT'), 0);
+  Put(Prefix + AName + Suffix, 'true');
+  AArgs := Concat(AArgs, ['-c', 'submodule.active=:(exclude,literal)' + APath]);
+  for Key in Output.Split([#0], TStringSplitOptions.ExcludeEmpty) do
+    if Key <> Prefix + AName + Suffix then
+      Put(Key, 'false');
+  if AEnv <> nil then
+    AEnv := Concat(AEnv, ['GIT_CONFIG_COUNT=' + IntToStr(Count)]);
+end;
+
 { Checks out the submodule APath of ARel, which a pull added, at ATarget
   with all in it. Looked at right before: the ones before it may have
   taken long to clone, and the user checked this one out, or recorded
@@ -9071,7 +9128,7 @@ end;
 function TGittanRepo.UpdateAdded(const ARel, APath, ATarget: string; ADepth: integer): boolean;
 var
   Dir, Rel, Sub, Git, Index, Before, Err, Name, Url, From, Was, Key: string;
-  Args, Written: TStringArray;
+  Args, Written, More: TStringArray;
   Cloned, Missing, IsSet: boolean;
 
   { It is checked out now: at ATarget it is looked into, elsewhere it
@@ -9183,18 +9240,16 @@ begin
     { Without --init, which goes by the work tree's .gitmodules, that may
       have been edited since it was looked at: the commit's name alone is
       active in this run, and any other the file gives the path by now
-      has git clone nothing. (-c takes no name with a "=".)
+      has git do nothing, one set up for another path too (ActiveAlone).
       It alone: --recursive would check out the ones in it that git is
       told to leave alone too, and make an inactive one active. Those are
       done one at a time after it, as UpdateAdded sees to each. }
-    Args := ['-C', Dir];
-    if Pos('=', Name) = 0 then
-      Args := Concat(Args, ['-c', 'submodule.' + Name + '.active=true', '-c',
-        'submodule.active=:(exclude,literal)' + APath]);
-    Args := Concat(Args, ['submodule', 'update', '--progress']);
+    if not ActiveAlone(Dir, Name, APath, Args, More) then
+      Exit(Left(SubmodulesUnread));
+    Args := Concat(TStringArray(['-C', Dir]), Args, ['submodule', 'update', '--progress']);
     if Cloned then
       Args := Concat(Args, ['--no-fetch']);
-    Result := RunRemote(Concat(Args, ['--', ':(literal)' + APath]), True, Index);
+    Result := RunRemote(Concat(Args, ['--', ':(literal)' + APath]), True, Index, '', More);
     Missing := not (FileExists(Git) or DirectoryExists(Git)) or NeverCheckedOut(Sub);
     if Missing then
       UndoSetUp(Dir, Written);

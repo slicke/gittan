@@ -367,6 +367,12 @@ begin
   AssertTrue(P[1].Quote = qkNone);
   AssertEquals('Outside', P[1].Text);
   AssertEquals('C# keeps its hash', '> **C#**', CommentMarkdown('> # C#'));
+  AssertEquals('in an item of the quote', '> - item'#10'>'#10'>   **Heading**'#10'>'#10'>   goes on',
+    StringReplace(CommentMarkdown('> - item'#10'>'#10'>   ## Heading'#10'>'#10'>   goes on'),
+    LineEnding, #10, [rfReplaceAll]));
+  AssertEquals('and in one of no quote', '- item'#10#10'  **Heading**'#10#10'  goes on',
+    StringReplace(CommentMarkdown('- item'#10#10'  ## Heading'#10#10'  goes on'),
+    LineEnding, #10, [rfReplaceAll]));
   AssertEquals('closing ones go', '**Heading**', CommentMarkdown('# Heading ###'));
   AssertEquals('a tab is code', #9'print(1)', CommentMarkdown(#9'print(1)'));
   P := SplitQuotes(CommentParts('>     literal'#10'Outside'));

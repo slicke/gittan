@@ -906,7 +906,7 @@ begin
       FBinaryPath := Path;
     end;
     ShowChanges(Path);
-    if (FPlainPath = Path) and (FDecoded = '') then
+    if (FPlainPath = Path) and (FView = gvBinary) then
     begin
       FPlainPath := '';
       StatusNote(rsCannotShowAsText, True);

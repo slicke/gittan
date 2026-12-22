@@ -77,6 +77,8 @@ type
     procedure TestPullAddedCheckedOutWhileFetched;
     procedure TestPullAddedRemapped;
     procedure TestPullAddedBound;
+    procedure TestPullAddedBoundToAnother;
+    procedure TestFailedHookKeptAfterUpdate;
     procedure TestPullAddedUpdateNoneEdited;
     procedure TestPullAddedRelativeUrl;
     procedure TestRecordedWhileFetched;
@@ -1041,6 +1043,117 @@ end;
 {$ELSE}
 begin
   Ignore('the git run between is a shell script');
+end;
+{$ENDIF}
+
+{ The edit gives lib's path to a submodule that is set up for another
+  path and active by its own setting: that one's checkout stays as it is,
+  and lib is told of. By a name with a "=" too. }
+procedure TSubmodulesTest.TestPullAddedBoundToAnother;
+{$IFDEF UNIX}
+var
+  UpLib, UpKeep, Super, Clone, Wrap, Real, Old, Name, Mine, Tree, Dir: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  Real := FileSearch('git', GetEnvironmentVariable('PATH'));
+  Wrap := IncludeTrailingPathDelimiter(FDir) + 'bin';
+  ForceDirectories(Wrap);
+  UpLib := NewUp('uplib');
+  Old := GitExe;
+  for Name in TStringArray.Create('existing', 'ex=ist') do
+  begin
+    { With lib's commit, which it could be taken to. }
+    UpKeep := IncludeTrailingPathDelimiter(FDir) + 'upkeep' + Name;
+    Git(FDir, ['clone', '-q', UpLib, UpKeep]);
+    Super := NewUp('super' + Name);
+    Clone := IncludeTrailingPathDelimiter(FDir) + 'clone' + Name;
+    Git(Super, ['submodule', 'add', '-q', '--name', Name, UpKeep, 'keep']);
+    Git(Super, ['commit', '-q', '-m', 'add keep']);
+    Git(FDir, ['clone', '-q', '--recurse-submodules', Super, Clone]);
+    CommitFile(Clone + '/keep', 'mine.txt', 'mine');
+    Mine := HeadOf(Clone + '/keep');
+    Dir := Clone + '/.git/modules/' + Name;
+    Tree := Trim(Git(Clone, ['config', '-f', Dir + '/config', 'core.worktree']));
+    Git(Clone, ['config', 'submodule.' + Name + '.active', 'true']);
+    Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+    Git(Super, ['commit', '-q', '-m', 'add lib']);
+    with TStringList.Create do
+    try
+      LineBreak := #10;
+      Add('#!/bin/sh');
+      Add('case " $* " in *" submodule update "*)');
+      Add('  "' + Real + '" config -f "' + Clone + '/.gitmodules" --remove-section submodule.lib');
+      Add('  "' + Real + '" config -f "' + Clone + '/.gitmodules" "submodule.' + Name + '.path" lib');
+      Add('esac');
+      Add('exec "' + Real + '" "$@"');
+      SaveToFile(Wrap + '/git');
+    finally
+      Free;
+    end;
+    AssertEquals(0, FpChmod(Wrap + '/git', &755));
+    Repo := TGittanRepo.Create;
+    try
+      AssertTrue(Repo.Open(Clone));
+      SetGitExe(Wrap + '/git');
+      try
+        AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+      finally
+        SetGitExe(Old);
+      end;
+      AssertEquals(Name + ': its commit', Mine, HeadOf(Clone + '/keep'));
+      AssertEquals(Name + ': its work tree', Tree,
+        Trim(Git(Clone, ['config', '-f', Dir + '/config', 'core.worktree'])));
+      AssertTrue(Name + ': ' + Repo.SubmoduleError,
+        Pos('.gitmodules says something else', Repo.SubmoduleError) > 0);
+      AssertEquals(Name + ': kept', 'lib', PendingSubmodules(Repo.SubmodulePending));
+    finally
+      Repo.Free;
+    end;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the git run between is a shell script');
+end;
+{$ENDIF}
+
+{ A hook of lib fails after its checkout as a pull moves it: an update of
+  the user's finds nothing to do there, and that the hook is not done
+  stays to be told of, which Update of what the pull left does. }
+procedure TSubmodulesTest.TestFailedHookKeptAfterUpdate;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Plan: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  MakeClone(UpLib, Super, Clone);
+  CommitFile(UpLib, 'b.txt', 'second');
+  Git(Super + '/lib', ['pull', '-q']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'move lib']);
+  PutCheckoutHook(Clone, 'lib', 'exit 1');
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    Plan := Repo.SubmodulePending;
+    AssertEquals('noted', 'C', Copy(Plan, 1, 1));
+    AssertTrue(Repo.Error, Repo.UpdateSubmodules(''));
+    AssertEquals('stays', Plan, Repo.PendingAfterUpdate(Plan, ''));
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Plan));
+    AssertEquals('told of', 'lib', Repo.SubmodulesNotRedone);
+    AssertEquals('and done with', '', Repo.SubmodulePending);
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the hook is a shell script');
 end;
 {$ENDIF}
 

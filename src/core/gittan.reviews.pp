@@ -902,7 +902,7 @@ var
   function Tidy(const AText: string): string;
   var
     L: TStringList;
-    T, Last, Quote, Lead, After: string;
+    T, Last, Quote, Lead, After, SetIn: string;
     Fences: TFences;
     k, n, Depth, HeadAt, AfterDepth, LastDepth: integer;
     Broke, Prose, LastProse: boolean;
@@ -979,7 +979,12 @@ var
               if LastDepth > Depth then
                 Result := Result + TrimRight(Lead) + LineEnding;
             end;
-            L[k] := Lead + '**' + Trim(T) + '**';
+            { Set in as it was, which keeps it in the item before it; one
+              that begins the text is in none. }
+            SetIn := '';
+            if Result <> '' then
+              SetIn := Copy(Quote, 1, Length(Quote) - Length(TrimLeft(Quote)));
+            L[k] := Lead + SetIn + '**' + Trim(T) + '**';
             { Code set in after a heading starts its own block; after bold
               text it would go on its paragraph: a blank line between, in
               the quote. }

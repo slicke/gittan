@@ -473,49 +473,154 @@ begin
   Result := APast.Next[AAt];
 end;
 
+type
+  { Where a look through a source from its start is (NextOfCode): the
+    place, the quote of the string or template it is in, #0 for none, and
+    the last place before it that is neither blank nor comment, 0 for
+    none, -1 for the end of a regular expression. }
+  TCodeScan = record
+    At, Last: integer;
+    Quote: char;
+  end;
+
+{ Whether a "/" after what ends at ALast (TCodeScan.Last) begins a regular
+  expression, and does not divide: after nothing, an operator, an opening
+  bracket or a word such as return. After a closing one it is taken to
+  divide, as (a + b) / c. }
+function RegExpAfter(const ASource: string; ALast: integer): boolean;
+const
+  Words: array[0..13] of string = ('return', 'typeof', 'case', 'in', 'of', 'delete', 'void',
+    'throw', 'new', 'else', 'do', 'instanceof', 'yield', 'await');
+var
+  Start: integer;
+begin
+  if ALast <= 0 then
+    Exit(ALast = 0);
+  if ASource[ALast] in [')', ']', '}', '"', '''', '`'] then
+    Exit(False);
+  if not (IsIdentChar(ASource[ALast]) or (ASource[ALast] > #127)) then
+    { After "a++" it divides. }
+    Exit(not ((ASource[ALast] in ['+', '-']) and (ALast > 1) and
+      (ASource[ALast - 1] = ASource[ALast])));
+  Start := ALast;
+  while (Start > 1) and (IsIdentChar(ASource[Start - 1]) or (ASource[Start - 1] > #127)) do
+    Dec(Start);
+  Result := ((Start = 1) or (ASource[Start - 1] <> '.')) and
+    AnsiMatchStr(Copy(ASource, Start, ALast - Start + 1), Words);
+end;
+
+{ The place of the "/" that ends the regular expression that begins at
+  AAt; 0 when the line ends before it, and it is none. One in brackets
+  ([/]) or after a backslash ends nothing. }
+function RegExpEnd(const ASource: string; AAt: integer): integer;
+var
+  InClass: boolean;
+begin
+  InClass := False;
+  Result := AAt + 1;
+  while (Result <= Length(ASource)) and not EolAt(ASource, Result) do
+  begin
+    case ASource[Result] of
+      '\': Inc(Result);
+      '[': InClass := True;
+      ']': InClass := False;
+      '/':
+        if not InClass then
+          Exit;
+    end;
+    Inc(Result);
+  end;
+  Result := 0;
+end;
+
+{ Takes AScan to the next character of ASource that is in no comment and no
+  regular expression, and no quote of a string or template; what is in
+  those is told by Quote. A "//" or "/*" in a string (an address) starts
+  no comment. False at the end. APast is PastBlanks'. }
+function NextOfCode(const ASource: string; var AScan: TCodeScan; var APast: TPastBlanks): boolean;
+var
+  C: char;
+  Close: integer;
+begin
+  while AScan.At < Length(ASource) do
+  begin
+    Inc(AScan.At);
+    C := ASource[AScan.At];
+    case C of
+      '/':
+        if AScan.Quote = #0 then
+        begin
+          if PastBlanks(ASource, AScan.At, APast) > AScan.At then
+          begin
+            AScan.At := PastBlanks(ASource, AScan.At, APast) - 1;
+            Continue;
+          end;
+          Close := 0;
+          if RegExpAfter(ASource, AScan.Last) then
+            Close := RegExpEnd(ASource, AScan.At);
+          if Close > 0 then
+          begin
+            AScan.At := Close;
+            AScan.Last := -1;
+            Continue;
+          end;
+        end;
+      '\':
+        begin
+          { Escaped: no end of the string, and "\/" no start of a comment
+            in a regular expression not known for one. A line's end may be
+            of two characters. }
+          if (AScan.Quote <> #0) and (Copy(ASource, AScan.At + 1, 2) = #13#10) then
+            Inc(AScan.At, 2)
+          else if (AScan.At < Length(ASource)) and ((AScan.Quote <> #0) or
+            (ASource[AScan.At + 1] = '/')) then
+            Inc(AScan.At);
+          Continue;
+        end;
+      '"', '''', '`':
+        if AScan.Quote in [#0, C] then
+        begin
+          if AScan.Quote = #0 then
+            AScan.Quote := C
+          else
+            AScan.Quote := #0;
+          AScan.Last := AScan.At;
+          Continue;
+        end;
+      #10, #13:
+        begin
+          { Only a template goes on: a quote of a regular expression not
+            known for one does no harm past its line. }
+          if AScan.Quote <> '`' then
+            AScan.Quote := #0;
+          Continue;
+        end;
+    end;
+    if (AScan.Quote = #0) and (BlankAt(ASource, AScan.At) = 0) then
+      AScan.Last := AScan.At;
+    Exit(True);
+  end;
+  Result := False;
+end;
+
 { Whether what is at AAt comes after a dot, blanks and comments between
   them or not, but for the last of a spread's three. APast is PastBlanks':
   the dots are found once for the source, from its start, as only from
   there it is known what a comment is: one that ends in a dot makes a
-  member of nothing. A "//" or "/*" in a string starts none, and the dots
-  of a string none either; a template's are taken, as it may have code. }
+  member of nothing. The dots of a string make none either; a template's
+  are taken, as it may have code. }
 function AfterDot(const ASource: string; AAt: integer; var APast: TPastBlanks): boolean;
 var
-  At: integer;
-  Quote: char;
+  Scan: TCodeScan;
 begin
   if APast.Member = nil then
   begin
     SetLength(APast.Member, Length(ASource) + 2);
-    Quote := #0;
-    At := 0;
-    while At < Length(ASource) do
-    begin
-      Inc(At);
-      case ASource[At] of
-        '/':
-          if (Quote = #0) and (PastBlanks(ASource, At, APast) > At) then
-            At := PastBlanks(ASource, At, APast) - 1;
-        '\':
-          { As in TakesPermissions. }
-          if (Quote <> #0) and (Copy(ASource, At + 1, 2) = #13#10) then
-            Inc(At, 2)
-          else if (At < Length(ASource)) and ((Quote <> #0) or (ASource[At + 1] = '/')) then
-            Inc(At);
-        '"', '''', '`':
-          if Quote = #0 then
-            Quote := ASource[At]
-          else if Quote = ASource[At] then
-            Quote := #0;
-        #10, #13:
-          if Quote <> '`' then
-            Quote := #0;
-        '.':
-          if (Quote in [#0, '`']) and not ((At > 2) and (ASource[At - 1] = '.') and
-            (ASource[At - 2] = '.')) then
-            APast.Member[PastBlanks(ASource, At + 1, APast)] := True;
-      end;
-    end;
+    Scan := Default(TCodeScan);
+    while NextOfCode(ASource, Scan, APast) do
+      if (ASource[Scan.At] = '.') and (Scan.Quote in [#0, '`']) and not ((Scan.At > 2) and
+        (ASource[Scan.At - 1] = '.') and (ASource[Scan.At - 2] = '.')) then
+        APast.Member[PastBlanks(ASource, Scan.At + 1, APast)] := True;
   end;
   Result := APast.Member[AAt];
 end;
@@ -651,14 +756,14 @@ end;
   permissions a name of its own. One pass, which keeps for each brace
   still open where its property began and whether it had permissions: a
   large script may have many braces before a "= Gittan". The braces and
-  commas of a comment are none; those of a string count, but a "//" or
-  "/*" in one (an address) starts no comment. APast is PastBlanks'. }
+  commas of a comment or a regular expression are none (NextOfCode);
+  those of a string count. APast is PastBlanks'. }
 function TakesPermissions(const ASource: string; var APast: TPastBlanks): boolean;
 var
   Starts: array of integer;
   Has: array of boolean;
   Depth, At: integer;
-  Quote: char;
+  Scan: TCodeScan;
 
   { Whether the property from AStart up to AEnd is permissions, by that
     name and with a default or not. }
@@ -698,34 +803,11 @@ begin
   Starts := nil;
   Has := nil;
   Depth := 0;
-  Quote := #0;
-  At := 0;
-  while At < Length(ASource) do
+  Scan := Default(TCodeScan);
+  while NextOfCode(ASource, Scan, APast) do
   begin
-    Inc(At);
+    At := Scan.At;
     case ASource[At] of
-      '/':
-        { A brace or a comma in a comment is none, as one closed in a
-          comment before permissions. }
-        if (Quote = #0) and (PastBlanks(ASource, At, APast) > At) then
-          At := PastBlanks(ASource, At, APast) - 1;
-      '\':
-        { Escaped: no end of the string, and "\/" no start of a comment in
-          a regular expression. A line's end may be of two characters. }
-        if (Quote <> #0) and (Copy(ASource, At + 1, 2) = #13#10) then
-          Inc(At, 2)
-        else if (At < Length(ASource)) and ((Quote <> #0) or (ASource[At + 1] = '/')) then
-          Inc(At);
-      '"', '''', '`':
-        if Quote = #0 then
-          Quote := ASource[At]
-        else if Quote = ASource[At] then
-          Quote := #0;
-      #10, #13:
-        { Only a template goes on: a quote of a regular expression, taken
-          for a string, does no harm past its line. }
-        if Quote <> '`' then
-          Quote := #0;
       '{':
       begin
         if Depth = Length(Starts) then

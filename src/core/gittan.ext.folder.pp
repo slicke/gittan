@@ -64,7 +64,7 @@ type
     function Last: THandle;
     procedure Hold(const APart: UnicodeString; AMake: boolean);
     function Query(const AName: UnicodeString): TExtEntries;
-    procedure OpenData(AHandle: THandle; const AName: UnicodeString; AAccess: DWORD;
+    procedure OpenData(AHandle: THandle; const AName: UnicodeString; AAttributes, AAccess: DWORD;
       out AData: THandle);
     {$ELSE}
     FFd: cint;
@@ -907,20 +907,35 @@ end;
   of a cloud folder, which is a reparse point too, has its text only for an
   open that minds it. The name is looked up again for it: a link made of
   the file meanwhile would lead this open elsewhere, so only one of the
-  file looked at is taken. }
+  file looked at is taken. One that was no reparse point (AAttributes) is
+  opened as the link it may be by now, which asks no server of a share it
+  leads to. }
 procedure TExtFolder.OpenData(AHandle: THandle; const AName: UnicodeString;
-  AAccess: DWORD; out AData: THandle);
+  AAttributes, AAccess: DWORD; out AData: THandle);
 var
   Info, Opened: TByHandleFileInformation;
-  Code: DWORD;
+  Code, How, Attributes: DWORD;
 begin
   if not GetFileInformationByHandle(AHandle, Info) then
     Failed;
   if Info.nNumberOfLinks > 1 then
     raise EExtFolder.Create(HardLinked);
-  Code := OpenIn(Last, AName, AAccess, ShareAllButDelete, NtOpen, NtNoFolder, AData);
+  How := NtNoFolder;
+  if AAttributes and ReparseAttr = 0 then
+    How := How or NtOpenLink;
+  Code := OpenIn(Last, AName, AAccess, ShareAllButDelete, NtOpen, How, AData);
   if Code <> 0 then
     raise EExtFolder.CreateCode(Code);
+  try
+    { One that is another reparse point by now would give no text of its
+      own by such an open. }
+    if IsLink(AData, Attributes) or ((How and NtOpenLink <> 0) and
+      (Attributes and ReparseAttr <> 0)) then
+      raise EExtFolder.CreateCode(ERROR_INVALID_NAME);
+  except
+    CloseHandle(AData);
+    raise;
+  end;
   if not GetFileInformationByHandle(AData, Opened) or
     (Opened.dwVolumeSerialNumber <> Info.dwVolumeSerialNumber) or
     (Opened.nFileIndexHigh <> Info.nFileIndexHigh) or
@@ -962,7 +977,7 @@ begin
       raise EExtFolder.CreateCode(ERROR_DIRECTORY);
     if Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
       Exit;
-    OpenData(H, Name, GENERIC_READ, Data);
+    OpenData(H, Name, Attributes, GENERIC_READ, Data);
     try
       Stream := THandleStream.Create(Data);
       try
@@ -1019,7 +1034,7 @@ begin
       Exit(False);
     if IsLink(H, Attributes) then
       raise EExtFolder.CreateCode(ERROR_INVALID_NAME);
-    OpenData(H, Name, Access, Data);
+    OpenData(H, Name, Attributes, Access, Data);
     try
       if not AAppend and not SetEndOfFile(Data) then
         Failed;

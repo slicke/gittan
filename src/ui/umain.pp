@@ -9990,7 +9990,11 @@ begin
   if APath <> FPlainPath then
     FPlainPath := '';
   if APath <> FBinaryPath then
-    FBinaryPath := '';
+    FBinaryPath := ''
+  { Text by now, but asked to be seen as binary; one in conflict has no
+    Show as Text to go back by. }
+  else if (i >= 0) and (FStats[i].Kind <> ckConflict) then
+    Binary := True;
   { Before the diff is read: a write meanwhile makes the stamp an older
     one's, and a jump to a line reads the changes again. }
   FFileStamp := ShownFileStamp(IncludeTrailingPathDelimiter(FRepo.Root) +
@@ -10045,7 +10049,7 @@ begin
   if i >= 0 then
   begin
     FHeader.SetFile(APath, StatIcon(FStats[i]));
-    FHeader.SetCounts(FStats[i].Added, FStats[i].Deleted, FStats[i].Binary);
+    FHeader.SetCounts(FStats[i].Added, FStats[i].Deleted, FStats[i].Binary or Binary);
     FHeader.SetStage(FStats[i].Staged, FStats[i].Unstaged);
     if FDecoded <> '' then
     begin
