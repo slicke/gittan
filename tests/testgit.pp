@@ -158,6 +158,7 @@ type
     procedure TestFileChangesLoneCR;
     procedure TestDecodedChanges;
     procedure TestDecodedUnborn;
+    procedure TestDecodedLfsGone;
     procedure TestFileFingerprint;
     procedure TestFileStatStamp;
     procedure TestKernelLinkTarget;
@@ -6647,6 +6648,61 @@ begin
     Lines.Free;
   end;
 end;
+
+{ A Git LFS object that goes between the look at its size and the read
+  leaves the pointer, which is no text of the file. }
+procedure TGitRepoTest.TestDecodedLfsGone;
+{$ifdef unix}
+const
+  Oid = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+var
+  Lines: TStringList;
+  Enc, Real, Old, Obj, Wrap: string;
+begin
+  MakeHistory;
+  WriteFile('w.txt', 'version https://git-lfs.github.com/spec/v1'#10'oid sha256:' + Oid +
+    #10'size 6'#10);
+  Commit('pointer');
+  WriteFile('w.txt', #$FF#$FE'a'#0'b'#0#10#0);
+  AssertTrue(FRepo.Open(FDir));
+  Obj := FRepo.LfsObjectFile(Oid);
+  ForceDirectories(ExtractFileDir(Obj));
+  Lines := TStringList.Create;
+  try
+    Lines.LineBreak := #10;
+    Lines.Text := 'hello';
+    Lines.SaveToFile(Obj);
+    AssertTrue('there: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    AssertEquals('-hello|+ab|', Joined(Lines));
+    Real := FileSearch('git', GetEnvironmentVariable('PATH'));
+    Wrap := IncludeTrailingPathDelimiter(FDir) + 'gitwrap';
+    Lines.Clear;
+    Lines.Add('#!/bin/sh');
+    { The first reads the pointer for the size. }
+    Lines.Add('case " $* " in *" cat-file blob "*)');
+    Lines.Add('  if [ -e "' + Wrap + '-asked" ]; then rm -f "' + Obj + '"; fi');
+    Lines.Add('  touch "' + Wrap + '-asked" ;;');
+    Lines.Add('esac');
+    Lines.Add('exec "' + Real + '" "$@"');
+    Lines.SaveToFile(Wrap);
+    AssertEquals(0, FpChmod(Wrap, &755));
+    Old := GitExe;
+    SetGitExe(Wrap);
+    try
+      AssertFalse('gone', FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    finally
+      SetGitExe(Old);
+    end;
+    AssertFalse('the object', FileExists(Obj));
+  finally
+    Lines.Free;
+  end;
+end;
+{$else}
+begin
+  Ignore('the git run between is a shell script');
+end;
+{$endif}
 
 { Before the first commit every file is new. }
 procedure TGitRepoTest.TestDecodedUnborn;

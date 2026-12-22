@@ -427,10 +427,12 @@ type
   { For each place in a source, where what is no blank and no comment
     comes next: the place itself when it is neither; and whether a dot
     comes before that place, with no more than blanks and comments between
-    them (AfterDot). }
+    them (AfterDot); and, in brackets or not, where the "/" is that ends a
+    regular expression that has come so far, 0 for none (RegExpEnd). }
   TPastBlanks = record
     Next: array of integer;
     Member: array of boolean;
+    Close: array[boolean] of array of integer;
   end;
 
 { APast of ASource, made when it is asked for the first time and kept by
@@ -477,17 +479,19 @@ type
   { Where a look through a source from its start is (NextOfCode): the
     place, the quote of the string or template it is in, #0 for none, and
     the last place before it that is neither blank nor comment, 0 for
-    none, -1 for the end of a regular expression. }
+    none, -1 for the end of a regular expression; and the last such place
+    before the word that ends there. }
   TCodeScan = record
-    At, Last: integer;
+    At, Last, Before: integer;
     Quote: char;
   end;
 
 { Whether a "/" after what ends at ALast (TCodeScan.Last) begins a regular
   expression, and does not divide: after nothing, an operator, an opening
-  bracket or a word such as return. After a closing one it is taken to
-  divide, as (a + b) / c. }
-function RegExpAfter(const ASource: string; ALast: integer): boolean;
+  bracket or a word such as return, which after the dot of a member at
+  ABefore (TCodeScan.Before) is a name. After a closing one it is taken
+  to divide, as (a + b) / c. }
+function RegExpAfter(const ASource: string; ALast, ABefore: integer): boolean;
 const
   Words: array[0..13] of string = ('return', 'typeof', 'case', 'in', 'of', 'delete', 'void',
     'throw', 'new', 'else', 'do', 'instanceof', 'yield', 'await');
@@ -505,32 +509,44 @@ begin
   Start := ALast;
   while (Start > 1) and (IsIdentChar(ASource[Start - 1]) or (ASource[Start - 1] > #127)) do
     Dec(Start);
-  Result := ((Start = 1) or (ASource[Start - 1] <> '.')) and
+  Result := ((ABefore <= 0) or (ASource[ABefore] <> '.')) and
     AnsiMatchStr(Copy(ASource, Start, ALast - Start + 1), Words);
 end;
 
 { The place of the "/" that ends the regular expression that begins at
   AAt; 0 when the line ends before it, and it is none. One in brackets
-  ([/]) or after a backslash ends nothing. }
-function RegExpEnd(const ASource: string; AAt: integer): integer;
+  ([/]) or after a backslash ends nothing. The ends are found once for
+  the source, in one pass from its end, as a line may have very many that
+  begin and none that ends. }
+function RegExpEnd(const ASource: string; AAt: integer; var APast: TPastBlanks): integer;
 var
+  i, Len: integer;
   InClass: boolean;
 begin
-  InClass := False;
-  Result := AAt + 1;
-  while (Result <= Length(ASource)) and not EolAt(ASource, Result) do
+  if APast.Close[False] = nil then
   begin
-    case ASource[Result] of
-      '\': Inc(Result);
-      '[': InClass := True;
-      ']': InClass := False;
-      '/':
-        if not InClass then
-          Exit;
-    end;
-    Inc(Result);
+    Len := Length(ASource);
+    for InClass in boolean do
+      SetLength(APast.Close[InClass], Len + 3);
+    for i := Len downto 1 do
+      if not EolAt(ASource, i) then
+        for InClass in boolean do
+          case ASource[i] of
+            '\':
+              if (i < Len) and not EolAt(ASource, i + 1) then
+                APast.Close[InClass][i] := APast.Close[InClass][i + 2];
+            '[': APast.Close[InClass][i] := APast.Close[True][i + 1];
+            ']': APast.Close[InClass][i] := APast.Close[False][i + 1];
+            '/':
+              if InClass then
+                APast.Close[InClass][i] := APast.Close[InClass][i + 1]
+              else
+                APast.Close[InClass][i] := i;
+            else
+              APast.Close[InClass][i] := APast.Close[InClass][i + 1];
+          end;
   end;
-  Result := 0;
+  Result := APast.Close[False][AAt + 1];
 end;
 
 { Takes AScan to the next character of ASource that is in no comment and no
@@ -541,6 +557,12 @@ function NextOfCode(const ASource: string; var AScan: TCodeScan; var APast: TPas
 var
   C: char;
   Close: integer;
+
+  function InWord(AChar: char): boolean;
+  begin
+    Result := IsIdentChar(AChar) or (AChar > #127);
+  end;
+
 begin
   while AScan.At < Length(ASource) do
   begin
@@ -556,8 +578,8 @@ begin
             Continue;
           end;
           Close := 0;
-          if RegExpAfter(ASource, AScan.Last) then
-            Close := RegExpEnd(ASource, AScan.At);
+          if RegExpAfter(ASource, AScan.Last, AScan.Before) then
+            Close := RegExpEnd(ASource, AScan.At, APast);
           if Close > 0 then
           begin
             AScan.At := Close;
@@ -597,7 +619,12 @@ begin
         end;
     end;
     if (AScan.Quote = #0) and (BlankAt(ASource, AScan.At) = 0) then
+    begin
+      if (AScan.Last <> AScan.At - 1) or (AScan.Last = 0) or not InWord(C) or
+        not InWord(ASource[AScan.Last]) then
+        AScan.Before := AScan.Last;
       AScan.Last := AScan.At;
+    end;
     Exit(True);
   end;
   Result := False;

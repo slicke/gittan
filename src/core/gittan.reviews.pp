@@ -590,11 +590,15 @@ type
   { What FencedLine keeps from one line to the next: the fence open, ''
     for none; the quotes and the items of lists that are open, the inmost
     last, 0 for a quote and for an item how far in its text is from where
-    it is; and how many quotes the line is in, before any item. }
+    it is; and how many quotes the line is in, before any item. Of a line
+    that is no code by a fence, Rest is its text inside those, and Begins
+    whether one of them begins on it. }
   TFences = record
     Open: string;
     Depth: integer;
     Boxes: array of integer;
+    Rest: string;
+    Begins: boolean;
   end;
 
 { AText, which starts at the column AAt of its line, with the tabs it
@@ -679,11 +683,15 @@ begin
   end;
   AFences.Open := '';
   SetLength(AFences.Boxes, n);
+  AFences.Begins := False;
   { And those it begins: an item may start right after the marker of
     another ("- - text"), and a quote after one ("- > text"). }
   repeat
     if CutQuote(Text, At) then
-      AFences.Boxes := Concat(AFences.Boxes, [0])
+    begin
+      AFences.Begins := True;
+      AFences.Boxes := Concat(AFences.Boxes, [0]);
+    end
     else
     begin
       T := TrimLeft(Text);
@@ -693,6 +701,7 @@ begin
       Next := ItemText(T, At + n, Rest, RestAt);
       if Next = 0 then
         Break;
+      AFences.Begins := True;
       AFences.Boxes := Concat(AFences.Boxes, [Next - At]);
       Text := StringOfChar(' ', RestAt - Next) + Rest;
       At := Next;
@@ -701,6 +710,7 @@ begin
   AFences.Depth := 0;
   while (AFences.Depth < Length(AFences.Boxes)) and (AFences.Boxes[AFences.Depth] = 0) do
     Inc(AFences.Depth);
+  AFences.Rest := Text;
   AFences.Open := FenceOf(Text);
   Result := AFences.Open <> '';
 end;
@@ -886,12 +896,20 @@ const
     'source', 'dd', 'dl');
 var
   Lines: TStringList;
-  Out, Summary, Href, Tag, Name, S: string;
+  Out, Summary, Href, Tag, Name, S, Inner: string;
   Fences: TFences;
-  i, p, q, Depth: integer;
-  InComment, InSummary, Closing, InBadge, AfterPicture: boolean;
+  i, p, q, Depth, Ticks: integer;
+  InComment, InSummary, InText, Closing, InBadge, AfterPicture: boolean;
   { The parts of the <details> blocks open, innermost last. }
   Open: array of integer;
+
+  { How many ` follow each other in AText from AAt. }
+  function RunAt(const AText: string; AAt: integer): integer;
+  begin
+    Result := 0;
+    while (AAt + Result <= Length(AText)) and (AText[AAt + Result] = '`') do
+      Inc(Result);
+  end;
 
   function IsIn(const AName: string; const AList: array of string): boolean;
   var
@@ -1106,6 +1124,7 @@ begin
   Fences := Default(TFences);
   Depth := 0;
   InComment := False;
+  InText := False;
   InSummary := False;
   InBadge := False;
   AfterPicture := False;
@@ -1119,7 +1138,23 @@ begin
       if not InComment and FencedLine(S, Fences) then
       begin
         Emit(S + LineEnding);
+        InText := False;
         Continue;
+      end;
+      { So is code set in by four columns, which goes on no paragraph. }
+      if not InComment and not InSummary then
+      begin
+        Inner := TrimLeft(Fences.Rest);
+        if Inner = '' then
+          InText := False
+        else if (Length(Fences.Rest) - Length(Inner) >= 4) and (Fences.Begins or not InText) then
+        begin
+          Emit(S + LineEnding);
+          InText := False;
+          Continue;
+        end
+        else
+          InText := not HeadingOrRule(Inner);
       end;
       p := 1;
       while p <= Length(S) do
@@ -1142,19 +1177,21 @@ begin
           Inc(p, 4);
           Continue;
         end;
-        { A code span, as it is. }
+        { A code span, as it is: it ends at as many ` as it begins with.
+          Several that nothing ends begin none; the text after one alone
+          is left, as the span may end on a later line. }
         if S[p] = '`' then
         begin
-          q := p + 1;
-          while (q <= Length(S)) and (S[q] <> '`') do
-            Inc(q);
-          if q > Length(S) then
-          begin
-            Emit(Copy(S, p, MaxInt));
-            Break;
-          end;
-          Emit(Copy(S, p, q - p + 1));
-          p := q + 1;
+          Ticks := RunAt(S, p);
+          q := p + Ticks;
+          while (q <= Length(S)) and ((S[q] <> '`') or (RunAt(S, q) <> Ticks)) do
+            Inc(q, Max(1, RunAt(S, q)));
+          if q <= Length(S) then
+            Inc(q, Ticks)
+          else if Ticks > 1 then
+            q := p + Ticks;
+          Emit(Copy(S, p, q - p));
+          p := q;
           Continue;
         end;
         if S[p] <> '<' then

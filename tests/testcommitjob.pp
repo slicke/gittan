@@ -37,6 +37,7 @@ type
     procedure TestStopPush;
     procedure TestRemoteJobProgress;
     procedure TestPullJobChecksCheckout;
+    procedure TestSubmoduleJobKeepsPlan;
     procedure TestTerminalText;
     procedure TestTransferProgress;
   end;
@@ -420,6 +421,31 @@ begin
     AssertEquals('what it was of', Branch, Job.Checkout);
   finally
     Job.Free;
+  end;
+end;
+
+{ An update of submodules in a repository that does not open leaves all
+  a pull left to do, by either of the two it is given. }
+procedure TCommitJobTest.TestSubmoduleJobKeepsPlan;
+var
+  Job: TGittanRemoteJob;
+  Again: boolean;
+begin
+  for Again in boolean do
+  begin
+    Job := TGittanRemoteJob.Create(FDir + PathDelim + 'gone', rkSubmoduleUpdate);
+    try
+      Job.OnDone := @JobDone;
+      if Again then
+        Job.Pending := 'left'
+      else
+        Job.Planned := 'left';
+      RunJob(Job);
+      AssertFalse('not updated', Job.Ok);
+      AssertEquals('all of it left', 'left', Job.SubmodulePending);
+    finally
+      Job.Free;
+    end;
   end;
 end;
 

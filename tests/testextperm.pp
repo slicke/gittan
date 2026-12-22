@@ -610,6 +610,17 @@ begin
   AssertEquals('nor after a bracket', '', ExtUnaskedUses(
     'const a = (b) / c, d = `${a / 2}/`; const {/* } */ permissions} = Gittan;'#10 +
     'if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('nor after a member of a word''s name', '', ExtUnaskedUses(
+    'const a = b. return / c, s = `/`, {/* } */ permissions} = Gittan;'#10 +
+    'if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  { Very many that begin on one line, and none that ends. }
+  Big := '';
+  for i := 1 to 100000 do
+    Big := Big + 'return / [ ';
+  Start := GetTickCount64;
+  AssertEquals('', ExtUnaskedUses(Big, []));
+  AssertTrue('regular expressions took ' + IntToStr(GetTickCount64 - Start) + ' ms',
+    GetTickCount64 - Start < 5000);
   AssertEquals('a quote in a comment opens no string', '', ExtUnaskedUses(
     '/* it''s ` */ const { /* } */ permissions } = Gittan;' +
     ' if (permissions.has("net")) Gittan.net.fetch(u);', []));

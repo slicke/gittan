@@ -382,6 +382,16 @@ begin
   AssertEquals('in an item in a quote in one', '1. > - ~~~'#10'   >   # literal'#10'   >   ~~~',
     StringReplace(CommentMarkdown('1. > - ~~~'#10'   >   # literal'#10'   >   ~~~'),
     LineEnding, #10, [rfReplaceAll]));
+  AssertEquals('code set in by a tab', #9'```'#10#9'<details>literal</details>'#10#9'```',
+    StringReplace(CommentMarkdown(#9'```'#10#9'<details>literal</details>'#10#9'```'),
+    LineEnding, #10, [rfReplaceAll]));
+  AssertEquals('and in an item', '- a'#10#10'      <br/><b>',
+    StringReplace(CommentMarkdown('- a'#10#10'      <br/><b>'), LineEnding, #10, [rfReplaceAll]));
+  AssertEquals('a paragraph goes on', 'text'#10'    [a](u)',
+    StringReplace(CommentMarkdown('text'#10'    <a href="u">a</a>'), LineEnding, #10, [rfReplaceAll]));
+  AssertEquals('a span of three', '```a`<details>literal</details>```',
+    CommentMarkdown('```a`<details>literal</details>```'));
+  AssertEquals('two that end nowhere', '``a [b](u)', CommentMarkdown('``a <a href="u">b</a>'));
   AssertEquals('closing ones go', '**Heading**', CommentMarkdown('# Heading ###'));
   AssertEquals('a tab is code', #9'print(1)', CommentMarkdown(#9'print(1)'));
   P := SplitQuotes(CommentParts('>     literal'#10'Outside'));

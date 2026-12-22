@@ -382,8 +382,7 @@ type
       out AOutput: string; const AIndexFile: string = ''): boolean;
     function ResetToWorkTree(const ATarget: string): boolean;
     function RunRemote(const AArgs: array of string; ACancellable: boolean = True;
-      const AIndexFile: string = ''; const AConfigDir: string = '';
-      const AMore: TStringArray = nil): boolean;
+      const AIndexFile: string = ''; const AConfigDir: string = ''): boolean;
     function StoredSize(const APath, ARef: string; out ASize: int64): boolean;
     function LfsPointerAt(const APath, ARef: string; AStoredSize: int64; out AOid: string;
       out ASize: int64): boolean;
@@ -3368,6 +3367,44 @@ begin
     Result := ParseIssueTrackerConfig('');
 end;
 
+{ The config file of the repository at ADir, a linked work tree's too. }
+function ConfigFileOf(const ADir: string; out AFile, AError: string): boolean;
+begin
+  Result := RunGitIn(ADir, ['rev-parse', '--git-path', 'config'], AFile, AError);
+  if not Result then
+    Exit;
+  AFile := SetDirSeparators(Trim(AFile));
+  if (AFile = '') or not ((AFile[1] in ['/', '\']) or
+    ((Length(AFile) > 1) and (AFile[2] = ':'))) then
+    AFile := IncludeTrailingPathDelimiter(ADir) + AFile;
+end;
+
+{ Makes ALock as git makes its lock files, only when there is none
+  (O_EXCL, CREATE_NEW), so it is held by one process at a time; tried for
+  a second and a half. The caller closes AHandle and deletes it. }
+function MakeLockFile(const ALock: string; out AHandle: THandle): boolean;
+const
+  GenericWrite = $40000000;
+  CreateNew = 1;
+var
+  Tries: integer;
+begin
+  Tries := 0;
+  repeat
+    {$IFDEF WINDOWS}
+    AHandle := CreateFileW(PWideChar(UTF8Decode(ALock)), GenericWrite, 0, nil, CreateNew, 0, 0);
+    {$ELSE}
+    AHandle := THandle(FpOpen(ALock, O_WRONLY or O_CREAT or O_EXCL, &666));
+    {$ENDIF}
+    Result := AHandle <> THandle(-1);
+    if Result then
+      Exit;
+    Inc(Tries);
+    if Tries < 10 then
+      Sleep(150);
+  until Tries = 10;
+end;
+
 { An empty value cannot go to git config as an argument: RunTool
   refuses an empty one on Unix, where TProcess would end the argument
   list there and git config would read the key instead. The key is
@@ -3399,12 +3436,9 @@ begin
   { --unset-all exits with 5 when the key is not there. }
   RunGitIn(ARoot, ['config', '--local', '--unset-all', AKey], Output, AError);
   AError := '';
-  Result := RunGitIn(ARoot, ['rev-parse', '--git-path', 'config'], Path, AError);
+  Result := ConfigFileOf(ARoot, Path, AError);
   if not Result then
     Exit;
-  Path := SetDirSeparators(Trim(Path));
-  if (Path = '') or not ((Path[1] in ['/', '\']) or ((Length(Path) > 1) and (Path[2] = ':'))) then
-    Path := IncludeTrailingPathDelimiter(ARoot) + Path;
   try
     F := TFileStream.Create(Path, fmOpenReadWrite or fmShareDenyWrite);
     try
@@ -4008,12 +4042,8 @@ end;
   it, before the lock is taken away; the target found as the lock was
   taken is the one read and written, whatever the link says later. }
 function TGittanRepo.LockIndex: boolean;
-const
-  GenericWrite = $40000000;
-  CreateNew = 1;
 var
   Lock: string;
-  Tries: integer;
 begin
   Result := False;
   if FIndexLocked then
@@ -4025,21 +4055,7 @@ begin
     Exit;
   FLockLeft := '';
   Lock := FIndexTarget + '.lock';
-  Tries := 0;
-  repeat
-    {$IFDEF WINDOWS}
-    FIndexLock := CreateFileW(PWideChar(UTF8Decode(Lock)), GenericWrite, 0, nil, CreateNew,
-      0, 0);
-    {$ELSE}
-    FIndexLock := THandle(FpOpen(Lock, O_WRONLY or O_CREAT or O_EXCL, &666));
-    {$ENDIF}
-    FIndexLocked := FIndexLock <> THandle(-1);
-    if FIndexLocked then
-      Break;
-    Inc(Tries);
-    if Tries < 10 then
-      Sleep(150);
-  until Tries = 10;
+  FIndexLocked := MakeLockFile(Lock, FIndexLock);
   if not FIndexLocked then
   begin
     FError := 'Unable to create ''' + Lock + ''': another git process seems to be running ' +
@@ -7282,10 +7298,9 @@ begin
 end;
 
 { With NoVerify a push gets --no-verify right after the command. AConfigDir
-  is the repository whose config says how ssh is run, '' for this one,
-  and AMore are variables set besides ("NAME=value"). }
+  is the repository whose config says how ssh is run, '' for this one. }
 function TGittanRepo.RunRemote(const AArgs: array of string; ACancellable: boolean;
-  const AIndexFile, AConfigDir: string; const AMore: TStringArray): boolean;
+  const AIndexFile, AConfigDir: string): boolean;
 var
   Asked: TGittanCancelEvent;
   Output, Err: string;
@@ -7307,7 +7322,6 @@ begin
     Environment := RemoteEnvironment(IsPush)
   else
     Environment := RemoteEnvironmentIn(AConfigDir, 0, IsPush, FAsk);
-  Environment := Concat(Environment, AMore);
   Result := (FRoot <> '') and RunGitEnv(FRoot, Args, Environment, Output, Err,
     AIndexFile, FOnOutput, Asked);
   if not Result then
@@ -8160,12 +8174,46 @@ end;
 { Only a submodule that another commit is recorded for after the pull, or
   that it added, is to be updated, so with the same gitlinks before and
   after there is nothing to do, nor to read. }
+procedure AddPath(var AList: string; const APath: string); forward;
+
 function TGittanRepo.Pull(AMode: TGittanPullMode; out ADiverged: boolean): boolean;
 var
-  AtRecorded, Hashes, Known, Recorded, KnownAfter, RecordedAfter: TStringList;
+  AtRecorded, Hashes, Known, Recorded, KnownAfter, RecordedAfter, InHead, HeadHashes: TStringList;
   Items: TSubmoduleStatuses;
-  HadModules, HasSubmodules, LinksRead, Clashed: boolean;
+  HadModules, HasSubmodules, LinksRead, HeadRead, Clashed: boolean;
   Err, Why: string;
+
+  { Those the pull recorded another commit for, checked out where they were
+    before it, which another program has put back in the index since: that
+    is left as it is, and told of. The index is as before the pull there,
+    so nothing else shows it. }
+  procedure NotePutBack;
+  var
+    Now, NowHashes: TStringList;
+    i, h, n, k: integer;
+  begin
+    Now := TStringList.Create;
+    NowHashes := TStringList.Create;
+    try
+      Now.CaseSensitive := True;
+      if not HeadRead or not HeadGitlinks(FRoot, Now, NowHashes) then
+        Exit;
+      for i := 0 to AtRecorded.Count - 1 do
+      begin
+        h := InHead.IndexOf(AtRecorded[i]);
+        n := Now.IndexOf(AtRecorded[i]);
+        k := KnownAfter.IndexOf(AtRecorded[i]);
+        if (h >= 0) and (n >= 0) and (k >= 0) and (NowHashes[n] <> HeadHashes[h]) and
+          (RecordedAfter[k] = Hashes[i]) and (NowHashes[n] <> Hashes[i]) and
+          (Pos(#0 + AtRecorded[i] + #0, #0 + FSubmodulesStale + #0) = 0) then
+          AddPath(FSubmodulesStale, AtRecorded[i]);
+      end;
+    finally
+      NowHashes.Free;
+      Now.Free;
+    end;
+  end;
+
 begin
   ADiverged := False;
   FSubmoduleError := '';
@@ -8180,9 +8228,13 @@ begin
   Recorded := TStringList.Create;
   KnownAfter := TStringList.Create;
   RecordedAfter := TStringList.Create;
+  InHead := TStringList.Create;
+  HeadHashes := TStringList.Create;
   try
     AtRecorded.CaseSensitive := True;
     Known.CaseSensitive := True;
+    KnownAfter.CaseSensitive := True;
+    InHead.CaseSensitive := True;
     { Also with the file deleted in the work tree alone: git goes by the
       index's then, and the pull moves the submodules all the same. }
     HadModules := HasModules(FRoot);
@@ -8190,12 +8242,16 @@ begin
     HasSubmodules := HadModules and ReadSubmodules(FRoot, Items, Known, Err);
     if HasSubmodules then
       TakeAtRecorded(Items, AtRecorded, Hashes);
+    HeadRead := HasSubmodules and HeadGitlinks(FRoot, InHead, HeadHashes);
     Result := PullOnly(AMode, ADiverged, Clashed);
     if not (Result or Clashed) or not HasModules(FRoot) then
       Exit;
     if LinksRead and IndexGitlinks(FRoot, KnownAfter, RecordedAfter) and
       KnownAfter.Equals(Known) and RecordedAfter.Equals(Recorded) then
+    begin
+      NotePutBack;
       Exit;
+    end;
     { Without the state before, every submodule not initialized would
       pass for one the pull added, and one the user moved for one it
       moved: none is touched, and the user told. }
@@ -8224,7 +8280,10 @@ begin
         Err := 'git submodule update failed.';
       FSubmoduleError := Err;
     end;
+    NotePutBack;
   finally
+    HeadHashes.Free;
+    InHead.Free;
     RecordedAfter.Free;
     KnownAfter.Free;
     Recorded.Free;
@@ -8249,7 +8308,6 @@ const
   pattern that takes "abc" along. With ANoteOnly nothing is updated and
   what would have been is noted to be done. }
 function JoinRel(const ARel, APath: string): string; forward;
-procedure AddPath(var AList: string; const APath: string); forward;
 
 function TGittanRepo.FollowSubmodules(const ARel: string; AAtRecorded, AHashes,
   AKnown: TStrings; ADepth: integer; ANoteOnly: boolean): boolean;
@@ -8774,52 +8832,79 @@ begin
   Result := True;
 end;
 
-{ Puts ASettings of SetUpSettings into the config of ADir. A URL that has
-  come there since is the user's, and all stays as it is; so does an
-  update setting. AWritten is what it put there, for UndoSetUp. False,
-  with git's reason in AError, when it cannot be written. }
+{ Puts ASettings of SetUpSettings into the config of ADir, under the lock
+  git's own writers take: a URL that has come there since is the user's,
+  and all stays as it is, so does an update setting, and none can come in
+  between the look and the write. All of it goes in at once or none does.
+  False, with the reason in AError, when it cannot be written. }
 function WriteSetUp(const ADir: string; const ASettings: TStringArray;
-  out AWritten: TStringArray; out AError: string): boolean;
+  out AError: string): boolean;
 var
-  Output: string;
+  Output, Target, Lock, Temp: string;
+  Held: THandle;
+  Mode: integer;
+  {$IFNDEF WINDOWS}
+  Info: Stat;
+  {$ENDIF}
   i: integer;
 begin
-  AWritten := nil;
   AError := '';
-  { The URL is the last. }
-  if (ASettings = nil) or
-    RunGitIn(ADir, ['config', '--get', ASettings[High(ASettings) - 1]], Output, AError) then
+  if ASettings = nil then
     Exit(True);
-  i := 0;
-  while i < High(ASettings) do
+  Result := ConfigFileOf(ADir, Target, AError);
+  if not Result then
+    Exit;
+  { Beside the file a link leads to, as git has it. }
+  Target := ThroughLinks(Target);
+  Lock := Target + '.lock';
+  if not MakeLockFile(Lock, Held) then
   begin
-    if not RunGitIn(ADir, ['config', '--get', ASettings[i]], Output, AError) then
-    begin
-      if not RunGitIn(ADir, ['config', ASettings[i], ASettings[i + 1]], Output, AError) then
-        Exit(False);
-      AWritten := Concat(AWritten, [ASettings[i], ASettings[i + 1]]);
-    end;
-    Inc(i, 2);
+    AError := 'Unable to create ''' + Lock + ''': another git process seems to be writing ' +
+      'the config of this repository.';
+    Exit(False);
   end;
-  Result := True;
-end;
-
-{ Takes AWritten of WriteSetUp out of the config of ADir again, for a
-  submodule that was not checked out after all: a later pull that brings
-  another URL for it would take what is there for the user's own. One
-  changed since stays. }
-procedure UndoSetUp(const ADir: string; const AWritten: TStringArray);
-var
-  Output, Err: string;
-  i: integer;
-begin
-  i := 0;
-  while i < High(AWritten) do
-  begin
-    if RunGitIn(ADir, ['config', '--local', '--get', AWritten[i]], Output, Err) and
-      (Trim(Output) = AWritten[i + 1]) then
-      RunGitIn(ADir, ['config', '--local', '--unset', AWritten[i]], Output, Err);
-    Inc(i, 2);
+  Temp := TempFileName('gittan-config-');
+  try
+    { The URL is the last. }
+    if RunGitIn(ADir, ['config', '--get', ASettings[High(ASettings) - 1]], Output, AError) then
+      Exit(True);
+    try
+      Mode := &644;
+      {$IFNDEF WINDOWS}
+      if FpStat(Target, Info) = 0 then
+        Mode := Info.st_mode and &777;
+      {$ENDIF}
+      Result := WriteFileReplacing(Temp, ReadFileBytes(Target), &600);
+      i := 0;
+      while Result and (i < High(ASettings)) do
+      begin
+        if not RunGitIn(ADir, ['config', '--get', ASettings[i]], Output, AError) then
+          Result := RunGitIn(ADir, ['config', '-f', Temp, ASettings[i], ASettings[i + 1]],
+            Output, AError);
+        Inc(i, 2);
+      end;
+      if Result then
+      begin
+        Result := WriteFileReplacing(Target, ReadFileBytes(Temp), Mode);
+        {$IFNDEF WINDOWS}
+        { What the umask took. }
+        if Result then
+          FpChmod(Target, Mode);
+        {$ENDIF}
+      end;
+      if not Result and (AError = '') then
+        AError := 'Cannot write ' + Target + '.';
+    except
+      on E: Exception do
+      begin
+        AError := E.Message;
+        Result := False;
+      end;
+    end;
+  finally
+    SysUtils.DeleteFile(Temp);
+    FileClose(Held);
+    SysUtils.DeleteFile(Lock);
   end;
 end;
 
@@ -9098,62 +9183,61 @@ begin
   end;
 end;
 
-{ The settings by which a git run takes the submodule AName, at APath in
-  ADir, alone for active, whatever the config says of the others: AArgs
-  before the command, and AEnv, which takes a name with a "=", as -c does
-  not, and as many as there are, where a command line has its limit on
-  Windows. A git before 2.31 knows no such variables and gets -c: AName
-  with a "=" is left to the config there. ASettings (SetUpSettings) are
-  given to it as well. False when the config cannot be read. }
+{ Writes AFile, a config that has a git run take the submodule AName, at
+  APath in ADir, alone for active, whatever the config of ADir says of the
+  others, and gives it ASettings (SetUpSettings). It is included on the
+  command line (include.path), which goes before the config and takes
+  what -c does not: a name with a "=", and as many as there are, where a
+  command line has its limit on Windows. False when the config cannot be
+  read or AFile not written. }
 function ActiveAlone(const ADir, AName, APath: string; const ASettings: TStringArray;
-  out AArgs, AEnv: TStringArray): boolean;
+  const AFile: string): boolean;
 const
   Prefix = 'submodule.';
   Suffix = '.active';
 var
-  Output, Err, Version, Key: string;
-  Major, Minor, Count, Status, i: integer;
-  ByEnv: boolean;
+  Output, Err, Key, Name, Text: string;
+  Status, i: integer;
 
+  function Quoted(const AText: string): string;
+  begin
+    Result := StringReplace(AText, '\', '\\', [rfReplaceAll]);
+    Result := '"' + StringReplace(Result, '"', '\"', [rfReplaceAll]) + '"';
+  end;
+
+  { A line break has its escape in a value; a name has none. }
   procedure Put(const AKey, AValue: string);
   begin
-    if ByEnv then
-    begin
-      AEnv := Concat(AEnv, ['GIT_CONFIG_KEY_' + IntToStr(Count) + '=' + AKey,
-        'GIT_CONFIG_VALUE_' + IntToStr(Count) + '=' + AValue]);
-      Inc(Count);
-    end
-    else if Pos('=', AKey) = 0 then
-      AArgs := Concat(AArgs, ['-c', AKey + '=' + AValue]);
+    Text := Text + #9 + AKey + ' = ' + StringReplace(Quoted(AValue), #10, '\n',
+      [rfReplaceAll]) + #10;
   end;
 
 begin
-  AArgs := nil;
-  AEnv := nil;
   { 1 for none set. }
   Result := RunGitStatus(ADir, ['config', '-z', '--name-only', '--get-regexp',
     '^submodule\..*\.active$'], [], Output, Err, '', nil, nil, '', Status) and
     (LogStatus(True, Status) in [0, 1]);
   if not Result then
     Exit;
-  ByEnv := GitVersion(Version, Major, Minor) and ((Major > 2) or (Major = 2) and (Minor >= 31));
-  if (Pos('=', AName) > 0) and not ByEnv then
-    Exit;
-  { After those the environment has already. }
-  Count := StrToIntDef(EnvironmentVariable('GIT_CONFIG_COUNT'), 0);
-  Put(Prefix + AName + Suffix, 'true');
+  Text := '[submodule]'#10;
+  Put('active', ':(exclude,literal)' + APath);
+  for Key in Output.Split([#0], TStringSplitOptions.ExcludeEmpty) do
+  begin
+    Name := Copy(Key, Length(Prefix) + 1, Length(Key) - Length(Prefix) - Length(Suffix));
+    if Name = AName then
+      Continue;
+    Text := Text + '[submodule ' + Quoted(Name) + ']'#10;
+    Put('active', 'false');
+  end;
+  Text := Text + '[submodule ' + Quoted(AName) + ']'#10;
+  Put('active', 'true');
   i := 0;
   while i < High(ASettings) do
   begin
-    Put(ASettings[i], ASettings[i + 1]);
+    Put(Copy(ASettings[i], LastDelimiter('.', ASettings[i]) + 1, MaxInt), ASettings[i + 1]);
     Inc(i, 2);
   end;
-  AArgs := Concat(AArgs, ['-c', 'submodule.active=:(exclude,literal)' + APath]);
-  for Key in Output.Split([#0], TStringSplitOptions.ExcludeEmpty) do
-    if Key <> Prefix + AName + Suffix then
-      Put(Key, 'false');
-  if AEnv <> nil then
-    AEnv := Concat(AEnv, ['GIT_CONFIG_COUNT=' + IntToStr(Count)]);
+  Result := WriteFileReplacing(AFile, Text, &600);
 end;
 
 { Checks out the submodule APath of ARel, which a pull added, at ATarget
@@ -9164,9 +9248,9 @@ end;
   SubmodulesStale says. }
 function TGittanRepo.UpdateAdded(const ARel, APath, ATarget: string; ADepth: integer): boolean;
 var
-  Dir, Rel, Sub, Git, Index, Before, Err, Name, Url, From, Was, Key: string;
-  Args, Settings, Written, More: TStringArray;
-  Cloned, Missing, IsSet, Given: boolean;
+  Dir, Rel, Sub, Git, Index, Before, Err, Name, Url, From, Was, Key, Config: string;
+  Args, Settings: TStringArray;
+  Cloned, Missing, IsSet: boolean;
 
   { It is not checked out, for AError: tried again by Update. }
   function Left(const AError: string): boolean;
@@ -9198,11 +9282,8 @@ var
       Exit(True);
     end;
     if (Name <> '') and SetUpSettings(Dir, Name, Url, 'HEAD:.gitmodules', Settings) and
-      not WriteSetUp(Dir, Settings, Written, Err) then
-    begin
-      UndoSetUp(Dir, Written);
+      not WriteSetUp(Dir, Settings, Err) then
       Exit(Left(Trim(Err)));
-    end;
     Before := FSubmodulePending;
     Result := FinishAdded(Rel, nil, '', ADepth + 1);
     if not Result and (FSubmodulePending = Before) then
@@ -9293,31 +9374,23 @@ begin
       It alone: --recursive would check out the ones in it that git is
       told to leave alone too, and make an inactive one active. Those are
       done one at a time after it, as UpdateAdded sees to each. }
-    if not ActiveAlone(Dir, Name, APath, Settings, Args, More) then
-      Exit(Left(SubmodulesUnread));
-    { It is set up for that run alone, and in the config once it is
-      checked out: were Gittan to end in between, what is there would be
-      taken for the user's own by a later pull that brings another URL.
-      Where git cannot be told so (ActiveAlone) it is written first. }
-    Given := (More <> nil) or (Pos('=', Name) = 0);
-    Written := nil;
-    if not Given and not WriteSetUp(Dir, Settings, Written, Err) then
-    begin
-      UndoSetUp(Dir, Written);
-      Exit(Left(Trim(Err)));
+    Config := TempFileName('gittan-submodule-');
+    try
+      if not ActiveAlone(Dir, Name, APath, Settings, Config) then
+        Exit(Left(SubmodulesUnread));
+      Args := ['-C', Dir, '-c', 'include.path=' + Config, 'submodule', 'update', '--progress'];
+      if Cloned then
+        Args := Concat(Args, ['--no-fetch']);
+      Result := RunRemote(Concat(Args, ['--', ':(literal)' + APath]), True, Index);
+    finally
+      SysUtils.DeleteFile(Config);
     end;
-    Args := Concat(TStringArray(['-C', Dir]), Args, ['submodule', 'update', '--progress']);
-    if Cloned then
-      Args := Concat(Args, ['--no-fetch']);
-    Result := RunRemote(Concat(Args, ['--', ':(literal)' + APath]), True, Index, '', More);
     Missing := not (FileExists(Git) or DirectoryExists(Git)) or NeverCheckedOut(Sub);
-    if Missing then
-      UndoSetUp(Dir, Written)
-    else if Given and not WriteSetUp(Dir, Settings, Written, Err) then
-    begin
-      UndoSetUp(Dir, Written);
+    { It is set up in the config once it is checked out: were Gittan to end
+      before that, what is there would be taken for the user's own by a
+      later pull that brings another URL. }
+    if not Missing and not WriteSetUp(Dir, Settings, Err) then
       Exit(Left(Trim(Err)));
-    end;
     { git went by it and says nothing of a submodule it passes over. }
     if Result and Missing then
       Exit(Left(Format(SubmoduleRemapped, [APath])));
@@ -13814,7 +13887,7 @@ var
   Names: array[0..1] of string;
   Encodings: array[0..1] of string;
   Data: RawByteString;
-  Output, Err, Target, Mode, Line: string;
+  Output, Err, Target, Mode, Line, Oid: string;
   Size: int64;
   Missing, Wide, HadLeft: boolean;
   Raw: TStringList;
@@ -13895,6 +13968,9 @@ begin
       what a link put there since leads to. }
     else if not ReadOwnBytes(FullPath(APath), Data, MaxDecodedBytes) or
       not ResolveLfsPointer(Self, Data, MaxDecodedBytes) then
+      Exit(False);
+    { Still the pointer: the object has gone since its size was asked. }
+    if ParseLfsPointer(Data, Oid, Size) then
       Exit(False);
     if Length(Data) > MaxDecodedBytes then
       Exit(False);

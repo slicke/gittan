@@ -82,6 +82,8 @@ type
     procedure TestPullAddedBound;
     procedure TestPullAddedBoundToAnother;
     procedure TestPullAddedSetUpLast;
+    procedure TestPullAddedUrlSetMeanwhile;
+    procedure TestPutBackInIndex;
     procedure TestAddedHookKeptBesideNested;
     procedure TestTurnedOffWhileFetched;
     procedure TestAddedTurnedOffWhileFetched;
@@ -1232,6 +1234,133 @@ end;
 {$ELSE}
 begin
   Ignore('the git run between is a shell script');
+end;
+{$ENDIF}
+
+{ Another program sets the URL and the update setting of lib as Gittan
+  writes them: git's lock lets one of the two in, and what the other wrote
+  is never replaced. }
+procedure TSubmodulesTest.TestPullAddedUrlSetMeanwhile;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Wrap, Real, Old, Won: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  Real := FileSearch('git', GetEnvironmentVariable('PATH'));
+  Wrap := IncludeTrailingPathDelimiter(FDir) + 'bin';
+  Won := IncludeTrailingPathDelimiter(FDir) + 'won';
+  ForceDirectories(Wrap);
+  UpLib := NewUp('uplib');
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    { Right before the write, after the look. }
+    Add('case " $* " in *" config submodule.lib.url "*|*" config -f "*" submodule.lib.url "*)');
+    Add('  "' + Real + '" -C "' + Clone + '" config submodule.lib.url theirs && touch "' + Won + '"');
+    Add('esac');
+    Add('exec "' + Real + '" "$@"');
+    SaveToFile(Wrap + '/git');
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Wrap + '/git', &755));
+  Old := GitExe;
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    SetGitExe(Wrap + '/git');
+    try
+      AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    finally
+      SetGitExe(Old);
+    end;
+    AssertEquals('no failure', '', Repo.SubmoduleError);
+    if FileExists(Won) then
+      AssertEquals('theirs stays', 'theirs', Trim(Git(Clone, ['config', 'submodule.lib.url'])))
+    else
+      AssertEquals('ours', UpLib, Trim(Git(Clone, ['config', 'submodule.lib.url'])));
+    AssertFalse('no lock left', FileExists(Clone + '/.git/config.lock'));
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the git run between is a shell script');
+end;
+{$ENDIF}
+
+{ The pull records another commit for lib, and a hook of it stages the one
+  that is checked out: it stays, and is told of, though the index is as it
+  was before; also with another one that did move. }
+procedure TSubmodulesTest.TestPutBackInIndex;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Was: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+  Round: integer;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  Super := NewUp('super');
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'other']);
+  Git(Super, ['commit', '-q', '-m', 'add both']);
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', '--recurse-submodules', Super, Clone]);
+  Was := HeadOf(Clone + '/lib');
+  ForceDirectories(Clone + '/.git/hooks');
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    Add('git add lib');
+    SaveToFile(Clone + '/.git/hooks/post-merge');
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Clone + '/.git/hooks/post-merge', &755));
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    for Round := 1 to 2 do
+    begin
+      CommitFile(UpLib, 'r' + IntToStr(Round) + '.txt', 'more');
+      Git(Super + '/lib', ['pull', '-q']);
+      if Round = 2 then
+      begin
+        Git(Super + '/other', ['pull', '-q']);
+        { The index as the commit has it, lib where it was: as a pull
+          after the first finds it. }
+        Git(Clone + '/lib', ['checkout', '-q', HeadOf(Clone + '/lib')]);
+        Git(Clone, ['reset', '-q']);
+        Git(Clone, ['submodule', '-q', 'update', 'lib']);
+        Was := HeadOf(Clone + '/lib');
+      end;
+      Git(Super, ['commit', '-q', '-a', '-m', 'move']);
+      AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+      AssertEquals('no failure', '', Repo.SubmoduleError);
+      AssertEquals('stays', Was, HeadOf(Clone + '/lib'));
+      AssertEquals('told of in round ' + IntToStr(Round), 'lib', Repo.SubmodulesStale);
+      if Round = 2 then
+        AssertEquals('the other moved', HeadOf(UpLib), HeadOf(Clone + '/other'));
+    end;
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the hook is a shell script');
 end;
 {$ENDIF}
 

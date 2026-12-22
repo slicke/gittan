@@ -473,6 +473,9 @@ begin
   FPullSubPending := Rest;
   FPullSubTitle := Title;
   FPullSubDetail := Detail;
+  { The tab may be in the background. }
+  if Rest <> '' then
+    MarkNews;
   OfferPullSubmodules;
 end;
 

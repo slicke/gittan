@@ -173,6 +173,11 @@ function TempFileName(const APrefix: string): string;
 function WriteFileReplacing(const AFileName: RawByteString; const AText: RawByteString;
   AMode: integer = &644): boolean;
 
+{** AFileName, or the file the symbolic link there leads to, through a
+  few links at most (a loop of them ends there); a relative target
+  counts from the link's folder. }
+function ThroughLinks(const AFileName: RawByteString): RawByteString;
+
 implementation
 
 uses
@@ -278,7 +283,15 @@ begin
   if Fd < 0 then
     Exit;
   try
-    Result := ReadPlainHandleBytes(Fd, AMaxBytes, ABytes);
+    try
+      Result := ReadPlainHandleBytes(Fd, AMaxBytes, ABytes);
+    except
+      on Exception do
+      begin
+        ABytes := '';
+        Result := False;
+      end;
+    end;
   finally
     FpClose(Fd);
   end;
@@ -1025,9 +1038,6 @@ var
   PrivateTempLock: TRTLCriticalSection;
 {$ENDIF}
 
-{ AFileName, or the file the symbolic link there leads to, through a
-  few links at most (a loop of them ends there); a relative target
-  counts from the link's folder. }
 function ThroughLinks(const AFileName: RawByteString): RawByteString;
 var
   Target: RawByteString;

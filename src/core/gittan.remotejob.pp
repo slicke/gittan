@@ -527,10 +527,7 @@ begin
         rkLfsUnlock: FOk := Repo.LfsUnlock(FArg, False);
         rkLfsForceUnlock: FOk := Repo.LfsUnlock(FArg, True);
         rkClone: ;
-      end
-    else
-      { None of it was tried. }
-      FSubmodulePending := FPending;
+      end;
     if not FOk and (Refused <> '') then
       FError := Refused
     else if not FOk then
