@@ -690,6 +690,9 @@ type
       detail; offered again when it opens again, as a pull there now may
       not take those submodules up again. }
     FPullSubRoots, FPullSubSaved, FPullSubTitles, FPullSubDetails: TStringList;
+    { The pulls and updates still running in repositories left since
+      (LeftRemoteJobDone); each goes to FBlameZombies when it is done. }
+    FLeftRemoteJobs: TFPList;
     FPullNumber: integer;
     { The tree sits in a panel under a filter field (Go > Filter Files):
       FillFileTree keeps only the files whose path holds FTreeFilterText,
@@ -2880,6 +2883,8 @@ type
     procedure NotifyRemoteDone(AJob: TGittanRemoteJob; AHookFailed: boolean);
     procedure PullSubmodulesAgainClick(Sender: TObject);
     procedure KeepPullSubPending;
+    procedure SavePullSubPending(const ARoot, APending, ATitle, ADetail: string);
+    procedure LeftRemoteJobDone(Sender: TObject);
     procedure TakeBackPullSubPending;
     procedure ForgetPullSubPending(AIndex: integer);
     function RemoteDoneText(AJob: TGittanRemoteJob): string;
@@ -5168,6 +5173,7 @@ begin
   FSignCache := TGittanSignatureCache.Create;
   FNavHistory := TGittanNavHistory.Create;
   FUndoHistory := TGittanUndoHistory.Create;
+  FLeftRemoteJobs := TFPList.Create;
   FPullSubRoots := TStringList.Create;
   FPullSubRoots.CaseSensitive := True;
   FPullSubSaved := TStringList.Create;
@@ -5836,6 +5842,7 @@ begin
   FreeAndNil(FNavHistory);
   FreeAndNil(FUndoHistory);
   FreeAndNil(FPullSubSaved);
+  FreeAndNil(FLeftRemoteJobs);
   FreeAndNil(FPullSubTitles);
   FreeAndNil(FPullSubDetails);
   FreeAndNil(FPullSubRoots);

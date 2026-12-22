@@ -465,6 +465,14 @@ begin
     ExtUnaskedUses('panel.Gittan.fs.refresh();', []));
   AssertEquals('nor with whitespace around the dot', '',
     ExtUnaskedUses('panel . Gittan.fs.refresh(); panel'#10'  .Gittan . fs.refresh();', []));
+  AssertEquals('nor with comments around it', '',
+    ExtUnaskedUses('panel . /* c */ Gittan.fs.refresh(); panel. // c'#10'  Gittan . fs.x();', []));
+  AssertEquals('a comment that ends in a dot is no object', 'Gittan.fs needs fs',
+    ExtUnaskedUses('// Reads the file.'#10'Gittan.fs.readText("~/a");', []));
+  AssertEquals('nor a string with a comment''s start and a dot', 'Gittan.fs needs fs',
+    ExtUnaskedUses('f("a//b.");'#10'/* See a. */ Gittan.fs.readText("~/a");', []));
+  AssertEquals('a spread and a comment', 'Gittan.fs needs fs',
+    ExtUnaskedUses('f(... /* c */ Gittan.fs.x);', []));
   AssertEquals('a spread and a blank', 'Gittan.fs needs fs',
     ExtUnaskedUses('f(... Gittan.fs.x);', []));
   AssertEquals('typeof of it in brackets, then a member', 'Gittan.fs needs fs',

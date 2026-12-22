@@ -116,6 +116,8 @@ begin
   FRemoteJob := TGittanRemoteJob.Create(FRepo.Root, AKind, AMode, AArg, ARemote);
   FRemoteJob.NoVerify := ANoVerify;
   FRemoteJob.Pending := APending;
+  if (AKind = rkSubmoduleUpdate) and (APending = '') then
+    FRemoteJob.Planned := FPullSubPending;
   { What the user asks to pull, which the job checks is still there. }
   if AKind = rkPull then
     FRemoteJob.Checkout := CheckoutName;
@@ -390,20 +392,88 @@ end;
 { What the last pull left, kept for the repository open now as another
   opens in its place. }
 procedure TRepoFrame.KeepPullSubPending;
+begin
+  if FRepo.Root <> '' then
+    SavePullSubPending(FRepo.Root, FPullSubPending, FPullSubTitle, FPullSubDetail);
+end;
+
+{ APending, with the banner's title and detail, in place of what is kept
+  for the repository ARoot; '' keeps nothing for it. }
+procedure TRepoFrame.SavePullSubPending(const ARoot, APending, ATitle, ADetail: string);
 var
   i: integer;
 begin
-  if FRepo.Root = '' then
-    Exit;
-  i := FPullSubRoots.IndexOf(FRepo.Root);
+  i := FPullSubRoots.IndexOf(ARoot);
   if i >= 0 then
     ForgetPullSubPending(i);
-  if FPullSubPending = '' then
+  if APending = '' then
     Exit;
-  FPullSubRoots.Add(FRepo.Root);
-  FPullSubSaved.Add(FPullSubPending);
-  FPullSubTitles.Add(FPullSubTitle);
-  FPullSubDetails.Add(FPullSubDetail);
+  FPullSubRoots.Add(ARoot);
+  FPullSubSaved.Add(APending);
+  FPullSubTitles.Add(ATitle);
+  FPullSubDetails.Add(ADetail);
+end;
+
+{ A pull, or an update of the submodules, that went on after another
+  repository opened in its place: what it left of the submodules is kept
+  for its own, or offered at once when that is open again. Nothing else
+  is told of it. }
+procedure TRepoFrame.LeftRemoteJobDone(Sender: TObject);
+var
+  Job: TGittanRemoteJob;
+  Was, Rest, Title, Detail: string;
+  i: integer;
+  Open: boolean;
+begin
+  Job := TGittanRemoteJob(Sender);
+  FLeftRemoteJobs.Remove(Job);
+  FBlameZombies.Add(Job);
+  Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
+  Open := FRepo.Root = Job.Root;
+  i := FPullSubRoots.IndexOf(Job.Root);
+  Was := '';
+  Title := '';
+  Detail := '';
+  if Open then
+  begin
+    Was := FPullSubPending;
+    Title := FPullSubTitle;
+    Detail := FPullSubDetail;
+  end
+  else if i >= 0 then
+  begin
+    Was := FPullSubSaved[i];
+    Title := FPullSubTitles[i];
+    Detail := FPullSubDetails[i];
+  end;
+  Rest := Was;
+  if Job.Kind = rkPull then
+  begin
+    if Job.SubmodulePending = '' then
+      Exit;
+    Rest := MergePending(Job.SubmodulePending, Was);
+    Title := Format(rsPulledSubmodulesFailed, [rsPulled]);
+    Detail := Job.SubmoduleError;
+  end
+  { An update did some of what it was of, unless another pull has added
+    to that since. }
+  else if (Was <> '') and ((Job.Pending = Was) or (Job.Pending = '') and
+    (Job.Planned = Was)) then
+    if Job.Ok and (Job.Pending <> '') then
+      Rest := ''
+    else
+      Rest := Job.SubmodulePending;
+  if Rest = Was then
+    Exit;
+  if not Open then
+  begin
+    SavePullSubPending(Job.Root, Rest, Title, Detail);
+    Exit;
+  end;
+  FPullSubPending := Rest;
+  FPullSubTitle := Title;
+  FPullSubDetail := Detail;
+  OfferPullSubmodules;
 end;
 
 procedure TRepoFrame.ForgetPullSubPending(AIndex: integer);
@@ -1067,13 +1137,24 @@ end;
 
 { A fetch (the background one, or one the user started) is given up,
   its git ended, as nothing is lost with it; any other job goes on
-  without a handler when the repository changes, and quitting waits for
-  it, as a pull stopped halfway would leave a mess; a push is waited for
+  without a handler when the repository changes, but for what a pull or
+  an update leaves of the submodules (LeftRemoteJobDone), and quitting
+  waits for it, as a pull stopped halfway would leave a mess; a push is waited for
   until it has been silent for a minute (TGittanRemoteJob.Leave). }
 procedure TRepoFrame.StopRemoteJob(AWait: boolean);
 var
   Job: TGittanRemoteJob;
+  i: integer;
 begin
+  { The frame goes: nothing keeps what those left before leave. }
+  if AWait then
+    for i := FLeftRemoteJobs.Count - 1 downto 0 do
+    begin
+      Job := TGittanRemoteJob(FLeftRemoteJobs[i]);
+      Job.OnDone := nil;
+      FBlameZombies.Add(Job);
+      FLeftRemoteJobs.Delete(i);
+    end;
   FPendingRemote := False;
   FPendingSubQueued := False;
   StopLfsLocks;
@@ -1113,6 +1194,12 @@ begin
     Job.Leave(AWait, FNoticeHook);
     Job.OnDone := nil;
     Job.OnOutput := nil;
+    if not AWait and (Job.Kind in [rkPull, rkSubmoduleUpdate]) then
+    begin
+      Job.OnDone := @LeftRemoteJobDone;
+      FLeftRemoteJobs.Add(Job);
+      Exit;
+    end;
     { git may wait for a password nobody can give while this waits: the
       questions are given up until it ends. }
     if AWait then

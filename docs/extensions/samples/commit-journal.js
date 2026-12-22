@@ -29,12 +29,16 @@ function configValue(raw) {
       out += e === "n" ? "\n" : e === "t" ? "\t" : e === "b" ? "\b" : e;
       keep = out.length;
     } else if (c === "\"") {
+      // An empty pair counts as well: the blanks before it are the value's.
       quoted = !quoted;
+      keep = out.length;
     } else if (!quoted && (c === "#" || c === ";")) {
       break;
-    } else {
+    } else if (quoted || !/[ \t\r\n]/.test(c)) {
       out += c;
-      if (quoted || !/[ \t\r\n]/.test(c)) keep = out.length;
+      keep = out.length;
+    } else if (out !== "") {
+      out += c;
     }
   }
   return out.substring(0, keep);

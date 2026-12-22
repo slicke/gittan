@@ -423,44 +423,15 @@ begin
   Result := True;
 end;
 
-{ Whether a name of its own starts at AAt: no identifier character before
-  it, and no dot, which would make it a member of something else
-  (panel.Gittan, with whitespace around the dot too) unless it is the
-  last of a spread's three. }
-function StartsName(const ASource: string; AAt: integer): boolean;
-var
-  Dot: integer;
-begin
-  Result := not IdentBeside(ASource, AAt, False);
-  Dot := AAt;
-  while BlankAt(ASource, Dot, True) > 0 do
-    Dec(Dot, BlankAt(ASource, Dot, True));
-  Dec(Dot);
-  if Result and (Dot > 0) and (ASource[Dot] = '.') then
-    Result := (Dot > 2) and (ASource[Dot - 1] = '.') and (ASource[Dot - 2] = '.');
-end;
-
-{ Whether ASource has AWord (an identifier, or ends in one) where a name
-  of its own starts, with no identifier character after it. }
-function HasWord(const ASource, AWord: string): boolean;
-var
-  At, After: integer;
-begin
-  At := Pos(AWord, ASource);
-  while At > 0 do
-  begin
-    After := At + Length(AWord);
-    if StartsName(ASource, At) and not IdentBeside(ASource, After, True) then
-      Exit(True);
-    At := PosEx(AWord, ASource, At + 1);
-  end;
-  Result := False;
-end;
-
 type
   { For each place in a source, where what is no blank and no comment
-    comes next: the place itself when it is neither. }
-  TPastBlanks = array of integer;
+    comes next: the place itself when it is neither; and whether a dot
+    comes before that place, with no more than blanks and comments between
+    them (AfterDot). }
+  TPastBlanks = record
+    Next: array of integer;
+    Member: array of boolean;
+  end;
 
 { APast of ASource, made when it is asked for the first time and kept by
   the caller: in one pass from the end, so that neither a comment many
@@ -470,11 +441,11 @@ function PastBlanks(const ASource: string; AAt: integer; var APast: TPastBlanks)
 var
   i, Len, Blank, Close, CloseNext, CloseAfter, Eol: integer;
 begin
-  if APast = nil then
+  if APast.Next = nil then
   begin
     Len := Length(ASource);
-    SetLength(APast, Len + 2);
-    APast[Len + 1] := Len + 1;
+    SetLength(APast.Next, Len + 2);
+    APast.Next[Len + 1] := Len + 1;
     { Past the first "*/" that starts at i, i + 1 and i + 2 or later: the
       "/*" at i is closed by the last of them, as "/*/" closes nothing. }
     Close := Len + 1;
@@ -490,16 +461,88 @@ begin
         Eol := i;
       Blank := BlankAt(ASource, i);
       if Blank > 0 then
-        APast[i] := APast[i + Blank]
+        APast.Next[i] := APast.Next[i + Blank]
       else if (i < Len) and (ASource[i] = '/') and (ASource[i + 1] = '*') then
-        APast[i] := APast[CloseAfter]
+        APast.Next[i] := APast.Next[CloseAfter]
       else if (i < Len) and (ASource[i] = '/') and (ASource[i + 1] = '/') then
-        APast[i] := APast[Eol]
+        APast.Next[i] := APast.Next[Eol]
       else
-        APast[i] := i;
+        APast.Next[i] := i;
     end;
   end;
-  Result := APast[AAt];
+  Result := APast.Next[AAt];
+end;
+
+{ Whether what is at AAt comes after a dot, blanks and comments between
+  them or not, but for the last of a spread's three. APast is PastBlanks':
+  the dots are found once for the source, from its start, as only from
+  there it is known what a comment is: one that ends in a dot makes a
+  member of nothing. A "//" or "/*" in a string starts none, and the dots
+  of a string none either; a template's are taken, as it may have code. }
+function AfterDot(const ASource: string; AAt: integer; var APast: TPastBlanks): boolean;
+var
+  At: integer;
+  Quote: char;
+begin
+  if APast.Member = nil then
+  begin
+    SetLength(APast.Member, Length(ASource) + 2);
+    Quote := #0;
+    At := 0;
+    while At < Length(ASource) do
+    begin
+      Inc(At);
+      case ASource[At] of
+        '/':
+          if (Quote = #0) and (PastBlanks(ASource, At, APast) > At) then
+            At := PastBlanks(ASource, At, APast) - 1;
+        '\':
+          { As in TakesPermissions. }
+          if (Quote <> #0) and (Copy(ASource, At + 1, 2) = #13#10) then
+            Inc(At, 2)
+          else if (At < Length(ASource)) and ((Quote <> #0) or (ASource[At + 1] = '/')) then
+            Inc(At);
+        '"', '''', '`':
+          if Quote = #0 then
+            Quote := ASource[At]
+          else if Quote = ASource[At] then
+            Quote := #0;
+        #10, #13:
+          if Quote <> '`' then
+            Quote := #0;
+        '.':
+          if (Quote in [#0, '`']) and not ((At > 2) and (ASource[At - 1] = '.') and
+            (ASource[At - 2] = '.')) then
+            APast.Member[PastBlanks(ASource, At + 1, APast)] := True;
+      end;
+    end;
+  end;
+  Result := APast.Member[AAt];
+end;
+
+{ Whether a name of its own starts at AAt: no identifier character before
+  it, and no dot, which would make it a member of something else
+  (panel.Gittan, with blanks and comments around the dot too, AfterDot). }
+function StartsName(const ASource: string; AAt: integer; var APast: TPastBlanks): boolean;
+begin
+  Result := not IdentBeside(ASource, AAt, False) and not AfterDot(ASource, AAt, APast);
+end;
+
+{ Whether ASource has AWord (an identifier, or ends in one) where a name
+  of its own starts, with no identifier character after it. }
+function HasWord(const ASource, AWord: string; var APast: TPastBlanks): boolean;
+var
+  At, After: integer;
+begin
+  At := Pos(AWord, ASource);
+  while At > 0 do
+  begin
+    After := At + Length(AWord);
+    if StartsName(ASource, At, APast) and not IdentBeside(ASource, After, True) then
+      Exit(True);
+    At := PosEx(AWord, ASource, At + 1);
+  end;
+  Result := False;
 end;
 
 { Whether ASource has AParts one after the other from At, with any
@@ -549,14 +592,15 @@ end;
 
 { Whether ASource has AParts (see MatchesAt) where its first part, when it
   is a name, begins one of its own (StartsName). }
-function HasSequence(const ASource: string; const AParts: array of string): boolean;
+function HasSequence(const ASource: string; const AParts: array of string;
+  var APast: TPastBlanks): boolean;
 var
   At, After: integer;
 begin
   At := Pos(AParts[0], ASource);
   while At > 0 do
   begin
-    if (not IsIdentChar(AParts[0][1]) or StartsName(ASource, At)) and
+    if (not IsIdentChar(AParts[0][1]) or StartsName(ASource, At, APast)) and
       MatchesAt(ASource, At, AParts, After) then
       Exit(True);
     At := PosEx(AParts[0], ASource, At + 1);
@@ -573,7 +617,7 @@ begin
   At := Pos(AParts[0], ASource);
   while At > 0 do
   begin
-    if (not IsIdentChar(AParts[0][1]) or StartsName(ASource, At)) and
+    if (not IsIdentChar(AParts[0][1]) or StartsName(ASource, At, APast)) and
       MatchesWholeAt(ASource, At, AParts, APast) then
       Exit(True);
     At := PosEx(AParts[0], ASource, At + 1);
@@ -583,7 +627,8 @@ end;
 
 { Whether ASource asks Gittan.permissions.has for AGroup, or with ABare
   permissions.has, in any quotes and spacing. }
-function HasPermissionGuard(const ASource, AGroup: string; ABare: boolean): boolean;
+function HasPermissionGuard(const ASource, AGroup: string; ABare: boolean;
+  var APast: TPastBlanks): boolean;
 const
   Quotes = '"''`';
 var
@@ -593,8 +638,9 @@ begin
   for i := 1 to Length(Quotes) do
   begin
     Arg := Quotes[i] + AGroup + Quotes[i];
-    if HasSequence(ASource, ['Gittan', '.', 'permissions', '.', 'has', '(', Arg, ')']) or
-      (ABare and HasSequence(ASource, ['permissions', '.', 'has', '(', Arg, ')'])) then
+    if HasSequence(ASource, ['Gittan', '.', 'permissions', '.', 'has', '(', Arg, ')'],
+      APast) or (ABare and HasSequence(ASource, ['permissions', '.', 'has', '(', Arg, ')'],
+      APast)) then
       Exit(True);
   end;
   Result := False;
@@ -877,7 +923,7 @@ var
   Past: TPastBlanks;
 begin
   Result := '';
-  Past := nil;
+  Past := Default(TPastBlanks);
   Imports := GittanImports(ASource, Locals);
   { permissions is Gittan's when it is imported or taken from Gittan by
     that name; a script may have a set of its own by it, also beside an
@@ -890,15 +936,16 @@ begin
   begin
     if NS.Perm in ARequested then
       Continue;
-    if HasPermissionGuard(ASource, PermGroupName[NS.Perm], Bare) then
+    if HasPermissionGuard(ASource, PermGroupName[NS.Perm], Bare, Past) then
       Continue;
     Member := 'Gittan.' + NS.Name;
     if HasWhole(ASource, ['typeof', 'Gittan', '.', NS.Name], Past) or
       HasWhole(ASource, ['typeof', '(', 'Gittan', '.', NS.Name, ')'], Past) or
-      HasSequence(ASource, ['Gittan', '.', NS.Name, '?.']) then
+      HasSequence(ASource, ['Gittan', '.', NS.Name, '?.'], Past) then
       Continue;
     { Gittan . fs is Gittan.fs too. }
-    Used := HasWord(ASource, Member) or HasSequence(ASource, ['Gittan', '.', NS.Name]);
+    Used := HasWord(ASource, Member, Past) or
+      HasSequence(ASource, ['Gittan', '.', NS.Name], Past);
     for Name in Imports do
       Used := Used or (Name = NS.Name);
     if not Used then

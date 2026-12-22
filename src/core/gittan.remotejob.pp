@@ -48,7 +48,7 @@ type
     taken it. One left (Leave) is ended once it has been silent for long. }
   TGittanRemoteJob = class(TGittanJob)
   private
-    FRoot, FArg, FRemote, FPath, FBranch, FPullRef, FPending, FCheckout: string;
+    FRoot, FArg, FRemote, FPath, FBranch, FPullRef, FPending, FPlanned, FCheckout: string;
     FKind: TGittanRemoteKind;
     FMode: TGittanPullMode;
     FSubmoduleError, FSubmodulePending, FSubmodulesSkipped, FSubmodulesStale,
@@ -123,6 +123,10 @@ type
       that (TGittanRepo.ResumeSubmodules), Arg the paths it has; set
       before Start. }
     property Pending: string read FPending write FPending;
+    {** For any other submodule update, what a pull before it left undone:
+      SubmodulePending is what is left of that after it
+      (TGittanRepo.PendingAfterUpdate); set before Start. }
+    property Planned: string read FPlanned write FPlanned;
     {** For a pull, what it is of: the branch checked out, or #1 and the
       commit's short id for a detached HEAD, as the user saw it when the
       pull was asked for; set before Start. With another checked out by
@@ -156,7 +160,8 @@ type
       updated after it, '' when they were (TGittanRepo.SubmoduleError). }
     property SubmoduleError: string read FSubmoduleError;
     {** Then what is left to do, and what is after a submodule update with
-      Pending that failed (TGittanRepo.SubmodulePending). }
+      Pending that failed (TGittanRepo.SubmodulePending), or one with
+      Planned. }
     property SubmodulePending: string read FSubmodulePending;
     {** For a submodule update that was done, and the one after a pull,
       the ones it left: those git is told not to update, and those what
@@ -450,8 +455,11 @@ begin
     Done;
     Exit;
   end;
-  { All of it is left should the repository not open. }
+  { All of it is left should the repository not open, or the update
+    fail. }
   FSubmodulePending := FPending;
+  if FPending = '' then
+    FSubmodulePending := FPlanned;
   Repo := TGittanRepo.Create;
   try
     Repo.OnOutput := @Output;
@@ -500,7 +508,11 @@ begin
               FSubmodulePending := Repo.SubmodulePending;
             end
             else
+            begin
               FOk := Repo.UpdateSubmodules(FArg);
+              if FOk and (FPlanned <> '') then
+                FSubmodulePending := Repo.PendingAfterUpdate(FPlanned, FArg);
+            end;
             FSubmodulesSkipped := Repo.SubmodulesSkipped;
             FSubmodulesStale := Repo.SubmodulesStale;
             FSubmodulesNotRedone := Repo.SubmodulesNotRedone;

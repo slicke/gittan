@@ -382,7 +382,7 @@ type
       out AOutput: string; const AIndexFile: string = ''): boolean;
     function ResetToWorkTree(const ATarget: string): boolean;
     function RunRemote(const AArgs: array of string; ACancellable: boolean = True;
-      const AIndexFile: string = ''): boolean;
+      const AIndexFile: string = ''; const AConfigDir: string = ''): boolean;
     function StoredSize(const APath, ARef: string; out ASize: int64): boolean;
     function LfsPointerAt(const APath, ARef: string; AStoredSize: int64; out AOid: string;
       out ASize: int64): boolean;
@@ -419,6 +419,7 @@ type
     { The folder of the submodule ARel, the root for ''. }
     function SubmoduleDir(const ARel: string): string;
     function FetchTarget(const ASub, ATarget: string): boolean;
+    function PendingDone(const ARel, APath, ATarget, AIdentity: string): boolean;
     function UpdateMoved(const ARel, APath, AHash, ATarget: string; ADepth: integer): boolean;
     function PinGitlink(const ADir, APath, ATarget: string; out AIndex: string): boolean;
     function UpdateAdded(const ARel, APath, ATarget: string; ADepth: integer): boolean;
@@ -690,6 +691,12 @@ type
       in it that was not to be updated. False with Error when an update failed, with what is
       left in SubmodulePending. }
     function ResumeSubmodules(const APending: string): boolean;
+    {** What is still to do of APending (a SubmodulePending) after an
+      UpdateSubmodules(APaths) that went well: the entries of submodules
+      that are none of APaths and in none of them, and of its own those
+      that are not at the pull's commit, as git was told to leave them
+      alone, or that are of another checkout than the one there now. }
+    function PendingAfterUpdate(const APending, APaths: string): string;
     {** Why the last Pull could not update the submodules it moved, ''
       when it did or had none to. }
     property SubmoduleError: string read FSubmoduleError;
@@ -1841,12 +1848,6 @@ function ParseSubmoduleStatus(const AOutput: string; AKnown: TStrings): TSubmodu
 {** The paths in ASubmodulePending (TGittanRepo.SubmodulePending), from
   the root, with #0 between them. }
 function PendingSubmodules(const ASubmodulePending: string): string;
-
-{** The entries of APending (TGittanRepo.SubmodulePending) that an update
-  of the submodules APaths (#0 between them, '' for every one) with all
-  in them, which went through, left: those of a submodule that is none
-  of them and in none of them. }
-function PendingOutside(const APending, APaths: string): string;
 
 {** What two pulls left to do (SubmodulePending) as one: ANew, then each
   entry of AOld of a submodule ANew has none of. An entry the commit
@@ -7278,13 +7279,14 @@ begin
     (Pos('/', Copy(S, 1, Colon)) = 0);
 end;
 
-{ With NoVerify a push gets --no-verify right after the command. }
+{ With NoVerify a push gets --no-verify right after the command. AConfigDir
+  is the repository whose config says how ssh is run, '' for this one. }
 function TGittanRepo.RunRemote(const AArgs: array of string; ACancellable: boolean;
-  const AIndexFile: string): boolean;
+  const AIndexFile, AConfigDir: string): boolean;
 var
   Asked: TGittanCancelEvent;
   Output, Err: string;
-  Args: TStringArray;
+  Args, Environment: TStringArray;
   i: integer;
   IsPush: boolean;
 begin
@@ -7298,7 +7300,11 @@ begin
   Asked := nil;
   if ACancellable then
     Asked := FCancel;
-  Result := (FRoot <> '') and RunGitEnv(FRoot, Args, RemoteEnvironment(IsPush), Output, Err,
+  if AConfigDir = '' then
+    Environment := RemoteEnvironment(IsPush)
+  else
+    Environment := RemoteEnvironmentIn(AConfigDir, 0, IsPush, FAsk);
+  Result := (FRoot <> '') and RunGitEnv(FRoot, Args, Environment, Output, Err,
     AIndexFile, FOnOutput, Asked);
   if not Result then
     FError := AskpassError(Err);
@@ -7734,16 +7740,30 @@ const
   checked out at another commit than the recorded one, "-" not
   initialized, " " at it. AKnown gets every gitlink of the index, also
   when the status cannot be read and they can. False, with AError, when
-  either cannot. }
+  either cannot. With AOnly git is asked of those alone, as one that
+  .gitmodules does not name fails the status of them all. }
 function ReadSubmodules(const ARoot: string; out AItems: TSubmoduleStatuses;
-  AKnown: TStrings; out AError: string): boolean;
+  AKnown: TStrings; out AError: string; AOnly: TStrings = nil): boolean;
 var
   Output: string;
+  Args: TStringArray;
   Listed: boolean;
+  i: integer;
 begin
   AItems := nil;
   Listed := IndexGitlinks(ARoot, AKnown);
-  Result := RunGitIn(ARoot, ['submodule', 'status'], Output, AError) and Listed;
+  Args := ['--literal-pathspecs', 'submodule', 'status'];
+  if AOnly <> nil then
+  begin
+    Args := Concat(Args, ['--']);
+    for i := 0 to AOnly.Count - 1 do
+      Args := Concat(Args, [AOnly[i]]);
+    { Those asked about and no other: ParseSubmoduleStatus. }
+    for i := AKnown.Count - 1 downto 0 do
+      if AOnly.IndexOf(AKnown[i]) < 0 then
+        AKnown.Delete(i);
+  end;
+  Result := RunGitIn(ARoot, Args, Output, AError) and Listed;
   AError := Trim(AError);
   if Result then
     AItems := ParseSubmoduleStatus(Output, AKnown)
@@ -8354,7 +8374,48 @@ begin
   end;
 end;
 
-function PendingOutside(const APending, APaths: string): string;
+{ The commit the commit checked out in ADir records for APath, '' for
+  none; False when that cannot be read. }
+function ReadCheckoutLink(const ADir, APath: string; out AHash: string): boolean;
+var
+  InHead, HeadHashes: TStringList;
+  k: integer;
+begin
+  AHash := '';
+  InHead := TStringList.Create;
+  HeadHashes := TStringList.Create;
+  try
+    InHead.CaseSensitive := True;
+    Result := HeadGitlinks(ADir, InHead, HeadHashes);
+    if Result then
+    begin
+      k := InHead.IndexOf(APath);
+      if k >= 0 then
+        AHash := HeadHashes[k];
+    end;
+  finally
+    HeadHashes.Free;
+    InHead.Free;
+  end;
+end;
+
+{ Whether the submodule APath of ARel, which a pull was to take to
+  ATarget, has that commit now, and is still the one the pull was of: the
+  same commit recorded, in the index and in the commit checked out, for
+  the same submodule. What cannot be read is not done. }
+function TGittanRepo.PendingDone(const ARel, APath, ATarget, AIdentity: string): boolean;
+var
+  Dir, Recorded, InHead, Identity: string;
+  Left: boolean;
+begin
+  Dir := SubmoduleDir(ARel);
+  Result := (ATarget <> '') and ReadRecorded(Dir, APath, Recorded) and (Recorded = ATarget) and
+    ReadCheckoutLink(Dir, APath, InHead) and (InHead = ATarget) and
+    ReadIdentity(Dir, APath, Identity) and (Identity = AIdentity) and
+    LeftAlone(SubmoduleDir(JoinRel(ARel, APath)), ATarget, Left) and not Left;
+end;
+
+function TGittanRepo.PendingAfterUpdate(const APending, APaths: string): string;
 var
   Fields: TStringList;
   Paths: TStringArray;
@@ -8363,8 +8424,6 @@ var
   Inside: boolean;
 begin
   Result := '';
-  if APaths = '' then
-    Exit;
   Paths := APaths.Split([#0], TStringSplitOptions.ExcludeEmpty);
   Fields := TStringList.Create;
   try
@@ -8373,11 +8432,12 @@ begin
     while i + PendingFields <= Fields.Count do
     begin
       Path := JoinRel(Fields[i + 1], Fields[i + 2]);
-      Inside := False;
+      Inside := APaths = '';
       for Done in Paths do
         if (Path = Done) or (Copy(Path, 1, Length(Done) + 1) = Done + '/') then
           Inside := True;
-      if not Inside then
+      if not Inside or not PendingDone(Fields[i + 1], Fields[i + 2], Fields[i + 4],
+        Fields[i + 5]) then
         for k := i to i + PendingFields - 1 do
           Result := Result + Fields[k] + #0;
       Inc(i, PendingFields);
@@ -8438,8 +8498,8 @@ end;
   at any depth, into SubmodulesSkipped. They are no failure, as trying
   again would do the same, and they are not updated. ATarget is the
   commit AOnly's were to be taken to, '' for the one recorded now. False
-  with FError when what is checked out in one cannot be read: whether it
-  was left alone is not known then. }
+  with FError when they, or what is checked out in one, cannot be read:
+  whether one was left alone is not known then. }
 function TGittanRepo.NoteSkipped(const ARel: string; AOnly: TStrings; ADepth: integer;
   const ATarget: string): boolean;
 var
@@ -8456,8 +8516,12 @@ begin
     Exit;
   Known := TStringList.Create;
   try
-    if not ReadSubmodules(Dir, Items, Known, Err) then
-      Exit;
+    Known.CaseSensitive := True;
+    if not ReadSubmodules(Dir, Items, Known, Err, AOnly) then
+    begin
+      FError := Err;
+      Exit(False);
+    end;
     for Item in Items do
     begin
       if (AOnly <> nil) and (AOnly.IndexOf(Item.Path) < 0) then
@@ -8574,6 +8638,54 @@ begin
     Delete(Result, 1, 2);
 end;
 
+{ The URL git takes the submodule AName of ADir from: the config's, else
+  AUrl, .gitmodules' one, a relative one from the remote of ADir. '' for
+  one that cannot be used. ASet is whether it is the config's. }
+function SubmoduleUrl(const ADir, AName, AUrl: string; out ASet: boolean): string;
+var
+  Output, Err, Base: string;
+  C: char;
+begin
+  ASet := RunGitIn(ADir, ['config', '--get', 'submodule.' + AName + '.url'], Output, Err);
+  if ASet then
+    Exit(Trim(Output));
+  Result := AUrl;
+  if (Copy(Result, 1, 2) = './') or (Copy(Result, 1, 3) = '../') then
+  begin
+    if RunGitIn(ADir, ['config', '--get', 'remote.' + DefaultRemote(ADir) + '.url'],
+      Output, Err) then
+      Base := Trim(Output)
+    else
+      Base := ExcludeTrailingPathDelimiter(ADir);
+    Result := ResolveSubmoduleUrl(Base, Result);
+  end;
+  { One that starts with a dash would be an option to git. }
+  if (Result <> '') and (Result[1] = '-') then
+    Exit('');
+  for C in Result do
+    if C < ' ' then
+      Exit('');
+end;
+
+{ AUrl as git clone writes it down for the remote of a clone it makes in
+  ADir: a folder in full, any other as it is. }
+function RemoteOfClone(const ADir, AUrl: string): string;
+var
+  Colon, Slash: integer;
+begin
+  Result := AUrl;
+  Colon := Pos(':', AUrl);
+  Slash := Pos('/', AUrl);
+  if not IsAbsolutePath(AUrl) then
+  begin
+    if (AUrl = '') or (Colon > 0) and ((Slash = 0) or (Colon < Slash)) then
+      Exit;
+    Result := IncludeTrailingPathDelimiter(ADir) + AUrl;
+  end;
+  Result := StringReplace(ExcludeTrailingPathDelimiter(ExpandFileName(Result)), PathDelim,
+    '/', [rfReplaceAll]);
+end;
+
 { Sets the submodule AName of ADir up as `git submodule init` does, but
   from the .gitmodules ABlob, which gives it AUrl, and not the work
   tree's, which may be edited between a look at it and git's own: its URL
@@ -8583,29 +8695,16 @@ end;
 function SetUpSubmodule(const ADir, AName, AUrl, ABlob: string;
   out AWritten: TStringArray): boolean;
 var
-  Output, Err, Key, Url, Base, Mode: string;
-  C: char;
+  Output, Err, Key, Url, Mode: string;
+  IsSet: boolean;
 begin
   AWritten := nil;
   Key := 'submodule.' + AName;
-  if RunGitIn(ADir, ['config', '--get', Key + '.url'], Output, Err) then
+  Url := SubmoduleUrl(ADir, AName, AUrl, IsSet);
+  if IsSet then
     Exit(True);
-  Url := AUrl;
-  if (Copy(Url, 1, 2) = './') or (Copy(Url, 1, 3) = '../') then
-  begin
-    if RunGitIn(ADir, ['config', '--get', 'remote.' + DefaultRemote(ADir) + '.url'],
-      Output, Err) then
-      Base := Trim(Output)
-    else
-      Base := ExcludeTrailingPathDelimiter(ADir);
-    Url := ResolveSubmoduleUrl(Base, Url);
-  end;
-  { One that starts with a dash would be an option to git. }
-  if (Url = '') or (Url[1] = '-') then
+  if Url = '' then
     Exit(False);
-  for C in Url do
-    if C < ' ' then
-      Exit(False);
   { A !command of a .gitmodules git runs for nobody. }
   Mode := UpdateSetting(ADir, AName, ABlob);
   if ((Mode = 'checkout') or (Mode = 'merge') or (Mode = 'rebase') or (Mode = 'none')) and
@@ -8641,7 +8740,8 @@ end;
 
 { Whether the submodule at ASub has the commit ATarget, fetched when it
   has not, as git submodule update fetches it: from its remote, and then
-  the commit itself. False with FError. }
+  the commit itself, by the submodule's own config (core.sshCommand).
+  False with FError. }
 function TGittanRepo.FetchTarget(const ASub, ATarget: string): boolean;
 var
   Output, Err: string;
@@ -8654,10 +8754,10 @@ var
 begin
   if Has then
     Exit(True);
-  RunRemote(['-C', ASub, 'fetch', '--progress']);
+  RunRemote(['-C', ASub, 'fetch', '--progress'], True, '', ASub);
   if Has then
     Exit(True);
-  RunRemote(['-C', ASub, 'fetch', '--progress', DefaultRemote(ASub), ATarget]);
+  RunRemote(['-C', ASub, 'fetch', '--progress', DefaultRemote(ASub), ATarget], True, '', ASub);
   Result := Has;
   if not Result and (FError = '') then
     FError := 'The commit ' + ATarget + ' could not be fetched into ' + ASub + '.';
@@ -8907,9 +9007,9 @@ end;
   SubmodulesStale says. }
 function TGittanRepo.UpdateAdded(const ARel, APath, ATarget: string; ADepth: integer): boolean;
 var
-  Dir, Rel, Sub, Git, Index, Before, Err, Name, Url: string;
+  Dir, Rel, Sub, Git, Index, Before, Err, Name, Url, From, Was, Key: string;
   Args, Written: TStringArray;
-  Cloned, Missing: boolean;
+  Cloned, Missing, IsSet: boolean;
 
   { It is checked out now: at ATarget it is looked into, elsewhere it
     is the user's. }
@@ -8976,8 +9076,27 @@ begin
       before the checkout, which then fetches nothing. }
     if Cloned then
     begin
+      { It may be of an earlier pull that had it from elsewhere: git
+        fetches from the remote it was cloned with, and the user would
+        too, so that follows, as git submodule sync has it. Nothing was
+        ever checked out there. As it was again when the commit is not to
+        be had. }
+      From := SubmoduleUrl(Dir, Name, Url, IsSet);
+      if From = '' then
+        Exit(Left(Format(SubmoduleNoUrl, [APath])));
+      Key := 'remote.' + DefaultRemote(Sub) + '.url';
+      if not RunGitIn(Sub, ['config', '--local', '--get', Key], Was, Err) then
+        Was := '';
+      Was := Trim(Was);
+      From := RemoteOfClone(Dir, From);
+      if RemoteOfClone(Dir, Was) = From then
+        From := ''
+      else if not RunGitIn(Sub, ['config', '--local', Key, From], Err, Before) then
+        Exit(Left(Trim(Before)));
       if not FetchTarget(Sub, ATarget) then
       begin
+        if (From <> '') and (Was <> '') then
+          RunGitIn(Sub, ['config', '--local', Key, Was], Before, Err);
         AddPending('A', ARel, APath, '', ATarget);
         Exit(False);
       end;
@@ -9105,31 +9224,6 @@ begin
     HeadHashes.Free;
     InHead.Free;
     Hashes.Free;
-  end;
-end;
-
-{ The commit the commit checked out in ADir records for APath, '' for
-  none; False when that cannot be read. }
-function ReadCheckoutLink(const ADir, APath: string; out AHash: string): boolean;
-var
-  InHead, HeadHashes: TStringList;
-  k: integer;
-begin
-  AHash := '';
-  InHead := TStringList.Create;
-  HeadHashes := TStringList.Create;
-  try
-    InHead.CaseSensitive := True;
-    Result := HeadGitlinks(ADir, InHead, HeadHashes);
-    if Result then
-    begin
-      k := InHead.IndexOf(APath);
-      if k >= 0 then
-        AHash := HeadHashes[k];
-    end;
-  finally
-    HeadHashes.Free;
-    InHead.Free;
   end;
 end;
 

@@ -830,8 +830,9 @@ begin
       is in only goes forward. When some could not be looked at, nothing
       is left out of the question, which says so. }
     Seen := NestedMovedSubmodules(FRepo.Root, APath, Nested);
-    if (MovedSubmodules(FRepo.Root, APath, Moved) and (Moved.Count > 0)) or
-      (Nested.Count > 0) or not Seen then
+    if not MovedSubmodules(FRepo.Root, APath, Moved) then
+      Seen := False;
+    if (Moved.Count > 0) or (Nested.Count > 0) or not Seen then
     begin
       { One left behind by a pull goes forward to what is recorded,
         which is no loss when the recorded commit has all of its
@@ -965,11 +966,12 @@ begin
     if AJob.Pending = FPullSubPending then
       FPullSubPending := ''
     { An update of the user's (Update All, a row's) did what the pull
-      left in the ones it was of, with all in them: only the rest is
-      offered still. }
-    else if (AJob.Pending = '') and (FPullSubPending <> '') then
+      left in the ones it took to the pull's commits, as the job looked
+      at after it: the rest is offered still. }
+    else if (AJob.Pending = '') and (FPullSubPending <> '') and
+      (AJob.Planned = FPullSubPending) then
     begin
-      FPullSubPending := PendingOutside(FPullSubPending, AJob.Arg);
+      FPullSubPending := AJob.SubmodulePending;
       if FPullSubPending = '' then
         FBanner.CloseAction(@PullSubmodulesAgainClick);
     end;

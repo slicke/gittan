@@ -103,7 +103,7 @@ uses
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}BaseUnix,{$ENDIF}
   {$IFDEF WINDOWS}Windows,{$ENDIF}
   { DateUtils for LocalTimeToUniversal: FPC 3.2.2 has it only there. }
-  DateUtils, StrUtils, fpjson, gittan.ext.folder, gittan.textfile;
+  DateUtils, Math, StrUtils, fpjson, gittan.ext.folder, gittan.textfile;
 
 { ---------------------------------------------------------------------------
   Real paths
@@ -697,21 +697,84 @@ begin
     end;
 end;
 
-{ Whether APath is AFolder or in it. }
-function InFolder(const APath, AFolder: string; ANoCase: boolean): boolean;
-var
-  Path, Folder: string;
+type
+  { For each part of a real path, the root's first, whether the folder it
+    is in ignores case in its names (CaseOf). }
+  TCaseParts = array of boolean;
+
+{ Whether the part APart ignores case, by AParts; one past the last is as
+  the last. }
+function IgnoresAt(const AParts: TCaseParts; APart: integer): boolean;
 begin
-  Path := Slashed(APath);
-  Folder := Slashed(AFolder);
-  if ANoCase then
-  begin
-    Path := AnsiUpperCase(Path);
-    Folder := AnsiUpperCase(Folder);
-  end;
-  Result := (Folder <> '') and ((Path = Folder) or
-    (Copy(Path, 1, Length(Folder) + 1) = Folder + '/') or
-    (Folder = '/') and (Copy(Path, 1, 1) = '/'));
+  Result := (Length(AParts) > 0) and AParts[Min(APart, High(AParts))];
+end;
+
+{ How many parts APath (Slashed) has, the root one of them. }
+function PartCount(const APath: string): integer;
+var
+  C: char;
+begin
+  Result := 1;
+  if APath <> '/' then
+    for C in APath do
+      if C = '/' then
+        Inc(Result);
+end;
+
+{ Whether APath is ABase or in it (both Slashed), each part compared by
+  the case of the folder it is in: as long as the parts before it are the
+  same, that is one folder for both. ARest is what APath has after it,
+  from the separator on. }
+function StartsWithPath(const APath, ABase: string; const AParts: TCaseParts;
+  out ARest: string): boolean;
+var
+  Path, Base, One, Other: string;
+  AtPath, AtBase, EndPath, EndBase, Part: integer;
+begin
+  Result := False;
+  ARest := '';
+  if (APath = '') or (ABase = '') then
+    Exit;
+  Path := APath;
+  Base := ABase;
+  if Path = '/' then
+    Path := '';
+  if Base = '/' then
+    Base := '';
+  AtPath := 1;
+  AtBase := 1;
+  Part := 0;
+  repeat
+    EndPath := PosEx('/', Path, AtPath);
+    if EndPath = 0 then
+      EndPath := Length(Path) + 1;
+    EndBase := PosEx('/', Base, AtBase);
+    if EndBase = 0 then
+      EndBase := Length(Base) + 1;
+    One := Copy(Path, AtPath, EndPath - AtPath);
+    Other := Copy(Base, AtBase, EndBase - AtBase);
+    if (One <> Other) and not (IgnoresAt(AParts, Part) and
+      (AnsiUpperCase(One) = AnsiUpperCase(Other))) then
+      Exit;
+    if EndBase > Length(Base) then
+    begin
+      ARest := Copy(Path, EndPath, MaxInt);
+      Exit(True);
+    end;
+    if EndPath > Length(Path) then
+      Exit;
+    AtPath := EndPath + 1;
+    AtBase := EndBase + 1;
+    Inc(Part);
+  until False;
+end;
+
+{ Whether APath is AFolder or in it. }
+function InFolder(const APath, AFolder: string; const AParts: TCaseParts): boolean;
+var
+  Rest: string;
+begin
+  Result := StartsWithPath(Slashed(APath), Slashed(AFolder), AParts, Rest);
 end;
 
 { What tells the folder or file at APath from every other, whatever name
@@ -754,7 +817,7 @@ begin
 end;
 {$ENDIF}
 
-function IgnoresCase(const AReal: string): boolean; forward;
+function CaseOf(const AReal: string): TCaseParts; forward;
 
 { Adds to AIds the identity of each link on the way to APath, through
   the links those lead to: with one of them gone or another in its place,
@@ -796,16 +859,18 @@ function IsGuarded(const AReal: string): boolean;
 var
   Folder, Real, Err, Path, Parent, Id: string;
   Ids: TStringList;
+  Parts: TCaseParts;
 begin
   Result := False;
   if Length(ExtFsGuarded) = 0 then
     Exit;
+  Parts := CaseOf(AReal);
   Ids := TStringList.Create;
   try
     for Folder in ExtFsGuarded do
       if ExtRealPath(Folder, Real, Err) then
       begin
-        if InFolder(AReal, Real, IgnoresCase(AReal)) then
+        if InFolder(AReal, Real, Parts) then
           Exit(True);
         Id := IdentityOf(Real);
         if Id <> '' then
@@ -862,75 +927,92 @@ begin
 end;
 {$ENDIF}
 
-{ Whether names are told apart by case where AReal is, or would be: the
-  RTL says they are on macOS, whose volumes ignore case unless made
-  otherwise, so the volume of the nearest folder there is asked; one
-  that does not answer tells them apart, which lets in the least. On
-  Windows each folder has its own say: one on the way that tells them
-  apart has the whole path told apart, which lets in the least too. }
-function IgnoresCase(const AReal: string): boolean;
-{$IF DEFINED(DARWIN)}
+{ For each part of the real path AReal whether names are told apart by
+  case in the folder it is in: a volume that ignores case may be mounted
+  in one that does not, so no one answer does for the path. The RTL says
+  they are told apart on macOS, whose volumes ignore case unless made
+  otherwise, so each folder's volume is asked there; one that does not
+  answer tells them apart, which lets in the least. On Windows each folder
+  has its own say. A folder not there yet would be as the one it is in. }
+function CaseOf(const AReal: string): TCaseParts;
+{$IF DEFINED(DARWIN) OR DEFINED(WINDOWS)}
+{$IFDEF DARWIN}
 const
   PC_CASE_SENSITIVE = 11;
+{$ENDIF}
 var
-  Path, Parent: string;
-  Answer: clong;
+  Path, Folder: string;
+  i, First, Part: integer;
+  Ignores, There: boolean;
 begin
-  Result := False;
-  Path := AReal;
-  while (Path <> '') and not FileExists(Path) and not DirectoryExists(Path) do
-  begin
-    Parent := ExtractFileDir(Path);
-    if Parent = Path then
-      Exit;
-    Path := Parent;
-  end;
-  if (Path = '') or (Pos(#0, Path) > 0) then
-    Exit;
-  Answer := pathconf(PChar(Path), PC_CASE_SENSITIVE);
-  Result := Answer = 0;
-end;
-{$ELSEIF DEFINED(WINDOWS)}
-var
-  Dir, Parent: string;
-begin
-  Dir := ExtractFileDir(ExcludeTrailingPathDelimiter(AReal));
-  while Dir <> '' do
-  begin
-    if TellsCase(Dir) then
-      Exit(False);
-    Parent := ExtractFileDir(ExcludeTrailingPathDelimiter(Dir));
-    if Parent = Dir then
-      Break;
-    Dir := Parent;
-  end;
-  Result := True;
+  Path := Slashed(AReal);
+  Result := nil;
+  SetLength(Result, PartCount(Path));
+  { The root's own name, a drive's or a share's (//server/share), which is
+    in no folder. }
+  Result[0] := True;
+  First := 1;
+  {$IFDEF WINDOWS}
+  if Copy(Path, 1, 2) = '//' then
+    First := 4;
+  {$ENDIF}
+  Ignores := {$IFDEF WINDOWS}True{$ELSE}False{$ENDIF};
+  There := Pos(#0, Path) = 0;
+  Part := 0;
+  for i := 1 to Length(Path) do
+    if (Path[i] = '/') and (Part < High(Result)) then
+    begin
+      Inc(Part);
+      Folder := Copy(Path, 1, i - 1);
+      if Part = 1 then
+        Folder := Folder + '/';
+      if There and (Part >= First) then
+      begin
+        There := DirectoryExists(Folder);
+        if There then
+          {$IFDEF DARWIN}
+          Ignores := pathconf(PChar(Folder), PC_CASE_SENSITIVE) = 0;
+          {$ELSE}
+          Ignores := not TellsCase(Folder);
+          {$ENDIF}
+      end;
+      Result[Part] := Ignores;
+    end;
 end;
 {$ELSE}
 begin
-  Result := not FileNameCaseSensitive;
+  Result := nil;
+  SetLength(Result, 1);
+  Result[0] := not FileNameCaseSensitive;
 end;
 {$ENDIF}
 
-{ Whether APath (Slashed) is AReal with, after it, what the wildcards
-  of AWild take. }
-function MatchesReal(const APath, AReal, AWild: string; ANoCase: boolean): boolean;
-var
-  Path, Real: string;
+{ Whether the last part of AFolder, which AParts is of or of a path in it,
+  ignores case. }
+function NameIgnoresCase(const AFolder: string; const AParts: TCaseParts): boolean;
 begin
-  Path := APath;
-  Real := AReal;
-  if ANoCase then
-  begin
-    Path := AnsiUpperCase(Path);
-    Real := AnsiUpperCase(Real);
-  end;
+  Result := IgnoresAt(AParts, PartCount(Slashed(AFolder)) - 1);
+end;
+
+{ Whether APath (Slashed) is AReal with, after it, what the wildcards
+  of AWild take: those may take several folders, so without regard to case
+  only when each of them ignores it. }
+function MatchesReal(const APath, AReal, AWild: string; const AParts: TCaseParts): boolean;
+var
+  Rest: string;
+  i: integer;
+  NoCase: boolean;
+begin
+  if not StartsWithPath(APath, AReal, AParts, Rest) then
+    Exit(False);
   if AWild = '' then
-    Exit(Path = Real);
-  if Real = '/' then
-    Real := '';
-  Result := (Copy(Path, 1, Length(Real)) = Real) and
-    IsWild(Copy(Path, Length(Real) + 1, MaxInt), AWild, ANoCase);
+    Exit(Rest = '');
+  if APath = '/' then
+    Rest := '/';
+  NoCase := True;
+  for i := PartCount(AReal) to PartCount(APath) - 1 do
+    NoCase := NoCase and IgnoresAt(AParts, i);
+  Result := IsWild(Rest, AWild, NoCase);
 end;
 
 { ExtPathInScope, with the patterns on, or leading to, a share that
@@ -942,13 +1024,14 @@ var
   Entry, Pattern, Real, Wild, Path, Parent, Through, GitDir: string;
   Reals, Wilds: TStringArray;
   i: integer;
-  NoCase, InGit: boolean;
+  InGit: boolean;
+  Parts: TCaseParts;
 
   function NamesGitDir(const APattern, APatternReal: string): boolean;
   begin
     Result := HasGitPart(APattern) or (GitDir <> '') and
-      HasPart(APattern, ExtractFileName(GitDir), NoCase) and
-      InFolder(APatternReal, GitDir, NoCase);
+      HasPart(APattern, ExtractFileName(GitDir), NameIgnoresCase(GitDir, Parts)) and
+      InFolder(APatternReal, GitDir, Parts);
   end;
 
 begin
@@ -957,7 +1040,7 @@ begin
   Wilds := nil;
   if IsGuarded(AReal) then
     Exit;
-  NoCase := IgnoresCase(AReal);
+  Parts := CaseOf(AReal);
   { A git directory by another name is one all the same. }
   GitDir := '';
   if AWrite then
@@ -996,7 +1079,7 @@ begin
   Path := Slashed(AReal);
   repeat
     for i := 0 to High(Reals) do
-      if MatchesReal(Path, Reals[i], Wilds[i], NoCase) then
+      if MatchesReal(Path, Reals[i], Wilds[i], Parts) then
         Exit(True);
     Parent := Path;
     while (Parent <> '') and (Parent[Length(Parent)] <> '/') do
@@ -1038,7 +1121,7 @@ begin
     if HasGitPart(Pattern) or
       SplitPattern(Pattern, False, [UncRoot(ExpandHome('~'))], Real, Wild) and
       (GitDirOf(Real) <> '') and HasPart(Pattern, ExtractFileName(GitDirOf(Real)),
-      IgnoresCase(Real)) then
+      NameIgnoresCase(GitDirOf(Real), CaseOf(Real))) then
       Exit(True);
   end;
   for Name in Files do

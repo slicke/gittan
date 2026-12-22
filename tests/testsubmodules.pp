@@ -83,6 +83,10 @@ type
     procedure TestPullModulesFileDeleted;
     procedure TestPullHookStagesAnother;
     procedure TestPullAddedFailsLeavesNoUrl;
+    procedure TestPullAddedElsewhere;
+    procedure TestPendingAfterUpdate;
+    procedure TestSkippedUnread;
+    procedure TestFetchBySubmodulesSsh;
     procedure TestHeadUnread;
     procedure TestPullStashClashKeepsPlan;
     procedure TestNestedTargetUpdate;
@@ -1279,6 +1283,187 @@ begin
   end;
 end;
 
+{ lib was cloned and never checked out, as its remote lacks the commit;
+  a later pull adds it again from another URL: it is fetched from there,
+  and that is its remote. When the commit is not there either, the remote
+  is as it was. }
+procedure TSubmodulesTest.TestPullAddedElsewhere;
+var
+  UpLib, Other, Super, Clone, Lib, Was: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Other := IncludeTrailingPathDelimiter(FDir) + 'other';
+  Lib := Clone + PathDelim + 'lib';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(FDir, ['clone', '-q', '--bare', UpLib, Other]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  CommitFile(Super + PathDelim + 'lib', 'b.txt', 'not pushed');
+  Git(Super, ['add', 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertTrue('the commit is not there', Repo.SubmoduleError <> '');
+    AssertTrue('cloned', FileExists(Lib + PathDelim + '.git'));
+    Was := Trim(Git(Lib, ['config', 'remote.origin.url']));
+    Git(Super, ['revert', '--no-edit', 'HEAD']);
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    Git(Super, ['revert', '--no-edit', 'HEAD']);
+    Git(Super, ['config', '-f', '.gitmodules', 'submodule.lib.url', '../other']);
+    Git(Super, ['commit', '-q', '-a', '--amend', '--no-edit']);
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertTrue('nor there', Repo.SubmoduleError <> '');
+    AssertEquals('as it was', Was, Trim(Git(Lib, ['config', 'remote.origin.url'])));
+    Git(Super + PathDelim + 'lib', ['push', '-q', SetDirSeparators(Other),
+      'HEAD:refs/heads/more']);
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
+    AssertEquals('all done', '', Repo.SubmodulePending);
+    AssertTrue('checked out', FileExists(Lib + PathDelim + 'b.txt'));
+    AssertEquals('the new remote', 'other', ExtractFileName(Trim(Git(Lib,
+      ['config', 'remote.origin.url']))));
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ What a pull left is done by an update of the user's only where it took
+  the submodule to the pull's commit: one git is told to leave alone, one
+  outside the update and one of another checkout stay to be done. }
+procedure TSubmodulesTest.TestPendingAfterUpdate;
+var
+  UpLib, Super, Clone, Plan, Target: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  CommitFile(Super + PathDelim + 'lib', 'b.txt', 'not pushed');
+  Git(Super, ['add', 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    Plan := Repo.SubmodulePending;
+    AssertEquals('left', 'lib', PendingSubmodules(Plan));
+    Git(Super + PathDelim + 'lib', ['push', '-q', 'origin', 'HEAD:refs/heads/more']);
+    Git(Clone, ['config', 'submodule.lib.update', 'none']);
+    AssertTrue(Repo.Error, Repo.UpdateSubmodules(''));
+    AssertEquals('passed over', 'lib', Repo.SubmodulesSkipped);
+    AssertEquals('one left alone stays', Plan, Repo.PendingAfterUpdate(Plan, ''));
+    Git(Clone, ['config', '--unset', 'submodule.lib.update']);
+    AssertTrue(Repo.Error, Repo.UpdateSubmodules('lib'));
+    AssertEquals('one updated is done', '', Repo.PendingAfterUpdate(Plan, 'lib'));
+    AssertEquals('of all too', '', Repo.PendingAfterUpdate(Plan, ''));
+    AssertEquals('outside it', Plan, Repo.PendingAfterUpdate(Plan, 'x'#0'li'));
+    Target := HeadOf(UpLib);
+    Git(Clone + PathDelim + 'lib', ['checkout', '-q', Target]);
+    Git(Clone, ['commit', '-q', '-a', '-m', 'another lib']);
+    AssertTrue(Repo.Error, Repo.UpdateSubmodules(''));
+    AssertEquals('of another checkout', Plan, Repo.PendingAfterUpdate(Plan, ''));
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ Whether git passed any over cannot be read after an update: it is no
+  success. Another submodule that .gitmodules does not name does not keep
+  that of the one asked for from being read. }
+procedure TSubmodulesTest.TestSkippedUnread;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone: string;
+  Repo: TGittanRepo;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  MakeClone(UpLib, Super, Clone);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    Git(Clone, ['update-index', '--add', '--cacheinfo', '160000,' + HeadOf(UpLib) + ',stray']);
+    AssertTrue(Repo.Error, Repo.UpdateSubmodules('lib'));
+    Git(Clone, ['update-index', '--force-remove', 'stray']);
+    CommitFile(UpLib, 'b.txt', 'second');
+    Git(Clone + '/lib', ['fetch', '-q']);
+    Git(Clone, ['update-index', '--cacheinfo', '160000,' + HeadOf(UpLib) + ',lib']);
+    PutCheckoutHook(Clone, 'lib', 'echo "[broken" > "' + Clone + '/.gitmodules"');
+    AssertFalse('not known', Repo.UpdateSubmodules('lib'));
+    AssertTrue('says why', Repo.Error <> '');
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the hook is a shell script');
+end;
+{$ENDIF}
+
+{ The commit a pull moves lib to is fetched with the ssh its own config
+  names. }
+procedure TSubmodulesTest.TestFetchBySubmodulesSsh;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Ssh: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  if (GetEnvironmentVariable('GIT_SSH_COMMAND') <> '') or
+    (GetEnvironmentVariable('GIT_SSH') <> '') then
+    Ignore('the environment names an ssh');
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  MakeClone(UpLib, Super, Clone);
+  CommitFile(UpLib, 'b.txt', 'second');
+  Git(Super + '/lib', ['pull', '-q']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'move lib']);
+  Ssh := IncludeTrailingPathDelimiter(FDir) + 'own.sh';
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    Add('[ "$1" = -G ] && exit 1');
+    Add('for a; do last=$a; done');
+    Add('touch "' + FDir + '/used"');
+    Add('eval "$last"');
+    SaveToFile(Ssh);
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Ssh, &755));
+  { git's own fetch into it as it pulls goes by the config of the
+    repository around it. }
+  Git(Clone, ['config', 'fetch.recurseSubmodules', 'false']);
+  Git(Clone + '/lib', ['config', 'core.sshCommand', Ssh]);
+  Git(Clone + '/lib', ['config', 'remote.origin.url', 'gittan.invalid:' + UpLib]);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('', Repo.SubmoduleError);
+    AssertTrue('by its own ssh', FileExists(IncludeTrailingPathDelimiter(FDir) + 'used'));
+    AssertTrue('moved', FileExists(Clone + '/lib/b.txt'));
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the script is for Unix');
+end;
+{$ENDIF}
+
 { What is checked out in a submodule cannot be read after its update went
   well: that is told of, and not that the settings leave it alone. }
 procedure TSubmodulesTest.TestHeadUnread;
@@ -2180,10 +2365,6 @@ begin
   AssertEquals('none now', '', MergePending('', ''));
   AssertEquals('the older kept', B2 + A + C, MergePending(B2, A + B + C));
   AssertEquals('by path', 'b'#0'a'#0'lib/c', PendingSubmodules(MergePending(B2, A + B + C)));
-  AssertEquals('every one updated', '', PendingOutside(A + B + C, ''));
-  AssertEquals('one of them', B + C, PendingOutside(A + B + C, 'a'));
-  AssertEquals('in one of them', A + B, PendingOutside(A + B + C, 'x'#0'lib'));
-  AssertEquals('not by its start alone', C, PendingOutside(C, 'li'));
 end;
 
 procedure TSubmodulesTest.TestSplitMoved;

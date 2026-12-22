@@ -63,12 +63,14 @@ type
     procedure TestLinkNamesFolder;
     procedure TestHardLink;
     procedure TestCaseOfFolder;
+    procedure TestCaseOfMount;
   end;
 
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF} {$IFDEF WINDOWS}Windows, Process,{$ENDIF} fpjson, testhelpers;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} {$IFDEF WINDOWS}Windows,{$ENDIF}
+  {$IF DEFINED(WINDOWS) OR DEFINED(DARWIN)}Process,{$ENDIF} fpjson, testhelpers;
 
 function AlwaysAbandoned: boolean;
 begin
@@ -333,6 +335,60 @@ end;
 {$ELSE}
 begin
   Ignore('folders differ in this on Windows only');
+end;
+{$ENDIF}
+
+{ A volume that ignores case, mounted in a folder of one that tells names
+  apart: a grant of a folder there is none of the folder by the same name
+  in capitals, while case is ignored in the mounted one. }
+procedure TExtFsTest.TestCaseOfMount;
+{$IFDEF DARWIN}
+
+  { A volume of the file system AKind at AAt. }
+  function Mounted(const AName, AKind, AAt: string): boolean;
+  var
+    Output: string;
+  begin
+    ForceDirectories(AAt);
+    Result := RunCommand('hdiutil', ['create', '-quiet', '-size', '4m', '-fs', AKind,
+      '-volname', AName, FDir + '/' + AName + '.dmg'], Output) and
+      RunCommand('hdiutil', ['attach', '-quiet', '-nobrowse', '-mountpoint', AAt,
+      FDir + '/' + AName + '.dmg'], Output);
+  end;
+
+var
+  Output: string;
+  Outer, Inner: boolean;
+begin
+  Inner := False;
+  Outer := Mounted('outer', 'Case-sensitive HFS+', P('outer'));
+  try
+    if Outer then
+    begin
+      ForceDirectories(P('outer/CASE/m'));
+      Inner := Mounted('inner', 'HFS+', P('outer/case/m'));
+    end;
+    if not Inner then
+      Ignore('no volume could be mounted here');
+    Put('outer/case/m/a.txt', 'small');
+    AssertEquals('granted', '"small"', Op([P('outer/case')], 'read', P('outer/case/m/a.txt')));
+    AssertEquals('another case where it is ignored', '"small"',
+      Op([P('outer/case/m/A.TXT')], 'read', P('outer/case/m/a.txt')));
+    AssertEquals('by a wildcard too', '"small"',
+      Op([P('outer/case/m/A.*')], 'read', P('outer/case/m/a.txt')));
+    Refused([P('outer/CASE/m')], 'read', P('outer/case/m/a.txt'));
+    Refused([P('outer/CASE')], 'read', P('outer/case/m/a.txt'));
+    Refused([P('outer/CA*')], 'read', P('outer/case/m/a.txt'));
+  finally
+    if Inner then
+      RunCommand('hdiutil', ['detach', '-quiet', '-force', P('outer/case/m')], Output);
+    if Outer then
+      RunCommand('hdiutil', ['detach', '-quiet', '-force', P('outer')], Output);
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('volumes made on macOS alone');
 end;
 {$ENDIF}
 
