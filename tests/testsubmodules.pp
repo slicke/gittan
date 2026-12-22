@@ -82,6 +82,8 @@ type
     procedure TestRecordedWhileFetched;
     procedure TestPullModulesFileDeleted;
     procedure TestPullHookStagesAnother;
+    procedure TestPullAddedFailsLeavesNoUrl;
+    procedure TestHeadUnread;
     procedure TestPullStashClashKeepsPlan;
     procedure TestNestedTargetUpdate;
   end;
@@ -1229,6 +1231,88 @@ begin
     Repo.Free;
   end;
 end;
+
+{ The clone of a submodule the pull added fails: what was put into the
+  config for it goes, so no later pull takes it for the user's, and a URL
+  the user put there stays. }
+procedure TSubmodulesTest.TestPullAddedFailsLeavesNoUrl;
+var
+  UpLib, Late, Super, Clone: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+
+  function Url: string;
+  begin
+    Result := Trim(Git(Clone, ['config', '--default', 'unset', '--get', 'submodule.lib.url']));
+  end;
+
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  Late := IncludeTrailingPathDelimiter(FDir) + 'late';
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['config', '-f', '.gitmodules', 'submodule.lib.url', '../late']);
+  Git(Super, ['config', '-f', '.gitmodules', 'submodule.lib.update', 'merge']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'add lib']);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertTrue('failed', Repo.SubmoduleError <> '');
+    AssertEquals('kept', 'lib', PendingSubmodules(Repo.SubmodulePending));
+    AssertEquals('no URL left', 'unset', Url);
+    AssertEquals('nor a setting', 'unset', Trim(Git(Clone, ['config', '--default', 'unset',
+      '--get', 'submodule.lib.update'])));
+    Git(Clone, ['config', 'submodule.lib.url', Late + '2']);
+    AssertFalse(Repo.ResumeSubmodules(Repo.SubmodulePending));
+    AssertEquals('the user''s stays', Late + '2', Url);
+    Git(Clone, ['config', '--unset', 'submodule.lib.url']);
+    Git(FDir, ['clone', '-q', '--bare', UpLib, Late]);
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
+    AssertTrue('checked out', FileExists(Clone + PathDelim + 'lib' + PathDelim + 'a.txt'));
+    AssertTrue('and set up', Url <> 'unset');
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ What is checked out in a submodule cannot be read after its update went
+  well: that is told of, and not that the settings leave it alone. }
+procedure TSubmodulesTest.TestHeadUnread;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Head: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  MakeClone(UpLib, Super, Clone);
+  CommitFile(UpLib, 'b.txt', 'second');
+  Git(Super + '/lib', ['pull', '-q']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'move lib']);
+  Head := Clone + '/.git/modules/lib/HEAD';
+  PutCheckoutHook(Clone, 'lib', 'mv "' + Head + '" "' + Head + '.gone"');
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertTrue('gone', FileExists(Head + '.gone'));
+    AssertEquals('not by the settings', '', Repo.SubmodulesSkipped);
+    AssertTrue(Repo.SubmoduleError, Pos('could not read what is checked out', Repo.SubmoduleError) > 0);
+    AssertEquals('kept', 'lib', PendingSubmodules(Repo.SubmodulePending));
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the hook is a shell script');
+end;
+{$ENDIF}
 
 { The pull's hook stages a submodule of its own beside the one the pull
   adds: it is no work of the pull's, and holds up none. }
@@ -2436,6 +2520,8 @@ begin
     AssertTrue('checked out', NestedMovedSubmodules(Super, 'lib', Moved));
     Git(Super, ['config', 'submodule.lib.update', 'merge']);
     AssertFalse('merged', NestedMovedSubmodules(Super, 'lib', Moved));
+    AssertTrue(DeleteFile(Super + PathDelim + 'lib' + PathDelim + '.gitmodules'));
+    AssertFalse('nor with its .gitmodules gone', NestedMovedSubmodules(Super, 'lib', Moved));
   finally
     Moved.Free;
   end;

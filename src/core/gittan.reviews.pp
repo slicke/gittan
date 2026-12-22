@@ -487,7 +487,8 @@ begin
   n := 1;
   while (n < Length(T)) and (T[n + 1] = T[1]) do
     Inc(n);
-  if n >= 3 then
+  { With a ` after them they are the marks of a code span. }
+  if (n >= 3) and ((T[1] = '~') or (Pos('`', T, n + 1) = 0)) then
     Result := Copy(T, 1, n);
 end;
 
@@ -542,29 +543,114 @@ begin
   end;
 end;
 
-{ Whether ALine is code or a fence around it, also in a quote. AFence is
-  the fence open before it and after it, '' for none, and ADepth how many
-  quotes that is in: code in a quote ends with the quote. }
-function FencedLine(const ALine: string; var AFence: string; var ADepth: integer): boolean;
+{ How far in the text of the item is that the line T begins, after
+  AIndent columns; 0 for a line that begins none. ARest is that text
+  without the blanks before it, and AAt the column it is at. }
+function ItemText(const T: string; AIndent: integer; out ARest: string;
+  out AAt: integer): integer;
 var
-  Rest, Close: string;
-  Depth: integer;
+  n, Blanks, Column, Width: integer;
 begin
-  if AFence <> '' then
+  ARest := '';
+  AAt := 0;
+  n := 0;
+  if (T <> '') and (T[1] in ['-', '*', '+']) then
+    n := 1
+  else
   begin
-    Rest := CutQuotes(ALine, ADepth, Depth);
-    if Depth = ADepth then
+    while (n < 9) and (n < Length(T)) and (T[n + 1] in ['0'..'9']) do
+      Inc(n);
+    if (n = 0) or (n = Length(T)) or not (T[n + 1] in ['.', ')']) then
+      Exit(0);
+    Inc(n);
+  end;
+  { In columns, a tab to the next of four from where it is: "- " and a
+    tab set the text in as far as "-   " does. }
+  Blanks := 0;
+  Column := AIndent + n;
+  while (n + Blanks < Length(T)) and (T[n + Blanks + 1] in [' ', #9]) do
+  begin
+    if T[n + Blanks + 1] = #9 then
+      Column := Column + 4 - Column mod 4
+    else
+      Inc(Column);
+    Inc(Blanks);
+  end;
+  Width := Column - AIndent - n;
+  if (Width = 0) and (n < Length(T)) then
+    Exit(0);
+  ARest := Copy(T, n + Blanks + 1, MaxInt);
+  AAt := Column;
+  if (Width = 0) or (Width > 4) then
+    Width := 1;
+  Result := AIndent + n + Width;
+end;
+
+type
+  { What FencedLine keeps from one line to the next: the fence open, ''
+    for none, how many quotes it is in and how far in the text of the
+    item is that it is in, 0 for none; and the items of lists that are
+    open, by how far in the text of each is, the inmost last. }
+  TFences = record
+    Open: string;
+    Depth: integer;
+    Item: integer;
+    Items: array of integer;
+  end;
+
+{ Whether ALine is code or a fence around it, also in a quote or in the
+  item of a list, where the fence may follow the item's marker. Code in a
+  quote ends with the quote, and code in an item with the first line that
+  is not set in as the item's text is. }
+function FencedLine(const ALine: string; var AFences: TFences): boolean;
+var
+  Rest, T, Close: string;
+  Depth, At, Base, Next: integer;
+begin
+  if AFences.Open <> '' then
+  begin
+    Rest := CutQuotes(ALine, AFences.Depth, Depth);
+    T := TrimLeft(Rest);
+    At := IndentOf(Rest, T);
+    if (Depth = AFences.Depth) and ((T = '') or (At >= AFences.Item)) then
     begin
       { A fence that closes has nothing after it. }
-      Close := FenceOf(Rest);
-      if (Close <> '') and (Copy(Close, 1, Length(AFence)) = AFence) and
-        (Trim(Rest) = Close) then
-        AFence := '';
+      Close := '';
+      if T <> '' then
+        Close := FenceOf(StringOfChar(' ', At - AFences.Item) + T);
+      if (Close <> '') and (Copy(Close, 1, Length(AFences.Open)) = AFences.Open) and
+        (Trim(T) = Close) then
+        AFences.Open := '';
       Exit(True);
     end;
+    AFences.Open := '';
   end;
-  AFence := FenceOf(CutQuotes(ALine, MaxInt, ADepth));
-  Result := AFence <> '';
+  Rest := CutQuotes(ALine, MaxInt, Depth);
+  if Depth <> AFences.Depth then
+    AFences.Items := nil;
+  AFences.Depth := Depth;
+  T := TrimLeft(Rest);
+  if T = '' then
+    Exit(False);
+  At := IndentOf(Rest, T);
+  while (AFences.Items <> nil) and (At < AFences.Items[High(AFences.Items)]) do
+    SetLength(AFences.Items, High(AFences.Items));
+  Base := 0;
+  if AFences.Items <> nil then
+    Base := AFences.Items[High(AFences.Items)];
+  { An item may start right after the marker of another ("- - text"). }
+  while (At - Base < 4) and not HeadingOrRule(T) do
+  begin
+    Next := ItemText(T, At, Rest, At);
+    if Next = 0 then
+      Break;
+    AFences.Items := Concat(AFences.Items, [Next]);
+    Base := Next;
+    T := Rest;
+  end;
+  AFences.Item := Base;
+  AFences.Open := FenceOf(StringOfChar(' ', At - Base) + T);
+  Result := AFences.Open <> '';
 end;
 
 { Whether ADef is a link's address with a title after it or not, and
@@ -630,8 +716,9 @@ function LinkDefinitions(const AParts: TGittanCommentParts): string;
 var
   Part: TGittanCommentPart;
   Lines: TStringList;
-  S, T, Fence, Next: string;
-  i, Depth, LastDepth, NextDepth, FenceDepth, Close: integer;
+  S, T, Next: string;
+  Fences: TFences;
+  i, Depth, LastDepth, NextDepth, Close: integer;
   { Whether the line before was a paragraph's, which a definition
     cannot interrupt (it is the paragraph's text then). }
   InParagraph: boolean;
@@ -644,8 +731,7 @@ begin
       if Part.Kind <> cpText then
         Continue;
       Lines.Text := Part.Text;
-      Fence := '';
-      FenceDepth := 0;
+      Fences := Default(TFences);
       InParagraph := False;
       LastDepth := 0;
       i := -1;
@@ -653,7 +739,7 @@ begin
       begin
         Inc(i);
         S := Lines[i];
-        if FencedLine(S, Fence, FenceDepth) then
+        if FencedLine(S, Fences) then
         begin
           InParagraph := False;
           Continue;
@@ -722,8 +808,9 @@ const
     'source', 'dd', 'dl');
 var
   Lines: TStringList;
-  Out, Summary, Href, Tag, Name, S, Fence: string;
-  i, p, q, Depth, FenceDepth: integer;
+  Out, Summary, Href, Tag, Name, S: string;
+  Fences: TFences;
+  i, p, q, Depth: integer;
   InComment, InSummary, Closing, InBadge, AfterPicture: boolean;
   { The parts of the <details> blocks open, innermost last. }
   Open: array of integer;
@@ -813,23 +900,23 @@ var
   function Tidy(const AText: string): string;
   var
     L: TStringList;
-    T, Last, Code, Quote, Lead, After: string;
-    k, n, CodeDepth, Depth, HeadAt, AfterDepth, LastDepth: integer;
+    T, Last, Quote, Lead, After: string;
+    Fences: TFences;
+    k, n, Depth, HeadAt, AfterDepth, LastDepth: integer;
     Broke, Prose, LastProse: boolean;
   begin
     Result := '';
     L := TStringList.Create;
     try
       L.Text := AText;
-      Code := '';
-      CodeDepth := 0;
+      Fences := Default(TFences);
       HeadAt := 0;
       Last := '';
       Prose := False;
       for k := 0 to L.Count - 1 do
       begin
         LastProse := Prose;
-        Prose := not FencedLine(L[k], Code, CodeDepth);
+        Prose := not FencedLine(L[k], Fences);
         if Prose then
         begin
           if Trim(L[k]) = '' then
@@ -933,8 +1020,7 @@ begin
   Out := '';
   Summary := '';
   Href := '';
-  Fence := '';
-  FenceDepth := 0;
+  Fences := Default(TFences);
   Depth := 0;
   InComment := False;
   InSummary := False;
@@ -947,7 +1033,7 @@ begin
     begin
       S := Lines[i];
       { A line of code, or the fence around it, as it is. }
-      if not InComment and FencedLine(S, Fence, FenceDepth) then
+      if not InComment and FencedLine(S, Fences) then
       begin
         Emit(S + LineEnding);
         Continue;
@@ -1138,11 +1224,12 @@ const
     '[!WARNING]', '[!CAUTION]');
 var
   Lines: TStringList;
-  Text, S, T, Fence, Last: string;
+  Text, S, T, Last: string;
+  Fences: TFences;
   Part: TGittanCommentPart;
   Quote: TGittanQuoteKind;
-  i, FenceDepth, Indent, Item: integer;
-  Code, QuoteCode, AfterBlank: boolean;
+  i, Indent, Item: integer;
+  Code, Within, QuoteCode, AfterBlank: boolean;
 
   procedure Flush;
   var
@@ -1157,41 +1244,13 @@ var
     Quote := qkNone;
   end;
 
-  { How far in the text of the item is that the line T begins, after
-    AIndent blanks; 0 for a line that begins none. }
-  function ItemText(AIndent: integer): integer;
+  { ItemText of the line T, after AIndent columns. }
+  function ItemAt(AIndent: integer): integer;
   var
-    n, Blanks, Column, Width: integer;
+    Rest: string;
+    At: integer;
   begin
-    n := 0;
-    if (T <> '') and (T[1] in ['-', '*', '+']) then
-      n := 1
-    else
-    begin
-      while (n < 9) and (n < Length(T)) and (T[n + 1] in ['0'..'9']) do
-        Inc(n);
-      if (n = 0) or (n = Length(T)) or not (T[n + 1] in ['.', ')']) then
-        Exit(0);
-      Inc(n);
-    end;
-    { In columns, a tab to the next of four from where it is: "- " and a
-      tab set the text in as far as "-   " does. }
-    Blanks := 0;
-    Column := AIndent + n;
-    while (n + Blanks < Length(T)) and (T[n + Blanks + 1] in [' ', #9]) do
-    begin
-      if T[n + Blanks + 1] = #9 then
-        Column := Column + 4 - Column mod 4
-      else
-        Inc(Column);
-      Inc(Blanks);
-    end;
-    Width := Column - AIndent - n;
-    if (Width = 0) and (n < Length(T)) then
-      Exit(0);
-    if (Width = 0) or (Width > 4) then
-      Width := 1;
-    Result := AIndent + n + Width;
+    Result := ItemText(T, AIndent, Rest, At);
   end;
 
   { Whether the line T goes on the paragraph of the quote before it,
@@ -1209,7 +1268,7 @@ var
       Exit(True);
     if not Result or HeadingOrRule(T) then
       Exit(False);
-    n := ItemText(0);
+    n := ItemAt(0);
     if (n > 0) and (Trim(Copy(T, n + 1, MaxInt)) <> '') and
       ((T[1] in ['-', '*', '+']) or (Copy(T, 1, 2) = '1.') or (Copy(T, 1, 2) = '1)')) then
       Exit(False);
@@ -1247,8 +1306,7 @@ begin
         Continue;
       end;
       Lines.Text := Part.Text;
-      Fence := '';
-      FenceDepth := 0;
+      Fences := Default(TFences);
       Last := '';
       Item := 0;
       AfterBlank := True;
@@ -1258,8 +1316,9 @@ begin
         T := TrimLeft(S);
         Indent := IndentOf(S, T);
         { A line of code in a quote that has no ">" is after the quote. }
-        QuoteCode := (Fence <> '') and (FenceDepth > 0);
-        Code := FencedLine(S, Fence, FenceDepth) and (FenceDepth = 0);
+        Within := Fences.Open <> '';
+        QuoteCode := Within and (Fences.Depth > 0);
+        Code := FencedLine(S, Fences) and (Fences.Depth = 0);
         { In the text of a list's item it is the item's. }
         if not Code and (Copy(T, 1, 1) = '>') and (Indent < 4) and
           ((Item = 0) or (Indent < Item)) then
@@ -1296,7 +1355,8 @@ begin
         end;
         if (Quote <> qkNone) and (Code or QuoteCode or not GoesOn) then
           Flush;
-        if not Code and (T <> '') and (Quote = qkNone) then
+        { The line a fence opens on is of an item, or ends one, as any. }
+        if not (Code and Within) and (T <> '') and (Quote = qkNone) then
         begin
           { The item goes on until a line after a blank one is not set in
             as its text is. }
@@ -1307,9 +1367,9 @@ begin
           if (Indent < 4) and ((Item = 0) or (Indent < Item)) and HeadingOrRule(T) then
             Item := 0
           else if Item = 0 then
-            Item := ItemText(Indent)
-          else if (Indent < Item) and (ItemText(Indent) > 0) then
-            Item := ItemText(Indent);
+            Item := ItemAt(Indent)
+          else if (Indent < Item) and (ItemAt(Indent) > 0) then
+            Item := ItemAt(Indent);
         end;
         AfterBlank := T = '';
         if (Text <> '') or (T <> '') then
@@ -1462,12 +1522,12 @@ end;
 function LinkFilePaths(const AMarkdown: string; AExists: TGittanPathTest): string;
 var
   Lines: TStringList;
-  S, Fence, Path, Code: string;
-  i, p, q, n, k, m, Line, Len, FenceDepth: integer;
+  S, Path, Code: string;
+  Fences: TFences;
+  i, p, q, n, k, m, Line, Len: integer;
 begin
   Result := '';
-  Fence := '';
-  FenceDepth := 0;
+  Fences := Default(TFences);
   Lines := TStringList.Create;
   try
     Lines.Text := AMarkdown;
@@ -1476,7 +1536,7 @@ begin
       S := Lines[i];
       if i > 0 then
         Result := Result + LineEnding;
-      if FencedLine(S, Fence, FenceDepth) then
+      if FencedLine(S, Fences) then
       begin
         Result := Result + S;
         Continue;

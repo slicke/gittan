@@ -6,9 +6,10 @@ unit gittan.ext.folder;
   a folder on the way, and the same name leads elsewhere. So the folder
   is opened from the root down, a part at a time and no link followed,
   and what is done is done in the folder that was opened, not by the
-  path. On Linux and macOS with the *at calls of the system; on Windows
-  every folder on the way is kept open without letting others rename or
-  delete it, so the path stays what it was. Elsewhere (Haiku, the BSDs)
+  path. On Linux and macOS with the *at calls of the system, on Windows
+  with NtCreateFile, which takes a name in a folder that is open; there
+  every folder on the way is kept open too, without letting others rename
+  or delete it. Elsewhere (Haiku, the BSDs)
   by the path, as the runtime has no such calls there. No LCL. }
 
 {$mode objfpc}{$H+}
@@ -60,7 +61,11 @@ type
     FPath: string;
     {$IFDEF WINDOWS}
     FHeld: array of THandle;
-    procedure Hold(const APath: string; AFile: boolean);
+    function Last: THandle;
+    procedure Hold(const APart: UnicodeString; AMake: boolean);
+    function Query(const AName: UnicodeString): TExtEntries;
+    procedure OpenData(AHandle: THandle; const AName: UnicodeString; AAccess: DWORD;
+      out AData: THandle);
     {$ELSE}
     FFd: cint;
     function OpenAt(const AName: string; AFlags: cint; AMode: TMode): cint;
@@ -548,13 +553,77 @@ end;
 
 {$ELSE}
 
+type
+  { What NtCreateFile takes and gives: CreateFileW has no way to name a
+    file by the folder that is open around it. }
+  TNtName = record
+    Length, MaximumLength: word;
+    Buffer: PWideChar;
+  end;
+  PNtName = ^TNtName;
+
+  TNtObject = record
+    Length: DWORD;
+    Root: THandle;
+    Name: PNtName;
+    Attributes: DWORD;
+    Security, Quality: pointer;
+  end;
+
+  TNtResult = record
+    Status: PtrInt;
+    Information: PtrUInt;
+  end;
+
+  { FILE_BOTH_DIR_INFORMATION; EaSize is the tag of a reparse point. }
+  TNtEntry = record
+    Next, Index: DWORD;
+    Created, Accessed, Written, Changed, EndOfFile, Allocated: Int64;
+    Attributes, NameLength, EaSize: DWORD;
+    ShortLength: byte;
+    ShortName: array[0..11] of WideChar;
+    Name: array[0..0] of WideChar;
+  end;
+  PNtEntry = ^TNtEntry;
+
+  { FILE_ATTRIBUTE_TAG_INFO }
+  TAttributeTag = record
+    Attributes, Tag: DWORD;
+  end;
+
 const
   ShareAllButDelete = FILE_SHARE_READ or FILE_SHARE_WRITE;
-  OpenReparsePoint = $00200000;
+  ShareAll = ShareAllButDelete or 4;
   BackupSemantics = $02000000;
   ReparseAttr = $400;
   TagSymlink = $A000000C;
   TagMount = $A0000003;
+  ListFolder = 1;
+  GoThrough = $20;
+  DeleteIt = $00010000;
+  { NtCreateFile's: what to do, }
+  NtOpen = 1;
+  NtOpenOrMake = 3;
+  { and how. }
+  NtFolder = 1;
+  NtSynchronous = $20;
+  NtNoFolder = $40;
+  NtOpenLink = $00200000;
+
+function NtCreateFile(out AHandle: THandle; AAccess: DWORD; const AObject: TNtObject;
+  out AResult: TNtResult; ASize: pointer; AAttributes, AShare, AWhat, AHow: DWORD;
+  AEa: pointer; AEaLength: DWORD): longint; stdcall; external 'ntdll';
+function NtQueryDirectoryFile(AHandle, AEvent: THandle; AApc, AContext: pointer;
+  out AResult: TNtResult; AInfo: pointer; ALength, AClass: DWORD; ASingle: ByteBool;
+  AName: PNtName; ARestart: ByteBool): longint; stdcall; external 'ntdll';
+{ Declared here, as the runtime's differ from one version to the next. }
+function FullPathName(AName: PWideChar; ALength: DWORD; ABuffer: PWideChar;
+  APart: pointer): DWORD; stdcall; external 'kernel32' name 'GetFullPathNameW';
+function RtlNtStatusToDosError(AStatus: longint): DWORD; stdcall; external 'ntdll';
+function GetFileInformationByHandleEx(AFile: THandle; AClass: longint; AInfo: pointer;
+  ASize: DWORD): BOOL; stdcall; external 'kernel32';
+function SetFileInformationByHandle(AFile: THandle; AClass: longint; AInfo: pointer;
+  ASize: DWORD): BOOL; stdcall; external 'kernel32';
 
 procedure Failed;
 begin
@@ -566,47 +635,114 @@ begin
   Result := IncludeTrailingPathDelimiter(APath) + AName;
 end;
 
-{ Whether APath is a symbolic link or a junction; another reparse point
-  (a file of a cloud folder) is no link. }
-function IsLinkAt(const APath: string): boolean;
+{ The name Windows makes of AName in the folder APath (it drops a dot or a
+  blank at its end), which NtCreateFile takes as it is. Raises for one that
+  is of no file there: a device's, or none. }
+function PlainName(const APath, AName: string): UnicodeString;
 var
-  Find: TWin32FindDataW;
-  Found: THandle;
+  Folder: UnicodeString;
+  Len: DWORD;
 begin
-  Found := FindFirstFileW(PWideChar(UnicodeString(APath)), @Find);
-  if Found = INVALID_HANDLE_VALUE then
+  Folder := UnicodeString(IncludeTrailingPathDelimiter(APath));
+  SetLength(Result, 32768);
+  Len := FullPathName(PWideChar(Folder + UnicodeString(AName)), Length(Result),
+    PWideChar(Result), nil);
+  if Len = 0 then
     Failed;
-  Windows.FindClose(Found);
-  Result := (Find.dwFileAttributes and ReparseAttr <> 0) and
-    ((Find.dwReserved0 = TagSymlink) or (Find.dwReserved0 = TagMount));
+  if (Len <= DWORD(Length(Folder))) or (Len >= DWORD(Length(Result))) or
+    (Copy(Result, 1, Length(Folder)) <> Folder) then
+    raise EExtFolder.CreateCode(ERROR_INVALID_NAME);
+  Result := Copy(Result, Length(Folder) + 1, Len - DWORD(Length(Folder)));
+  if Pos(UnicodeString('\'), Result) > 0 then
+    raise EExtFolder.CreateCode(ERROR_INVALID_NAME);
 end;
 
-{ Keeps APath, a folder or with AFile a file, open until the object goes:
-  while it is, nobody renames or deletes it, so no link takes its place.
+{ Opens AName in the folder ARoot is open on ('' for that folder), whatever
+  is at its path by now: once a link is made of it, the system refuses.
+  The answer is the error, 0 for none. }
+function OpenIn(ARoot: THandle; const AName: UnicodeString; AAccess, AShare, AWhat,
+  AHow: DWORD; out AHandle: THandle): DWORD;
+const
+  NoCase = $40;
+var
+  Name: TNtName;
+  Obj: TNtObject;
+  Res: TNtResult;
+begin
+  Name.Length := Length(AName) * 2;
+  Name.MaximumLength := Name.Length;
+  Name.Buffer := PWideChar(AName);
+  Obj := Default(TNtObject);
+  Obj.Length := SizeOf(Obj);
+  Obj.Root := ARoot;
+  Obj.Name := @Name;
+  Obj.Attributes := NoCase;
+  Result := RtlNtStatusToDosError(NtCreateFile(AHandle, AAccess or SYNCHRONIZE or
+    FILE_READ_ATTRIBUTES, Obj, Res, nil, FILE_ATTRIBUTE_NORMAL, AShare, AWhat,
+    AHow or NtSynchronous, nil, 0));
+  if Result <> 0 then
+    AHandle := INVALID_HANDLE_VALUE;
+end;
+
+{ Whether what AHandle is open on is a symbolic link or a junction;
+  another reparse point (a file of a cloud folder) is no link. }
+function IsLink(AHandle: THandle; out AAttributes: DWORD): boolean;
+const
+  AttributeTagInfo = 9;
+var
+  Info: TAttributeTag;
+begin
+  Info := Default(TAttributeTag);
+  if not GetFileInformationByHandleEx(AHandle, AttributeTagInfo, @Info, SizeOf(Info)) then
+    Failed;
+  AAttributes := Info.Attributes;
+  Result := (Info.Attributes and ReparseAttr <> 0) and
+    ((Info.Tag = TagSymlink) or (Info.Tag = TagMount));
+end;
+
+function TExtFolder.Last: THandle;
+begin
+  Result := FHeld[High(FHeld)];
+end;
+
+{ Keeps the folder APart of the one held last, or the root FPath before
+  any, open until the object goes: while it is, nobody renames or deletes
+  it. An empty one can be made a link all the same, so nothing is looked up
+  by its path after this, but in the folder that is open (OpenIn).
   A folder the user may only go through, not list (one above the home
   folder), is held by that right, which keeps it from the same; one that
   gives neither cannot be held, and is refused: who may rename it is not
-  known. Raises for a link. }
-procedure TExtFolder.Hold(const APath: string; AFile: boolean);
+  known. Raises for a link. With AMake it is made when it is not there. }
+procedure TExtFolder.Hold(const APart: UnicodeString; AMake: boolean);
 const
-  ListFolder = 1;
-  GoThrough = $20;
   Tries = 10;
 var
   H: THandle;
-  Access, Code: DWORD;
+  Access, Code, What, How, Attributes: DWORD;
   Left: integer;
 begin
   Access := ListFolder;
-  if AFile then
-    Access := GENERIC_READ;
+  What := NtOpen;
+  How := NtOpenLink;
+  if AMake then
+  begin
+    What := NtOpenOrMake;
+    How := NtOpenLink or NtFolder;
+  end;
   Left := Tries;
   repeat
-    H := CreateFileW(PWideChar(UnicodeString(APath)), Access, ShareAllButDelete, nil,
-      OPEN_EXISTING, OpenReparsePoint or BackupSemantics, 0);
-    if H <> INVALID_HANDLE_VALUE then
+    if FHeld <> nil then
+      Code := OpenIn(Last, APart, Access, ShareAllButDelete, What, How, H)
+    else
+    begin
+      H := CreateFileW(PWideChar(UnicodeString(FPath)), Access, ShareAllButDelete, nil,
+        OPEN_EXISTING, BackupSemantics, 0);
+      Code := 0;
+      if H = INVALID_HANDLE_VALUE then
+        Code := GetLastError;
+    end;
+    if Code = 0 then
       Break;
-    Code := GetLastError;
     if (Code = ERROR_ACCESS_DENIED) and (Access = ListFolder) then
     begin
       Access := GoThrough;
@@ -621,31 +757,37 @@ begin
   until False;
   SetLength(FHeld, Length(FHeld) + 1);
   FHeld[High(FHeld)] := H;
-  if IsLinkAt(APath) then
+  if IsLink(H, Attributes) then
     raise EExtFolder.CreateCode(ERROR_DIRECTORY);
+  if Attributes and FILE_ATTRIBUTE_DIRECTORY = 0 then
+    raise EExtFolder.CreateCode(ERROR_PATH_NOT_FOUND);
 end;
 
 procedure TExtFolder.Walk(const ADir: string; AMayMake: TExtMayMake);
 var
   Drive, Part: string;
+  Name: UnicodeString;
 begin
   Drive := ExtractFileDrive(ADir);
   FPath := IncludeTrailingPathDelimiter(Drive);
+  Hold('', False);
   for Part in Copy(ADir, Length(Drive) + 1, MaxInt).Split(['\', '/'],
     TStringSplitOptions.ExcludeEmpty) do
   begin
-    FPath := Below(FPath, Part);
-    if (AMayMake <> nil) and not DirectoryExists(FPath) then
-    begin
-      AMayMake(FPath);
-      if not CreateDirectoryW(PWideChar(UnicodeString(FPath)), nil) and
-        (GetLastError <> ERROR_ALREADY_EXISTS) then
-        Failed;
+    Name := PlainName(FPath, Part);
+    FPath := Below(FPath, UTF8Encode(Name));
+    try
+      Hold(Name, False);
+    except
+      on E: EExtFolder do
+      begin
+        if (AMayMake = nil) or (E.Code <> ERROR_FILE_NOT_FOUND) then
+          raise;
+        AMayMake(FPath);
+        Hold(Name, True);
+      end;
     end;
-    Hold(FPath, False);
   end;
-  if not DirectoryExists(FPath) then
-    raise EExtFolder.CreateCode(ERROR_PATH_NOT_FOUND);
 end;
 
 destructor TExtFolder.Destroy;
@@ -657,109 +799,171 @@ begin
   inherited Destroy;
 end;
 
-function EntryOf(const ASR: TSearchRec): TExtEntry;
-begin
-  Result := Default(TExtEntry);
-  Result.Name := ASR.Name;
-  Result.Dir := (ASR.Attr and faDirectory) <> 0;
-  Result.Link := (ASR.Attr and faSymLink) <> 0;
-  Result.LinkToDir := Result.Link and Result.Dir;
-  Result.Size := ASR.Size;
-  Result.Modified := ASR.TimeStamp;
-end;
-
-function TExtFolder.Entry(const AName: string): TExtEntry;
+{ The entries of the folder, or with AName the one of that name. }
+function TExtFolder.Query(const AName: UnicodeString): TExtEntries;
+const
+  BothDirectoryInfo = 3;
+  Room = 65536;
 var
-  SR: TSearchRec;
-  Code: longint;
-begin
-  if AName = '' then
-  begin
-    { A root, which FindFirst does not name. }
-    Result := Default(TExtEntry);
-    Result.Dir := True;
-    Exit;
-  end;
-  { No name here holds them, and FindFirst would take them as wildcards. }
-  if (Pos('*', AName) > 0) or (Pos('?', AName) > 0) then
-    raise EExtFolder.CreateCode(ERROR_FILE_NOT_FOUND);
-  Code := SysUtils.FindFirst(Below(FPath, AName), faAnyFile or faSymLink, SR);
-  if Code <> 0 then
-    raise EExtFolder.CreateCode(Code);
-  try
-    Result := EntryOf(SR);
-  finally
-    SysUtils.FindClose(SR);
-  end;
-end;
-
-function TExtFolder.Entries: TExtEntries;
-var
-  SR: TSearchRec;
-  Code: longint;
+  H: THandle;
+  Name: TNtName;
+  Filter: PNtName;
+  Res: TNtResult;
+  Buffer: array of Int64;
+  Item: PNtEntry;
+  Shown: UnicodeString;
+  Stamp: TFileTime;
+  Local: TSystemTime;
+  Code: DWORD;
   Count: integer;
+  Found: TExtEntry;
 begin
   Result := nil;
   Count := 0;
-  Code := SysUtils.FindFirst(Below(FPath, '*'), faAnyFile or faSymLink, SR);
-  if Code = 0 then
+  { Opened anew: the system keeps to the name the first question had. }
+  Code := OpenIn(Last, '', ListFolder, ShareAll, NtOpen, NtOpenLink or NtFolder, H);
+  if Code <> 0 then
+    raise EExtFolder.CreateCode(Code);
   try
-    while Code = 0 do
+    Filter := nil;
+    if AName <> '' then
     begin
-      if (SR.Name <> '.') and (SR.Name <> '..') then
-      begin
-        if Count = Length(Result) then
-          SetLength(Result, Count * 2 + 16);
-        Result[Count] := EntryOf(SR);
-        Inc(Count);
-      end;
-      Code := SysUtils.FindNext(SR);
+      Name.Length := Length(AName) * 2;
+      Name.MaximumLength := Name.Length;
+      Name.Buffer := PWideChar(AName);
+      Filter := @Name;
     end;
+    { Of Int64, as the entries are aligned to eight bytes. }
+    SetLength(Buffer, Room div SizeOf(Int64));
+    repeat
+      Code := RtlNtStatusToDosError(NtQueryDirectoryFile(H, 0, nil, nil, Res, @Buffer[0], Room,
+        BothDirectoryInfo, False, Filter, False));
+      if Code <> 0 then
+        Break;
+      Item := @Buffer[0];
+      repeat
+        SetString(Shown, PWideChar(@Item^.Name), Item^.NameLength div 2);
+        if (Shown <> '.') and (Shown <> '..') then
+        begin
+          Found := Default(TExtEntry);
+          Found.Name := UTF8Encode(Shown);
+          Found.Dir := Item^.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0;
+          Found.Link := (Item^.Attributes and ReparseAttr <> 0) and
+            ((Item^.EaSize = TagSymlink) or (Item^.EaSize = TagMount));
+          Found.LinkToDir := Found.Link and Found.Dir;
+          Found.Size := Item^.EndOfFile;
+          Move(Item^.Written, Stamp, SizeOf(Stamp));
+          if FileTimeToLocalFileTime(Stamp, Stamp) and FileTimeToSystemTime(Stamp, Local) then
+            Found.Modified := SystemTimeToDateTime(Local);
+          if Count = Length(Result) then
+            SetLength(Result, Count * 2 + 16);
+          Result[Count] := Found;
+          Inc(Count);
+        end;
+        if Item^.Next = 0 then
+          Break;
+        Item := PNtEntry(PByte(Item) + Item^.Next);
+      until False;
+    until False;
   finally
-    SysUtils.FindClose(SR);
-  end
-  else if Code = ERROR_FILE_NOT_FOUND then
-    { An empty root, which has no . and .. either. }
-    Code := ERROR_NO_MORE_FILES;
-  if Code <> ERROR_NO_MORE_FILES then
+    CloseHandle(H);
+  end;
+  { None of that name, or no more of them. }
+  if (Code <> ERROR_NO_MORE_FILES) and (Code <> ERROR_FILE_NOT_FOUND) then
     raise EExtFolder.CreateCode(Code);
   SetLength(Result, Count);
 end;
 
+function TExtFolder.Entry(const AName: string): TExtEntry;
+var
+  Found: TExtEntries;
+  Name: UnicodeString;
+  C: WideChar;
+begin
+  if AName = '' then
+  begin
+    { A root, which has no name. }
+    Result := Default(TExtEntry);
+    Result.Dir := True;
+    Exit;
+  end;
+  Name := PlainName(FPath, AName);
+  { No name here holds them, and the system would take them as wildcards. }
+  for C in Name do
+    if (C = '*') or (C = '?') or (C = '<') or (C = '>') or (C = '"') then
+      raise EExtFolder.CreateCode(ERROR_FILE_NOT_FOUND);
+  Found := Query(Name);
+  if Found = nil then
+    raise EExtFolder.CreateCode(ERROR_FILE_NOT_FOUND);
+  Result := Found[0];
+end;
+
+function TExtFolder.Entries: TExtEntries;
+begin
+  Result := Query('');
+end;
+
+{ Opens the file AName, looked at in AHandle, once more in AData, as a file
+  of a cloud folder, which is a reparse point too, has its text only for an
+  open that minds it. The name is looked up again for it: a link made of
+  the file meanwhile would lead this open elsewhere, so only one of the
+  file looked at is taken. }
+procedure TExtFolder.OpenData(AHandle: THandle; const AName: UnicodeString;
+  AAccess: DWORD; out AData: THandle);
+var
+  Info, Opened: TByHandleFileInformation;
+  Code: DWORD;
+begin
+  if not GetFileInformationByHandle(AHandle, Info) then
+    Failed;
+  if Info.nNumberOfLinks > 1 then
+    raise EExtFolder.Create(HardLinked);
+  Code := OpenIn(Last, AName, AAccess, ShareAllButDelete, NtOpen, NtNoFolder, AData);
+  if Code <> 0 then
+    raise EExtFolder.CreateCode(Code);
+  if not GetFileInformationByHandle(AData, Opened) or
+    (Opened.dwVolumeSerialNumber <> Info.dwVolumeSerialNumber) or
+    (Opened.nFileIndexHigh <> Info.nFileIndexHigh) or
+    (Opened.nFileIndexLow <> Info.nFileIndexLow) then
+  begin
+    CloseHandle(AData);
+    raise EExtFolder.CreateCode(ERROR_INVALID_NAME);
+  end;
+end;
+
 function TExtFolder.ReadFile(const AName: string; AMaxBytes: Int64;
   out ABytes: RawByteString): boolean;
+const
+  Tries = 10;
 var
-  Folders: integer;
-  Data: THandle;
-  Info, Opened: TByHandleFileInformation;
+  H, Data: THandle;
+  Name: UnicodeString;
+  Code, Attributes: DWORD;
+  Left: integer;
   Stream: THandleStream;
   Size: Int64;
 begin
   ABytes := '';
   Result := False;
-  Folders := Length(FHeld);
+  Name := PlainName(FPath, AName);
+  Left := Tries;
+  repeat
+    Code := OpenIn(Last, Name, GENERIC_READ, ShareAllButDelete, NtOpen, NtOpenLink, H);
+    Dec(Left);
+    { As in Hold. }
+    if (Code <> ERROR_SHARING_VIOLATION) or (Left = 0) then
+      Break;
+    Sleep(20);
+  until False;
+  if Code <> 0 then
+    raise EExtFolder.CreateCode(Code);
   try
-    Hold(Below(FPath, AName), True);
-    if not GetFileInformationByHandle(FHeld[Folders], Info) then
-      Failed;
-    if Info.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
+    if IsLink(H, Attributes) then
+      raise EExtFolder.CreateCode(ERROR_DIRECTORY);
+    if Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
       Exit;
-    if Info.nNumberOfLinks > 1 then
-      raise EExtFolder.Create(HardLinked);
-    { Opened again, as a file of a cloud folder has its text only for an
-      open that minds it, and held against the one looked at, as in
-      WriteFile: a link set on it meanwhile would lead elsewhere. }
-    Data := CreateFileW(PWideChar(UnicodeString(Below(FPath, AName))), GENERIC_READ,
-      ShareAllButDelete, nil, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
-    if Data = INVALID_HANDLE_VALUE then
-      Failed;
+    OpenData(H, Name, GENERIC_READ, Data);
     try
-      if not GetFileInformationByHandle(Data, Opened) then
-        Failed;
-      if (Opened.dwVolumeSerialNumber <> Info.dwVolumeSerialNumber) or
-        (Opened.nFileIndexHigh <> Info.nFileIndexHigh) or
-        (Opened.nFileIndexLow <> Info.nFileIndexLow) then
-        raise EExtFolder.CreateCode(ERROR_INVALID_NAME);
       Stream := THandleStream.Create(Data);
       try
         try
@@ -785,12 +989,7 @@ begin
       CloseHandle(Data);
     end;
   finally
-    { The file only while it is read. }
-    if Length(FHeld) > Folders then
-    begin
-      CloseHandle(FHeld[Folders]);
-      SetLength(FHeld, Folders);
-    end;
+    CloseHandle(H);
   end;
 end;
 
@@ -799,11 +998,10 @@ function TExtFolder.WriteFile(const AName: string; const AData: RawByteString;
 var
   H, Data: THandle;
   Name: UnicodeString;
-  Access, Wrote: DWORD;
+  Access, Wrote, Code, Attributes: DWORD;
   Done: SizeInt;
-  Info, Opened: TByHandleFileInformation;
 begin
-  Name := UnicodeString(Below(FPath, AName));
+  Name := PlainName(FPath, AName);
   { FILE_APPEND_DATA alone: every write goes to the end. Shared for
     writing, so a second append at once waits for nothing and fails at
     nothing, its writes after the first's. }
@@ -813,35 +1011,16 @@ begin
     Access := GENERIC_WRITE;
   { The link itself would open, never what it leads to; and open like
     this, without letting others delete it, it stays the one looked at. }
-  H := CreateFileW(PWideChar(Name), Access, ShareAllButDelete, nil, OPEN_ALWAYS,
-    FILE_ATTRIBUTE_NORMAL or OpenReparsePoint, 0);
-  if H = INVALID_HANDLE_VALUE then
-    Failed;
+  Code := OpenIn(Last, Name, Access, ShareAllButDelete, NtOpenOrMake, NtOpenLink or NtNoFolder, H);
+  if Code <> 0 then
+    raise EExtFolder.CreateCode(Code);
   try
     if GetFileType(H) <> FILE_TYPE_DISK then
       Exit(False);
-    if IsLinkAt(Below(FPath, AName)) then
+    if IsLink(H, Attributes) then
       raise EExtFolder.CreateCode(ERROR_INVALID_NAME);
-    if not GetFileInformationByHandle(H, Info) then
-      Failed;
-    if Info.nNumberOfLinks > 1 then
-      raise EExtFolder.Create(HardLinked);
-    { A file of a cloud folder is a reparse point too, whose text comes
-      and goes only with an open that minds it. }
-    Data := CreateFileW(PWideChar(Name), Access, ShareAllButDelete, nil, OPEN_EXISTING,
-      FILE_ATTRIBUTE_NORMAL, 0);
-    if Data = INVALID_HANDLE_VALUE then
-      Failed;
+    OpenData(H, Name, Access, Data);
     try
-      { The name is looked up again for it: a link made of the file in
-        its place meanwhile (a reparse point set on it) would lead this
-        open elsewhere. Only the file looked at is written. }
-      if not GetFileInformationByHandle(Data, Opened) then
-        Failed;
-      if (Opened.dwVolumeSerialNumber <> Info.dwVolumeSerialNumber) or
-        (Opened.nFileIndexHigh <> Info.nFileIndexHigh) or
-        (Opened.nFileIndexLow <> Info.nFileIndexLow) then
-        raise EExtFolder.CreateCode(ERROR_INVALID_NAME);
       if not AAppend and not SetEndOfFile(Data) then
         Failed;
       Done := 0;
@@ -862,27 +1041,31 @@ begin
 end;
 
 procedure TExtFolder.Remove(const AName: string; ADir: boolean);
+const
+  DispositionInfo = 4;
 var
-  Name: UnicodeString;
-  Attributes: DWORD;
+  H: THandle;
+  Code, Attributes: DWORD;
+  Gone: ByteBool;
+  Link: boolean;
 begin
-  Name := UnicodeString(Below(FPath, AName));
-  Attributes := GetFileAttributesW(PWideChar(Name));
-  if Attributes = DWORD(-1) then
-    Failed;
-  { A junction and a link to a folder go as a folder does, which leaves
-    what they lead to; a folder put where a file was does not go. }
-  if Attributes and FILE_ATTRIBUTE_DIRECTORY = 0 then
-  begin
-    if ADir then
+  Code := OpenIn(Last, PlainName(FPath, AName), DeleteIt, ShareAll, NtOpen, NtOpenLink, H);
+  if Code <> 0 then
+    raise EExtFolder.CreateCode(Code);
+  try
+    Link := IsLink(H, Attributes);
+    { A junction and a link to a folder go as a folder does, which leaves
+      what they lead to; a folder put where a file was does not go. }
+    if ADir and (Attributes and FILE_ATTRIBUTE_DIRECTORY = 0) then
       raise EExtFolder.CreateCode(ERROR_DIRECTORY);
-    if not DeleteFileW(PWideChar(Name)) then
+    if not ADir and not Link and (Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) then
+      raise EExtFolder.CreateCode(ERROR_ACCESS_DENIED);
+    Gone := True;
+    if not SetFileInformationByHandle(H, DispositionInfo, @Gone, SizeOf(Gone)) then
       Failed;
-  end
-  else if not ADir and (Attributes and ReparseAttr = 0) then
-    raise EExtFolder.CreateCode(ERROR_ACCESS_DENIED)
-  else if not RemoveDirectoryW(PWideChar(Name)) then
-    Failed;
+  finally
+    CloseHandle(H);
+  end;
 end;
 {$ENDIF}
 

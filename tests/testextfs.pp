@@ -54,6 +54,10 @@ type
     procedure TestBackOverFile;
     procedure TestWildInFolderName;
     procedure TestFolderSwapped;
+    {$IFDEF WINDOWS}
+    procedure TestHeldMadeJunction;
+    procedure TestPlainNames;
+    {$ENDIF}
     procedure TestNewFileMode;
     procedure TestNamedAsFolder;
     procedure TestLinkNamesFolder;
@@ -64,7 +68,7 @@ type
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF} {$IFDEF WINDOWS}Process,{$ENDIF} fpjson, testhelpers;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} {$IFDEF WINDOWS}Windows, Process,{$ENDIF} fpjson, testhelpers;
 
 function AlwaysAbandoned: boolean;
 begin
@@ -662,6 +666,9 @@ begin
   AssertTrue('a hook', ExtPathsRunPrograms(Arr([P('in/repo/.git/hooks')])));
   AssertFalse('notes', ExtPathsRunPrograms(Arr([P('in')])));
   AssertTrue('a startup file', ExtPathsRunPrograms(Arr(['~/notes', '~/.zshrc'])));
+  AssertTrue('of a login', ExtPathsRunPrograms(Arr(['~/.bash_login'])));
+  AssertTrue('of zsh''s', ExtPathsRunPrograms(Arr(['~/.zlogin'])));
+  AssertFalse('read only', ExtPathsRunPrograms(Arr(['~/.bash_login (read)'])));
   { Another share than the home folder's is not looked at, and may hold
     a git directory named apart: warned of, without asking its server. }
   {$IFDEF WINDOWS}
@@ -1008,6 +1015,107 @@ begin
   Refused([P('in/l/g')], 'remove', P('out/axb/g'));
   {$ENDIF}
 end;
+
+{$IFDEF WINDOWS}
+{ Makes a junction of the empty folder AName, which stays the folder it
+  is, to ATarget. }
+function MakeJunctionOf(const AName, ATarget: string): boolean;
+const
+  SetReparsePoint = $000900A4;
+  WriteAttributes = $100;
+  OpenLink = $02200000;
+var
+  H: THandle;
+  Data: array[0..2047] of byte;
+  Target: UnicodeString;
+  Len, Got: DWORD;
+begin
+  H := CreateFileW(PWideChar(UnicodeString(AName)), WriteAttributes, 7, nil, OPEN_EXISTING,
+    OpenLink, 0);
+  if H = INVALID_HANDLE_VALUE then
+    Exit(False);
+  Target := UnicodeString('\??\' + ATarget);
+  Len := Length(Target) * 2;
+  FillChar(Data, SizeOf(Data), 0);
+  PDWORD(@Data[0])^ := $A0000003;
+  PWord(@Data[4])^ := Len + 12;
+  PWord(@Data[10])^ := Len;
+  PWord(@Data[12])^ := Len + 2;
+  Move(Target[1], Data[16], Len);
+  Result := DeviceIoControl(H, SetReparsePoint, @Data, Len + 20, nil, 0, Got, nil);
+  CloseHandle(H);
+end;
+
+{ An empty folder can be made a junction while it is held: nothing is
+  done where that leads, be it in the folder or on the way to one. }
+procedure TExtFsTest.TestHeldMadeJunction;
+var
+  Folder: TExtFolder;
+  Data: RawByteString;
+  Bare: string;
+  Step: integer;
+begin
+  Put('out/f', 'outside');
+  Bare := FReal + '\in\bare';
+  ForceDirectories(Bare);
+  Folder := TExtFolder.Open(Bare);
+  try
+    AssertTrue('made', MakeJunctionOf(Bare, FReal + '\out'));
+    AssertTrue('leads out', FileExists(Bare + '\f'));
+    for Step := 1 to 5 do
+    try
+      Data := '';
+      case Step of
+        1: Folder.WriteFile('new', 'n', False);
+        2: Folder.WriteFile('f', 'n', True);
+        3: Folder.ReadFile('f', 100, Data);
+        4: Folder.Remove('f', False);
+        5: AssertEquals('listed', 0, Length(Folder.Entries));
+      end;
+      AssertEquals('read', '', string(Data));
+    except
+      on E: EExtFolder do;
+    end;
+  finally
+    Folder.Free;
+  end;
+  AssertFalse('not made there', FileExists(P('out/new')));
+  AssertEquals('kept as it was', 'outside', ReadFileToString(P('out/f')));
+  try
+    TExtFolder.Open(Bare).Free;
+    Fail('opened');
+  except
+    on E: EExtFolder do;
+  end;
+end;
+
+{ Names as Windows takes them: no file is made that it could not name
+  again, and none for a device. }
+procedure TExtFsTest.TestPlainNames;
+var
+  Folder: TExtFolder;
+  Data: RawByteString;
+begin
+  Folder := TExtFolder.Open(FReal + '\in');
+  try
+    AssertTrue(Folder.WriteFile('Dot. ', 'd', False));
+    AssertEquals('without the dot', 'Dot', Folder.Entry('dot').Name);
+    AssertTrue(Folder.ReadFile('DOT.', 10, Data));
+    AssertEquals('d', string(Data));
+    AssertTrue(Folder.WriteFile('dot', 'e', True));
+    AssertEquals(2, Folder.Entry('Dot').Size);
+    try
+      Folder.WriteFile('..\out\x', 'x', False);
+      Fail('went out');
+    except
+      on E: EExtFolder do;
+    end;
+    AssertFalse(FileExists(P('out/x')));
+  finally
+    Folder.Free;
+  end;
+end;
+{$ENDIF}
 
 { A folder that becomes a link after it was opened is still the one that
   was opened, and one that is a link by the time it is opened is not. }

@@ -353,6 +353,7 @@ end;
   after it. }
 procedure TReviewsTest.TestQuotedCode;
 var
+  S: string;
   P: TGittanCommentParts;
 begin
   AssertEquals('> ```' + LineEnding + '> # literal <div>' + LineEnding + '> ```' + LineEnding +
@@ -415,6 +416,25 @@ begin
   P := SplitQuotes(CommentParts(#9'> literal'));
   AssertEquals(1, Length(P));
   AssertTrue(P[0].Quote = qkNone);
+  { A fence after an item's marker: the one that closes it opens none,
+    and what the next has in it is code. }
+  S := '- ```'#10'  x'#10'  ```'#10'```'#10'> # literal'#10'```';
+  AssertEquals('a fence in an item', StringReplace(S, #10, LineEnding, [rfReplaceAll]),
+    CommentMarkdown(S));
+  AssertEquals(1, Length(SplitQuotes(CommentParts(S))));
+  S := '10. a'#10#10'    ```'#10'    # literal'#10'    ```'#10'# Heading';
+  AssertEquals('set in as its text', StringReplace(StringReplace(S, '# Heading', '**Heading**', []),
+    #10, LineEnding, [rfReplaceAll]), CommentMarkdown(S));
+  AssertEquals('in a quote and two lists', '> - 1. ~~~' + LineEnding + '>      # literal' + LineEnding +
+    '>      ~~~' + LineEnding + '> **Heading**',
+    CommentMarkdown('> - 1. ~~~'#10'>      # literal'#10'>      ~~~'#10'> # Heading'));
+  AssertEquals('ends with the item', '- ```' + LineEnding + '  x' + LineEnding + '**Heading**',
+    CommentMarkdown('- ```'#10'  x'#10'# Heading'));
+  AssertEquals('a code span opens none', '- ```x``` y' + LineEnding + LineEnding + '**Heading**',
+    CommentMarkdown('- ```x``` y'#10#10'# Heading'));
+  P := SplitQuotes(CommentParts('- ```'#10'  x'#10'  ```'#10'  > of the item'#10#10'> quoted'));
+  AssertEquals('a quote after the code in an item', 2, Length(P));
+  AssertEquals('quoted', P[1].Text);
   P := SplitQuotes(CommentParts(#9'```'#10'> quoted'));
   AssertEquals('no fence', 2, Length(P));
   AssertTrue(P[1].Quote = qkPlain);

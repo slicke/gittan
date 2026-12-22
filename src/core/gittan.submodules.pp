@@ -714,9 +714,9 @@ function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): bo
           AMoved.Add(ARel + Path + '=' + Head);
         { Merged or rebased (or a command of the user's) onto its own
           commit, it goes on to the ones its outcome records, not Hash's:
-          those in it cannot be told. }
-        if (Mode <> '') and (Mode <> 'checkout') and (Head <> Hash) and
-          FileExists(IncludeTrailingPathDelimiter(Sub) + SubmodulesFile) then
+          those in it cannot be told. By what is checked out in it, as git
+          needs no .gitmodules in its work tree. }
+        if (Mode <> '') and (Mode <> 'checkout') and (Head <> Hash) and HasCheckedOut(Sub) then
           Result := False;
         if not Look(Sub, ARel + Path + '/', Hash, '', ADepth + 1) then
           Result := False;

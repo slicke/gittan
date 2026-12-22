@@ -1022,9 +1022,9 @@ end;
 function ExtPathsRunPrograms(const APatterns: TStringArray): boolean;
 const
   { What git and the shells read as they start, under the home folder. }
-  Files: array[0..8] of string = ('.gitconfig', '.config/git/config', '.profile',
+  Files: array[0..10] of string = ('.gitconfig', '.config/git/config', '.profile',
     '.bashrc', '.bash_profile', '.zshrc', '.zshenv', '.zprofile',
-    '.config/fish/config.fish');
+    '.bash_login', '.zlogin', '.config/fish/config.fish');
 var
   Entry, Pattern, Name, Real, Wild, Err, Unc: string;
 begin
