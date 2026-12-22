@@ -1275,9 +1275,14 @@ begin
           if Copy(T, 1, 1) = ' ' then
             Delete(T, 1, 1);
           { Code set in by four columns starts no paragraph that a line
-            without ">" could go on, nor do a heading and a rule. }
-          if (Last = '') and (IndentOf(T, TrimLeft(T)) >= 4) or
-            HeadingOrRule(TrimLeft(T)) then
+            without ">" could go on, nor do a heading and a rule. After a
+            paragraph's line four columns make neither: it goes on. }
+          if IndentOf(T, TrimLeft(T)) >= 4 then
+          begin
+            if Last <> '' then
+              Last := Trim(T);
+          end
+          else if HeadingOrRule(TrimLeft(T)) then
             Last := ''
           else
             Last := Trim(T);

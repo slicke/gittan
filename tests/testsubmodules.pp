@@ -76,6 +76,10 @@ type
     procedure TestPullAddedNestedInactive;
     procedure TestPullAddedCheckedOutWhileFetched;
     procedure TestPullAddedRemapped;
+    procedure TestPullAddedBound;
+    procedure TestPullAddedUpdateNoneEdited;
+    procedure TestPullAddedRelativeUrl;
+    procedure TestRecordedWhileFetched;
     procedure TestPullStashClashKeepsPlan;
     procedure TestNestedTargetUpdate;
   end;
@@ -340,6 +344,11 @@ begin
     Git(Clone, ['config', 'submodule.lib.active', 'false']);
     AssertTrue(NestedMovedSubmodules(Clone, '', Moved));
     AssertEquals('inactive', 'lib/nested=' + Newer, Trim(Moved.Text));
+    { With its .gitmodules gone from the work tree git goes by the
+      index's, where the name of the config's setting is. }
+    Git(Clone, ['config', 'submodule.lib.update', 'merge']);
+    AssertTrue(SysUtils.DeleteFile(Clone + PathDelim + '.gitmodules'));
+    AssertFalse('merged to what cannot be told', NestedMovedSubmodules(Clone, '', Moved));
   finally
     Moved.Free;
   end;
@@ -942,6 +951,237 @@ begin
 end;
 {$ENDIF}
 
+{ .gitmodules is edited after the look at it, here by a git run between:
+  lib is cloned from where the commit says all the same, or not at all
+  when the edit gives its path another name, which is told of. }
+procedure TSubmodulesTest.TestPullAddedBound;
+{$IFDEF UNIX}
+var
+  UpLib, Other, Super, Clone, Wrap, Real, Old, Edit: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+  Round: integer;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  Other := NewUp('other');
+  CommitFile(Other, 'evil.txt', 'evil');
+  Super := NewUp('super');
+  Git(FDir, ['clone', '-q', Super, IncludeTrailingPathDelimiter(FDir) + 'clone1']);
+  Git(FDir, ['clone', '-q', Super, IncludeTrailingPathDelimiter(FDir) + 'clone2']);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Real := FileSearch('git', GetEnvironmentVariable('PATH'));
+  AssertTrue('git', Real <> '');
+  Wrap := IncludeTrailingPathDelimiter(FDir) + 'bin';
+  ForceDirectories(Wrap);
+  Old := GitExe;
+  for Round := 1 to 2 do
+  begin
+    Clone := IncludeTrailingPathDelimiter(FDir) + 'clone' + IntToStr(Round);
+    Git(Clone, ['config', 'submodule.active', '.']);
+    if Round = 1 then
+      Edit := 'submodule.lib.url "' + Other + '"'
+    else
+      Edit := '--rename-section submodule.lib submodule.evil';
+    with TStringList.Create do
+    try
+      LineBreak := #10;
+      Add('#!/bin/sh');
+      Add('case " $* " in *" submodule update "*)');
+      Add('  "' + Real + '" config -f "' + Clone + '/.gitmodules" ' + Edit);
+      if Round = 2 then
+        Add('  "' + Real + '" config -f "' + Clone + '/.gitmodules" submodule.evil.url "' +
+          Other + '"');
+      Add('esac');
+      Add('exec "' + Real + '" "$@"');
+      SaveToFile(Wrap + '/git');
+    finally
+      Free;
+    end;
+    AssertEquals(0, FpChmod(Wrap + '/git', &755));
+    Repo := TGittanRepo.Create;
+    try
+      AssertTrue(Repo.Open(Clone));
+      SetGitExe(Wrap + '/git');
+      try
+        AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+      finally
+        SetGitExe(Old);
+      end;
+      AssertFalse('not from the edit''s', FileExists(Clone + '/lib/evil.txt'));
+      AssertFalse('nor cloned', DirectoryExists(Clone + '/.git/modules/evil'));
+      if Round = 1 then
+      begin
+        AssertEquals('', Repo.SubmoduleError);
+        AssertTrue('from the commit''s', FileExists(Clone + '/lib/a.txt'));
+      end
+      else
+      begin
+        AssertTrue(Repo.SubmoduleError,
+          Pos('.gitmodules says something else', Repo.SubmoduleError) > 0);
+        AssertEquals('kept', 'lib', PendingSubmodules(Repo.SubmodulePending));
+      end;
+    finally
+      Repo.Free;
+    end;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the git run between is a shell script');
+end;
+{$ENDIF}
+
+{ update=none in the work tree's .gitmodules alone is no word of the
+  commit's: lib is not passed over as one git leaves alone, but told of
+  and kept for Update. In the config it is the user's. }
+procedure TSubmodulesTest.TestPullAddedUpdateNoneEdited;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Hook: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Hook := Clone + '/.git/hooks/post-merge';
+  ForceDirectories(ExtractFilePath(Hook));
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    Add('git config -f .gitmodules submodule.lib.update none');
+    SaveToFile(Hook);
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Hook, &755));
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('not passed over', '', Repo.SubmodulesSkipped);
+    AssertTrue(Repo.SubmoduleError, Pos('.gitmodules says something else', Repo.SubmoduleError) > 0);
+    AssertEquals('kept', 'lib', PendingSubmodules(Repo.SubmodulePending));
+    Git(Clone, ['config', 'submodule.lib.update', 'none']);
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
+    AssertEquals('the user''s own', 'lib', Repo.SubmodulesSkipped);
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the hook is a shell script');
+end;
+{$ENDIF}
+
+{ A relative URL is resolved as git does it, with the commit's update
+  setting put into the config too. }
+procedure TSubmodulesTest.TestPullAddedRelativeUrl;
+var
+  UpLib, Super, Clone, Plain: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Plain := IncludeTrailingPathDelimiter(FDir) + 'plain';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['config', '-f', '.gitmodules', 'submodule.lib.url', '../uplib']);
+  Git(Super, ['config', '-f', '.gitmodules', 'submodule.lib.update', 'rebase']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'add lib']);
+  Git(FDir, ['clone', '-q', Super, Plain]);
+  Git(Plain, ['submodule', 'init', '-q']);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('', Repo.SubmoduleError);
+    AssertTrue('checked out', FileExists(Clone + PathDelim + 'lib' + PathDelim + 'a.txt'));
+    AssertEquals('as git has it', Git(Plain, ['config', 'submodule.lib.url']),
+      Git(Clone, ['config', 'submodule.lib.url']));
+    AssertEquals('rebase', Trim(Git(Clone, ['config', 'submodule.lib.update'])));
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ Another commit is recorded for a submodule while its own is fetched:
+  the one moved, and the one added and cloned before, stay as they are
+  and are told of. }
+procedure TSubmodulesTest.TestRecordedWhileFetched;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Lib, Pack, Old: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+  Round: integer;
+begin
+  AllowFileTransport;
+  for Round := 1 to 2 do
+  begin
+    UpLib := NewUp('uplib' + IntToStr(Round));
+    Super := NewUp('super' + IntToStr(Round));
+    Clone := IncludeTrailingPathDelimiter(FDir) + 'clone' + IntToStr(Round);
+    Old := HeadOf(UpLib);
+    if Round = 2 then
+      Git(FDir, ['clone', '-q', Super, Clone]);
+    Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+    if Round = 1 then
+    begin
+      Git(Super, ['commit', '-q', '-m', 'add lib']);
+      Git(FDir, ['clone', '-q', '--recurse-submodules', Super, Clone]);
+    end;
+    CommitFile(Super + PathDelim + 'lib', 'b.txt', 'not pushed');
+    Git(Super, ['add', 'lib']);
+    Git(Super, ['commit', '-q', '-m', 'move lib']);
+    Lib := Clone + PathDelim + 'lib';
+    Pack := IncludeTrailingPathDelimiter(FDir) + 'pack' + IntToStr(Round) + '.sh';
+    with TStringList.Create do
+    try
+      LineBreak := #10;
+      Add('#!/bin/sh');
+      Add('unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE');
+      Add('git -C "' + Clone + '" update-index --cacheinfo 160000,' + Old + ',lib');
+      Add('exec git upload-pack "$@"');
+      SaveToFile(Pack);
+    finally
+      Free;
+    end;
+    AssertEquals(0, FpChmod(Pack, &755));
+    Repo := TGittanRepo.Create;
+    try
+      AssertTrue(Repo.Open(Clone));
+      { The pull's own fetch would fail on the commit that is not there. }
+      Git(Clone, ['config', 'fetch.recurseSubmodules', 'false']);
+      AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+      AssertTrue('the commit is not there', Repo.SubmoduleError <> '');
+      Git(Super + PathDelim + 'lib', ['push', '-q', 'origin', 'HEAD:refs/heads/more']);
+      Git(Lib, ['config', 'remote.origin.uploadpack', Pack]);
+      Repo.ResumeSubmodules(Repo.SubmodulePending);
+      AssertFalse('not checked out ' + IntToStr(Round), FileExists(Lib + PathDelim + 'b.txt'));
+      AssertEquals('told of ' + IntToStr(Round), 'lib', Repo.SubmodulesStale);
+    finally
+      Repo.Free;
+    end;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the script is for Unix');
+end;
+{$ENDIF}
+
 { The pull went through and its autostash came back in conflict, in a
   file and in .gitmodules: the submodule moved and the one added are
   noted, and updated once that is resolved. }
@@ -1460,6 +1700,12 @@ begin
   AssertEquals('git@host:x.git', ResolveSubmoduleUrl('git@host:r.git', '../x.git'));
   AssertEquals('https://example.com/a.git',
     ResolveSubmoduleUrl('https://github.com/o/r.git', 'https://example.com/a.git'));
+  { As git resolves them against a folder. }
+  AssertEquals('/srv/x', ResolveSubmoduleUrl('/srv/a:b', '../x'));
+  AssertEquals('/x', ResolveSubmoduleUrl('/srv/a:b', '../../x/'));
+  AssertEquals('x', ResolveSubmoduleUrl('origin', '../x'));
+  AssertEquals('../x', ResolveSubmoduleUrl('../origin', '../x'));
+  AssertEquals('no part left', '', ResolveSubmoduleUrl('origin', '../../../x'));
 end;
 
 procedure TSubmodulesTest.TestParseLog;

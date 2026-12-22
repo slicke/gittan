@@ -519,6 +519,11 @@ end;
 { Each brace before a "= Gittan" is looked at once: a script a tool made
   may have very many. }
 procedure TExtPermTest.TestManyBraces;
+const
+  { Constants, as FPC 3.2.2 cuts the strings of a for-in literal. }
+  Openers: array[0..1] of string = ('/*', '//');
+  Guards: array[0..1] of string = ('typeof Gittan.fs /*', '/* typeof Gittan.fs /**/');
+  LineEnds: array[0..3] of string = (#10, #13, #$E2#$80#$A8, #$E2#$80#$A9);
 var
   Script, Big: string;
   i: integer;
@@ -537,7 +542,7 @@ begin
   AssertEquals('and found after them', '', ExtUnaskedUses(Script + '"; const { permissions } = Gittan;' +
     ' if (permissions.has("net")) Gittan.net.fetch(u);', []));
   { Each property of nested braces starts in the same comment. }
-  for Script in ['/*', '//'] do
+  for Script in Openers do
   begin
     Big := 'const s="';
     for i := 1 to 100000 do
@@ -584,7 +589,7 @@ begin
     '/* it''s ` */ const { /* } */ permissions } = Gittan;' +
     ' if (permissions.has("net")) Gittan.net.fetch(u);', []));
   { Many guards before one comment, and before a row of them. }
-  for Script in ['typeof Gittan.fs /*', '/* typeof Gittan.fs /**/'] do
+  for Script in Guards do
   begin
     Big := '';
     for i := 1 to 50000 do
@@ -596,6 +601,14 @@ begin
     AssertEquals('Gittan.fs needs fs', ExtUnaskedUses(Big + ' .readText;', []));
     AssertTrue(Script + ' took ' + IntToStr(GetTickCount64 - Start) + ' ms',
       GetTickCount64 - Start < 5000);
+  end;
+  { U+2028 and U+2029 end a line comment too. }
+  for Script in LineEnds do
+  begin
+    AssertEquals('the member after the line', 'Gittan.fs needs fs',
+      ExtUnaskedUses('typeof Gittan.fs // x' + Script + '.readText;', []));
+    AssertEquals('an import after the line', 'Gittan.fs needs fs',
+      ExtUnaskedUses('import // x' + Script + '{fs} from "gittan"; fs.readText("a");', []));
   end;
   AssertEquals('a comment before the member', 'Gittan.fs needs fs',
     ExtUnaskedUses('typeof Gittan.fs /* c */ .readText;', []));

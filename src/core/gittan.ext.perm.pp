@@ -385,6 +385,15 @@ begin
   Result := 0;
 end;
 
+{ Whether a line ends at AAt, as JavaScript has it: U+2028 and U+2029
+  end one too, and a // comment with it. }
+function EolAt(const ASource: string; AAt: integer): boolean;
+begin
+  Result := (ASource[AAt] in [#10, #13]) or (ASource[AAt] = #$E2) and
+    (AAt + 2 <= Length(ASource)) and (ASource[AAt + 1] = #$80) and
+    (ASource[AAt + 2] in [#$A8, #$A9]);
+end;
+
 { Whether the character that ends before AAt, or with AAfter the one that
   starts there, is of an identifier: a letter beyond ASCII is one too. }
 function IdentBeside(const ASource: string; AAt: integer; AAfter: boolean): boolean;
@@ -477,7 +486,7 @@ begin
       CloseNext := Close;
       if (i < Len) and (ASource[i] = '*') and (ASource[i + 1] = '/') then
         Close := i + 2;
-      if ASource[i] in [#10, #13] then
+      if EolAt(ASource, i) then
         Eol := i;
       Blank := BlankAt(ASource, i);
       if Blank > 0 then
@@ -744,7 +753,7 @@ var
           Inc(At, 2);
       end
       else if Copy(ASource, At, 2) = '//' then
-        while (At <= Length(ASource)) and not (ASource[At] in [#10, #13]) do
+        while (At <= Length(ASource)) and not EolAt(ASource, At) do
           Inc(At)
       else
         Break;

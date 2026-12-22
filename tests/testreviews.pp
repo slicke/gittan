@@ -378,6 +378,10 @@ begin
   P := SplitQuotes(CommentParts('> Returned'#10'    # retry'));
   AssertEquals('a marker set in by four goes on', 1, Length(P));
   AssertTrue(P[0].Quote = qkPlain);
+  P := SplitQuotes(CommentParts('> Returned'#10'>     # retry'#10'404 Not Found'));
+  AssertEquals('one in the quote set in by four does too', 1, Length(P));
+  P := SplitQuotes(CommentParts('> Returned'#10'> # retry'#10'404 Not Found'));
+  AssertEquals('a heading in the quote does not', 2, Length(P));
   P := SplitQuotes(CommentParts('> Returned'#10'# retry'));
   AssertEquals('one not set in is a heading', 2, Length(P));
   P := SplitQuotes(CommentParts('> Returned'#10'| pending'));

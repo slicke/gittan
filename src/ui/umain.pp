@@ -7681,6 +7681,12 @@ begin
   AbandonOpenJob;
   FlushEdit;
   LeaveEdit;
+  { Show as Text or as Binary holds until another file is shown, this one
+    too; the same one opened keeps it. }
+  if AFileName <> IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(FPlainPath) then
+    FPlainPath := '';
+  if AFileName <> IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(FBinaryPath) then
+    FBinaryPath := '';
   { The editor's LoadFromFile does nothing for a missing file and raises
     nothing: the text of the view before would pass for the file's, open
     to edits and to a save over its name. }

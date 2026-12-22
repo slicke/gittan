@@ -1884,6 +1884,13 @@ function UpdateLeftOffAt(const ADir, APath, ATarget: string; out ALeftOff: boole
   AMode '', when it cannot be told. }
 function UpdateModeAt(const ADir, APath, ATarget: string; out AMode: string): boolean;
 
+{** The URL of a submodule whose URL AUrl is relative ("./" or "../"),
+  taken from ASuperUrl, the URL of the repository's own remote or, without
+  one, its folder, as git does: each "../" drops one part of it, "./"
+  none; '' when it has no part left to drop. Any other URL is answered as
+  it is. }
+function ResolveSubmoduleUrl(const ASuperUrl, AUrl: string): string;
+
 {** Who the submodule APath of the repository at ADir is, as its
   .gitmodules says: its name and its URL, a tab between them; '' when it
   names none at APath. }
@@ -7716,6 +7723,8 @@ const
   SubmoduleRemapped = 'The submodule %s was not checked out: .gitmodules says something else ' +
     'about it in the work tree than in the commit checked out. Put it back as in the commit, ' +
     'or update the submodule on its own to go by the change.';
+  SubmoduleNoUrl = 'The submodule %s was not checked out: the .gitmodules of the commit gives it ' +
+    'no name, or no URL that can be used.';
   SubmodulesWait = 'The submodules were left as they were, as the changes put back after the ' +
     'pull are in conflict. Resolve that first, then update them.';
 
@@ -7882,14 +7891,34 @@ begin
   Result := AError = '';
 end;
 
-{ The name .gitmodules of ADir gives the submodule at APath; '' for
-  none, or for one that cannot be read. }
-function ModuleName(const ADir, APath: string): string;
+{ The name the .gitmodules git goes by now gives the submodule at APath,
+  '' for none, and that file in ABlob: the work tree's ('') or, when it
+  has none, the index's or else HEAD's. False when it cannot be read. }
+function ModuleNow(const ADir, APath: string; out AName, ABlob: string): boolean;
 var
-  Url: string;
+  Output, Err, Url: string;
 begin
-  if not ReadModule(ADir, APath, Result, Url) then
-    Result := '';
+  AName := '';
+  ABlob := '';
+  if not FileExists(IncludeTrailingPathDelimiter(ADir) + '.gitmodules') then
+    if RunGitIn(ADir, ['rev-parse', '--verify', '-q', ':.gitmodules'], Output, Err) or
+      RunGitIn(ADir, ['rev-parse', '--verify', '-q', 'HEAD:.gitmodules'], Output, Err) then
+      ABlob := Trim(Output);
+  Result := ReadModule(ADir, APath, AName, Url, ABlob);
+end;
+
+{ The update setting of the submodule AName as the config has it, else
+  the .gitmodules ABlob ('' for the work tree's); '' for none. }
+function UpdateSetting(const ADir, AName, ABlob: string): string;
+var
+  Output, Err, Key: string;
+begin
+  Result := '';
+  Key := 'submodule.' + AName + '.update';
+  if RunGitIn(ADir, ['config', '--get', Key], Output, Err) or
+    (ABlob = '') and RunGitIn(ADir, ['config', '-f', '.gitmodules', '--get', Key], Output, Err) or
+    (ABlob <> '') and RunGitIn(ADir, ['config', '--blob', ABlob, '--get', Key], Output, Err) then
+    Result := Trim(Output);
 end;
 
 { SubmoduleIdentity, False when .gitmodules cannot be read. }
@@ -7957,22 +7986,11 @@ end;
 
 function UpdateLeftOff(const ADir, APath: string; AInactive: boolean): boolean;
 var
-  Output, Err, Name, Mode: string;
+  Name, Blob: string;
 begin
-  Result := False;
-  Name := ModuleName(ADir, APath);
-  if Name = '' then
-    Exit;
-  if AInactive and not IsActive(ADir, APath, Name) then
-    Exit(True);
-  if RunGitIn(ADir, ['config', '--get', 'submodule.' + Name + '.update'], Output, Err) then
-    Mode := Trim(Output)
-  else if RunGitIn(ADir, ['config', '-f', '.gitmodules', '--get', 'submodule.' + Name +
-    '.update'], Output, Err) then
-    Mode := Trim(Output)
-  else
-    Mode := '';
-  Result := Mode = 'none';
+  Result := ModuleNow(ADir, APath, Name, Blob) and (Name <> '') and
+    (AInactive and not IsActive(ADir, APath, Name) or
+    (UpdateSetting(ADir, Name, Blob) = 'none'));
 end;
 
 function UpdateLeftOffAt(const ADir, APath, ATarget: string; out ALeftOff: boolean): boolean;
@@ -7983,20 +8001,15 @@ begin
   ALeftOff := Mode = 'none';
 end;
 
-{ The setting as the config has it, else the .gitmodules of the work
-  tree, '' for none. }
-function UpdateModeNow(const ADir, APath: string): string;
+{ UpdateModeAt with no checkout to come. }
+function UpdateModeNow(const ADir, APath: string; out AMode: string): boolean;
 var
-  Output, Err, Name: string;
+  Name, Blob: string;
 begin
-  Result := '';
-  Name := ModuleName(ADir, APath);
-  if Name = '' then
-    Exit;
-  if RunGitIn(ADir, ['config', '--get', 'submodule.' + Name + '.update'], Output, Err) or
-    RunGitIn(ADir, ['config', '-f', '.gitmodules', '--get', 'submodule.' + Name + '.update'],
-    Output, Err) then
-    Result := Trim(Output);
+  AMode := '';
+  Result := ModuleNow(ADir, APath, Name, Blob);
+  if Result and (Name <> '') then
+    AMode := UpdateSetting(ADir, Name, Blob);
 end;
 
 function UpdateModeAt(const ADir, APath, ATarget: string; out AMode: string): boolean;
@@ -8005,10 +8018,7 @@ var
 begin
   AMode := '';
   if ATarget = '' then
-  begin
-    AMode := UpdateModeNow(ADir, APath);
-    Exit(True);
-  end;
+    Exit(UpdateModeNow(ADir, APath, AMode));
   { The .gitmodules of each, '' for none. }
   if RunGitIn(ADir, ['rev-parse', '--verify', '-q', 'HEAD:.gitmodules'], Output, Err) then
     Head := Trim(Output)
@@ -8019,10 +8029,7 @@ begin
   else
     Target := '';
   if Head = Target then
-  begin
-    AMode := UpdateModeNow(ADir, APath);
-    Exit(True);
-  end;
+    Exit(UpdateModeNow(ADir, APath, AMode));
   { Changes of the work tree's or the index's own stop the checkout or
     are kept by it: which is not told here. }
   if not RunGitIn(ADir, ['diff-index', '--quiet', 'HEAD', '--', '.gitmodules'], Output, Err) then
@@ -8041,10 +8048,7 @@ begin
     AMode := 'none';
     Exit(True);
   end;
-  if RunGitIn(ADir, ['config', '--get', 'submodule.' + Name + '.update'], Output, Err) or
-    RunGitIn(ADir, ['config', '--blob', Target, '--get', 'submodule.' + Name + '.update'],
-    Output, Err) then
-    AMode := Trim(Output);
+  AMode := UpdateSetting(ADir, Name, Target);
   Result := True;
 end;
 
@@ -8456,12 +8460,122 @@ begin
     FError := SubmodulesUnread;
 end;
 
+{ The remote git takes for that of ADir: the one its branch has, else the
+  only one, else origin. }
+function DefaultRemote(const ADir: string): string;
+var
+  Output, Err, Named: string;
+begin
+  Result := '';
+  if HeadBranchIn(ADir, Named) and RunGitIn(ADir, ['config', 'branch.' + Trim(Named) +
+    '.remote'], Output, Err) then
+    Result := Trim(Output);
+  if (Result = '') and RunGitIn(ADir, ['remote'], Output, Err) and
+    (Pos(#10, Trim(Output)) = 0) then
+    Result := Trim(Output);
+  if Result = '' then
+    Result := 'origin';
+end;
+
+function ResolveSubmoduleUrl(const ASuperUrl, AUrl: string): string;
+var
+  Base, Rel, Sep: string;
+  Local: boolean;
+  Cut: integer;
+
+  function IsSlash(C: char): boolean;
+  begin
+    Result := (C = '/') {$IFDEF WINDOWS}or (C = '\'){$ENDIF};
+  end;
+
+begin
+  if (Copy(AUrl, 1, 2) <> './') and (Copy(AUrl, 1, 3) <> '../') then
+    Exit(AUrl);
+  Base := ASuperUrl;
+  while (Base <> '') and IsSlash(Base[Length(Base)]) do
+    Delete(Base, Length(Base), 1);
+  { A folder named from here: a colon before any slash is a host's. }
+  Cut := Pos('/', Base);
+  Local := not IsAbsolutePath(Base) and ((Pos(':', Base) = 0) or
+    (Cut > 0) and (Cut < Pos(':', Base)));
+  if Local and (Copy(Base, 1, 2) <> './') and (Copy(Base, 1, 3) <> '../') then
+    Base := './' + Base;
+  Rel := AUrl;
+  Sep := '/';
+  repeat
+    if Copy(Rel, 1, 2) = './' then
+      Delete(Rel, 1, 2)
+    else if Copy(Rel, 1, 3) = '../' then
+    begin
+      Delete(Rel, 1, 3);
+      { The last part goes, after a slash or, with none left, after the
+        colon of an scp-like address (host:repo). }
+      Cut := Length(Base);
+      while (Cut > 0) and not IsSlash(Base[Cut]) do
+        Dec(Cut);
+      if Cut = 0 then
+      begin
+        Cut := RPos(':', Base);
+        if Cut = 0 then
+          Exit('');
+        Sep := ':';
+      end;
+      SetLength(Base, Cut - 1);
+    end
+    else
+      Break;
+  until False;
+  Result := Base + Sep + Rel;
+  if IsSlash(Result[Length(Result)]) then
+    SetLength(Result, Length(Result) - 1);
+  if Copy(Result, 1, 2) = './' then
+    Delete(Result, 1, 2);
+end;
+
+{ Sets the submodule AName of ADir up as `git submodule init` does, but
+  from the .gitmodules ABlob, which gives it AUrl, and not the work
+  tree's, which may be edited between a look at it and git's own: its URL
+  and its update setting into the config. A URL that is there already is
+  the user's, and stays. False when AUrl cannot be used. }
+function SetUpSubmodule(const ADir, AName, AUrl, ABlob: string): boolean;
+var
+  Output, Err, Key, Url, Base, Mode: string;
+  C: char;
+begin
+  Key := 'submodule.' + AName;
+  if RunGitIn(ADir, ['config', '--get', Key + '.url'], Output, Err) then
+    Exit(True);
+  Url := AUrl;
+  if (Copy(Url, 1, 2) = './') or (Copy(Url, 1, 3) = '../') then
+  begin
+    if RunGitIn(ADir, ['config', '--get', 'remote.' + DefaultRemote(ADir) + '.url'],
+      Output, Err) then
+      Base := Trim(Output)
+    else
+      Base := ExcludeTrailingPathDelimiter(ADir);
+    Url := ResolveSubmoduleUrl(Base, Url);
+  end;
+  { One that starts with a dash would be an option to git. }
+  if (Url = '') or (Url[1] = '-') then
+    Exit(False);
+  for C in Url do
+    if C < ' ' then
+      Exit(False);
+  { A !command of a .gitmodules git runs for nobody. }
+  Mode := UpdateSetting(ADir, AName, ABlob);
+  if ((Mode = 'checkout') or (Mode = 'merge') or (Mode = 'rebase') or (Mode = 'none')) and
+    not RunGitIn(ADir, ['config', '--get', Key + '.update'], Output, Err) and
+    not RunGitIn(ADir, ['config', Key + '.update', Mode], Output, Err) then
+    Exit(False);
+  Result := RunGitIn(ADir, ['config', Key + '.url', Url], Output, Err);
+end;
+
 { Whether the submodule at ASub has the commit ATarget, fetched when it
   has not, as git submodule update fetches it: from its remote, and then
   the commit itself. False with FError. }
 function TGittanRepo.FetchTarget(const ASub, ATarget: string): boolean;
 var
-  Output, Err, Remote, Named: string;
+  Output, Err: string;
 
   function Has: boolean;
   begin
@@ -8474,17 +8588,7 @@ begin
   RunRemote(['-C', ASub, 'fetch', '--progress']);
   if Has then
     Exit(True);
-  { The remote its branch has, else the only one, else origin. }
-  Remote := '';
-  if HeadBranchIn(ASub, Named) and RunGitIn(ASub, ['config', 'branch.' + Trim(Named) +
-    '.remote'], Output, Err) then
-    Remote := Trim(Output);
-  if (Remote = '') and RunGitIn(ASub, ['remote'], Output, Err) and
-    (Pos(#10, Trim(Output)) = 0) then
-    Remote := Trim(Output);
-  if Remote = '' then
-    Remote := 'origin';
-  RunRemote(['-C', ASub, 'fetch', '--progress', Remote, ATarget]);
+  RunRemote(['-C', ASub, 'fetch', '--progress', DefaultRemote(ASub), ATarget]);
   Result := Has;
   if not Result and (FError = '') then
     FError := 'The commit ' + ATarget + ' could not be fetched into ' + ASub + '.';
@@ -8555,7 +8659,8 @@ begin
         AddPending('M', ARel, APath, AHash, Target);
         Exit(False);
       end;
-      if HeadIn(Sub) <> AHash then
+      { Another commit may be recorded for it by now, too. }
+      if (HeadIn(Sub) <> AHash) or (RecordedCommit(Dir, APath) <> Target) then
       begin
         AddPath(FSubmodulesStale, JoinRel(ARel, APath));
         Exit(True);
@@ -8726,7 +8831,8 @@ end;
   SubmodulesStale says. }
 function TGittanRepo.UpdateAdded(const ARel, APath, ATarget: string; ADepth: integer): boolean;
 var
-  Dir, Rel, Sub, Git, Index, Before, Err: string;
+  Dir, Rel, Sub, Git, Index, Before, Err, Name, Url: string;
+  Args: TStringArray;
   Cloned: boolean;
 
   { It is checked out now: at ATarget it is looked into, elsewhere it
@@ -8742,6 +8848,14 @@ var
     Result := FinishAdded(Rel, nil, '', ADepth + 1);
     if not Result and (FSubmodulePending = Before) then
       AddPending('A', ARel, APath, '', ATarget);
+  end;
+
+  { It is not checked out, for AError: tried again by Update. }
+  function Left(const AError: string): boolean;
+  begin
+    FError := AError;
+    AddPending('A', ARel, APath, '', ATarget);
+    Result := False;
   end;
 
 begin
@@ -8760,9 +8874,13 @@ begin
       AddPath(FSubmodulesStale, Rel);
       Exit(True);
     end;
-    { As for one moved: neither checked out (--init would make an
-      inactive one active) nor looked into. }
-    if UpdateLeftOff(Dir, APath) then
+    { As for one moved: neither checked out nor looked into. By the
+      config and the commit's .gitmodules: an edit of the work tree's is
+      no word of the pull's, and is told of below. }
+    if not ReadModule(Dir, APath, Name, Url, 'HEAD:.gitmodules') then
+      Name := '';
+    if (Name <> '') and (not IsActive(Dir, APath, Name) or
+      (UpdateSetting(Dir, Name, 'HEAD:.gitmodules') = 'none')) then
     begin
       AddPath(FSubmodulesSkipped, Rel);
       Exit(True);
@@ -8773,11 +8891,9 @@ begin
     { One not cloned yet is from where .gitmodules says, and that is to
       be the pull's word, not an edit's. }
     if not Cloned and not MappingOfCommit(Dir, APath, Err) then
-    begin
-      FError := Err;
-      AddPending('A', ARel, APath, '', ATarget);
-      Exit(False);
-    end;
+      Exit(Left(Err));
+    if Name = '' then
+      Exit(Left(Format(SubmoduleNoUrl, [APath])));
     { One cloned before and never checked out: the commit fetched first,
       on its own, as for one moved, since the user may check it out and
       commit in it while that takes long; looked at once more right
@@ -8789,17 +8905,34 @@ begin
         AddPending('A', ARel, APath, '', ATarget);
         Exit(False);
       end;
+      if RecordedCommit(Dir, APath) <> ATarget then
+      begin
+        AddPath(FSubmodulesStale, Rel);
+        Exit(True);
+      end;
       if not NeverCheckedOut(Sub) then
         Exit(TakenUp);
-      Result := RunRemote(['-C', Dir, '--literal-pathspecs', 'submodule', 'update', '--init',
-        '--no-fetch', '--progress', '--', APath], True, Index);
-    end
-    { It alone: --recursive would check out the ones in it that git is
+    end;
+    if not SetUpSubmodule(Dir, Name, Url, 'HEAD:.gitmodules') then
+      Exit(Left(Format(SubmoduleNoUrl, [APath])));
+    { Without --init, which goes by the work tree's .gitmodules, that may
+      have been edited since it was looked at: the commit's name alone is
+      active in this run, and any other the file gives the path by now
+      has git clone nothing. (-c takes no name with a "=".)
+      It alone: --recursive would check out the ones in it that git is
       told to leave alone too, and make an inactive one active. Those are
       done one at a time after it, as UpdateAdded sees to each. }
-    else
-      Result := RunRemote(['-C', Dir, '--literal-pathspecs', 'submodule', 'update', '--init',
-        '--progress', '--', APath], True, Index);
+    Args := ['-C', Dir];
+    if Pos('=', Name) = 0 then
+      Args := Concat(Args, ['-c', 'submodule.' + Name + '.active=true', '-c',
+        'submodule.active=:(exclude,literal)' + APath]);
+    Args := Concat(Args, ['submodule', 'update', '--progress']);
+    if Cloned then
+      Args := Concat(Args, ['--no-fetch']);
+    Result := RunRemote(Concat(Args, ['--', ':(literal)' + APath]), True, Index);
+    { git went by it and says nothing of a submodule it passes over. }
+    if Result and (not (FileExists(Git) or DirectoryExists(Git)) or NeverCheckedOut(Sub)) then
+      Exit(Left(Format(SubmoduleRemapped, [APath])));
   finally
     SysUtils.DeleteFile(Index);
   end;
@@ -8939,7 +9072,6 @@ begin
     FSubmodulesSkipped := '';
     FSubmodulesStale := '';
     FSubmodulesNotRedone := '';
-  FSubmodulesNotRedone := '';
     i := 0;
     while i + PendingFields <= Fields.Count do
     begin

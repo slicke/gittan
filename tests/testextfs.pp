@@ -608,6 +608,29 @@ begin
     { Nor through a link. }
     AssertEquals(0, fpSymlink(PChar(P('in/gittan')), PChar(P('in/way'))));
     Refused([P('in')], 'write', P('in/way/state.json'), 'x');
+    Refused([P('in')], 'read', P('in/way/state.json'));
+    Refused([P('in')], 'list', P('in/way'));
+    { The link itself is no part of it. }
+    AssertTrue('the link looked at', Pos('"link"', Op([P('in')], 'stat', P('in/way'))) > 0);
+    Op([P('in')], 'remove', P('in/way'));
+    AssertFalse('the link gone', FileExists(P('in/way/state.json')));
+    { But for a link the folder is reached by: with it gone, or another
+      in its place, Gittan would have another folder. }
+    AssertEquals(0, fpSymlink(PChar(P('in/gittan')), PChar(P('in/way'))));
+    AssertEquals(0, fpSymlink('way', PChar(P('in/first'))));
+    ExtFsGuarded := [P('in/first')];
+    Refused([P('in')], 'remove', P('in/first'));
+    Refused([P('in')], 'remove', P('in/way'));
+    Refused([P('in')], 'read', P('in/gittan/state.json'));
+    AssertEquals('beside it', '"mine"', Op([P('in')], 'read', P('in/notes.txt')));
+    {$ENDIF}
+    {$IFDEF WINDOWS}
+    { Nor through a junction, which is itself no part of it. }
+    AssertTrue('made', RunCommand('cmd', ['/c', 'mklink', '/J', P('in\way'), P('in\gittan')], Msg));
+    Refused([P('in')], 'write', P('in\way\state.json'), 'x');
+    AssertTrue('the link looked at', Pos('"link"', Op([P('in')], 'stat', P('in\way'))) > 0);
+    Op([P('in')], 'remove', P('in\way'));
+    AssertFalse('the link gone', DirectoryExists(P('in\way')));
     {$ENDIF}
   finally
     ExtFsGuarded := nil;

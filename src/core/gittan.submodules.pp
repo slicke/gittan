@@ -126,12 +126,6 @@ function SubmoduleRemoteRef(const ABranch, ASuperBranch: string): string;
   list ARef. }
 function ParseLsRemote(const AOutput, ARef: string): string;
 
-{** The URL of a submodule whose URL AUrl is relative ("./" or "../"),
-  taken from ASuperUrl, the URL of the repository's own remote, as git
-  does: each "../" drops one part of it, "./" none. Any other URL is
-  answered as it is. }
-function ResolveSubmoduleUrl(const ASuperUrl, AUrl: string): string;
-
 {** Reads the commits of a `git log` run with SubmoduleLogFormat. }
 procedure ParseSubmoduleLog(const AOutput: string; out ACommits: TGittanSubmoduleCommits);
 
@@ -380,44 +374,6 @@ begin
   finally
     Lines.Free;
   end;
-end;
-
-function ResolveSubmoduleUrl(const ASuperUrl, AUrl: string): string;
-var
-  Base, Rel: string;
-  Cut: integer;
-begin
-  if (Copy(AUrl, 1, 2) <> './') and (Copy(AUrl, 1, 3) <> '../') then
-    Exit(AUrl);
-  Base := ASuperUrl;
-  while (Base <> '') and (Base[Length(Base)] = '/') do
-    Delete(Base, Length(Base), 1);
-  Rel := AUrl;
-  repeat
-    if Copy(Rel, 1, 2) = './' then
-      Delete(Rel, 1, 2)
-    else if Copy(Rel, 1, 3) = '../' then
-    begin
-      Delete(Rel, 1, 3);
-      { The last part goes; scp-like addresses (host:owner/repo) split at
-        the colon too. }
-      Cut := Max(RPos('/', Base), RPos(':', Base));
-      if Cut > 0 then
-        Base := Copy(Base, 1, Cut - 1) + Copy(Base, Cut, 1)
-      else
-        Base := '';
-      if (Base <> '') and (Base[Length(Base)] = '/') then
-        Delete(Base, Length(Base), 1);
-    end
-    else
-      Break;
-  until False;
-  if (Base <> '') and (Base[Length(Base)] = ':') then
-    Result := Base + Rel
-  else if Base <> '' then
-    Result := Base + '/' + Rel
-  else
-    Result := Rel;
 end;
 
 function SubmoduleLogFormat: string;
@@ -1049,6 +1005,12 @@ begin
         Exit;
       end;
       Remote := ResolveSubmoduleUrl(Trim(SuperUrl), Remote);
+      if Remote = '' then
+      begin
+        Result.State := smFailed;
+        Result.Error := 'The URL ' + ASub.Url + ' leads out of that of the repository.';
+        Exit;
+      end;
     end;
   end;
   if not RunGitEnv(RunDir, ['ls-remote', '--', Remote, Result.RemoteRef],

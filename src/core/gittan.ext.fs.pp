@@ -659,12 +659,14 @@ end;
   and the config that a .git folder has. }
 function GitDirOf(const AReal: string): string;
 var
-  Path, Parent: string;
+  Path, Parent, Target: string;
 begin
   Result := '';
   Path := ExcludeTrailingPathDelimiter(AReal);
   repeat
-    if DirectoryExists(Path) and IsGitDir(Path) then
+    { A link's own name is in the folder the link is in, and where it
+      leads, a share perhaps, is not asked. }
+    if not LinkTarget(Path, Target) and DirectoryExists(Path) and IsGitDir(Path) then
       Exit(Path);
     Parent := ExtractFileDir(Path);
     if (Parent = Path) or (Parent = '') then
@@ -711,11 +713,14 @@ end;
 { What tells the folder or file at APath from every other, whatever name
   it is reached by (on Windows "gittan." and "gittan " too, and the short
   name): its device and inode, on Windows its volume and file index. ''
-  when there is nothing there to ask. }
+  when there is nothing there to ask. A link's is its own: a real path
+  has none, a name (NamedPath) may be one, and following it would ask the
+  server of a share it leads to. }
 function IdentityOf(const APath: string): string;
 {$IFDEF WINDOWS}
 const
   ShareAll = 7;
+  OpenReparsePoint = $00200000;
   BackupSemantics = $02000000;
 var
   Handle: THandle;
@@ -723,7 +728,7 @@ var
 begin
   Result := '';
   Handle := CreateFileW(PWideChar(UnicodeString(APath)), 0, ShareAll, nil, OPEN_EXISTING,
-    BackupSemantics, 0);
+    OpenReparsePoint or BackupSemantics, 0);
   if Handle = INVALID_HANDLE_VALUE then
     Exit;
   try
@@ -738,7 +743,7 @@ end;
 var
   Info: Stat;
 begin
-  if FpStat(APath, Info) = 0 then
+  if FpLstat(APath, Info) = 0 then
     Result := IntToStr(Info.st_dev) + ':' + IntToStr(Info.st_ino)
   else
     Result := '';
@@ -747,9 +752,42 @@ end;
 
 function IgnoresCase(const AReal: string): boolean; forward;
 
+{ Adds to AIds the identity of each link on the way to APath, through
+  the links those lead to: with one of them gone or another in its place,
+  APath is another folder. }
+procedure AddLinksTo(const APath: string; ADepth: integer; AIds: TStringList);
+var
+  Path, Named, Target, Through, Parent, Id: string;
+begin
+  Path := ExcludeTrailingPathDelimiter(ExpandHome(APath));
+  if ADepth > 40 then
+    Exit;
+  repeat
+    Named := NamedPath(Path, True, nil, Through);
+    if (Named <> '') and LinkTarget(Named, Target) then
+      Id := IdentityOf(Named)
+    else
+      Id := '';
+    { Once each: many may lead through the same one. }
+    if (Id <> '') and (AIds.IndexOf(Id) < 0) then
+    begin
+      AIds.Add(Id);
+      if (Target <> '') and not IsAbsolute(Target) then
+        Target := JoinPath(ExtractFileDir(Named), Target);
+      if Target <> '' then
+        AddLinksTo(Target, ADepth + 1, AIds);
+    end;
+    Parent := ExtractFileDir(Path);
+    if (Parent = Path) or (Parent = '') then
+      Break;
+    Path := Parent;
+  until False;
+end;
+
 { Whether the real path AReal is one of ExtFsGuarded's or in it: by its
   name, and by what each folder on its way is, so no other spelling of
-  the name gets past. }
+  the name gets past. A link that leads there is not, and may be looked at
+  and removed as any other, but for those ExtFsGuarded is reached by. }
 function IsGuarded(const AReal: string): boolean;
 var
   Folder, Real, Err, Path, Parent, Id: string;
@@ -768,6 +806,7 @@ begin
         Id := IdentityOf(Real);
         if Id <> '' then
           Ids.Add(Id);
+        AddLinksTo(Folder, 0, Ids);
       end;
     if Ids.Count = 0 then
       Exit;

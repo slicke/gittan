@@ -34,7 +34,7 @@ function configValue(raw) {
       break;
     } else {
       out += c;
-      if (quoted || !/\s/.test(c)) keep = out.length;
+      if (quoted || !/[ \t\r\n]/.test(c)) keep = out.length;
     }
   }
   return out.substring(0, keep);
@@ -76,14 +76,15 @@ async function readAuthor() {
     var text = await Gittan.fs.readText("~/.gitconfig");
     var inUser = false;
     configLines(text).forEach(function (line) {
-      var t = line.trim();
+      // The blanks git takes: a no-break space is a part of the name.
+      var t = line.replace(/^[ \t\r]+|[ \t\r]+$/g, "");
       // A section's header may have a setting after it on the same line: [user] name = Alice.
-      var head = /^\[([^\]]*)\]\s*(.*)$/.exec(t);
+      var head = /^\[([^\]]*)\][ \t]*(.*)$/.exec(t);
       if (head) {
         inUser = /^user$/i.test(head[1]);
         t = head[2];
       }
-      if (inUser && /^name\s*=/i.test(t)) name = configValue(t.replace(/^name\s*=\s*/i, ""));
+      if (inUser && /^name[ \t]*=/i.test(t)) name = configValue(t.replace(/^name[ \t]*=[ \t]*/i, ""));
     });
   } catch (e) {
     // No ~/.gitconfig (git may keep it in ~/.config/git/config): the lines go without a name.
