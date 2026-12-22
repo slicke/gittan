@@ -471,6 +471,12 @@ begin
     ExtUnaskedUses('// Reads the file.'#10'Gittan.fs.readText("~/a");', []));
   AssertEquals('nor a string with a comment''s start and a dot', 'Gittan.fs needs fs',
     ExtUnaskedUses('f("a//b.");'#10'/* See a. */ Gittan.fs.readText("~/a");', []));
+  AssertEquals('comments in a guard', '',
+    ExtUnaskedUses('if (Gittan.permissions /* c */ . // c'#10'has( /* c */ "net" )) Gittan.net.fetch(u);', []));
+  AssertEquals('a comment in a use', 'Gittan.fs needs fs',
+    ExtUnaskedUses('Gittan /* c */ .fs.readText("~/a");', []));
+  AssertEquals('a comment alone between two words', '',
+    ExtUnaskedUses('typeof/* c */Gittan.net; Gittan.net.fetch(u);', []));
   AssertEquals('a spread and a comment', 'Gittan.fs needs fs',
     ExtUnaskedUses('f(... /* c */ Gittan.fs.x);', []));
   AssertEquals('a spread and a blank', 'Gittan.fs needs fs',

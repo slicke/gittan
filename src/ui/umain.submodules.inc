@@ -964,7 +964,12 @@ begin
   else
   begin
     if AJob.Pending = FPullSubPending then
-      FPullSubPending := ''
+    begin
+      { Started from an update's notice (Update Again), it leaves the
+        banner of the pull open. }
+      FPullSubPending := '';
+      FBanner.CloseAction(@PullSubmodulesAgainClick);
+    end
     { An update of the user's (Update All, a row's) did what the pull
       left in the ones it took to the pull's commits, as the job looked
       at after it: the rest is offered still. }

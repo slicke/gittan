@@ -546,11 +546,11 @@ begin
 end;
 
 { Whether ASource has AParts one after the other from At, with any
-  whitespace between them, and some where two identifiers meet; the
+  whitespace and comments between them, and some where two identifiers meet; the
   last, when it ends in an identifier, with none following it. AAfter is
-  the place after them. }
+  the place after them, APast PastBlanks'. }
 function MatchesAt(const ASource: string; At: integer; const AParts: array of string;
-  out AAfter: integer): boolean;
+  var APast: TPastBlanks; out AAfter: integer): boolean;
 var
   i, Start: integer;
   Part, Last: string;
@@ -561,8 +561,8 @@ begin
   begin
     Part := AParts[i];
     Start := At;
-    while BlankAt(ASource, At) > 0 do
-      Inc(At, BlankAt(ASource, At));
+    if i > 0 then
+      At := PastBlanks(ASource, At, APast);
     if (i > 0) and (At = Start) and IsIdentChar(AParts[i - 1][Length(AParts[i - 1])]) and
       IsIdentChar(Part[1]) then
       Exit;
@@ -583,7 +583,7 @@ function MatchesWholeAt(const ASource: string; At: integer; const AParts: array 
 var
   After: integer;
 begin
-  Result := MatchesAt(ASource, At, AParts, After);
+  Result := MatchesAt(ASource, At, AParts, APast, After);
   if not Result then
     Exit;
   After := PastBlanks(ASource, After, APast);
@@ -601,7 +601,7 @@ begin
   while At > 0 do
   begin
     if (not IsIdentChar(AParts[0][1]) or StartsName(ASource, At, APast)) and
-      MatchesAt(ASource, At, AParts, After) then
+      MatchesAt(ASource, At, AParts, APast, After) then
       Exit(True);
     At := PosEx(AParts[0], ASource, At + 1);
   end;

@@ -688,7 +688,8 @@ begin
   if S[1] = '<' then
   begin
     n := Pos('>', S);
-    if (n = 0) or (Pos(#10, Copy(S, 1, n)) > 0) then
+    { <> is no address to LazInk, which would show the line. }
+    if (n <= 2) or (Pos(#10, Copy(S, 1, n)) > 0) then
       Exit(False);
   end
   else
@@ -759,10 +760,11 @@ begin
           { Code. }
           Continue;
         Close := Pos(']:', T);
-        { A label has no ] or [ of its own, and an address follows it,
+        { A label has more than blanks and no ] or [ of its own, and an address follows it,
           with a title or not and nothing more: anything else is the text
           it was, where it was. }
         if InParagraph or (Copy(T, 1, 1) <> '[') or (Copy(T, 1, 2) = '[^') or (Close <= 2) or
+          (Trim(Copy(T, 2, Close - 2)) = '') or
           (Pos('[', Copy(T, 2, Close - 2)) > 0) or (Pos(']', Copy(T, 2, Close - 2)) > 0) then
         begin
           InParagraph := not HeadingOrRule(T);

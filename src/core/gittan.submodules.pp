@@ -663,7 +663,12 @@ function NestedMovedSubmodules(const ARoot, APath: string; AMoved: TStrings): bo
           Path := Copy(Field, Pos(#9, Field) + 1, MaxInt);
           Hash := Copy(Field, 8, Pos(#9, Field) - 8);
           if ATarget = '' then
-            Hash := Copy(Hash, 1, Pos(' ', Hash) - 1)
+          begin
+            { One in conflict git passes over, with all in it. }
+            if Copy(Hash, Pos(' ', Hash) + 1, MaxInt) <> '0' then
+              Continue;
+            Hash := Copy(Hash, 1, Pos(' ', Hash) - 1);
+          end
           else
             Hash := Copy(Hash, Pos(' ', Hash) + 1, MaxInt);
           Paths.Add(Path);

@@ -536,6 +536,10 @@ begin
     '[d]: https://d.example "open\"')));
   AssertEquals('one not escaped', '', LinkDefinitions(CommentParts(
     '[d]: https://d.example "a "b" c"')));
+  AssertEquals('a blank label', '', LinkDefinitions(CommentParts('[ ]: https://example.com')));
+  AssertEquals('an empty address', '', LinkDefinitions(CommentParts('[x]: <>'#10#10'[y]: <> "Y"')));
+  AssertEquals('one in angle brackets', '[x]: <https://x.example>' + LineEnding,
+    LinkDefinitions(CommentParts('[x]: <https://x.example>')));
   AssertEquals('the address on the next line', '[docs]: https://example.com' + LineEnding,
     LinkDefinitions(SplitQuotes(CommentParts('> See [docs].'#10#10'[docs]:'#10'  https://example.com'))));
 end;

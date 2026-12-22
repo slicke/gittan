@@ -418,7 +418,7 @@ type
     function HeadUnborn: boolean;
     { The folder of the submodule ARel, the root for ''. }
     function SubmoduleDir(const ARel: string): string;
-    function FetchTarget(const ASub, ATarget: string): boolean;
+    function FetchTarget(const ASub, ATarget: string; const AFrom: string = ''): boolean;
     function PendingDone(const ARel, APath, ATarget, AIdentity: string): boolean;
     function UpdateMoved(const ARel, APath, AHash, ATarget: string; ADepth: integer): boolean;
     function PinGitlink(const ADir, APath, ATarget: string; out AIndex: string): boolean;
@@ -7741,33 +7741,87 @@ const
   initialized, " " at it. AKnown gets every gitlink of the index, also
   when the status cannot be read and they can. False, with AError, when
   either cannot. With AOnly git is asked of those alone, as one that
-  .gitmodules does not name fails the status of them all. }
+  .gitmodules does not name fails the status of them all; those of AOnly
+  the index has none of are in no list. Without it, one the index has and
+  the commit checked out has not, as a hook may stage it, is left out
+  when they cannot be read with it, and is "?" then. }
 function ReadSubmodules(const ARoot: string; out AItems: TSubmoduleStatuses;
   AKnown: TStrings; out AError: string; AOnly: TStrings = nil): boolean;
 var
   Output: string;
-  Args: TStringArray;
   Listed: boolean;
+  InHead, HeadHashes, Committed: TStringList;
+  Item: TSubmoduleStatus;
   i: integer;
+
+  { The status of the ones of APaths, which are those asked about and no
+    other (ParseSubmoduleStatus). }
+  function Ask(APaths: TStrings; out AReason: string): boolean;
+  var
+    Args: TStringArray;
+    k: integer;
+  begin
+    AReason := '';
+    { None named would be all of them. }
+    if APaths.Count = 0 then
+      Exit(True);
+    Args := ['--literal-pathspecs', 'submodule', 'status', '--'];
+    for k := 0 to APaths.Count - 1 do
+      Args := Concat(Args, [APaths[k]]);
+    Result := RunGitIn(ARoot, Args, Output, AReason);
+    if Result then
+      AItems := ParseSubmoduleStatus(Output, APaths);
+  end;
+
 begin
   AItems := nil;
+  AError := '';
   Listed := IndexGitlinks(ARoot, AKnown);
-  Args := ['--literal-pathspecs', 'submodule', 'status'];
   if AOnly <> nil then
   begin
-    Args := Concat(Args, ['--']);
-    for i := 0 to AOnly.Count - 1 do
-      Args := Concat(Args, [AOnly[i]]);
-    { Those asked about and no other: ParseSubmoduleStatus. }
     for i := AKnown.Count - 1 downto 0 do
       if AOnly.IndexOf(AKnown[i]) < 0 then
         AKnown.Delete(i);
+    Result := Listed and Ask(AKnown, AError);
+  end
+  else
+  begin
+    Result := RunGitIn(ARoot, ['submodule', 'status'], Output, AError) and Listed;
+    if Result then
+      AItems := ParseSubmoduleStatus(Output, AKnown)
+    else if Listed then
+    begin
+      InHead := TStringList.Create;
+      HeadHashes := TStringList.Create;
+      Committed := TStringList.Create;
+      try
+        InHead.CaseSensitive := True;
+        if HeadGitlinks(ARoot, InHead, HeadHashes) then
+        begin
+          for i := 0 to AKnown.Count - 1 do
+            if InHead.IndexOf(AKnown[i]) >= 0 then
+              Committed.Add(AKnown[i]);
+          if Committed.Count < AKnown.Count then
+            Result := Ask(Committed, AError);
+        end;
+        if Result then
+          for i := 0 to AKnown.Count - 1 do
+            if InHead.IndexOf(AKnown[i]) < 0 then
+            begin
+              Item := Default(TSubmoduleStatus);
+              Item.Mark := '?';
+              Item.Path := AKnown[i];
+              AItems := Concat(AItems, [Item]);
+            end;
+      finally
+        Committed.Free;
+        HeadHashes.Free;
+        InHead.Free;
+      end;
+    end;
   end;
-  Result := RunGitIn(ARoot, Args, Output, AError) and Listed;
   AError := Trim(AError);
-  if Result then
-    AItems := ParseSubmoduleStatus(Output, AKnown)
-  else if AError = '' then
+  if not Result and (AError = '') then
     AError := SubmodulesUnread;
 end;
 
@@ -8538,7 +8592,7 @@ begin
       end
       else if Left then
         AddPath(FSubmodulesSkipped, Rel)
-      else if (Item.Mark <> 'U') and not NoteSkipped(Rel, nil, ADepth + 1) then
+      else if not (Item.Mark in ['U', '?']) and not NoteSkipped(Rel, nil, ADepth + 1) then
         Result := False;
     end;
   finally
@@ -8741,10 +8795,11 @@ end;
 { Whether the submodule at ASub has the commit ATarget, fetched when it
   has not, as git submodule update fetches it: from its remote, and then
   the commit itself, by the submodule's own config (core.sshCommand).
-  False with FError. }
-function TGittanRepo.FetchTarget(const ASub, ATarget: string): boolean;
+  From the URL AFrom instead, unless it is empty, with no word of it in
+  the config. False with FError. }
+function TGittanRepo.FetchTarget(const ASub, ATarget: string; const AFrom: string): boolean;
 var
-  Output, Err: string;
+  Output, Err, From: string;
 
   function Has: boolean;
   begin
@@ -8754,10 +8809,18 @@ var
 begin
   if Has then
     Exit(True);
-  RunRemote(['-C', ASub, 'fetch', '--progress'], True, '', ASub);
+  From := AFrom;
+  if From = '' then
+  begin
+    From := DefaultRemote(ASub);
+    RunRemote(['-C', ASub, 'fetch', '--progress'], True, '', ASub);
+  end
+  else
+    RunRemote(['-C', ASub, 'fetch', '--progress', '--', From, '+refs/heads/*:refs/remotes/' +
+      DefaultRemote(ASub) + '/*'], True, '', ASub);
   if Has then
     Exit(True);
-  RunRemote(['-C', ASub, 'fetch', '--progress', DefaultRemote(ASub), ATarget], True, '', ASub);
+  RunRemote(['-C', ASub, 'fetch', '--progress', '--', From, ATarget], True, '', ASub);
   Result := Has;
   if not Result and (FError = '') then
     FError := 'The commit ' + ATarget + ' could not be fetched into ' + ASub + '.';
@@ -8934,7 +8997,7 @@ begin
   HeadHashes := TStringList.Create;
   try
     InHead.CaseSensitive := True;
-    Result := ReadSubmodules(Dir, Items, Known, Err) and
+    Result := ReadSubmodules(Dir, Items, Known, Err, AOnly) and
       ((AOnly <> nil) or HeadGitlinks(Dir, InHead, HeadHashes));
     if not Result then
       Exit;
@@ -9079,8 +9142,8 @@ begin
       { It may be of an earlier pull that had it from elsewhere: git
         fetches from the remote it was cloned with, and the user would
         too, so that follows, as git submodule sync has it. Nothing was
-        ever checked out there. As it was again when the commit is not to
-        be had. }
+        ever checked out there. It is set once the commit is had: a fetch
+        may take long, and one the user sets meanwhile stays. }
       From := SubmoduleUrl(Dir, Name, Url, IsSet);
       if From = '' then
         Exit(Left(Format(SubmoduleNoUrl, [APath])));
@@ -9090,13 +9153,9 @@ begin
       Was := Trim(Was);
       From := RemoteOfClone(Dir, From);
       if RemoteOfClone(Dir, Was) = From then
-        From := ''
-      else if not RunGitIn(Sub, ['config', '--local', Key, From], Err, Before) then
-        Exit(Left(Trim(Before)));
-      if not FetchTarget(Sub, ATarget) then
+        From := '';
+      if not FetchTarget(Sub, ATarget, From) then
       begin
-        if (From <> '') and (Was <> '') then
-          RunGitIn(Sub, ['config', '--local', Key, Was], Before, Err);
         AddPending('A', ARel, APath, '', ATarget);
         Exit(False);
       end;
@@ -9107,6 +9166,14 @@ begin
       end;
       if not NeverCheckedOut(Sub) then
         Exit(TakenUp);
+      if From <> '' then
+      begin
+        if not RunGitIn(Sub, ['config', '--local', '--get', Key], Before, Err) then
+          Before := '';
+        if (Trim(Before) = Was) and
+          not RunGitIn(Sub, ['config', '--local', Key, From], Before, Err) then
+          Exit(Left(Trim(Err)));
+      end;
     end;
     if not SetUpSubmodule(Dir, Name, Url, 'HEAD:.gitmodules', Written) then
     begin
@@ -9179,7 +9246,7 @@ begin
     Sub := SubmoduleDir(ARel);
     if not HasModules(Sub) then
       Exit;
-    if not ReadSubmodules(Sub, Items, Known, Err) then
+    if not ReadSubmodules(Sub, Items, Known, Err, AOnly) then
     begin
       { Not known to be done; without AOnly the caller notes the one they
         are in. }
@@ -9253,9 +9320,11 @@ begin
     begin
       Rel := Fields[i + 1];
       Path := Fields[i + 2];
+      Only.Clear;
+      Only.Add(Path);
       if not Result then
         AddPendingAs(Fields[i][1], Rel, Path, Fields[i + 3], Fields[i + 4], Fields[i + 5])
-      else if not ReadSubmodules(SubmoduleDir(Rel), Items, Known, Err) and
+      else if not ReadSubmodules(SubmoduleDir(Rel), Items, Known, Err, Only) and
         HasModules(SubmoduleDir(Rel)) then
       begin
         FError := Err;
@@ -9298,11 +9367,7 @@ begin
           AddPath(FSubmodulesStale, JoinRel(Rel, Path));
       end
       else if Fields[i] = 'A' then
-      begin
-        Only.Clear;
-        Only.Add(Path);
-        Result := FinishAdded(Rel, Only, Recorded, 0);
-      end
+        Result := FinishAdded(Rel, Only, Recorded, 0)
       else
       begin
         Found := Default(TSubmoduleStatus);
@@ -9386,7 +9451,8 @@ begin
   if not Result then
     ADiverged := (Pos('Not possible to fast-forward', FError) > 0) or
       (Pos('divergent branches', FError) > 0)
-  else if (AMode <> pmMerge) and StashClashed then
+  { A merge has an autostash too, with merge.autostash set. }
+  else if StashClashed then
   begin
     AClashed := True;
     Result := False;

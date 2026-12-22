@@ -84,6 +84,9 @@ type
     procedure TestPullHookStagesAnother;
     procedure TestPullAddedFailsLeavesNoUrl;
     procedure TestPullAddedElsewhere;
+    procedure TestPullAddedElsewhereUserSets;
+    procedure TestPullHookStagesUnmapped;
+    procedure TestNestedMovedInConflict;
     procedure TestPendingAfterUpdate;
     procedure TestSkippedUnread;
     procedure TestFetchBySubmodulesSsh;
@@ -1332,6 +1335,151 @@ begin
   end;
 end;
 
+{ The user sets another remote in lib while Update Again fetches from the
+  URL the pull has for it, and that fails: the user's stays. }
+procedure TSubmodulesTest.TestPullAddedElsewhereUserSets;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Lib, Ssh: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  if (GetEnvironmentVariable('GIT_SSH_COMMAND') <> '') or
+    (GetEnvironmentVariable('GIT_SSH') <> '') then
+    Ignore('the environment names an ssh');
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Lib := Clone + '/lib';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  CommitFile(Super + '/lib', 'b.txt', 'not pushed');
+  Git(Super, ['add', 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Ssh := IncludeTrailingPathDelimiter(FDir) + 'own.sh';
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    Add('[ "$1" = -G ] && exit 1');
+    Add('unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE');
+    Add('git -C "' + Lib + '" config remote.origin.url mine');
+    Add('exit 1');
+    SaveToFile(Ssh);
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Ssh, &755));
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertTrue('the commit is not there', Repo.SubmoduleError <> '');
+    Git(Lib, ['config', 'core.sshCommand', Ssh]);
+    Git(Clone, ['config', 'submodule.lib.url', 'gittan.invalid:' + UpLib]);
+    AssertFalse('not to be had', Repo.ResumeSubmodules(Repo.SubmodulePending));
+    AssertEquals('the user''s', 'mine', Trim(Git(Lib, ['config', 'remote.origin.url'])));
+    AssertEquals('kept', 'lib', PendingSubmodules(Repo.SubmodulePending));
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the script is for Unix');
+end;
+{$ENDIF}
+
+{ A hook of the pull stages a submodule that .gitmodules does not name,
+  which fails git's status of them all: the pull's own are updated all the
+  same, and that one is told of. }
+procedure TSubmodulesTest.TestPullHookStagesUnmapped;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  MakeClone(UpLib, Super, Clone);
+  CommitFile(UpLib, 'b.txt', 'second');
+  Git(Super + '/lib', ['pull', '-q']);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'new']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'move lib, add new']);
+  ForceDirectories(Clone + '/.git/hooks');
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    Add('git update-index --add --cacheinfo 160000,' + HeadOf(UpLib) + ',stray');
+    SaveToFile(Clone + '/.git/hooks/post-merge');
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Clone + '/.git/hooks/post-merge', &755));
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('', Repo.SubmoduleError);
+    AssertTrue('moved', FileExists(Clone + '/lib/b.txt'));
+    AssertTrue('added', FileExists(Clone + '/new/b.txt'));
+    AssertEquals('told of', 'stray', Repo.SubmodulesStale);
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the hook is a shell script');
+end;
+{$ENDIF}
+
+{ git passes over a submodule in conflict, so what is checked out in it
+  stays, and is not told of. }
+procedure TSubmodulesTest.TestNestedMovedInConflict;
+var
+  UpN, UpLib, Super, Clone, Lib: string;
+  Links, Trees: array[0..2] of string;
+  Moved: TStringList;
+  i: integer;
+begin
+  AllowFileTransport;
+  UpN := NewUp('upn');
+  UpLib := NewUp('uplib');
+  Git(UpLib, ['submodule', 'add', '-q', UpN, 'nested']);
+  Git(UpLib, ['commit', '-q', '-m', 'add nested']);
+  MakeClone(UpLib, Super, Clone);
+  Lib := Clone + PathDelim + 'lib';
+  CommitFile(Lib + PathDelim + 'nested', 'mine.txt', 'mine');
+  Links[0] := HeadOf(Lib);
+  for i := 1 to 2 do
+  begin
+    CommitFile(UpLib, 'b.txt', 'new ' + IntToStr(i));
+    Links[i] := HeadOf(UpLib);
+  end;
+  Git(Lib, ['fetch', '-q']);
+  Moved := TStringList.Create;
+  try
+    AssertTrue(NestedMovedSubmodules(Clone, '', Moved));
+    AssertEquals('one of its own', 1, Moved.Count);
+    { Three trees with a commit each for lib, as a merge has them. }
+    for i := 0 to 2 do
+    begin
+      Git(Clone, ['update-index', '--cacheinfo', '160000,' + Links[i] + ',lib']);
+      Trees[i] := Trim(Git(Clone, ['write-tree']));
+    end;
+    Git(Clone, ['read-tree', '-i', '-m', Trees[0], Trees[2], Trees[1]]);
+    AssertTrue(Pos(' 3'#9'lib', Git(Clone, ['ls-files', '-u'])) > 0);
+    AssertTrue(NestedMovedSubmodules(Clone, '', Moved));
+    AssertEquals('stays', '', Trim(Moved.Text));
+  finally
+    Moved.Free;
+  end;
+end;
+
 { What a pull left is done by an update of the user's only where it took
   the submodule to the pull's commit: one git is told to leave alone, one
   outside the update and one of another checkout stay to be done. }
@@ -1554,18 +1702,28 @@ var
   UpLib, UpNew, Super, Clone, Msg: string;
   Repo: TGittanRepo;
   Diverged: boolean;
-  Name: string;
+  Name, Case_: string;
+  Mode: TGittanPullMode;
 begin
   AllowFileTransport;
-  for Name in TStringArray.Create('a.txt', '.gitmodules') do
+  { A merge has an autostash when the config says so. }
+  for Case_ in TStringArray.Create('a.txt', '.gitmodules', '+a.txt') do
   begin
-    UpLib := NewUp('uplib' + Name);
-    UpNew := NewUp('upnew' + Name);
-    Super := NewUp('super' + Name);
-    Clone := IncludeTrailingPathDelimiter(FDir) + 'clone' + Name;
+    Name := Case_;
+    Mode := pmRebase;
+    if Name[1] = '+' then
+    begin
+      Delete(Name, 1, 1);
+      Mode := pmMerge;
+    end;
+    UpLib := NewUp('uplib' + Case_);
+    UpNew := NewUp('upnew' + Case_);
+    Super := NewUp('super' + Case_);
+    Clone := IncludeTrailingPathDelimiter(FDir) + 'clone' + Case_;
     Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
     Git(Super, ['commit', '-q', '-m', 'add lib']);
     Git(FDir, ['clone', '-q', '--recurse-submodules', Super, Clone]);
+    Git(Clone, ['config', 'merge.autostash', 'true']);
     CommitFile(UpLib, 'b.txt', 'second');
     Git(Super + PathDelim + 'lib', ['pull', '-q']);
     Git(Super, ['submodule', 'add', '-q', UpNew, 'new']);
@@ -1581,7 +1739,7 @@ begin
     Repo := TGittanRepo.Create;
     try
       AssertTrue(Repo.Open(Clone));
-      AssertFalse(Name + ': in conflict', Repo.Pull(pmRebase, Diverged));
+      AssertFalse(Name + ': in conflict', Repo.Pull(Mode, Diverged));
       Msg := Repo.Error;
       AssertEquals(Name, StashClashMessage, Msg);
       AssertFalse(Diverged);
