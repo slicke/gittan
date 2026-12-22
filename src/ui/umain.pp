@@ -2863,6 +2863,8 @@ type
       const APending: string = '');
     procedure RemoteJobDone(Sender: TObject);
     procedure RemoteJobEnded(Sender: TObject);
+    procedure NotePullSubmodules(AJob: TGittanRemoteJob; const AMsg: string);
+    function AskPullOther(const AWas: string): boolean;
     procedure RemoteJobOutput(Sender: TObject);
     procedure NoticeTimerTimer(Sender: TObject);
     procedure PushTimerTimer(Sender: TObject);

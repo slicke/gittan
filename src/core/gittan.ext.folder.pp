@@ -730,14 +730,60 @@ function TExtFolder.ReadFile(const AName: string; AMaxBytes: Int64;
   out ABytes: RawByteString): boolean;
 var
   Folders: integer;
-  Info: TByHandleFileInformation;
+  Data: THandle;
+  Info, Opened: TByHandleFileInformation;
+  Stream: THandleStream;
+  Size: Int64;
 begin
+  ABytes := '';
+  Result := False;
   Folders := Length(FHeld);
   try
     Hold(Below(FPath, AName), True);
-    if GetFileInformationByHandle(FHeld[Folders], Info) and (Info.nNumberOfLinks > 1) then
+    if not GetFileInformationByHandle(FHeld[Folders], Info) then
+      Failed;
+    if Info.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
+      Exit;
+    if Info.nNumberOfLinks > 1 then
       raise EExtFolder.Create(HardLinked);
-    Result := ReadPlainFileBytes(Below(FPath, AName), AMaxBytes, ABytes);
+    { Opened again, as a file of a cloud folder has its text only for an
+      open that minds it, and held against the one looked at, as in
+      WriteFile: a link set on it meanwhile would lead elsewhere. }
+    Data := CreateFileW(PWideChar(UnicodeString(Below(FPath, AName))), GENERIC_READ,
+      ShareAllButDelete, nil, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+    if Data = INVALID_HANDLE_VALUE then
+      Failed;
+    try
+      if not GetFileInformationByHandle(Data, Opened) then
+        Failed;
+      if (Opened.dwVolumeSerialNumber <> Info.dwVolumeSerialNumber) or
+        (Opened.nFileIndexHigh <> Info.nFileIndexHigh) or
+        (Opened.nFileIndexLow <> Info.nFileIndexLow) then
+        raise EExtFolder.CreateCode(ERROR_INVALID_NAME);
+      Stream := THandleStream.Create(Data);
+      try
+        try
+          Size := Stream.Size;
+          if (Size >= 0) and (Size <= AMaxBytes) then
+          begin
+            SetLength(ABytes, Size);
+            if Size > 0 then
+              Stream.ReadBuffer(ABytes[1], Size);
+            Result := True;
+          end;
+        except
+          on Exception do
+          begin
+            ABytes := '';
+            Result := False;
+          end;
+        end;
+      finally
+        Stream.Free;
+      end;
+    finally
+      CloseHandle(Data);
+    end;
   finally
     { The file only while it is read. }
     if Length(FHeld) > Folders then

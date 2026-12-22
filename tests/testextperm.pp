@@ -568,6 +568,35 @@ begin
     'const { /*/ permissions } = Gittan; */ x } = y; if (permissions.has("net")) Gittan.net.fetch(u);', []));
   AssertEquals('a brace in a comment in the binding', '', ExtUnaskedUses(
     'const { /* } */ permissions } = Gittan; if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('an address in a string is no comment', '', ExtUnaskedUses(
+    'const url = "https://example.com"; const {permissions} = Gittan;' + LineEnding +
+    'if (permissions.has("net")) Gittan.net.fetch(url);', []));
+  AssertEquals('nor after an escaped quote', '', ExtUnaskedUses(
+    'const s = ''it\''s //''; const {permissions} = Gittan;' +
+    ' if (permissions.has("net")) Gittan.net.fetch(s);', []));
+  AssertEquals('nor in a template of more lines', '', ExtUnaskedUses(
+    'const s = `a' + LineEnding + '/*`; const {permissions} = Gittan;' +
+    ' if (permissions.has("net")) Gittan.net.fetch(s);', []));
+  AssertEquals('nor an escaped slash in a regular expression', '', ExtUnaskedUses(
+    'const r = /\/*x/; const {permissions} = Gittan;' +
+    ' if (permissions.has("net")) Gittan.net.fetch(r);', []));
+  AssertEquals('a quote in a comment opens no string', '', ExtUnaskedUses(
+    '/* it''s ` */ const { /* } */ permissions } = Gittan;' +
+    ' if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  { Many guards before one comment, and before a row of them. }
+  for Script in ['typeof Gittan.fs /*', '/* typeof Gittan.fs /**/'] do
+  begin
+    Big := '';
+    for i := 1 to 50000 do
+      Big := Big + Script;
+    { The first kind has no end of its own. }
+    if Pos('*/', Script) = 0 then
+      Big := Big + '*/';
+    Start := GetTickCount64;
+    AssertEquals('Gittan.fs needs fs', ExtUnaskedUses(Big + ' .readText;', []));
+    AssertTrue(Script + ' took ' + IntToStr(GetTickCount64 - Start) + ' ms',
+      GetTickCount64 - Start < 5000);
+  end;
   AssertEquals('a comment before the member', 'Gittan.fs needs fs',
     ExtUnaskedUses('typeof Gittan.fs /* c */ .readText;', []));
   AssertEquals('in brackets too', 'Gittan.fs needs fs',

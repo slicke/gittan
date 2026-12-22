@@ -849,10 +849,17 @@ var
             L[k] := T;
           Quote := CutQuotes(L[k], MaxInt, Depth);
           { A line that is not in the quote of the heading before it is
-            no more of the quote: as bold text it would be. }
+            no more of the quote: as bold text it would be. The blank
+            line between is of the quotes the line is still in. }
           Broke := (HeadAt > 0) and (Depth < HeadAt);
           if Broke then
-            Result := Result + LineEnding;
+          begin
+            Lead := '';
+            if Depth > 0 then
+              Lead := QuoteLead(L[k]);
+            Result := Result + TrimRight(Copy(Lead, 1, Length(Lead) - Length(Quote))) +
+              LineEnding;
+          end;
           HeadAt := 0;
           T := TrimLeft(Quote);
           n := 1;
@@ -881,7 +888,7 @@ var
             begin
               CutQuotes(Last, MaxInt, LastDepth);
               if LastDepth > Depth then
-                Result := Result + LineEnding;
+                Result := Result + TrimRight(Lead) + LineEnding;
             end;
             L[k] := Lead + '**' + Trim(T) + '**';
             { Code set in after a heading starts its own block; after bold

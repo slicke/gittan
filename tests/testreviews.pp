@@ -386,6 +386,14 @@ begin
   P := SplitQuotes(CommentParts('> Returned'#10'| a | b |'#10'| - | - |'));
   AssertEquals('a table ends it', 2, Length(P));
   AssertTrue(P[1].Quote = qkNone);
+  P := SplitQuotes(CommentParts('> [!WARNING]'#10'> > # Heading'#10'> Warning text'));
+  AssertEquals('a quote in an alert ends in it', 1, Length(P));
+  AssertTrue(P[0].Quote = qkWarning);
+  AssertEquals('> **Heading**' + LineEnding + LineEnding + 'Warning text', P[0].Text);
+  P := SplitQuotes(CommentParts('> [!WARNING]'#10'> > quoted'#10'> # Heading'));
+  AssertEquals('a heading after one too', 1, Length(P));
+  AssertTrue(P[0].Quote = qkWarning);
+  AssertEquals('> quoted' + LineEnding + LineEnding + '**Heading**', P[0].Text);
   P := SplitQuotes(CommentParts('> ```'#10'> a'#10'after'));
   AssertEquals(2, Length(P));
   AssertEquals('```' + LineEnding + 'a', P[0].Text);

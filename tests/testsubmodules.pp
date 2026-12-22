@@ -75,6 +75,8 @@ type
     procedure TestPullAddedInitMeanwhile;
     procedure TestPullAddedNestedInactive;
     procedure TestPullAddedCheckedOutWhileFetched;
+    procedure TestPullAddedRemapped;
+    procedure TestPullStashClashKeepsPlan;
     procedure TestNestedTargetUpdate;
   end;
 
@@ -885,6 +887,116 @@ begin
   Ignore('the script is for Unix');
 end;
 {$ENDIF}
+
+{ lib, which the pull adds, is given another URL in the work tree's
+  .gitmodules (here by the pull's own hook): nothing is cloned from there,
+  nor set up, and Update does it once the file is as the commit has it. }
+procedure TSubmodulesTest.TestPullAddedRemapped;
+{$IFDEF UNIX}
+var
+  UpLib, Other, Super, Clone, Hook: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  Other := IncludeTrailingPathDelimiter(FDir) + 'other';
+  Git(FDir, ['clone', '-q', '--bare', UpLib, Other]);
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Hook := Clone + '/.git/hooks/post-merge';
+  ForceDirectories(ExtractFilePath(Hook));
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    Add('git config -f .gitmodules submodule.lib.url "' + Other + '"');
+    SaveToFile(Hook);
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Hook, &755));
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertTrue(Repo.SubmoduleError, Pos('.gitmodules says something else', Repo.SubmoduleError) > 0);
+    AssertEquals('kept', 'lib', PendingSubmodules(Repo.SubmodulePending));
+    AssertFalse('nothing cloned', DirectoryExists(Clone + '/.git/modules/lib'));
+    AssertEquals('nor set up', 'unset', Trim(Git(Clone, ['config', '--default', 'unset', '--get',
+      'submodule.lib.url'])));
+    Git(Clone, ['checkout', '-q', '--', '.gitmodules']);
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
+    AssertEquals('not another one', '', Repo.SubmodulesStale);
+    AssertTrue('checked out', FileExists(Clone + '/lib/a.txt'));
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the hook is a shell script');
+end;
+{$ENDIF}
+
+{ The pull went through and its autostash came back in conflict, in a
+  file and in .gitmodules: the submodule moved and the one added are
+  noted, and updated once that is resolved. }
+procedure TSubmodulesTest.TestPullStashClashKeepsPlan;
+var
+  UpLib, UpNew, Super, Clone, Msg: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+  Name: string;
+begin
+  AllowFileTransport;
+  for Name in TStringArray.Create('a.txt', '.gitmodules') do
+  begin
+    UpLib := NewUp('uplib' + Name);
+    UpNew := NewUp('upnew' + Name);
+    Super := NewUp('super' + Name);
+    Clone := IncludeTrailingPathDelimiter(FDir) + 'clone' + Name;
+    Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+    Git(Super, ['commit', '-q', '-m', 'add lib']);
+    Git(FDir, ['clone', '-q', '--recurse-submodules', Super, Clone]);
+    CommitFile(UpLib, 'b.txt', 'second');
+    Git(Super + PathDelim + 'lib', ['pull', '-q']);
+    Git(Super, ['submodule', 'add', '-q', UpNew, 'new']);
+    CommitFile(Super, 'a.txt', 'theirs');
+    with TStringList.Create do
+    try
+      LoadFromFile(Clone + PathDelim + Name);
+      Add('# mine');
+      SaveToFile(Clone + PathDelim + Name);
+    finally
+      Free;
+    end;
+    Repo := TGittanRepo.Create;
+    try
+      AssertTrue(Repo.Open(Clone));
+      AssertFalse(Name + ': in conflict', Repo.Pull(pmRebase, Diverged));
+      Msg := Repo.Error;
+      AssertEquals(Name, StashClashMessage, Msg);
+      AssertFalse(Diverged);
+      AssertEquals(Name + ': the pull is done', HeadOf(Super), HeadOf(Clone));
+      AssertTrue(Name + ': said', Repo.SubmoduleError <> '');
+      AssertTrue(Name + ': both kept, not ' + PendingSubmodules(Repo.SubmodulePending),
+        (PendingSubmodules(Repo.SubmodulePending) = 'new'#0'lib') or
+        (PendingSubmodules(Repo.SubmodulePending) = 'lib'#0'new'));
+      AssertFalse(Name + ': waits', FileExists(Clone + PathDelim + 'new' + PathDelim + 'a.txt'));
+      Git(Clone, ['checkout', '-q', 'HEAD', '--', Name]);
+      AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
+      AssertEquals(Name + ': none left', '', Repo.SubmodulesStale);
+      AssertTrue(Name + ': added', FileExists(Clone + PathDelim + 'new' + PathDelim + 'a.txt'));
+      AssertTrue(Name + ': moved', FileExists(Clone + PathDelim + 'lib' + PathDelim + 'b.txt'));
+    finally
+      Repo.Free;
+    end;
+  end;
+end;
 
 { submodule.active as patterns: one the pull added that they leave out
   is left as an inactive one is, and one they take in is updated. }

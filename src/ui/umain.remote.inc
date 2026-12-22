@@ -583,6 +583,45 @@ begin
     RunPendingRemote;
 end;
 
+{ The banner of a pull, told of by AMsg, whose submodules are left to
+  do. The next Pull would not take them again: one not checked out is no
+  longer new, so Update tries those ones. The banner of a pull before
+  would try them too: it goes. }
+procedure TRepoFrame.NotePullSubmodules(AJob: TGittanRemoteJob; const AMsg: string);
+begin
+  FPullSubPending := MergePending(AJob.SubmodulePending, FPullSubPending);
+  FPullSubTitle := Format(rsPulledSubmodulesFailed, [AMsg]);
+  FPullSubDetail := AJob.SubmoduleError;
+  MarkNews;
+  FBanner.DetailFont.Assign(Edit.Font);
+  OfferPullSubmodules;
+  if FPullSubPending = '' then
+    FBanner.Add(FPullSubTitle, FPullSubDetail, bkError);
+end;
+
+{ Whether a pull that was of the checkout AWas (CheckoutName) is to be of
+  what is checked out now: asked when that is another, by the name git
+  gives now, as the frame's is of the last status; and again when it
+  changed while that was asked. }
+function TRepoFrame.AskPullOther(const AWas: string): boolean;
+var
+  Was, Now, Shown: string;
+begin
+  Was := AWas;
+  Now := CheckoutName;
+  while Was <> Now do
+  begin
+    Shown := StringReplace(Now, #1, '', []);
+    if AskDlg(rsPullOtherTitle, Format(rsPullOther, [StringReplace(AWas, #1, '', []),
+      Shown, Shown]), mtConfirmation, [mrYes, Format(rsPullOtherAction, [Shown]), mrCancel,
+      rsCancelButton, 'IsCancel', 'IsDefault'], 0) <> mrYes then
+      Exit(False);
+    Was := Now;
+    Now := CheckoutName;
+  end;
+  Result := True;
+end;
+
 procedure TRepoFrame.RemoteJobEnded(Sender: TObject);
 var
   Job: TGittanRemoteJob;
@@ -730,19 +769,7 @@ begin
           { The pull is done; the submodules it moved are not, and a
             commit now would record them as they were. }
           if Job.SubmoduleError <> '' then
-          begin
-            { The next Pull would not take them again: one not checked
-              out is no longer new, so Update tries those ones. The
-              banner of a pull before would try them too: it goes. }
-            FPullSubPending := MergePending(Job.SubmodulePending, FPullSubPending);
-            FPullSubTitle := Format(rsPulledSubmodulesFailed, [Msg]);
-            FPullSubDetail := Job.SubmoduleError;
-            MarkNews;
-            FBanner.DetailFont.Assign(Edit.Font);
-            OfferPullSubmodules;
-            if FPullSubPending = '' then
-              FBanner.Add(Format(rsPulledSubmodulesFailed, [Msg]), Job.SubmoduleError, bkError);
-          end
+            NotePullSubmodules(Job, Msg)
           else if Job.SubmodulesStale <> '' then
           begin
             { Not updated, so not to be pushed as it is either. }
@@ -791,6 +818,10 @@ begin
       FStatus.Celebrate;
     Exit;
   end;
+  { The pull went through, but what it stashed came back in conflict: the
+    submodules wait for that, and no later pull would take them. }
+  if (Job.Kind = rkPull) and (Job.SubmodulePending <> '') then
+    NotePullSubmodules(Job, rsPulled);
   { A question names no repository: a frame in the background shows its
     tab before it asks. }
   if Job.Diverged or Job.Rejected or Job.Unseen or Job.Stale then
@@ -803,19 +834,14 @@ begin
     Choice := AskDlgCheck(rsPullDivergedTitle, rsPullDiverged, mtConfirmation,
       [mrYes, rsMergeAction, 'IsDefault', mrNo, rsRebaseAction, mrCancel,
       rsCancelButton, 'IsCancel'], rsPullAlways, Always);
-    if Always and (Choice in [mrYes, mrNo]) and not FRepo.SetPullMode(Choice = mrNo) then
-      StatusNote(FRepo.Error, True);
     { The answer was to the branch the pull was of: another checked out
       since, outside Gittan while it asked, is merged or rebased only
-      when the user says so for it. }
-    if (Choice in [mrYes, mrNo]) and (Job.Checkout <> CheckoutName) then
-    begin
-      Msg := StringReplace(CheckoutName, #1, '', []);
-      if AskDlg(rsPullOtherTitle, Format(rsPullOther, [StringReplace(Job.Checkout, #1, '', []),
-        Msg, Msg]), mtConfirmation, [mrYes, Format(rsPullOtherAction, [Msg]), mrCancel,
-        rsCancelButton, 'IsCancel', 'IsDefault'], 0) <> mrYes then
-        Choice := mrCancel;
-    end;
+      when the user says so for it, and Always kept only then, as it is
+      written for the branch checked out too. }
+    if (Choice in [mrYes, mrNo]) and not AskPullOther(Job.Checkout) then
+      Choice := mrCancel;
+    if Always and (Choice in [mrYes, mrNo]) and not FRepo.SetPullMode(Choice = mrNo) then
+      StatusNote(FRepo.Error, True);
     case Choice of
       mrYes: StartRemote(rkPull, pmMerge);
       mrNo: StartRemote(rkPull, pmRebase);
@@ -926,7 +952,10 @@ begin
   FRetryBranch := AJob.Branch;
   FRetryRefs := AJob.Refs;
   FRetryNoVerify := AJob.NoVerify;
-  FRetryPending := AJob.SubmodulePending;
+  { A pull's are the banner's to try (NotePullSubmodules). }
+  FRetryPending := '';
+  if AJob.Kind = rkSubmoduleUpdate then
+    FRetryPending := AJob.SubmodulePending;
   FRetryNone := (AJob.Kind = rkSubmoduleUpdate) and (AJob.Pending <> '') and
     (AJob.SubmodulePending = '');
   FNoticeCommit := False;
@@ -995,10 +1024,7 @@ begin
           does to its submodules, is the user's to say. }
         else if (FRetryKind = rkPull) and (FRetryCheckout <> CheckoutName) then
         begin
-          if AskDlg(rsPullOtherTitle, Format(rsPullOther, [StringReplace(FRetryCheckout, #1,
-            '', []), FBranch, FBranch]),
-            mtConfirmation, [mrYes, Format(rsPullOtherAction, [FBranch]), mrCancel,
-            rsCancelButton, 'IsCancel', 'IsDefault'], 0) = mrYes then
+          if AskPullOther(FRetryCheckout) then
             StartRemote(rkPull, FRetryMode, '', FRetryRemote, FRetryNoVerify, '');
         end
         else

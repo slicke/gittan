@@ -7,7 +7,7 @@ unit gittan.ext.perm;
 interface
 
 uses
-  Classes, SysUtils, StrUtils,
+  Classes, SysUtils, StrUtils, Math,
   gittan.sha256, gittan.ext.fs;
 
 type
@@ -448,18 +448,63 @@ begin
   Result := False;
 end;
 
+type
+  { For each place in a source, where what is no blank and no comment
+    comes next: the place itself when it is neither. }
+  TPastBlanks = array of integer;
+
+{ APast of ASource, made when it is asked for the first time and kept by
+  the caller: in one pass from the end, so that neither a comment many
+  matches come before nor a row of them is gone through again for each.
+  A comment without an end runs to the source's. }
+function PastBlanks(const ASource: string; AAt: integer; var APast: TPastBlanks): integer;
+var
+  i, Len, Blank, Close, CloseNext, CloseAfter, Eol: integer;
+begin
+  if APast = nil then
+  begin
+    Len := Length(ASource);
+    SetLength(APast, Len + 2);
+    APast[Len + 1] := Len + 1;
+    { Past the first "*/" that starts at i, i + 1 and i + 2 or later: the
+      "/*" at i is closed by the last of them, as "/*/" closes nothing. }
+    Close := Len + 1;
+    CloseNext := Len + 1;
+    Eol := Len + 1;
+    for i := Len downto 1 do
+    begin
+      CloseAfter := CloseNext;
+      CloseNext := Close;
+      if (i < Len) and (ASource[i] = '*') and (ASource[i + 1] = '/') then
+        Close := i + 2;
+      if ASource[i] in [#10, #13] then
+        Eol := i;
+      Blank := BlankAt(ASource, i);
+      if Blank > 0 then
+        APast[i] := APast[i + Blank]
+      else if (i < Len) and (ASource[i] = '/') and (ASource[i + 1] = '*') then
+        APast[i] := APast[CloseAfter]
+      else if (i < Len) and (ASource[i] = '/') and (ASource[i + 1] = '/') then
+        APast[i] := APast[Eol]
+      else
+        APast[i] := i;
+    end;
+  end;
+  Result := APast[AAt];
+end;
+
 { Whether ASource has AParts one after the other from At, with any
   whitespace between them, and some where two identifiers meet; the
-  last, when it ends in an identifier, with none following it, and with
-  AWhole no member of it either (typeof Gittan.fs, not typeof
-  Gittan.fs.readText, which throws without Gittan.fs). }
+  last, when it ends in an identifier, with none following it. AAfter is
+  the place after them. }
 function MatchesAt(const ASource: string; At: integer; const AParts: array of string;
-  AWhole: boolean): boolean;
+  out AAfter: integer): boolean;
 var
-  i, Start, Close: integer;
+  i, Start: integer;
   Part, Last: string;
 begin
   Result := False;
+  AAfter := At;
   for i := 0 to High(AParts) do
   begin
     Part := AParts[i];
@@ -473,38 +518,46 @@ begin
       Exit;
     Inc(At, Length(Part));
   end;
+  AAfter := At;
   Last := AParts[High(AParts)];
   Result := not IsIdentChar(Last[Length(Last)]) or not IdentBeside(ASource, At, True);
-  if Result and AWhole then
-  begin
-    { Past comments too: typeof Gittan.fs /* c */ .readText is of a
-      member. One not closed runs to the end, after which is nothing. }
-    while At <= Length(ASource) do
-      if BlankAt(ASource, At) > 0 then
-        Inc(At, BlankAt(ASource, At))
-      else if Copy(ASource, At, 2) = '/*' then
-      begin
-        Close := PosEx('*/', ASource, At + 2);
-        if Close = 0 then
-          At := Length(ASource) + 1
-        else
-          At := Close + 2;
-      end
-      else if Copy(ASource, At, 2) = '//' then
-      begin
-        while (At <= Length(ASource)) and not (ASource[At] in [#10, #13]) do
-          Inc(At);
-      end
-      else
-        Break;
-    Result := (At > Length(ASource)) or not (ASource[At] in ['.', '[']);
-  end;
+end;
+
+{ MatchesAt with no member of the last after it either, comments before
+  the dot or not: typeof Gittan.fs, not typeof Gittan.fs.readText, which
+  throws without Gittan.fs. APast is PastBlanks'. }
+function MatchesWholeAt(const ASource: string; At: integer; const AParts: array of string;
+  var APast: TPastBlanks): boolean;
+var
+  After: integer;
+begin
+  Result := MatchesAt(ASource, At, AParts, After);
+  if not Result then
+    Exit;
+  After := PastBlanks(ASource, After, APast);
+  Result := (After > Length(ASource)) or not (ASource[After] in ['.', '[']);
 end;
 
 { Whether ASource has AParts (see MatchesAt) where its first part, when it
   is a name, begins one of its own (StartsName). }
-function HasSequence(const ASource: string; const AParts: array of string;
-  AWhole: boolean = False): boolean;
+function HasSequence(const ASource: string; const AParts: array of string): boolean;
+var
+  At, After: integer;
+begin
+  At := Pos(AParts[0], ASource);
+  while At > 0 do
+  begin
+    if (not IsIdentChar(AParts[0][1]) or StartsName(ASource, At)) and
+      MatchesAt(ASource, At, AParts, After) then
+      Exit(True);
+    At := PosEx(AParts[0], ASource, At + 1);
+  end;
+  Result := False;
+end;
+
+{ HasSequence by MatchesWholeAt. }
+function HasWhole(const ASource: string; const AParts: array of string;
+  var APast: TPastBlanks): boolean;
 var
   At: integer;
 begin
@@ -512,7 +565,7 @@ begin
   while At > 0 do
   begin
     if (not IsIdentChar(AParts[0][1]) or StartsName(ASource, At)) and
-      MatchesAt(ASource, At, AParts, AWhole) then
+      MatchesWholeAt(ASource, At, AParts, APast) then
       Exit(True);
     At := PosEx(AParts[0], ASource, At + 1);
   end;
@@ -542,54 +595,15 @@ end;
   it or not: one it calls something else there, or { ui } alone, leaves
   permissions a name of its own. One pass, which keeps for each brace
   still open where its property began and whether it had permissions: a
-  large script may have many braces before a "= Gittan". Where each
-  comment ends is found once, in Ends, as the properties of nested
-  braces start in the same comment. }
-function TakesPermissions(const ASource: string): boolean;
+  large script may have many braces before a "= Gittan". The braces and
+  commas of a comment are none; those of a string count, but a "//" or
+  "/*" in one (an address) starts no comment. APast is PastBlanks'. }
+function TakesPermissions(const ASource: string; var APast: TPastBlanks): boolean;
 var
-  Starts, Ends: array of integer;
+  Starts: array of integer;
   Has: array of boolean;
   Depth, At: integer;
-
-  { Ends at AAt: where the comment that starts there ends (past its
-    "*/", or past the source when it has none; at its line end for //),
-    0 for no comment. Made at the first "/", which may start one. }
-  function EndOf(AAt: integer): integer;
-  var
-    Lines: array of integer;
-    i, Close, Eol, Len: integer;
-  begin
-    if Ends = nil then
-    begin
-      Len := Length(ASource);
-      { First, from the end, where the first "*/" from each place on ends
-        and where its line ends; then, from the start, the comments, a
-        "/*" closed by a "*/" that starts after it. }
-      SetLength(Ends, Len + 3);
-      SetLength(Lines, Len + 3);
-      Close := Len + 1;
-      Eol := Len + 1;
-      Ends[Len + 1] := Close;
-      Ends[Len + 2] := Close;
-      for i := Len downto 1 do
-      begin
-        if ASource[i] in [#10, #13] then
-          Eol := i;
-        if (i < Len) and (ASource[i] = '*') and (ASource[i + 1] = '/') then
-          Close := i + 2;
-        Ends[i] := Close;
-        Lines[i] := Eol;
-      end;
-      for i := 1 to Len do
-        if (i < Len) and (ASource[i] = '/') and (ASource[i + 1] = '*') then
-          Ends[i] := Ends[i + 2]
-        else if (i < Len) and (ASource[i] = '/') and (ASource[i + 1] = '/') then
-          Ends[i] := Lines[i]
-        else
-          Ends[i] := 0;
-    end;
-    Result := Ends[AAt];
-  end;
+  Quote: char;
 
   { Whether the property from AStart up to AEnd is permissions, by that
     name and with a default or not. }
@@ -597,22 +611,9 @@ var
 
     { Past whitespace and comments. }
     procedure SkipBlank;
-    var
-      Past: integer;
     begin
-      while AStart < AEnd do
-        if BlankAt(ASource, AStart) > 0 then
-          Inc(AStart, BlankAt(ASource, AStart))
-        else if (ASource[AStart] = '/') and (EndOf(AStart) > 0) then
-        begin
-          Past := EndOf(AStart);
-          if Past > AEnd then
-            AStart := AEnd
-          else
-            AStart := Past;
-        end
-        else
-          Break;
+      if AStart < AEnd then
+        AStart := Min(PastBlanks(ASource, AStart, APast), AEnd);
     end;
 
     function Name: boolean;
@@ -640,21 +641,36 @@ var
 begin
   Result := False;
   Starts := nil;
-  Ends := nil;
   Has := nil;
   Depth := 0;
+  Quote := #0;
   At := 0;
   while At < Length(ASource) do
   begin
     Inc(At);
-    { A brace or a comma in a comment is none, as one closed in a
-      comment before permissions. }
-    if (ASource[At] = '/') and (EndOf(At) > 0) then
-    begin
-      At := EndOf(At) - 1;
-      Continue;
-    end;
     case ASource[At] of
+      '/':
+        { A brace or a comma in a comment is none, as one closed in a
+          comment before permissions. }
+        if (Quote = #0) and (PastBlanks(ASource, At, APast) > At) then
+          At := PastBlanks(ASource, At, APast) - 1;
+      '\':
+        { Escaped: no end of the string, and "\/" no start of a comment in
+          a regular expression. A line's end may be of two characters. }
+        if (Quote <> #0) and (Copy(ASource, At + 1, 2) = #13#10) then
+          Inc(At, 2)
+        else if (At < Length(ASource)) and ((Quote <> #0) or (ASource[At + 1] = '/')) then
+          Inc(At);
+      '"', '''', '`':
+        if Quote = #0 then
+          Quote := ASource[At]
+        else if Quote = ASource[At] then
+          Quote := #0;
+      #10, #13:
+        { Only a template goes on: a quote of a regular expression, taken
+          for a string, does no harm past its line. }
+        if Quote <> '`' then
+          Quote := #0;
       '{':
       begin
         if Depth = Length(Starts) then
@@ -674,7 +690,7 @@ begin
           if ASource[At] = '}' then
           begin
             Dec(Depth);
-            if Has[Depth] and MatchesAt(ASource, At, ['}', '=', 'Gittan'], True) then
+            if Has[Depth] and MatchesWholeAt(ASource, At, ['}', '=', 'Gittan'], APast) then
               Exit(True);
           end;
         end;
@@ -849,14 +865,16 @@ var
   i: integer;
   Name, Member: string;
   Used, Bare: boolean;
+  Past: TPastBlanks;
 begin
   Result := '';
+  Past := nil;
   Imports := GittanImports(ASource, Locals);
   { permissions is Gittan's when it is imported or taken from Gittan by
     that name; a script may have a set of its own by it, also beside an
     import { permissions as p }. }
-  Bare := HasSequence(ASource, ['permissions', '=', 'Gittan', '.', 'permissions'], True) or
-    TakesPermissions(ASource);
+  Bare := HasWhole(ASource, ['permissions', '=', 'Gittan', '.', 'permissions'], Past) or
+    TakesPermissions(ASource, Past);
   for i := 0 to High(Imports) do
     Bare := Bare or ((Imports[i] = 'permissions') and (Locals[i] = 'permissions'));
   for NS in ExtNamespacePerms do
@@ -866,8 +884,8 @@ begin
     if HasPermissionGuard(ASource, PermGroupName[NS.Perm], Bare) then
       Continue;
     Member := 'Gittan.' + NS.Name;
-    if HasSequence(ASource, ['typeof', 'Gittan', '.', NS.Name], True) or
-      HasSequence(ASource, ['typeof', '(', 'Gittan', '.', NS.Name, ')'], True) or
+    if HasWhole(ASource, ['typeof', 'Gittan', '.', NS.Name], Past) or
+      HasWhole(ASource, ['typeof', '(', 'Gittan', '.', NS.Name, ')'], Past) or
       HasSequence(ASource, ['Gittan', '.', NS.Name, '?.']) then
       Continue;
     { Gittan . fs is Gittan.fs too. }

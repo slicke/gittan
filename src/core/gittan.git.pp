@@ -665,10 +665,13 @@ type
       during the pull, or did not initialize, stays as it was. The ones
       in an updated submodule are taken the same way, level by level
       (FollowSubmodules). When that update fails the pull is still done:
-      SubmoduleError says why, and SubmodulePending what is left. }
+      SubmoduleError says why, and SubmodulePending what is left. So
+      they do, with False, for a pull that went through and whose
+      autostash came back in conflict: none is updated then. }
     function Pull(AMode: TGittanPullMode; out ADiverged: boolean): boolean;
-    {** The pull itself, without the submodules. }
-    function PullOnly(AMode: TGittanPullMode; out ADiverged: boolean): boolean;
+    {** The pull itself, without the submodules. False with AClashed when
+      it went through and what it stashed came back in conflict. }
+    function PullOnly(AMode: TGittanPullMode; out ADiverged, AClashed: boolean): boolean;
     {** Updates the submodules of ARel (a submodule's path from the root,
       '' for the repository itself) that were at their recorded commits
       before (AAtRecorded, with the commits in AHashes) and are checked
@@ -5095,7 +5098,16 @@ begin
       FpS_ISLNK(Named.st_mode) or (Named.st_ino <> Opened.st_ino) or
       (Named.st_dev <> Opened.st_dev) then
       Exit;
-    Result := ReadPlainHandleBytes(Fd, AMaxBytes, ABytes);
+    { One too large for the memory raises: not read, as any other. }
+    try
+      Result := ReadPlainHandleBytes(Fd, AMaxBytes, ABytes);
+    except
+      on Exception do
+      begin
+        ABytes := '';
+        Result := False;
+      end;
+    end;
   finally
     FpClose(Fd);
   end;
@@ -7701,6 +7713,11 @@ end;
 
 const
   SubmodulesUnread = 'git could not read the submodules.';
+  SubmoduleRemapped = 'The submodule %s was not checked out: .gitmodules says something else ' +
+    'about it in the work tree than in the commit checked out. Put it back as in the commit, ' +
+    'or update the submodule on its own to go by the change.';
+  SubmodulesWait = 'The submodules were left as they were, as the changes put back after the ' +
+    'pull are in conflict. Resolve that first, then update them.';
 
 { What `git submodule status` says of the submodules of ARoot: "+"
   checked out at another commit than the recorded one, "-" not
@@ -7806,6 +7823,65 @@ begin
       AUrl := Trim(Copy(Entry, Length('submodule.' + AName + '.url' + #10) + 1, MaxInt));
 end;
 
+{ All that the .gitmodules of ADir, or ABlob, says of the submodule at
+  APath: the settings of each name that has the path; '' for none. False
+  when it cannot be read. }
+function ReadMapping(const ADir, APath, ABlob: string; out AMapping: string): boolean;
+var
+  Output, Err, Entry, Key, Name: string;
+  Entries, Names: TStringArray;
+begin
+  AMapping := '';
+  if ABlob <> '' then
+    Result := RunGitIn(ADir, ['config', '-z', '--blob', ABlob, '--list'], Output, Err)
+  else if not FileExists(IncludeTrailingPathDelimiter(ADir) + '.gitmodules') then
+    Exit(True)
+  else
+    Result := RunGitIn(ADir, ['config', '-z', '-f', '.gitmodules', '--list'], Output, Err);
+  if not Result then
+    Exit;
+  Names := nil;
+  Entries := Output.Split([#0]);
+  for Entry in Entries do
+  begin
+    Key := Copy(Entry, 1, Pos(#10, Entry) - 1);
+    if (Copy(Key, 1, Length('submodule.')) = 'submodule.') and
+      (Copy(Key, Length(Key) - Length('.path') + 1, MaxInt) = '.path') and
+      (Copy(Entry, Length(Key) + 2, MaxInt) = APath) then
+      Names := Concat(Names, [Copy(Key, 1, Length(Key) - Length('path'))]);
+  end;
+  for Entry in Entries do
+    for Name in Names do
+      if Copy(Entry, 1, Length(Name)) = Name then
+      begin
+        AMapping := AMapping + Entry + #0;
+        Break;
+      end;
+end;
+
+{ Whether the work tree's .gitmodules, which git goes by for a submodule
+  not set up yet, says of the one at APath what that of the commit
+  checked out in ADir does; False with AError. An edit since, or one the
+  pull put back, may name another server, which no pull was asked to
+  go to. }
+function MappingOfCommit(const ADir, APath: string; out AError: string): boolean;
+var
+  Output, Err, Blob, Committed, Now: string;
+begin
+  AError := '';
+  Committed := '';
+  if RunGitIn(ADir, ['rev-parse', '--verify', '-q', 'HEAD:.gitmodules'], Output, Err) then
+    Blob := Trim(Output)
+  else
+    Blob := '';
+  if (Blob <> '') and not ReadMapping(ADir, APath, Blob, Committed) or
+    not ReadMapping(ADir, APath, '', Now) then
+    AError := SubmodulesUnread
+  else if Now <> Committed then
+    AError := Format(SubmoduleRemapped, [APath]);
+  Result := AError = '';
+end;
+
 { The name .gitmodules of ADir gives the submodule at APath; '' for
   none, or for one that cannot be read. }
 function ModuleName(const ADir, APath: string): string;
@@ -7826,6 +7902,17 @@ begin
     AIdentity := Name + #9 + Url
   else
     AIdentity := '';
+end;
+
+{ Who the submodule APath is in the .gitmodules of the commit checked out
+  in ADir, '' for none. }
+function CommittedIdentity(const ADir, APath: string): string;
+var
+  Name, Url: string;
+begin
+  Result := '';
+  if ReadModule(ADir, APath, Name, Url, 'HEAD:.gitmodules') and (Name <> '') then
+    Result := Name + #9 + Url;
 end;
 
 function SubmoduleIdentity(const ADir, APath: string): string;
@@ -7968,8 +8055,8 @@ function TGittanRepo.Pull(AMode: TGittanPullMode; out ADiverged: boolean): boole
 var
   AtRecorded, Hashes, Known, Recorded, KnownAfter, RecordedAfter: TStringList;
   Items: TSubmoduleStatuses;
-  HadModules, HasSubmodules, LinksRead: boolean;
-  Err: string;
+  HadModules, HasSubmodules, LinksRead, Clashed: boolean;
+  Err, Why: string;
 begin
   ADiverged := False;
   FSubmoduleError := '';
@@ -7992,8 +8079,8 @@ begin
     HasSubmodules := HadModules and ReadSubmodules(FRoot, Items, Known, Err);
     if HasSubmodules then
       TakeAtRecorded(Items, AtRecorded, Hashes);
-    Result := PullOnly(AMode, ADiverged);
-    if not Result or not FileExists(FullPath('.gitmodules')) then
+    Result := PullOnly(AMode, ADiverged, Clashed);
+    if not (Result or Clashed) or not FileExists(FullPath('.gitmodules')) then
       Exit;
     if LinksRead and IndexGitlinks(FRoot, KnownAfter, RecordedAfter) and
       KnownAfter.Equals(Known) and RecordedAfter.Equals(Recorded) then
@@ -8005,6 +8092,18 @@ begin
     begin
       FSubmoduleError := 'The submodules were not updated, as what was checked out before ' +
         'the pull is not known: ' + Err;
+      Exit;
+    end;
+    { The commits are in, and the work tree is the user's to put right
+      first: what is to be done is only noted, as the next pull finds
+      nothing new. }
+    if Clashed then
+    begin
+      Why := FError;
+      FollowSubmodules('', AtRecorded, Hashes, Known, 0, True);
+      FError := Why;
+      if FSubmodulePending <> '' then
+        FSubmoduleError := SubmodulesWait;
       Exit;
     end;
     if not FollowSubmodules('', AtRecorded, Hashes, Known, 0) then
@@ -8161,7 +8260,9 @@ const
 
 { One thing left to do, in the submodule ARel ('' for the repository):
   kind, ARel, path, commit, the commit recorded and who the submodule is
-  (SubmoduleIdentity, as ARel's .gitmodules has it now), each ended by
+  (SubmoduleIdentity, as ARel's .gitmodules has it now; as the commit
+  checked out there has it for 'A', which is the pull's to add and not an
+  edit's, and where the file cannot be read, as in conflict), each ended by
   #0, which no path has. 'A' is one the pull added, to be checked out with
   all in it, 'M' one it moved, still to be taken from AHash to ATarget,
   'C' one checked out at ATarget whose update failed after that, as by a
@@ -8169,8 +8270,12 @@ const
   once another commit is recorded (the user switched branch) the entry is
   of a checkout that is gone (ResumeSubmodules). }
 procedure TGittanRepo.AddPending(AKind: char; const ARel, APath, AHash, ATarget: string);
+var
+  Identity: string;
 begin
-  AddPendingAs(AKind, ARel, APath, AHash, ATarget, SubmoduleIdentity(SubmoduleDir(ARel), APath));
+  if (AKind = 'A') or not ReadIdentity(SubmoduleDir(ARel), APath, Identity) then
+    Identity := CommittedIdentity(SubmoduleDir(ARel), APath);
+  AddPendingAs(AKind, ARel, APath, AHash, ATarget, Identity);
 end;
 
 { AddPending with who the submodule was when it was first noted. }
@@ -8621,7 +8726,7 @@ end;
   SubmodulesStale says. }
 function TGittanRepo.UpdateAdded(const ARel, APath, ATarget: string; ADepth: integer): boolean;
 var
-  Dir, Rel, Sub, Git, Index, Before: string;
+  Dir, Rel, Sub, Git, Index, Before, Err: string;
   Cloned: boolean;
 
   { It is checked out now: at ATarget it is looked into, elsewhere it
@@ -8665,6 +8770,14 @@ begin
     Cloned := FileExists(Git) or DirectoryExists(Git);
     if Cloned and not NeverCheckedOut(Sub) then
       Exit(TakenUp);
+    { One not cloned yet is from where .gitmodules says, and that is to
+      be the pull's word, not an edit's. }
+    if not Cloned and not MappingOfCommit(Dir, APath, Err) then
+    begin
+      FError := Err;
+      AddPending('A', ARel, APath, '', ATarget);
+      Exit(False);
+    end;
     { One cloned before and never checked out: the commit fetched first,
       on its own, as for one moved, since the user may check it out and
       commit in it while that takes long; looked at once more right
@@ -8914,7 +9027,7 @@ end;
   after it, on its own, and not at all when fetch.recurseSubmodules is
   off: a pull that went well stays done when that
   fetch fails, as the update fetches what it needs. }
-function TGittanRepo.PullOnly(AMode: TGittanPullMode; out ADiverged: boolean): boolean;
+function TGittanRepo.PullOnly(AMode: TGittanPullMode; out ADiverged, AClashed: boolean): boolean;
 var
   Alone: TStringArray;
   Value, Err, Version: string;
@@ -8922,6 +9035,7 @@ var
   OldGit: boolean;
 begin
   ADiverged := False;
+  AClashed := False;
   Alone := nil;
   OldGit := False;
   if RunGitIn(FRoot, ['config', '--type=bool', 'submodule.recurse'], Value, Err) and
@@ -8965,7 +9079,10 @@ begin
     ADiverged := (Pos('Not possible to fast-forward', FError) > 0) or
       (Pos('divergent branches', FError) > 0)
   else if (AMode <> pmMerge) and StashClashed then
+  begin
+    AClashed := True;
     Result := False;
+  end;
 end;
 
 { A config value of ARoot, trimmed; '' when it is not set. }
