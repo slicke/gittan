@@ -588,69 +588,145 @@ end;
 
 type
   { What FencedLine keeps from one line to the next: the fence open, ''
-    for none, how many quotes it is in and how far in the text of the
-    item is that it is in, 0 for none; and the items of lists that are
-    open, by how far in the text of each is, the inmost last. }
+    for none; the quotes and the items of lists that are open, the inmost
+    last, 0 for a quote and for an item how far in its text is from where
+    it is; and how many quotes the line is in, before any item. }
   TFences = record
     Open: string;
     Depth: integer;
-    Item: integer;
-    Items: array of integer;
+    Boxes: array of integer;
   end;
 
+{ AText, which starts at the column AAt of its line, with the tabs it
+  starts with put as the blanks they take there. }
+function BlanksOut(const AText: string; AAt: integer): string;
+var
+  i, Column: integer;
+begin
+  i := 1;
+  Column := AAt;
+  while (i <= Length(AText)) and (AText[i] in [' ', #9]) do
+  begin
+    if AText[i] = #9 then
+      Column := Column + 4 - Column mod 4
+    else
+      Inc(Column);
+    Inc(i);
+  end;
+  Result := StringOfChar(' ', Column - AAt) + Copy(AText, i, MaxInt);
+end;
+
+{ Takes a quote's ">" and the blank after it from AText (BlanksOut), which
+  starts at the column AAt; False when it begins with none. }
+function CutQuote(var AText: string; var AAt: integer): boolean;
+var
+  n: integer;
+begin
+  n := Length(AText) - Length(TrimLeft(AText));
+  Result := (n < 4) and (Copy(AText, n + 1, 1) = '>');
+  if not Result then
+    Exit;
+  Inc(AAt, n + 1);
+  AText := BlanksOut(Copy(AText, n + 2, MaxInt), AAt);
+  if Copy(AText, 1, 1) = ' ' then
+  begin
+    Delete(AText, 1, 1);
+    Inc(AAt);
+  end;
+end;
+
 { Whether ALine is code or a fence around it, also in a quote or in the
-  item of a list, where the fence may follow the item's marker. Code in a
-  quote ends with the quote, and code in an item with the first line that
-  is not set in as the item's text is. }
+  item of a list, one in the other in any order, where the fence may
+  follow the item's marker. Code in a quote ends with the quote, and code
+  in an item with the first line that is not set in as the item's text
+  is. }
 function FencedLine(const ALine: string; var AFences: TFences): boolean;
 var
-  Rest, T, Close: string;
-  Depth, At, Base, Next: integer;
+  Text, T, Rest, Close: string;
+  At, n, Next, RestAt: integer;
+  Fits: boolean;
 begin
-  if AFences.Open <> '' then
+  At := 0;
+  Text := BlanksOut(ALine, 0);
+  { Those of the line before that the line goes on. }
+  n := 0;
+  Fits := True;
+  while Fits and (n < Length(AFences.Boxes)) do
   begin
-    Rest := CutQuotes(ALine, AFences.Depth, Depth);
-    T := TrimLeft(Rest);
-    At := IndentOf(Rest, T);
-    if (Depth = AFences.Depth) and ((T = '') or (At >= AFences.Item)) then
+    if AFences.Boxes[n] = 0 then
+      Fits := CutQuote(Text, At)
+    { A blank line ends no item. }
+    else if Trim(Text) <> '' then
     begin
-      { A fence that closes has nothing after it. }
-      Close := '';
-      if T <> '' then
-        Close := FenceOf(StringOfChar(' ', At - AFences.Item) + T);
-      if (Close <> '') and (Copy(Close, 1, Length(AFences.Open)) = AFences.Open) and
-        (Trim(T) = Close) then
-        AFences.Open := '';
-      Exit(True);
+      Fits := Length(Text) - Length(TrimLeft(Text)) >= AFences.Boxes[n];
+      if Fits then
+      begin
+        Delete(Text, 1, AFences.Boxes[n]);
+        Inc(At, AFences.Boxes[n]);
+      end;
     end;
-    AFences.Open := '';
+    if Fits then
+      Inc(n);
   end;
-  Rest := CutQuotes(ALine, MaxInt, Depth);
-  if Depth <> AFences.Depth then
-    AFences.Items := nil;
-  AFences.Depth := Depth;
-  T := TrimLeft(Rest);
-  if T = '' then
-    Exit(False);
-  At := IndentOf(Rest, T);
-  while (AFences.Items <> nil) and (At < AFences.Items[High(AFences.Items)]) do
-    SetLength(AFences.Items, High(AFences.Items));
-  Base := 0;
-  if AFences.Items <> nil then
-    Base := AFences.Items[High(AFences.Items)];
-  { An item may start right after the marker of another ("- - text"). }
-  while (At - Base < 4) and not HeadingOrRule(T) do
+  if (AFences.Open <> '') and Fits then
   begin
-    Next := ItemText(T, At, Rest, At);
-    if Next = 0 then
-      Break;
-    AFences.Items := Concat(AFences.Items, [Next]);
-    Base := Next;
-    T := Rest;
+    { A fence that closes has nothing after it. }
+    Close := FenceOf(Text);
+    if (Close <> '') and (Copy(Close, 1, Length(AFences.Open)) = AFences.Open) and
+      (Trim(Text) = Close) then
+      AFences.Open := '';
+    Exit(True);
   end;
-  AFences.Item := Base;
-  AFences.Open := FenceOf(StringOfChar(' ', At - Base) + T);
+  AFences.Open := '';
+  SetLength(AFences.Boxes, n);
+  { And those it begins: an item may start right after the marker of
+    another ("- - text"), and a quote after one ("- > text"). }
+  repeat
+    if CutQuote(Text, At) then
+      AFences.Boxes := Concat(AFences.Boxes, [0])
+    else
+    begin
+      T := TrimLeft(Text);
+      n := Length(Text) - Length(T);
+      if (T = '') or (n >= 4) or HeadingOrRule(T) then
+        Break;
+      Next := ItemText(T, At + n, Rest, RestAt);
+      if Next = 0 then
+        Break;
+      AFences.Boxes := Concat(AFences.Boxes, [Next - At]);
+      Text := StringOfChar(' ', RestAt - Next) + Rest;
+      At := Next;
+    end;
+  until False;
+  AFences.Depth := 0;
+  while (AFences.Depth < Length(AFences.Boxes)) and (AFences.Boxes[AFences.Depth] = 0) do
+    Inc(AFences.Depth);
+  AFences.Open := FenceOf(Text);
   Result := AFences.Open <> '';
+end;
+
+{ The text of the line AText inside the quotes and items it begins with:
+  ADepth is how many quotes, and AItem whether there is an item. }
+function InmostText(const AText: string; out ADepth: integer; out AItem: boolean): string;
+var
+  T, Rest: string;
+  Depth, Next, At: integer;
+begin
+  Result := AText;
+  ADepth := 0;
+  AItem := False;
+  repeat
+    Result := CutQuotes(Result, MaxInt, Depth);
+    Inc(ADepth, Depth);
+    T := TrimLeft(Result);
+    if (T = '') or (IndentOf(Result, T) >= 4) or HeadingOrRule(T) then
+      Exit;
+    Next := ItemText(T, 0, Rest, At);
+    if Next = 0 then
+      Exit;
+    AItem := True;
+    Result := StringOfChar(' ', At - Next) + Rest;
+  until False;
 end;
 
 { Whether ADef is a link's address with a title after it or not, and
@@ -1231,12 +1307,12 @@ const
     '[!WARNING]', '[!CAUTION]');
 var
   Lines: TStringList;
-  Text, S, T, Last: string;
+  Text, S, T, Last, Inner: string;
   Fences: TFences;
   Part: TGittanCommentPart;
   Quote: TGittanQuoteKind;
-  i, Indent, Item: integer;
-  Code, Within, QuoteCode, AfterBlank: boolean;
+  i, Indent, Item, Depth, LastDepth: integer;
+  Code, Within, QuoteCode, AfterBlank, Begins: boolean;
 
   procedure Flush;
   var
@@ -1315,6 +1391,7 @@ begin
       Lines.Text := Part.Text;
       Fences := Default(TFences);
       Last := '';
+      LastDepth := 0;
       Item := 0;
       AfterBlank := True;
       for i := 0 to Lines.Count - 1 do
@@ -1343,17 +1420,24 @@ begin
           if Copy(T, 1, 1) = ' ' then
             Delete(T, 1, 1);
           { Code set in by four columns starts no paragraph that a line
-            without ">" could go on, nor do a heading and a rule. After a
-            paragraph's line four columns make neither: it goes on. }
-          if IndentOf(T, TrimLeft(T)) >= 4 then
+            without ">" could go on, nor do a heading and a rule, also in
+            a quote or an item in the quote. After a paragraph's line four
+            columns make neither: it goes on, but not in a quote or an
+            item that begins there. }
+          Inner := InmostText(T, Depth, Begins);
+          Begins := Begins or (Depth > LastDepth);
+          LastDepth := Depth;
+          if IndentOf(Inner, TrimLeft(Inner)) >= 4 then
           begin
-            if Last <> '' then
-              Last := Trim(T);
+            if (Last <> '') and not Begins then
+              Last := Trim(Inner)
+            else
+              Last := '';
           end
-          else if HeadingOrRule(TrimLeft(T)) then
+          else if HeadingOrRule(TrimLeft(Inner)) then
             Last := ''
           else
-            Last := Trim(T);
+            Last := Trim(Inner);
           if not IsAlert then
             Text := Text + T + LineEnding
           else

@@ -948,10 +948,14 @@ begin
   RecheckSubmodules;
   if not AJob.Ok then
   begin
-    { Less is left of the pull's than was. }
-    if (AJob.Pending <> '') and (AJob.Pending = FPullSubPending) and
-      (AJob.SubmodulePending <> '') then
+    { Less is left of the pull's than was; nothing that can be tried
+      again, and its banner goes: the failure's notice says so. }
+    if (AJob.Pending <> '') and (AJob.Pending = FPullSubPending) then
+    begin
       FPullSubPending := AJob.SubmodulePending;
+      if FPullSubPending = '' then
+        FBanner.CloseAction(@PullSubmodulesAgainClick);
+    end;
     Exit;
   end;
   if AJob.Kind = rkSubmoduleAdd then

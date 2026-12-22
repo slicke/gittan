@@ -8746,19 +8746,19 @@ begin
     '/', [rfReplaceAll]);
 end;
 
-{ Sets the submodule AName of ADir up as `git submodule init` does, but
-  from the .gitmodules ABlob, which gives it AUrl, and not the work
-  tree's, which may be edited between a look at it and git's own: its URL
-  and its update setting into the config. A URL that is there already is
-  the user's, and stays. False when AUrl cannot be used. AWritten is what
-  it put there, for UndoSetUp: name and value in turn. }
-function SetUpSubmodule(const ADir, AName, AUrl, ABlob: string;
-  out AWritten: TStringArray): boolean;
+{ What `git submodule init` would put in the config of ADir for the
+  submodule AName, but from the .gitmodules ABlob, which gives it AUrl,
+  and not the work tree's, which may be edited between a look at it and
+  git's own: its update setting and its URL, name and value in turn; none
+  when a URL is there already, the user's. False when AUrl cannot be
+  used. }
+function SetUpSettings(const ADir, AName, AUrl, ABlob: string;
+  out ASettings: TStringArray): boolean;
 var
   Output, Err, Key, Url, Mode: string;
   IsSet: boolean;
 begin
-  AWritten := nil;
+  ASettings := nil;
   Key := 'submodule.' + AName;
   Url := SubmoduleUrl(ADir, AName, AUrl, IsSet);
   if IsSet then
@@ -8769,17 +8769,42 @@ begin
   Mode := UpdateSetting(ADir, AName, ABlob);
   if ((Mode = 'checkout') or (Mode = 'merge') or (Mode = 'rebase') or (Mode = 'none')) and
     not RunGitIn(ADir, ['config', '--get', Key + '.update'], Output, Err) then
-  begin
-    if not RunGitIn(ADir, ['config', Key + '.update', Mode], Output, Err) then
-      Exit(False);
-    AWritten := [Key + '.update', Mode];
-  end;
-  Result := RunGitIn(ADir, ['config', Key + '.url', Url], Output, Err);
-  if Result then
-    AWritten := Concat(AWritten, [Key + '.url', Url]);
+    ASettings := [Key + '.update', Mode];
+  ASettings := Concat(ASettings, [Key + '.url', Url]);
+  Result := True;
 end;
 
-{ Takes AWritten of SetUpSubmodule out of the config of ADir again, for a
+{ Puts ASettings of SetUpSettings into the config of ADir. A URL that has
+  come there since is the user's, and all stays as it is; so does an
+  update setting. AWritten is what it put there, for UndoSetUp. False,
+  with git's reason in AError, when it cannot be written. }
+function WriteSetUp(const ADir: string; const ASettings: TStringArray;
+  out AWritten: TStringArray; out AError: string): boolean;
+var
+  Output: string;
+  i: integer;
+begin
+  AWritten := nil;
+  AError := '';
+  { The URL is the last. }
+  if (ASettings = nil) or
+    RunGitIn(ADir, ['config', '--get', ASettings[High(ASettings) - 1]], Output, AError) then
+    Exit(True);
+  i := 0;
+  while i < High(ASettings) do
+  begin
+    if not RunGitIn(ADir, ['config', '--get', ASettings[i]], Output, AError) then
+    begin
+      if not RunGitIn(ADir, ['config', ASettings[i], ASettings[i + 1]], Output, AError) then
+        Exit(False);
+      AWritten := Concat(AWritten, [ASettings[i], ASettings[i + 1]]);
+    end;
+    Inc(i, 2);
+  end;
+  Result := True;
+end;
+
+{ Takes AWritten of WriteSetUp out of the config of ADir again, for a
   submodule that was not checked out after all: a later pull that brings
   another URL for it would take what is there for the user's own. One
   changed since stays. }
@@ -8901,6 +8926,13 @@ begin
       if (HeadIn(Sub) <> AHash) or (RecordedCommit(Dir, APath) <> Target) then
       begin
         AddPath(FSubmodulesStale, JoinRel(ARel, APath));
+        Exit(True);
+      end;
+      { And the user may have told git to leave it alone, which --init
+        would undo. }
+      if UpdateLeftOff(Dir, APath) then
+      begin
+        AddPath(FSubmodulesSkipped, JoinRel(ARel, APath));
         Exit(True);
       end;
       Result := RunRemote(['-C', Dir, '--literal-pathspecs', 'submodule',
@@ -9041,7 +9073,8 @@ end;
 
 { After an update of the submodule APath of ARel, which a pull added, to
   ATarget that failed: what is left of it, or all of it when that is not
-  known or it failed with all checked out, as by a hook. }
+  known. One checked out all the same, as when a hook failed after, is
+  noted for that too, as UpdateMoved notes it, whatever is left in it. }
 procedure TGittanRepo.NoteBroken(const ARel, APath, ATarget: string; ADepth: integer);
 var
   Before, Sub: string;
@@ -9054,13 +9087,10 @@ begin
     { lib and Lib are two. }
     Only.CaseSensitive := True;
     Only.Add(APath);
+    if not NeverCheckedOut(Sub) and (HeadIn(Sub) = ATarget) then
+      AddPending('C', ARel, APath, '', ATarget);
     if not NoteUnfinished(ARel, Only, ATarget, ADepth) then
       AddPending('A', ARel, APath, '', ATarget)
-    { All of it checked out, and a hook failed after: as UpdateMoved
-      notes it. }
-    else if (FSubmodulePending = Before) and not NeverCheckedOut(Sub) and
-      (HeadIn(Sub) = ATarget) then
-      AddPending('C', ARel, APath, '', ATarget)
     else if FSubmodulePending = Before then
       AddPending('A', ARel, APath, '', ATarget);
   finally
@@ -9073,15 +9103,16 @@ end;
   before the command, and AEnv, which takes a name with a "=", as -c does
   not, and as many as there are, where a command line has its limit on
   Windows. A git before 2.31 knows no such variables and gets -c: AName
-  with a "=" is left to the config there. False when the config cannot
-  be read. }
-function ActiveAlone(const ADir, AName, APath: string; out AArgs, AEnv: TStringArray): boolean;
+  with a "=" is left to the config there. ASettings (SetUpSettings) are
+  given to it as well. False when the config cannot be read. }
+function ActiveAlone(const ADir, AName, APath: string; const ASettings: TStringArray;
+  out AArgs, AEnv: TStringArray): boolean;
 const
   Prefix = 'submodule.';
   Suffix = '.active';
 var
   Output, Err, Version, Key: string;
-  Major, Minor, Count, Status: integer;
+  Major, Minor, Count, Status, i: integer;
   ByEnv: boolean;
 
   procedure Put(const AKey, AValue: string);
@@ -9111,6 +9142,12 @@ begin
   { After those the environment has already. }
   Count := StrToIntDef(EnvironmentVariable('GIT_CONFIG_COUNT'), 0);
   Put(Prefix + AName + Suffix, 'true');
+  i := 0;
+  while i < High(ASettings) do
+  begin
+    Put(ASettings[i], ASettings[i + 1]);
+    Inc(i, 2);
+  end;
   AArgs := Concat(AArgs, ['-c', 'submodule.active=:(exclude,literal)' + APath]);
   for Key in Output.Split([#0], TStringSplitOptions.ExcludeEmpty) do
     if Key <> Prefix + AName + Suffix then
@@ -9128,23 +9165,8 @@ end;
 function TGittanRepo.UpdateAdded(const ARel, APath, ATarget: string; ADepth: integer): boolean;
 var
   Dir, Rel, Sub, Git, Index, Before, Err, Name, Url, From, Was, Key: string;
-  Args, Written, More: TStringArray;
-  Cloned, Missing, IsSet: boolean;
-
-  { It is checked out now: at ATarget it is looked into, elsewhere it
-    is the user's. }
-  function TakenUp: boolean;
-  begin
-    if HeadIn(Sub) <> ATarget then
-    begin
-      AddPath(FSubmodulesStale, Rel);
-      Exit(True);
-    end;
-    Before := FSubmodulePending;
-    Result := FinishAdded(Rel, nil, '', ADepth + 1);
-    if not Result and (FSubmodulePending = Before) then
-      AddPending('A', ARel, APath, '', ATarget);
-  end;
+  Args, Settings, Written, More: TStringArray;
+  Cloned, Missing, IsSet, Given: boolean;
 
   { It is not checked out, for AError: tried again by Update. }
   function Left(const AError: string): boolean;
@@ -9152,6 +9174,39 @@ var
     FError := AError;
     AddPending('A', ARel, APath, '', ATarget);
     Result := False;
+  end;
+
+  { Whether git leaves it alone, by the config and the commit's
+    .gitmodules: an edit of the work tree's is no word of the pull's, and
+    is told of below. }
+  function LeftOff: boolean;
+  begin
+    Result := (Name <> '') and (not IsActive(Dir, APath, Name) or
+      (UpdateSetting(Dir, Name, 'HEAD:.gitmodules') = 'none'));
+    if Result then
+      AddPath(FSubmodulesSkipped, Rel);
+  end;
+
+  { It is checked out now: at ATarget it is looked into, elsewhere it
+    is the user's. One at ATarget may have been checked out by an update
+    that ended before it was set up in the config. }
+  function TakenUp: boolean;
+  begin
+    if HeadIn(Sub) <> ATarget then
+    begin
+      AddPath(FSubmodulesStale, Rel);
+      Exit(True);
+    end;
+    if (Name <> '') and SetUpSettings(Dir, Name, Url, 'HEAD:.gitmodules', Settings) and
+      not WriteSetUp(Dir, Settings, Written, Err) then
+    begin
+      UndoSetUp(Dir, Written);
+      Exit(Left(Trim(Err)));
+    end;
+    Before := FSubmodulePending;
+    Result := FinishAdded(Rel, nil, '', ADepth + 1);
+    if not Result and (FSubmodulePending = Before) then
+      AddPending('A', ARel, APath, '', ATarget);
   end;
 
 begin
@@ -9170,17 +9225,11 @@ begin
       AddPath(FSubmodulesStale, Rel);
       Exit(True);
     end;
-    { As for one moved: neither checked out nor looked into. By the
-      config and the commit's .gitmodules: an edit of the work tree's is
-      no word of the pull's, and is told of below. }
+    { As for one moved: neither checked out nor looked into. }
     if not ReadModule(Dir, APath, Name, Url, 'HEAD:.gitmodules') then
       Name := '';
-    if (Name <> '') and (not IsActive(Dir, APath, Name) or
-      (UpdateSetting(Dir, Name, 'HEAD:.gitmodules') = 'none')) then
-    begin
-      AddPath(FSubmodulesSkipped, Rel);
+    if LeftOff then
       Exit(True);
-    end;
     Cloned := FileExists(Git) or DirectoryExists(Git);
     if Cloned and not NeverCheckedOut(Sub) then
       Exit(TakenUp);
@@ -9223,6 +9272,9 @@ begin
       end;
       if not NeverCheckedOut(Sub) then
         Exit(TakenUp);
+      { Or told git to leave it alone meanwhile. }
+      if LeftOff then
+        Exit(True);
       if From <> '' then
       begin
         if not RunGitIn(Sub, ['config', '--local', '--get', Key], Before, Err) then
@@ -9232,11 +9284,8 @@ begin
           Exit(Left(Trim(Err)));
       end;
     end;
-    if not SetUpSubmodule(Dir, Name, Url, 'HEAD:.gitmodules', Written) then
-    begin
-      UndoSetUp(Dir, Written);
+    if not SetUpSettings(Dir, Name, Url, 'HEAD:.gitmodules', Settings) then
       Exit(Left(Format(SubmoduleNoUrl, [APath])));
-    end;
     { Without --init, which goes by the work tree's .gitmodules, that may
       have been edited since it was looked at: the commit's name alone is
       active in this run, and any other the file gives the path by now
@@ -9244,15 +9293,31 @@ begin
       It alone: --recursive would check out the ones in it that git is
       told to leave alone too, and make an inactive one active. Those are
       done one at a time after it, as UpdateAdded sees to each. }
-    if not ActiveAlone(Dir, Name, APath, Args, More) then
+    if not ActiveAlone(Dir, Name, APath, Settings, Args, More) then
       Exit(Left(SubmodulesUnread));
+    { It is set up for that run alone, and in the config once it is
+      checked out: were Gittan to end in between, what is there would be
+      taken for the user's own by a later pull that brings another URL.
+      Where git cannot be told so (ActiveAlone) it is written first. }
+    Given := (More <> nil) or (Pos('=', Name) = 0);
+    Written := nil;
+    if not Given and not WriteSetUp(Dir, Settings, Written, Err) then
+    begin
+      UndoSetUp(Dir, Written);
+      Exit(Left(Trim(Err)));
+    end;
     Args := Concat(TStringArray(['-C', Dir]), Args, ['submodule', 'update', '--progress']);
     if Cloned then
       Args := Concat(Args, ['--no-fetch']);
     Result := RunRemote(Concat(Args, ['--', ':(literal)' + APath]), True, Index, '', More);
     Missing := not (FileExists(Git) or DirectoryExists(Git)) or NeverCheckedOut(Sub);
     if Missing then
+      UndoSetUp(Dir, Written)
+    else if Given and not WriteSetUp(Dir, Settings, Written, Err) then
+    begin
       UndoSetUp(Dir, Written);
+      Exit(Left(Trim(Err)));
+    end;
     { git went by it and says nothing of a submodule it passes over. }
     if Result and Missing then
       Exit(Left(Format(SubmoduleRemapped, [APath])));
@@ -9354,8 +9419,8 @@ var
   Fields, Only, Known: TStringList;
   Items: TSubmoduleStatuses;
   Item, Found: TSubmoduleStatus;
-  Rel, Path, Recorded, Err, InHead, Identity: string;
-  i: integer;
+  Rel, Path, Recorded, Err, InHead, Identity, Told: string;
+  i, k: integer;
 begin
   Result := True;
   Fields := TStringList.Create;
@@ -9370,6 +9435,7 @@ begin
     FSubmodulesSkipped := '';
     FSubmodulesStale := '';
     FSubmodulesNotRedone := '';
+    Told := '';
     i := 0;
     while i + PendingFields <= Fields.Count do
     begin
@@ -9417,7 +9483,11 @@ begin
       else if Fields[i] = 'C' then
       begin
         if HeadIn(SubmoduleDir(JoinRel(Rel, Path))) = Recorded then
-          AddPath(FSubmodulesNotRedone, JoinRel(Rel, Path))
+        begin
+          AddPath(FSubmodulesNotRedone, JoinRel(Rel, Path));
+          for k := i to i + PendingFields - 1 do
+            Told := Told + Fields[k] + #0;
+        end
         else
           AddPath(FSubmodulesStale, JoinRel(Rel, Path));
       end
@@ -9437,6 +9507,10 @@ begin
       end;
       Inc(i, PendingFields);
     end;
+    { A failure is told of alone: what was not done again is told of by the
+      try that goes well. }
+    if not Result then
+      FSubmodulePending := Told + FSubmodulePending;
   finally
     Known.Free;
     Only.Free;

@@ -373,6 +373,15 @@ begin
   AssertEquals('and in one of no quote', '- item'#10#10'  **Heading**'#10#10'  goes on',
     StringReplace(CommentMarkdown('- item'#10#10'  ## Heading'#10#10'  goes on'),
     LineEnding, #10, [rfReplaceAll]));
+  AssertEquals('code in a quote in an item', '- > ```'#10'  > # literal'#10'  > ```'#10'  > **H**',
+    StringReplace(CommentMarkdown('- > ```'#10'  > # literal'#10'  > ```'#10'  > # H'),
+    LineEnding, #10, [rfReplaceAll]));
+  AssertEquals('which ends with the quote', '- > ```'#10'  > # literal'#10#10'**H**',
+    StringReplace(CommentMarkdown('- > ```'#10'  > # literal'#10#10'# H'),
+    LineEnding, #10, [rfReplaceAll]));
+  AssertEquals('in an item in a quote in one', '1. > - ~~~'#10'   >   # literal'#10'   >   ~~~',
+    StringReplace(CommentMarkdown('1. > - ~~~'#10'   >   # literal'#10'   >   ~~~'),
+    LineEnding, #10, [rfReplaceAll]));
   AssertEquals('closing ones go', '**Heading**', CommentMarkdown('# Heading ###'));
   AssertEquals('a tab is code', #9'print(1)', CommentMarkdown(#9'print(1)'));
   P := SplitQuotes(CommentParts('>     literal'#10'Outside'));
@@ -464,6 +473,16 @@ begin
   P := SplitQuotes(CommentParts('> ---'#10'Outside'));
   AssertEquals('a rule ends the paragraph', 2, Length(P));
   AssertTrue(P[1].Quote = qkNone);
+  P := SplitQuotes(CommentParts('> > ---'#10'Outside'));
+  AssertEquals('one in a quote in it too', 2, Length(P));
+  P := SplitQuotes(CommentParts('> text'#10'> >     code'#10'Outside'));
+  AssertEquals('and code', 2, Length(P));
+  P := SplitQuotes(CommentParts('> - ---'#10'Outside'));
+  AssertEquals('and a rule after an item''s marker', 2, Length(P));
+  P := SplitQuotes(CommentParts('> > text'#10'goes on'));
+  AssertEquals('a paragraph there goes on', 1, Length(P));
+  P := SplitQuotes(CommentParts('> - text'#10'goes on'));
+  AssertEquals('and an item''s', 1, Length(P));
   { A tab after ">" goes to the next of four columns, of which the ">"
     and its blank take two: what follows is set in by two, no code. }
   AssertEquals('a heading', '> **literal**', CommentMarkdown('>  '#9'# literal'));

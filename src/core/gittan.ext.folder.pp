@@ -609,6 +609,8 @@ const
   NtSynchronous = $20;
   NtNoFolder = $40;
   NtOpenLink = $00200000;
+  { OBJ_DONT_REPARSE, of the name and not of the open: it fails at a link. }
+  NtNoReparse = $00001000;
 
 function NtCreateFile(out AHandle: THandle; AAccess: DWORD; const AObject: TNtObject;
   out AResult: TNtResult; ASize: pointer; AAttributes, AShare, AWhat, AHow: DWORD;
@@ -661,7 +663,7 @@ end;
   is at its path by now: once a link is made of it, the system refuses.
   The answer is the error, 0 for none. }
 function OpenIn(ARoot: THandle; const AName: UnicodeString; AAccess, AShare, AWhat,
-  AHow: DWORD; out AHandle: THandle): DWORD;
+  AHow: DWORD; out AHandle: THandle; AMore: DWORD = 0): DWORD;
 const
   NoCase = $40;
 var
@@ -676,7 +678,7 @@ begin
   Obj.Length := SizeOf(Obj);
   Obj.Root := ARoot;
   Obj.Name := @Name;
-  Obj.Attributes := NoCase;
+  Obj.Attributes := NoCase or AMore;
   Result := RtlNtStatusToDosError(NtCreateFile(AHandle, AAccess or SYNCHRONIZE or
     FILE_READ_ATTRIBUTES, Obj, Res, nil, FILE_ATTRIBUTE_NORMAL, AShare, AWhat,
     AHow or NtSynchronous, nil, 0));
@@ -907,9 +909,11 @@ end;
   of a cloud folder, which is a reparse point too, has its text only for an
   open that minds it. The name is looked up again for it: a link made of
   the file meanwhile would lead this open elsewhere, so only one of the
-  file looked at is taken. One that was no reparse point (AAttributes) is
-  opened as the link it may be by now, which asks no server of a share it
-  leads to. }
+  file looked at is taken, and a link is refused by the open itself
+  (NtNoReparse), which then asks no server of a share it leads to; the
+  file of a cloud folder opens all the same. A Windows that does not know
+  that opens one that was no reparse point (AAttributes) as the link it
+  may be by now. }
 procedure TExtFolder.OpenData(AHandle: THandle; const AName: UnicodeString;
   AAttributes, AAccess: DWORD; out AData: THandle);
 var
@@ -923,7 +927,12 @@ begin
   How := NtNoFolder;
   if AAttributes and ReparseAttr = 0 then
     How := How or NtOpenLink;
-  Code := OpenIn(Last, AName, AAccess, ShareAllButDelete, NtOpen, How, AData);
+  Code := OpenIn(Last, AName, AAccess, ShareAllButDelete, NtOpen, NtNoFolder, AData,
+    NtNoReparse);
+  if Code = ERROR_INVALID_PARAMETER then
+    Code := OpenIn(Last, AName, AAccess, ShareAllButDelete, NtOpen, How, AData)
+  else
+    How := NtNoFolder;
   if Code <> 0 then
     raise EExtFolder.CreateCode(Code);
   try

@@ -8,6 +8,10 @@
 */
 var DIR = "~/notes/commits";
 
+// The last name of a path. A backslash is a separator on Windows only: a path that starts with "/"
+// may have one in a name.
+function folderName(path) { return path.split(path.charAt(0) === "/" ? "/" : /[\\/]/).pop(); }
+
 function pad(n) { return (n < 10 ? "0" : "") + n; }
 
 // Your name as git has it in ~/.gitconfig, which this extension may read but not change. The
@@ -109,7 +113,7 @@ Gittan.on("commit.after", async function (p) {
   var name = await authorName();
   var line = "- " + now.getFullYear() + "-" + pad(now.getMonth() + 1) + "-" + pad(now.getDate()) +
     " " + pad(now.getHours()) + ":" + pad(now.getMinutes()) +
-    " **" + p.repo.split(/[\\/]/).pop() + "** `" + p.id.substring(0, 7) + "` " +
+    " **" + folderName(p.repo) + "** `" + p.id.substring(0, 7) + "` " +
     (commit ? commit.subject : "") + (p.amend ? " (amended)" : "") + (name ? " · " + name : "") + "\n";
   try {
     await Gittan.fs.mkdir(DIR);

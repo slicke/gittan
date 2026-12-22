@@ -421,16 +421,19 @@ end;
 
 { How many rows of the list there is room for, above Close All: at most
   two thirds of the parent's height, so the window keeps room for what
-  the banner is over, and Close All stays in view. }
+  the banner is over, and Close All stays in view. One at least where the
+  whole height has room for it, and none in a parent lower than that. }
 function TGittanBanner.ShownRows: integer;
 var
-  Room: integer;
+  Room, Rest: integer;
 begin
   Result := ListCount;
   if (Parent = nil) or (Parent.ClientHeight <= 0) then
     Exit;
-  Room := Max(1, (Parent.ClientHeight * 2 div 3 - Px(RowHeight) - Px(ListRow) - Px(Gap) div 2) div
-    Px(ListRow));
+  Rest := Px(RowHeight) + Px(ListRow) + Px(Gap) div 2;
+  Room := Max(0, Parent.ClientHeight * 2 div 3 - Rest) div Px(ListRow);
+  if (Room = 0) and (Parent.ClientHeight >= Rest + Px(ListRow)) then
+    Room := 1;
   Result := Min(Result, Room);
 end;
 
@@ -603,7 +606,7 @@ var
       view at the left when not all are. }
     R := RowRect(FListTop + ShownRows);
     Canvas.Font.Style := [];
-    if ShownRows < ListCount then
+    if (ShownRows > 0) and (ShownRows < ListCount) then
     begin
       Canvas.Brush.Style := bsClear;
       Canvas.Font.Color := FDim;

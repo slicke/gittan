@@ -20,6 +20,9 @@ type
     procedure CommitFile(const ADir, AName, AMessage: string);
     procedure PutHook(const ADir, AScript: string);
     procedure PutCheckoutHook(const AClone, AName, AScript: string);
+    {$IFDEF UNIX}
+    function PutTurnOff(const AClone: string): string;
+    {$ENDIF}
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -78,6 +81,10 @@ type
     procedure TestPullAddedRemapped;
     procedure TestPullAddedBound;
     procedure TestPullAddedBoundToAnother;
+    procedure TestPullAddedSetUpLast;
+    procedure TestAddedHookKeptBesideNested;
+    procedure TestTurnedOffWhileFetched;
+    procedure TestAddedTurnedOffWhileFetched;
     procedure TestFailedHookKeptAfterUpdate;
     procedure TestPullAddedUpdateNoneEdited;
     procedure TestPullAddedRelativeUrl;
@@ -372,6 +379,26 @@ procedure TSubmodulesTest.PutCheckoutHook(const AClone, AName, AScript: string);
 begin
   PutHook(SetDirSeparators(AClone + '/.git/modules/' + AName + '/hooks'), AScript);
 end;
+
+{$IFDEF UNIX}
+{ An upload-pack that turns the submodule lib of AClone off first. }
+function TSubmodulesTest.PutTurnOff(const AClone: string): string;
+begin
+  Result := IncludeTrailingPathDelimiter(FDir) + 'pack.sh';
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    Add('unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE');
+    Add('git config -f "' + AClone + '/.git/config" submodule.lib.active false');
+    Add('exec git upload-pack "$@"');
+    SaveToFile(Result);
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Result, &755));
+end;
+{$ENDIF}
 
 procedure TSubmodulesTest.PutHook(const ADir, AScript: string);
 var
@@ -1116,6 +1143,225 @@ end;
 {$ELSE}
 begin
   Ignore('the git run between is a shell script');
+end;
+{$ENDIF}
+
+{ What lib is set up with is given to the run that clones it, and is in
+  the config once it is checked out only: a pull that ends before that, or
+  fails, leaves no URL a later one would take for the user's. }
+procedure TSubmodulesTest.TestPullAddedSetUpLast;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Wrap, Real, Old, Seen: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+
+  procedure PutWrap(const ACase, ADo: string);
+  begin
+    with TStringList.Create do
+    try
+      LineBreak := #10;
+      Add('#!/bin/sh');
+      Add('case " $* " in ' + ACase + ')');
+      Add('  ' + ADo);
+      Add('esac');
+      Add('exec "' + Real + '" "$@"');
+      SaveToFile(Wrap + '/git');
+    finally
+      Free;
+    end;
+    AssertEquals(0, FpChmod(Wrap + '/git', &755));
+  end;
+
+  { What the git run between wrote. }
+  function SeenThen: string;
+  begin
+    with TStringList.Create do
+    try
+      LoadFromFile(Seen);
+      Result := Trim(Text);
+    finally
+      Free;
+    end;
+  end;
+
+  { The URL in the config's file, "none" for none. }
+  function UrlNow: string;
+  begin
+    Result := Trim(Git(Clone, ['config', '--local', '--default', 'none', '--get',
+      'submodule.lib.url']));
+  end;
+
+begin
+  AllowFileTransport;
+  Real := FileSearch('git', GetEnvironmentVariable('PATH'));
+  Wrap := IncludeTrailingPathDelimiter(FDir) + 'bin';
+  Seen := IncludeTrailingPathDelimiter(FDir) + 'seen';
+  ForceDirectories(Wrap);
+  UpLib := NewUp('uplib');
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Old := GitExe;
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    try
+      { The config cannot be read right before the clone. }
+      PutWrap('*"--name-only --get-regexp ^submodule"*', 'exit 3');
+      SetGitExe(Wrap + '/git');
+      AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+      AssertTrue('failed', Repo.SubmoduleError <> '');
+      AssertEquals('left', 'lib', PendingSubmodules(Repo.SubmodulePending));
+      AssertEquals('no URL left', 'none', UrlNow);
+      PutWrap('*" submodule update "*', '"' + Real + '" -C "' + Clone +
+        '" config --local --default none --get submodule.lib.url > "' + Seen + '"');
+      AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
+    finally
+      SetGitExe(Old);
+    end;
+    AssertEquals('none while it is cloned', 'none', SeenThen);
+    AssertEquals('checked out', HeadOf(UpLib), HeadOf(Clone + '/lib'));
+    AssertEquals('and set up', UpLib, UrlNow);
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the git run between is a shell script');
+end;
+{$ENDIF}
+
+{ A hook fails after the checkout of lib, which the pull adds, with the one
+  in it still to come: both are noted, and that the hook is not done
+  again is told of once the other is there. }
+procedure TSubmodulesTest.TestAddedHookKeptBesideNested;
+{$IFDEF UNIX}
+var
+  UpN, UpLib, Super, Clone, Templ: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpN := NewUp('upn');
+  UpLib := NewUp('uplib');
+  Git(UpLib, ['submodule', 'add', '-q', UpN, 'nested']);
+  Git(UpLib, ['commit', '-q', '-m', 'add nested']);
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  { Every clone gets the hook, which fails in lib alone. }
+  Templ := IncludeTrailingPathDelimiter(FDir) + 'templ';
+  PutHook(Templ + '/hooks', 'case "$PWD" in */lib) exit 1;; esac');
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    SetTestVariable('GIT_TEMPLATE_DIR', Templ);
+    try
+      AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    finally
+      UnsetTestVariable('GIT_TEMPLATE_DIR');
+    end;
+    AssertTrue('the hook failed it', Repo.SubmoduleError <> '');
+    AssertEquals('checked out all the same', HeadOf(UpLib), HeadOf(Clone + '/lib'));
+    AssertEquals('lib'#0'lib/nested', PendingSubmodules(Repo.SubmodulePending));
+    { A try that fails tells of its failure alone, and keeps the hook's. }
+    RenameFile(UpN, UpN + '-away');
+    AssertFalse(Repo.ResumeSubmodules(Repo.SubmodulePending));
+    AssertEquals('lib'#0'lib/nested', PendingSubmodules(Repo.SubmodulePending));
+    RenameFile(UpN + '-away', UpN);
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
+    AssertTrue('nested', FileExists(Clone + '/lib/nested/a.txt'));
+    AssertEquals('told of', 'lib', Repo.SubmodulesNotRedone);
+    AssertEquals('all done', '', Repo.SubmodulePending);
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the hook is a shell script');
+end;
+{$ENDIF}
+
+{ lib is turned off while its commit is fetched: it is neither moved nor
+  made active again. }
+procedure TSubmodulesTest.TestTurnedOffWhileFetched;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Was: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  MakeClone(UpLib, Super, Clone);
+  Was := HeadOf(Clone + '/lib');
+  CommitFile(UpLib, 'b.txt', 'second');
+  Git(Super + '/lib', ['pull', '-q']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'move lib']);
+  { The pull's own fetch leaves it alone, so Gittan's gets the commit. }
+  Git(Clone, ['config', 'fetch.recurseSubmodules', 'false']);
+  Git(Clone + '/lib', ['config', 'remote.origin.uploadpack', PutTurnOff(Clone)]);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('no failure', '', Repo.SubmoduleError);
+    AssertEquals('not moved', Was, HeadOf(Clone + '/lib'));
+    AssertEquals('still off', 'false', Trim(Git(Clone, ['config', 'submodule.lib.active'])));
+    AssertEquals('told of', 'lib', Repo.SubmodulesSkipped);
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the script is for Unix');
+end;
+{$ENDIF}
+
+{ One the pull added, cloned but never checked out, the same. }
+procedure TSubmodulesTest.TestAddedTurnedOffWhileFetched;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Lib: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  CommitFile(Super + '/lib', 'b.txt', 'not pushed');
+  Git(Super, ['add', 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Lib := Clone + '/lib';
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertTrue('the commit is not there', Repo.SubmoduleError <> '');
+    Git(Super + '/lib', ['push', '-q', 'origin', 'HEAD:refs/heads/more']);
+    Git(Lib, ['config', 'remote.origin.uploadpack', PutTurnOff(Clone)]);
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
+    AssertEquals('turned off', 'false', Trim(Git(Clone, ['config', 'submodule.lib.active'])));
+    AssertFalse('not checked out', FileExists(Lib + '/b.txt'));
+    AssertEquals('told of', 'lib', Repo.SubmodulesSkipped);
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the script is for Unix');
 end;
 {$ENDIF}
 
