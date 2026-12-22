@@ -537,8 +537,10 @@ end;
 { A git directory under another name than .git, told by what is in it,
   is written only where a pattern names it. }
 procedure TExtFsTest.TestGitDirByName;
+const
+  Heads: array[0..1] of string = ('ref:refs/heads/main', 'ref:'#9'refs/heads/main');
 var
-  Msg: string;
+  Msg, Head: string;
 begin
   ForceDirectories(P('in/store/x.gitdir/objects'));
   ForceDirectories(P('in/store/x.gitdir/refs'));
@@ -562,6 +564,20 @@ begin
   ForceDirectories(P('in/long/refs'));
   Put('in/long/HEAD', 'ref: refs/heads/' + StringOfChar('b', 400) + #10);
   Refused([P('in')], 'write', P('in/long/config'), 'x');
+  { The other ways git takes a HEAD to be written. }
+  for Head in Heads do
+  begin
+    Put('in/long/HEAD', Head + #10);
+    Refused([P('in')], 'write', P('in/long/config'), 'x');
+  end;
+  Put('in/long/HEAD', StringOfChar('A', 40) + #10);
+  Refused([P('in')], 'write', P('in/long/config'), 'x');
+  {$IFDEF UNIX}
+  { A link to a branch with no commit yet. }
+  AssertTrue(DeleteFile(P('in/long/HEAD')));
+  AssertEquals(0, fpSymlink('refs/heads/main', PChar(P('in/long/HEAD'))));
+  Refused([P('in')], 'write', P('in/long/config'), 'x');
+  {$ENDIF}
   { A HEAD alone, or one that names nothing, is any file. }
   ForceDirectories(P('in/plain/objects'));
   ForceDirectories(P('in/plain/refs'));

@@ -622,17 +622,34 @@ begin
   Result := True;
 end;
 
+{ The job goes to the finished ones when all is told: a question asked
+  on the way runs the queue, and FreeBlameJobsAsync, also one queued for
+  another job, would free it while it is still read. }
 procedure TRepoFrame.RemoteJobEnded(Sender: TObject);
 var
   Job: TGittanRemoteJob;
+begin
+  Job := TGittanRemoteJob(Sender);
+  if Job <> FRemoteJob then
+    Exit;
+  FRemoteJob := nil;
+  try
+    TellRemoteJob(Job);
+  finally
+    FBlameZombies.Add(Job);
+    Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
+  end;
+end;
+
+{ What RemoteJobEnded does with the job Job, which is no longer
+  FRemoteJob. }
+procedure TRepoFrame.TellRemoteJob(Job: TGittanRemoteJob);
+var
   HookFailed, Always, Stopped: boolean;
   Count: integer;
   Msg: string;
   Choice: TModalResult;
 begin
-  Job := TGittanRemoteJob(Sender);
-  if Job <> FRemoteJob then
-    Exit;
   MarkNews;
   { The push stopped before git reported anything of its own: the
     pre-push hook said no. }
@@ -641,9 +658,6 @@ begin
   FPushTimer.Enabled := False;
   FPushSilent := False;
   FPushStop := False;
-  FRemoteJob := nil;
-  FBlameZombies.Add(Job);
-  Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
   FNoticeTimer.Enabled := False;
   NotifyRemoteDone(Job, HookFailed);
   EndDockProgress(Job.Ok and (Job.SubmoduleError = ''));

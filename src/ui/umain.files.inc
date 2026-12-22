@@ -309,6 +309,12 @@ begin
   FBlobPath := APath;
   FBlobCommit := FFilesPage.Commit;
   FBlobName := FFilesPage.CommitName;
+  { Another file shown ends Show as Text and Show as Binary, as in
+    OpenFile. }
+  if APath <> FPlainPath then
+    FPlainPath := '';
+  if APath <> FBinaryPath then
+    FBinaryPath := '';
   FSummary.Notice := '';
   FCurrentPath := '';
   FManualLexer := False;

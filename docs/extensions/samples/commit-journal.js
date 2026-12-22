@@ -75,7 +75,8 @@ async function readAuthor() {
   try {
     var text = await Gittan.fs.readText("~/.gitconfig");
     var inUser = false;
-    configLines(text).forEach(function (line) {
+    // An editor may have put a byte order mark first, which git passes over.
+    configLines(text.replace(/^\uFEFF/, "")).forEach(function (line) {
       // The blanks git takes: a no-break space is a part of the name.
       var t = line.replace(/^[ \t\r]+|[ \t\r]+$/g, "");
       // A section's header may have a setting after it on the same line: [user] name = Alice.

@@ -80,6 +80,8 @@ type
     procedure TestPullAddedUpdateNoneEdited;
     procedure TestPullAddedRelativeUrl;
     procedure TestRecordedWhileFetched;
+    procedure TestPullModulesFileDeleted;
+    procedure TestPullHookStagesAnother;
     procedure TestPullStashClashKeepsPlan;
     procedure TestNestedTargetUpdate;
   end;
@@ -1179,6 +1181,99 @@ end;
 {$ELSE}
 begin
   Ignore('the script is for Unix');
+end;
+{$ENDIF}
+
+{ .gitmodules deleted in the work tree alone: git goes by the index's, so
+  the submodule the pull moves, the ones in it and the one it adds are
+  updated all the same, and one that cannot be is told of and kept. }
+procedure TSubmodulesTest.TestPullModulesFileDeleted;
+var
+  UpLib, UpNew, Super, Clone: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  UpNew := NewUp('upnew');
+  MakeClone(UpLib, Super, Clone);
+  CommitFile(UpLib, 'b.txt', 'second');
+  Git(Super + PathDelim + 'lib', ['pull', '-q']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'move lib']);
+  AssertTrue(SysUtils.DeleteFile(Clone + PathDelim + '.gitmodules'));
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('', Repo.SubmoduleError);
+    AssertTrue('moved', FileExists(Clone + PathDelim + 'lib' + PathDelim + 'b.txt'));
+    AssertFalse('still the user''s', FileExists(Clone + PathDelim + '.gitmodules'));
+    { A commit that is not pushed. }
+    CommitFile(Super + PathDelim + 'lib', 'c.txt', 'third');
+    Git(Super, ['commit', '-q', '-a', '-m', 'move lib again']);
+    Git(Clone, ['config', 'fetch.recurseSubmodules', 'false']);
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertTrue('told of', Repo.SubmoduleError <> '');
+    AssertEquals('kept', 'lib', PendingSubmodules(Repo.SubmodulePending));
+    Git(Super + PathDelim + 'lib', ['push', '-q', 'origin', 'HEAD:refs/heads/more']);
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
+    AssertTrue('by Update', FileExists(Clone + PathDelim + 'lib' + PathDelim + 'c.txt'));
+    { One added, which the pull itself changes .gitmodules for. }
+    Git(Clone, ['checkout', '-q', '--', '.gitmodules']);
+    Git(Super, ['submodule', 'add', '-q', UpNew, 'new']);
+    Git(Super, ['commit', '-q', '-m', 'add new']);
+    Git(UpNew, ['branch', 'other']);
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertTrue('added', FileExists(Clone + PathDelim + 'new' + PathDelim + 'a.txt'));
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ The pull's hook stages a submodule of its own beside the one the pull
+  adds: it is no work of the pull's, and holds up none. }
+procedure TSubmodulesTest.TestPullHookStagesAnother;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  ForceDirectories(Clone + '/.git/hooks');
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    Add('git config -f .gitmodules submodule.extra.path extra');
+    Add('git config -f .gitmodules submodule.extra.url "' + UpLib + '"');
+    Add('git update-index --add --cacheinfo 160000,' + HeadOf(UpLib) + ',extra');
+    SaveToFile(Clone + '/.git/hooks/post-merge');
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Clone + '/.git/hooks/post-merge', &755));
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('', Repo.SubmoduleError);
+    AssertTrue('the pull''s', FileExists(Clone + '/lib/a.txt'));
+    AssertEquals('told of', 'extra', Repo.SubmodulesStale);
+    AssertFalse('left', FileExists(Clone + '/extra/a.txt'));
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the hook is a shell script');
 end;
 {$ENDIF}
 

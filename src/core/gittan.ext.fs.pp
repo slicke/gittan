@@ -616,7 +616,7 @@ const
 {$ENDIF}
 var
   Head: RawByteString;
-  Dir: string;
+  Dir, Target: string;
   i: integer;
   {$IFDEF WINDOWS}
   Name: string;
@@ -636,15 +636,19 @@ begin
       Exit(True);
   end;
   {$ENDIF}
-  if not ReadPlainFileBytes(Dir + 'HEAD', 256, Head) then
+  { An old one is a link to its branch, which may not be there yet. }
+  if LinkTarget(Dir + 'HEAD', Target) then
+    Head := 'ref:'
+  else if not ReadPlainFileBytes(Dir + 'HEAD', 256, Head) then
     if FileExists(Dir + 'HEAD') then
-      Head := 'ref: '
+      Head := 'ref:'
     else
       Exit(False);
-  if Copy(Head, 1, 5) <> 'ref: ' then
+  { git takes any blank after "ref:", or none, and a commit in capitals. }
+  if Copy(Head, 1, 4) <> 'ref:' then
   begin
     i := 1;
-    while (i <= Length(Head)) and (Head[i] in ['0'..'9', 'a'..'f']) do
+    while (i <= Length(Head)) and (Head[i] in ['0'..'9', 'a'..'f', 'A'..'F']) do
       Inc(i);
     if not (i - 1 in [40, 64]) then
       Exit(False);

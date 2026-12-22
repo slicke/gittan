@@ -371,6 +371,9 @@ begin
   P := SplitQuotes(CommentParts('>     literal'#10'Outside'));
   AssertEquals('code goes on no paragraph', 2, Length(P));
   AssertEquals('Outside', P[1].Text);
+  P := SplitQuotes(CommentParts('> paragraph'#10#10'>     literal'#10'Outside'));
+  AssertEquals('nor on the paragraph of a quote before', 'Outside', P[High(P)].Text);
+  AssertTrue(P[High(P)].Quote = qkNone);
   P := SplitQuotes(CommentParts('> Returned'#10'404 Not Found'#10'1. a list'));
   AssertEquals('a number goes on', 2, Length(P));
   AssertEquals('Returned' + LineEnding + '404 Not Found', P[0].Text);

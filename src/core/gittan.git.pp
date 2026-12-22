@@ -7789,23 +7789,48 @@ begin
     not RunGitIn(ADir, ['merge-base', '--is-ancestor', ATarget, Head], Output, Err));
 end;
 
-{ The name .gitmodules of ADir gives the submodule at APath ('' for
-  none) and its URL; False when .gitmodules is there and cannot be read,
+{ The .gitmodules git goes by in ADir, in ABlob: the work tree's ('') or,
+  when it has none, as when the user deleted it, the index's or else
+  HEAD's. False when there is none at all. }
+function ModulesNow(const ADir: string; out ABlob: string): boolean;
+var
+  Output, Err: string;
+begin
+  ABlob := '';
+  if FileExists(IncludeTrailingPathDelimiter(ADir) + '.gitmodules') then
+    Exit(True);
+  Result := RunGitIn(ADir, ['rev-parse', '--verify', '-q', ':.gitmodules'], Output, Err) or
+    RunGitIn(ADir, ['rev-parse', '--verify', '-q', 'HEAD:.gitmodules'], Output, Err);
+  if Result then
+    ABlob := Trim(Output);
+end;
+
+{ Whether git has a .gitmodules to go by in ADir (ModulesNow). }
+function HasModules(const ADir: string): boolean;
+var
+  Blob: string;
+begin
+  Result := ModulesNow(ADir, Blob);
+end;
+
+{ The name .gitmodules of ADir (ModulesNow), or ABlob, gives the
+  submodule at APath ('' for none) and its URL; False when .gitmodules is there and cannot be read,
   not the same as naming none. Read whole, as git config with a pattern
   ends with 1 both for none found and for a file it cannot read. }
 function ReadModule(const ADir, APath: string; out AName, AUrl: string;
   const ABlob: string = ''): boolean;
 var
-  Output, Err, Entry, Key: string;
+  Output, Err, Entry, Key, Blob: string;
   Nl: integer;
   Entries: TStringArray;
 begin
   AName := '';
   AUrl := '';
-  if ABlob <> '' then
-    Result := RunGitIn(ADir, ['config', '-z', '--blob', ABlob, '--list'], Output, Err)
-  else if not FileExists(IncludeTrailingPathDelimiter(ADir) + '.gitmodules') then
-    Exit(True)
+  Blob := ABlob;
+  if (Blob = '') and not ModulesNow(ADir, Blob) then
+    Exit(True);
+  if Blob <> '' then
+    Result := RunGitIn(ADir, ['config', '-z', '--blob', Blob, '--list'], Output, Err)
   else
     Result := RunGitIn(ADir, ['config', '-z', '-f', '.gitmodules', '--list'], Output, Err);
   if not Result then
@@ -7832,19 +7857,20 @@ begin
       AUrl := Trim(Copy(Entry, Length('submodule.' + AName + '.url' + #10) + 1, MaxInt));
 end;
 
-{ All that the .gitmodules of ADir, or ABlob, says of the submodule at
+{ All that the .gitmodules of ADir (ModulesNow), or ABlob, says of the submodule at
   APath: the settings of each name that has the path; '' for none. False
   when it cannot be read. }
 function ReadMapping(const ADir, APath, ABlob: string; out AMapping: string): boolean;
 var
-  Output, Err, Entry, Key, Name: string;
+  Output, Err, Entry, Key, Name, Blob: string;
   Entries, Names: TStringArray;
 begin
   AMapping := '';
-  if ABlob <> '' then
-    Result := RunGitIn(ADir, ['config', '-z', '--blob', ABlob, '--list'], Output, Err)
-  else if not FileExists(IncludeTrailingPathDelimiter(ADir) + '.gitmodules') then
-    Exit(True)
+  Blob := ABlob;
+  if (Blob = '') and not ModulesNow(ADir, Blob) then
+    Exit(True);
+  if Blob <> '' then
+    Result := RunGitIn(ADir, ['config', '-z', '--blob', Blob, '--list'], Output, Err)
   else
     Result := RunGitIn(ADir, ['config', '-z', '-f', '.gitmodules', '--list'], Output, Err);
   if not Result then
@@ -7892,19 +7918,14 @@ begin
 end;
 
 { The name the .gitmodules git goes by now gives the submodule at APath,
-  '' for none, and that file in ABlob: the work tree's ('') or, when it
-  has none, the index's or else HEAD's. False when it cannot be read. }
+  '' for none, and that file in ABlob (ModulesNow). False when it cannot
+  be read. }
 function ModuleNow(const ADir, APath: string; out AName, ABlob: string): boolean;
 var
-  Output, Err, Url: string;
+  Url: string;
 begin
   AName := '';
-  ABlob := '';
-  if not FileExists(IncludeTrailingPathDelimiter(ADir) + '.gitmodules') then
-    if RunGitIn(ADir, ['rev-parse', '--verify', '-q', ':.gitmodules'], Output, Err) or
-      RunGitIn(ADir, ['rev-parse', '--verify', '-q', 'HEAD:.gitmodules'], Output, Err) then
-      ABlob := Trim(Output);
-  Result := ReadModule(ADir, APath, AName, Url, ABlob);
+  Result := not ModulesNow(ADir, ABlob) or ReadModule(ADir, APath, AName, Url, ABlob);
 end;
 
 { The update setting of the submodule AName as the config has it, else
@@ -8078,13 +8099,15 @@ begin
   try
     AtRecorded.CaseSensitive := True;
     Known.CaseSensitive := True;
-    HadModules := FileExists(FullPath('.gitmodules'));
+    { Also with the file deleted in the work tree alone: git goes by the
+      index's then, and the pull moves the submodules all the same. }
+    HadModules := HasModules(FRoot);
     LinksRead := HadModules and IndexGitlinks(FRoot, Known, Recorded);
     HasSubmodules := HadModules and ReadSubmodules(FRoot, Items, Known, Err);
     if HasSubmodules then
       TakeAtRecorded(Items, AtRecorded, Hashes);
     Result := PullOnly(AMode, ADiverged, Clashed);
-    if not (Result or Clashed) or not FileExists(FullPath('.gitmodules')) then
+    if not (Result or Clashed) or not HasModules(FRoot) then
       Exit;
     if LinksRead and IndexGitlinks(FRoot, KnownAfter, RecordedAfter) and
       KnownAfter.Equals(Known) and RecordedAfter.Equals(Recorded) then
@@ -8208,8 +8231,12 @@ begin
     for Item in Items do
       { One the pull added: not a gitlink before it. Whatever its mark:
         another program may have checked it out meanwhile, and
-        UpdateAdded finishes it, or tells of it when it is elsewhere. }
-      if (AKnown.IndexOf(Item.Path) < 0) and (Item.Mark <> 'U') then
+        UpdateAdded finishes it, or tells of it when it is elsewhere. One
+        the commit has none of, staged by a hook, is not the pull's. }
+      if (AKnown.IndexOf(Item.Path) < 0) and (Item.Mark <> 'U') and
+        (HeadTarget(Item.Path) = '') then
+        AddPath(FSubmodulesStale, JoinRel(ARel, Item.Path))
+      else if (AKnown.IndexOf(Item.Path) < 0) and (Item.Mark <> 'U') then
       begin
         Added.Add(Item.Path);
         { What the commit checked out records, as for one moved: not the
@@ -8219,7 +8246,7 @@ begin
       else if Item.Mark = '+' then
       begin
         k := AAtRecorded.IndexOf(Item.Path);
-        if (k >= 0) and (Item.Hash = AHashes[k]) then
+        if (k >= 0) and (Item.Hash = AHashes[k]) and (HeadTarget(Item.Path) <> '') then
         begin
           Moved.Add(Item.Path);
           MovedHashes.Add(Item.Hash);
@@ -8415,7 +8442,7 @@ var
 begin
   Dir := SubmoduleDir(ARel);
   if (ADepth > MaxSubmoduleDepth) or
-    not FileExists(IncludeTrailingPathDelimiter(Dir) + '.gitmodules') then
+    not HasModules(Dir) then
     Exit;
   Known := TStringList.Create;
   try
@@ -8622,7 +8649,7 @@ begin
       known, and not a state that could not be read: the first one it
       gets is new. }
     Read := Listed;
-    if FileExists(IncludeTrailingPathDelimiter(Sub) + '.gitmodules') then
+    if HasModules(Sub) then
     begin
       Read := ReadSubmodules(Sub, Items, NestKnown, Err);
       TakeAtRecorded(Items, NestAt, NestHashes);
@@ -8681,7 +8708,7 @@ begin
         (Trim(Head) = Target) then
       begin
         AddPending('C', ARel, APath, AHash, Target);
-        if Read and FileExists(IncludeTrailingPathDelimiter(Sub) + '.gitmodules') then
+        if Read and HasModules(Sub) then
           FollowSubmodules(JoinRel(ARel, APath), NestAt, NestHashes, NestKnown, ADepth + 1,
             True);
       end
@@ -8692,7 +8719,7 @@ begin
     else if LeftAlone(Sub, Target) then
       { Nothing in it moved either. }
       AddPath(FSubmodulesSkipped, JoinRel(ARel, APath))
-    else if FileExists(IncludeTrailingPathDelimiter(Sub) + '.gitmodules') then
+    else if HasModules(Sub) then
       if Read then
         Result := FollowSubmodules(JoinRel(ARel, APath), NestAt, NestHashes, NestKnown,
           ADepth + 1)
@@ -8751,7 +8778,7 @@ var
 begin
   Dir := SubmoduleDir(ARel);
   if (ADepth > MaxSubmoduleDepth) or
-    not FileExists(IncludeTrailingPathDelimiter(Dir) + '.gitmodules') then
+    not HasModules(Dir) then
     Exit(True);
   Known := TStringList.Create;
   InHead := TStringList.Create;
@@ -8976,7 +9003,7 @@ begin
     Known.CaseSensitive := True;
     InHead.CaseSensitive := True;
     Sub := SubmoduleDir(ARel);
-    if not FileExists(IncludeTrailingPathDelimiter(Sub) + '.gitmodules') then
+    if not HasModules(Sub) then
       Exit;
     if not ReadSubmodules(Sub, Items, Known, Err) then
     begin
@@ -9080,14 +9107,14 @@ begin
       if not Result then
         AddPendingAs(Fields[i][1], Rel, Path, Fields[i + 3], Fields[i + 4], Fields[i + 5])
       else if not ReadSubmodules(SubmoduleDir(Rel), Items, Known, Err) and
-        FileExists(IncludeTrailingPathDelimiter(SubmoduleDir(Rel)) + '.gitmodules') then
+        HasModules(SubmoduleDir(Rel)) then
       begin
         FError := Err;
         AddPendingAs(Fields[i][1], Rel, Path, Fields[i + 3], Fields[i + 4], Fields[i + 5]);
         Result := False;
       end
       else if not ReadRecorded(SubmoduleDir(Rel), Path, Recorded) and
-        FileExists(IncludeTrailingPathDelimiter(SubmoduleDir(Rel)) + '.gitmodules') then
+        HasModules(SubmoduleDir(Rel)) then
       begin
         FError := SubmodulesUnread;
         AddPendingAs(Fields[i][1], Rel, Path, Fields[i + 3], Fields[i + 4], Fields[i + 5]);

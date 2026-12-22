@@ -1269,6 +1269,8 @@ begin
           begin
             Flush;
             Quote := qkPlain;
+            { A paragraph before it goes on in no new quote. }
+            Last := '';
           end;
           T := TrimLeft(QuoteLead(S));
           Delete(T, 1, 1);
