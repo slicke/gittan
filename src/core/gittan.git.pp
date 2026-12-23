@@ -9356,9 +9356,14 @@ var
       AddPath(FSubmodulesStale, Rel);
       Exit(True);
     end;
-    if (Name <> '') and SetUpSettings(Dir, Name, Url, 'HEAD:.gitmodules', Settings) and
-      not WriteSetUp(Dir, Settings, Err) then
-      Exit(Left(Trim(Err)));
+    if Name <> '' then
+    begin
+      { No URL to set up is not one that is set already. }
+      if not SetUpSettings(Dir, Name, Url, 'HEAD:.gitmodules', Settings) then
+        Exit(Left(Format(SubmoduleNoUrl, [APath])));
+      if not WriteSetUp(Dir, Settings, Err) then
+        Exit(Left(Trim(Err)));
+    end;
     Before := FSubmodulePending;
     Result := FinishAdded(Rel, nil, '', ADepth + 1);
     if not Result and (FSubmodulePending = Before) then
@@ -9463,7 +9468,18 @@ begin
       before that, what is there would be taken for the user's own by a
       later pull that brings another URL. }
     if not Missing and not WriteSetUp(Dir, Settings, Err) then
+    begin
+      { Both are told of, and that what failed after the checkout is not
+        done again, as NoteBroken notes it: the next try finds it checked
+        out. }
+      if not Result then
+      begin
+        if HeadIn(Sub) = ATarget then
+          AddPending('C', ARel, APath, '', ATarget);
+        Err := Trim(FError) + LineEnding + Trim(Err);
+      end;
       Exit(Left(Trim(Err)));
+    end;
     { git went by it and says nothing of a submodule it passes over. }
     if Result and Missing then
       Exit(Left(Format(SubmoduleRemapped, [APath])));

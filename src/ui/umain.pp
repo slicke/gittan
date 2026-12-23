@@ -8887,6 +8887,10 @@ begin
   FSummary.Selected := '';
   LoadSnapshots;
   Snap := Job.Snapshot;
+  { Before the extensions are told: a message box of one lets a pull that
+    was left running for this repository end, and what that leaves is
+    added to what was kept. Offered further down. }
+  TakeBackPullSubPending;
   { repo.opened tells the extensions, not ApplySnapshot's repo.changed;
     an error in it must not leave that silenced for the tab. }
   FExtOpening := True;
@@ -8912,9 +8916,9 @@ begin
     StartIndexing;
   end;
   { Its root is this one's whether or not it could be read: what the last
-    pull left is taken back all the same, offered over the error too, so
-    leaving it again keeps it (KeepPullSubPending). }
-  TakeBackPullSubPending;
+    pull left is offered all the same, over the error too. }
+  if FPullSubPending <> '' then
+    OfferPullSubmodules;
   StartWatcher;
   for i := 0 to High(OnOpened) do
     OnOpened[i](Self);

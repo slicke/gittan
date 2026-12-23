@@ -487,7 +487,7 @@ begin
   FPullSubDetails.Delete(AIndex);
 end;
 
-{ And offered again once it is open again. }
+{ And its own again once it is open again, for OfferPullSubmodules. }
 procedure TRepoFrame.TakeBackPullSubPending;
 var
   i: integer;
@@ -499,7 +499,6 @@ begin
   FPullSubTitle := FPullSubTitles[i];
   FPullSubDetail := FPullSubDetails[i];
   ForgetPullSubPending(i);
-  OfferPullSubmodules;
 end;
 
 { The banner of what the last pull could not do with the submodules. }

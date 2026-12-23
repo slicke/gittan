@@ -86,6 +86,8 @@ type
     procedure TestPutBackInIndex;
     procedure TestRemoteUrlSetMeanwhile;
     procedure TestHeadUnreadKeepsPlan;
+    procedure TestHookAndSetUpFail;
+    procedure TestCheckedOutWithoutUrl;
     procedure TestAddedHookKeptBesideNested;
     procedure TestTurnedOffWhileFetched;
     procedure TestAddedTurnedOffWhileFetched;
@@ -1413,6 +1415,86 @@ begin
   Ignore('the git run between is a shell script');
 end;
 {$ENDIF}
+
+{ A hook of lib, which a pull added, fails after the checkout, and the
+  config cannot be written: both are told of, and once it can be, that the
+  hook is not done again. }
+procedure TSubmodulesTest.TestHookAndSetUpFail;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Lock, Count, Templates: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Lock := Clone + '/.git/config.lock';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Templates := IncludeTrailingPathDelimiter(FDir) + 'templates';
+  PutHook(Templates + PathDelim + 'hooks', 'echo the hook failed >&2; touch "' + Lock +
+    '"; exit 1');
+  Count := EnvironmentVariable('GIT_CONFIG_COUNT');
+  SetTestVariable('GIT_CONFIG_KEY_' + Count, 'init.templateDir');
+  SetTestVariable('GIT_CONFIG_VALUE_' + Count, Templates);
+  SetTestVariable('GIT_CONFIG_COUNT', IntToStr(StrToInt(Count) + 1));
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    SetTestVariable('GIT_CONFIG_COUNT', Count);
+    AssertTrue(Repo.SubmoduleError, Pos('config.lock', Repo.SubmoduleError) > 0);
+    AssertTrue(Repo.SubmoduleError, Pos('the hook failed', Repo.SubmoduleError) > 0);
+    AssertTrue(SysUtils.DeleteFile(Lock));
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
+    AssertEquals('told of', 'lib', Repo.SubmodulesNotRedone);
+    AssertEquals('set up', UpLib, Trim(Git(Clone, ['config', 'submodule.lib.url'])));
+    AssertEquals('and done with', '', Repo.SubmodulePending);
+  finally
+    SetTestVariable('GIT_CONFIG_COUNT', Count);
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the hook is a shell script');
+end;
+{$ENDIF}
+
+{ lib is checked out already where a pull adds it, but its URL leads
+  nowhere: it is not set up, and stays to be done until it has one. }
+procedure TSubmodulesTest.TestCheckedOutWithoutUrl;
+var
+  UpLib, Super, Clone: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['config', '-f', '.gitmodules', 'submodule.lib.url',
+    StringReplace(StringOfChar('.', 60), '.', '../', [rfReplaceAll]) + 'lib']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'add lib']);
+  Git(FDir, ['clone', '-q', UpLib, Clone + PathDelim + 'lib']);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertTrue('told of', Repo.SubmoduleError <> '');
+    AssertEquals('kept', 'lib', PendingSubmodules(Repo.SubmodulePending));
+    Git(Clone, ['config', 'submodule.lib.url', UpLib]);
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
+    AssertEquals('done', '', Repo.SubmodulePending);
+  finally
+    Repo.Free;
+  end;
+end;
 
 { The pull records another commit for lib, and a hook of it stages the one
   that is checked out: it stays, and is told of, though the index is as it

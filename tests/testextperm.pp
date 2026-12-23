@@ -610,6 +610,14 @@ begin
   AssertEquals('nor after a bracket', '', ExtUnaskedUses(
     'const a = (b) / c, d = `${a / 2}/`; const {/* } */ permissions} = Gittan;'#10 +
     'if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('after a condition', '', ExtUnaskedUses(
+    'if (f(1) && (true)) /`/.test("x");'#10'const { /* } */ permissions } = Gittan;'#10 +
+    'if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('and what a loop goes through', '', ExtUnaskedUses(
+    'for await (const a of b) /`/.test(a);'#10'const { /* } */ permissions } = Gittan;'#10 +
+    'if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('other brackets are divided', 'Gittan.net needs net', ExtUnaskedUses(
+    'x = (a + b) / 2; Gittan.net.fetch(u); y = o.if(a) / 2; ', []));
   AssertEquals('after a word and a blank beyond ASCII', '', ExtUnaskedUses(
     'function f() { return'#$C2#$A0'/`/; }'#10'const { /* } */ permissions } = Gittan;'#10 +
     'if (permissions.has("net")) Gittan.net.fetch(u);', []));

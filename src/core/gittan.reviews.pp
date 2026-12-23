@@ -893,16 +893,23 @@ begin
     Inc(Result);
 end;
 
-{ Where the code span ends that the ATicks ` at AAt of AText begin: the
-  place of as many ` and no more, 0 for none. }
-function SpanEnd(const AText: string; AAt, ATicks: integer): integer;
+{ Where ATicks ` and no more follow each other in AText, from AFrom on;
+  0 for nowhere. }
+function TicksFrom(const AText: string; AFrom, ATicks: integer): integer;
 begin
-  Result := AAt + ATicks;
+  Result := AFrom;
   while (Result <= Length(AText)) and
     ((AText[Result] <> '`') or (RunAt(AText, Result) <> ATicks)) do
     Inc(Result, Max(1, RunAt(AText, Result)));
   if Result > Length(AText) then
     Result := 0;
+end;
+
+{ Where the code span ends that the ATicks ` at AAt of AText begin: the
+  place of as many ` and no more, 0 for none. }
+function SpanEnd(const AText: string; AAt, ATicks: integer): integer;
+begin
+  Result := TicksFrom(AText, AAt + ATicks, ATicks);
 end;
 
 function CommentParts(const ABody: string): TGittanCommentParts;
@@ -914,11 +921,14 @@ const
   { Tags that go without a trace. }
   GoneTags: array[0..8] of string = ('td', 'th', 'thead', 'tbody', 'tfoot', 'picture',
     'source', 'dd', 'dl');
+  { With those, but for picture, the ones that begin a block of their own
+    at the start of a line, in a paragraph too. }
+  BlockTags: array[0..1] of string = ('details', 'summary');
 var
   Lines: TStringList;
   Out, Summary, Href, Tag, Name, S, Inner: string;
   Fences: TFences;
-  i, p, q, Depth, Ticks: integer;
+  i, p, q, Depth, Ticks, Span: integer;
   InComment, InSummary, InText, Closing, InBadge, AfterPicture: boolean;
   { The parts of the <details> blocks open, innermost last. }
   Open: array of integer;
@@ -931,6 +941,53 @@ var
       if AList[k] = AName then
         Exit(True);
     Result := False;
+  end;
+
+  { Whether AText, a line without what it is set in by, begins a block of
+    HTML, which ends the paragraph before it. }
+  function BeginsBlock(const AText: string): boolean;
+  var
+    k: integer;
+    Word: string;
+  begin
+    if Copy(AText, 1, 4) = '<!--' then
+      Exit(True);
+    if Copy(AText, 1, 1) <> '<' then
+      Exit(False);
+    k := 2;
+    if Copy(AText, k, 1) = '/' then
+      Inc(k);
+    Word := '';
+    while (k <= Length(AText)) and (AText[k] in ['a'..'z', 'A'..'Z', '0'..'9']) do
+    begin
+      Word := Word + LowerCase(AText[k]);
+      Inc(k);
+    end;
+    Result := ((k > Length(AText)) or (AText[k] in [' ', #9, '>', '/'])) and
+      (IsIn(Word, BlockTags) or IsIn(Word, ParaTags) or IsIn(Word, LineTags) or
+      IsIn(Word, GoneTags) and (Word <> 'picture'));
+  end;
+
+  { Whether a line after the one being read, in the same paragraph, has
+    the ATicks ` that end a code span. }
+  function EndsLater(ATicks: integer): boolean;
+  var
+    Ahead: TFences;
+    k: integer;
+    Rest: string;
+  begin
+    Result := False;
+    Ahead := Fences;
+    for k := i + 1 to Lines.Count - 1 do
+    begin
+      if FencedLine(Lines[k], Ahead) or Ahead.Begins then
+        Exit;
+      Rest := TrimLeft(Ahead.Rest);
+      if (Rest = '') or HeadingOrRule(Rest) or BeginsBlock(Rest) then
+        Exit;
+      if TicksFrom(Lines[k], 1, ATicks) > 0 then
+        Exit(True);
+    end;
   end;
 
   { Text that goes to the part being read, or to the summary being
@@ -1135,6 +1192,7 @@ begin
   Href := '';
   Fences := Default(TFences);
   Depth := 0;
+  Span := 0;
   InComment := False;
   InText := False;
   InSummary := False;
@@ -1169,6 +1227,19 @@ begin
           InText := not HeadingOrRule(Inner);
       end;
       p := 1;
+      { The code span of a line before: as it is, up to its end. }
+      if Span > 0 then
+      begin
+        q := TicksFrom(S, 1, Span);
+        if q = 0 then
+          p := Length(S) + 1
+        else
+        begin
+          p := q + Span;
+          Span := 0;
+        end;
+        Emit(Copy(S, 1, p - 1));
+      end;
       while p <= Length(S) do
       begin
         if InComment then
@@ -1190,14 +1261,19 @@ begin
           Continue;
         end;
         { A code span, as it is: it ends at as many ` as it begins with.
-          Several that nothing ends begin none; the text after one alone
-          is left, as the span may end on a later line. }
+          It may be on a later line of the paragraph. Several that nothing
+          ends begin none; the text after one alone is left. }
         if S[p] = '`' then
         begin
           Ticks := RunAt(S, p);
           q := SpanEnd(S, p, Ticks);
           if q > 0 then
             Inc(q, Ticks)
+          else if EndsLater(Ticks) then
+          begin
+            Span := Ticks;
+            q := Length(S) + 1;
+          end
           else if Ticks > 1 then
             q := p + Ticks
           else
@@ -1393,15 +1469,15 @@ var
     under the head of a table follows. }
   function GoesOn: boolean;
   var
-    n: integer;
+    Rest: string;
+    At: integer;
   begin
     Result := (Last <> '') and (T <> '') and (FenceOf(Last) = '');
     if Result and (Indent >= 4) then
       Exit(True);
     if not Result or HeadingOrRule(T) then
       Exit(False);
-    n := ItemAt(0);
-    if (n > 0) and (Trim(Copy(T, n + 1, MaxInt)) <> '') and
+    if (ItemText(T, 0, Rest, At) > 0) and (Trim(Rest) <> '') and
       ((T[1] in ['-', '*', '+']) or (Copy(T, 1, 2) = '1.') or (Copy(T, 1, 2) = '1)')) then
       Exit(False);
     Result := (T[1] <> '|') or (i = Lines.Count - 1) or not TableRule(Lines[i + 1]);

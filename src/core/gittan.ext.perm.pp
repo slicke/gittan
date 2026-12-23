@@ -480,37 +480,66 @@ type
     place, the quote of the string or template it is in, #0 for none, and
     the last place before it that is neither blank nor comment, 0 for
     none, -1 for the end of a regular expression; and the last such place
-    before the word that ends there. }
+    before the word that ends there. Opens has a character for each "("
+    not closed yet, #1 for one a control statement has its condition in,
+    and Control is whether the last ")" closed one of those. }
   TCodeScan = record
     At, Last, Before: integer;
     Quote: char;
+    Opens: string;
+    Control: boolean;
   end;
+
+{ The word of ASource that ends at ALast (TCodeScan.Last); '' for none, or
+  for one that is a name, after the dot of a member at ABefore
+  (TCodeScan.Before). }
+function WordBefore(const ASource: string; ALast, ABefore: integer): string;
+var
+  Start: integer;
+begin
+  Start := ALast;
+  while (Start > 0) and (IsIdentChar(ASource[Start]) or (ASource[Start] > #127)) do
+    Dec(Start);
+  if (ABefore > 0) and (ASource[ABefore] = '.') then
+    Exit('');
+  Result := Copy(ASource, Start + 1, ALast - Start);
+end;
+
+{ Whether a "(" after what ends at ALast, with ABefore before it, has the
+  condition of a control statement in it, or what a loop goes through. }
+function OpensControl(const ASource: string; ALast, ABefore: integer): boolean;
+const
+  Words: array[0..3] of string = ('if', 'while', 'for', 'with');
+var
+  Name: string;
+begin
+  Name := WordBefore(ASource, ALast, ABefore);
+  Result := AnsiMatchStr(Name, Words) or
+    (Name = 'await') and (WordBefore(ASource, ABefore, 0) = 'for');
+end;
 
 { Whether a "/" after what ends at ALast (TCodeScan.Last) begins a regular
   expression, and does not divide: after nothing, an operator, an opening
   bracket or a word such as return, which after the dot of a member at
   ABefore (TCodeScan.Before) is a name. After a closing one it is taken
-  to divide, as (a + b) / c. }
-function RegExpAfter(const ASource: string; ALast, ABefore: integer): boolean;
+  to divide, as (a + b) / c, but for the one of a condition (AControl),
+  as if (a) /b/.test(c). }
+function RegExpAfter(const ASource: string; ALast, ABefore: integer; AControl: boolean): boolean;
 const
   Words: array[0..13] of string = ('return', 'typeof', 'case', 'in', 'of', 'delete', 'void',
     'throw', 'new', 'else', 'do', 'instanceof', 'yield', 'await');
-var
-  Start: integer;
 begin
   if ALast <= 0 then
     Exit(ALast = 0);
-  if ASource[ALast] in [')', ']', '}', '"', '''', '`'] then
+  if ASource[ALast] = ')' then
+    Exit(AControl);
+  if ASource[ALast] in [']', '}', '"', '''', '`'] then
     Exit(False);
   if not (IsIdentChar(ASource[ALast]) or (ASource[ALast] > #127)) then
     { After "a++" it divides. }
     Exit(not ((ASource[ALast] in ['+', '-']) and (ALast > 1) and
       (ASource[ALast - 1] = ASource[ALast])));
-  Start := ALast;
-  while (Start > 1) and (IsIdentChar(ASource[Start - 1]) or (ASource[Start - 1] > #127)) do
-    Dec(Start);
-  Result := ((ABefore <= 0) or (ASource[ABefore] <> '.')) and
-    AnsiMatchStr(Copy(ASource, Start, ALast - Start + 1), Words);
+  Result := AnsiMatchStr(WordBefore(ASource, ALast, ABefore), Words);
 end;
 
 { The place of the "/" that ends the regular expression that begins at
@@ -578,7 +607,7 @@ begin
             Continue;
           end;
           Close := 0;
-          if RegExpAfter(ASource, AScan.Last, AScan.Before) then
+          if RegExpAfter(ASource, AScan.Last, AScan.Before, AScan.Control) then
             Close := RegExpEnd(ASource, AScan.At, APast);
           if Close > 0 then
           begin
@@ -620,6 +649,13 @@ begin
     end;
     if (AScan.Quote = #0) and (BlankAt(ASource, AScan.At) = 0) then
     begin
+      if C = '(' then
+        AScan.Opens := AScan.Opens + Chr(Ord(OpensControl(ASource, AScan.Last, AScan.Before)))
+      else if C = ')' then
+      begin
+        AScan.Control := (AScan.Opens <> '') and (AScan.Opens[Length(AScan.Opens)] = #1);
+        SetLength(AScan.Opens, Max(0, Length(AScan.Opens) - 1));
+      end;
       if (AScan.Last <> AScan.At - 1) or (AScan.Last = 0) or not InWord(C) or
         not InWord(ASource[AScan.Last]) then
         AScan.Before := AScan.Last;

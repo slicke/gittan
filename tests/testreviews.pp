@@ -347,6 +347,12 @@ begin
   AssertTrue(P[1].Kind = cpDetails);
   AssertTrue(P[2].Quote = qkPlain);
   AssertEquals(1, P[2].Depth);
+  P := SplitQuotes(CommentParts('> Returned'#10'-'#9'x'));
+  AssertEquals('an item set in by a tab ends it', 2, Length(P));
+  AssertEquals('Returned', P[0].Text);
+  AssertTrue(P[1].Quote = qkNone);
+  P := SplitQuotes(CommentParts('> Returned'#10'- '));
+  AssertEquals('one without text does not', 1, Length(P));
 end;
 
 { Code in a quote is left as it is, and a fence closes only with nothing
@@ -609,6 +615,17 @@ begin
   AssertEquals('Bare', P[7].Text);
   AssertEquals(0, P[8].Depth);
   AssertEquals('Outro', P[8].Text);
+  { As GitHub has them. }
+  P := CommentParts('```a`b'#10'see <details> x'#10'c``` <br> d');
+  AssertEquals('a code span over lines', 1, Length(P));
+  AssertEquals('```a`b' + LineEnding + 'see <details> x' + LineEnding + 'c``` <br> d', P[0].Text);
+  P := CommentParts('one `a'#10'x <td>b` <td>c');
+  AssertEquals('one ` too', 'one `a' + LineEnding + 'x <td>b`  c', P[0].Text);
+  P := CommentParts('```a`b'#10'<details>'#10'x c```');
+  AssertEquals('a block ends its paragraph', 3, Length(P));
+  AssertTrue(P[1].Kind = cpDetails);
+  P := CommentParts('one ``a'#10#10'x <details>b`` two');
+  AssertEquals('and so does a blank line', 3, Length(P));
 end;
 
 { The files of a pretend repository. }
