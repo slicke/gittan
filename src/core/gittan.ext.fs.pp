@@ -1234,6 +1234,63 @@ begin
   Result := InScope(ScopeOf(APatterns, True, nil), AReal, AWrite);
 end;
 
+{ Whether some path is both AReal with AWild after it and BReal with BWild
+  after it: the first of each is text as it is, in the second * is any text
+  and ? one character (MatchesPattern). }
+function PatternsMeet(const AReal, AWild, BReal, BWild: string; ANoCase: boolean): boolean;
+var
+  A, B: UnicodeString;
+  FixedA, FixedB, i, j: integer;
+  { Whether the rests of A and B after i and j characters meet, for the i
+    looked at and the one after it. }
+  Row, Below: array of boolean;
+
+  { Case is told apart but for a to z, as MatchesPattern has it. }
+  function Text(const AFixed, ARest: string; out AFixedLen: integer): UnicodeString;
+  begin
+    if ANoCase then
+      Result := UTF8Decode(LowerCase(AFixed))
+    else
+      Result := UTF8Decode(AFixed);
+    AFixedLen := Length(Result);
+    if ANoCase then
+      Result := Result + UTF8Decode(LowerCase(ARest))
+    else
+      Result := Result + UTF8Decode(ARest);
+  end;
+
+  function Star(const S: UnicodeString; AFixed, AAt: integer): boolean;
+  begin
+    Result := (AAt > AFixed) and (AAt <= Length(S)) and (S[AAt] = '*');
+  end;
+
+  function Same: boolean;
+  begin
+    Result := (A[i + 1] = B[j + 1]) or (i + 1 > FixedA) and (A[i + 1] = '?') or
+      (j + 1 > FixedB) and (B[j + 1] = '?');
+  end;
+
+begin
+  A := Text(AReal, AWild, FixedA);
+  B := Text(BReal, BWild, FixedB);
+  SetLength(Row, Length(B) + 1);
+  SetLength(Below, Length(B) + 1);
+  for i := Length(A) downto 0 do
+  begin
+    for j := Length(B) downto 0 do
+      if (i = Length(A)) and (j = Length(B)) then
+        Row[j] := True
+      else if Star(A, FixedA, i + 1) then
+        Row[j] := Below[j] or (j < Length(B)) and Row[j + 1]
+      else if Star(B, FixedB, j + 1) then
+        Row[j] := Row[j + 1] or (i < Length(A)) and Below[j]
+      else
+        Row[j] := (i < Length(A)) and (j < Length(B)) and Same and Below[j + 1];
+    Below := Copy(Row);
+  end;
+  Result := Below[0];
+end;
+
 { Asked for the question, so before anything is granted: of the network
   shares only those the user's own home folder and files are on are
   looked at. A pattern on another covers none of them, but may be a git
@@ -1249,8 +1306,9 @@ const
   FishSnippets = '~/.config/fish/conf.d';
 var
   Entry: TScopeEntry;
-  Name, Real, Git: string;
+  Name, Real, Git, Snippets: string;
   Fish: TPathScope;
+  NoCase: boolean;
 
   { The real path of APath, of the home folder; False for one that a link
     leads to another share, which is not asked. }
@@ -1272,6 +1330,8 @@ var
 
 begin
   Fish := ScopeOf([FishSnippets], False, AHome);
+  Snippets := Fish.Entries[0].Real;
+  NoCase := (Snippets <> '') and NameIgnoresCase(Snippets, CaseOf(Snippets));
   for Entry in AScope.Entries do
   begin
     if Entry.ReadOnly then
@@ -1293,6 +1353,10 @@ begin
       Exit(True);
     { One in it, by whatever name, or one that takes its files. }
     if InScope(Fish, Entry.Real, True) then
+      Exit(True);
+    { Or whose wildcards take one of them, by whatever name. }
+    if (Snippets <> '') and (Entry.Wild <> '') and
+      PatternsMeet(Entry.Real, Entry.Wild, Snippets, '/*.fish', NoCase) then
       Exit(True);
   end;
   if OwnPath(FishSnippets + '/gittan.fish') and InScope(AScope, Real, True) then

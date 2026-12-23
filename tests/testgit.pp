@@ -6619,6 +6619,9 @@ begin
     AssertTrue('converted: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
     AssertEquals('converted', 'UTF-16LE → UTF-8', Enc);
     AssertEquals('the same text', ' one| two|', Joined(Lines));
+    { Bytes that are no UTF-8 are not made into it. }
+    WriteFile('w.txt', #$FF#10);
+    AssertFalse('no encoding known', FRepo.DecodedChanges('w.txt', False, Lines, Enc));
     { A control character and the picture it is shown as are two texts. }
     WriteFile('w.txt', #$FF#$FE + 'a'#0#1#0#10#0);
     Commit('control');
@@ -6717,6 +6720,12 @@ begin
   Lines := TStringList.Create;
   try
     AssertTrue(FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    AssertEquals('+ab|', Joined(Lines));
+    { One under the name of the branch is not the branch. }
+    Git(['commit', '-q', '-m', 'first']);
+    Git(['branch', 'feature/foo']);
+    Git(['checkout', '-q', '--orphan', 'feature']);
+    AssertTrue('beside another: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
     AssertEquals('+ab|', Joined(Lines));
   finally
     Lines.Free;

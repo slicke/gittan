@@ -737,6 +737,12 @@ begin
   AssertTrue('a snippet of fish''s', ExtPathsRunPrograms(Arr(['~/.config/fish/conf.d/journal.fish'])));
   AssertTrue('some of them', ExtPathsRunPrograms(Arr(['~/.config/fish/conf.d/j*.fish'])));
   AssertTrue('all of them', ExtPathsRunPrograms(Arr(['~/.config/fish/c*.fish'])));
+  AssertTrue('one by a folder''s wildcard',
+    ExtPathsRunPrograms(Arr(['~/.config/*/conf.d/journal.fish'])));
+  AssertTrue('and by single ones', ExtPathsRunPrograms(Arr(['~/.config/f??h/conf.d/j?.fish'])));
+  AssertFalse('read only', ExtPathsRunPrograms(Arr(['~/.config/*/conf.d/journal.fish (read)'])));
+  AssertFalse('another shell''s', ExtPathsRunPrograms(Arr(['~/.config/*/conf.d/journal.nu'])));
+  AssertFalse('a letter short', ExtPathsRunPrograms(Arr(['~/.config/f?h/conf.d/journal.fish'])));
   AssertFalse('read only', ExtPathsRunPrograms(Arr(['~/.config/fish/conf.d/journal.fish (read)'])));
   AssertFalse('beside them', ExtPathsRunPrograms(Arr(['~/.config/fish/themes/a.theme'])));
   { Another share than the home folder's is not looked at, and may hold

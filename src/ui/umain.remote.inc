@@ -463,14 +463,17 @@ begin
       Detail := Job.SubmoduleError;
     end;
   end
-  { An update did some of what it was of, unless another pull has added
-    to that since. }
-  else if (Was <> '') and ((Job.Pending = Was) or (Job.Pending = '') and
-    (Job.Planned = Was)) then
-    if Job.Ok and (Job.Pending <> '') then
-      Rest := ''
+  { An update did some of what it was of; what another pull has added since
+    stays. }
+  else if (Was <> '') and (Job.Pending <> '') then
+  begin
+    if Job.Ok then
+      Rest := MergeDonePending(Job.Pending, '', Was)
     else
-      Rest := Job.SubmodulePending;
+      Rest := MergeDonePending(Job.Pending, Job.SubmodulePending, Was);
+  end
+  else if (Was <> '') and (Job.Planned <> '') then
+    Rest := MergeDonePending(Job.Planned, Job.SubmodulePending, Was);
   if Rest = Was then
     Exit;
   if not Open then

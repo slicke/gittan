@@ -384,7 +384,8 @@ type
       out AOutput: string; const AIndexFile: string = ''): boolean;
     function ResetToWorkTree(const ATarget: string): boolean;
     function RunRemote(const AArgs: array of string; ACancellable: boolean = True;
-      const AIndexFile: string = ''; const AConfigDir: string = ''): boolean;
+      const AIndexFile: string = ''; const AConfigDir: string = '';
+      const AEnvironment: TStringArray = nil): boolean;
     function StoredSize(const APath, ARef: string; out ASize: int64): boolean;
     function LfsPointerAt(const APath, ARef: string; AStoredSize: int64; out AOid: string;
       out ASize: int64): boolean;
@@ -1876,6 +1877,11 @@ function MergePending(const ANew, AOld: string): string;
   begun when AThen was left ends with, AJobs: what has come to ANow since
   is newer than AJobs' and goes before it, the rest is older. }
 function MergeLatePending(const AJobs, AThen, ANow: string): string;
+
+{** What is left now, ANow, once an update of what AWas has is done, which
+  left ALeft of that: an entry that has come since, or taken the place of
+  one of AWas, stays, and goes first. }
+function MergeDonePending(const AWas, ALeft, ANow: string): string;
 
 {** The branch HEAD is on in ADir, by its full ref with refs/heads/ taken
   off: symbolic-ref --short gives heads/main when a tag main exists too,
@@ -7319,9 +7325,10 @@ begin
 end;
 
 { With NoVerify a push gets --no-verify right after the command. AConfigDir
-  is the repository whose config says how ssh is run, '' for this one. }
+  is the repository whose config says how ssh is run, '' for this one.
+  AEnvironment goes along with what that gives. }
 function TGittanRepo.RunRemote(const AArgs: array of string; ACancellable: boolean;
-  const AIndexFile, AConfigDir: string): boolean;
+  const AIndexFile, AConfigDir: string; const AEnvironment: TStringArray): boolean;
 var
   Asked: TGittanCancelEvent;
   Output, Err: string;
@@ -7343,6 +7350,7 @@ begin
     Environment := RemoteEnvironment(IsPush)
   else
     Environment := RemoteEnvironmentIn(AConfigDir, 0, IsPush, FAsk);
+  Environment := Concat(Environment, AEnvironment);
   Result := (FRoot <> '') and RunGitEnv(FRoot, Args, Environment, Output, Err,
     AIndexFile, FOnOutput, Asked);
   if not Result then
@@ -8696,6 +8704,54 @@ begin
   Result := MergePending(Since, MergePending(AJobs, ANow));
 end;
 
+function MergeDonePending(const AWas, ALeft, ANow: string): string;
+var
+  Was, Now, Left, Kept: string;
+  Entry: string;
+
+  { Takes the first entry off AList. }
+  function Next(var AList: string; out AEntry: string): boolean;
+  var
+    i, n: integer;
+  begin
+    n := 0;
+    i := 0;
+    while (i < Length(AList)) and (n < PendingFields) do
+    begin
+      Inc(i);
+      if AList[i] = #0 then
+        Inc(n);
+    end;
+    Result := n = PendingFields;
+    AEntry := Copy(AList, 1, i);
+    Delete(AList, 1, i);
+  end;
+
+  function Has(AList: string; const AEntry: string): boolean;
+  var
+    E: string;
+  begin
+    while Next(AList, E) do
+      if E = AEntry then
+        Exit(True);
+    Result := False;
+  end;
+
+begin
+  Kept := '';
+  Now := ANow;
+  while Next(Now, Entry) do
+    if not Has(AWas, Entry) then
+      Kept := Kept + Entry;
+  { One it was of that is there no more has been done since. }
+  Was := '';
+  Left := ALeft;
+  while Next(Left, Entry) do
+    if Has(ANow, Entry) or not Has(AWas, Entry) then
+      Was := Was + Entry;
+  Result := MergePending(Kept, Was);
+end;
+
 function TGittanRepo.SubmoduleDir(const ARel: string): string;
 begin
   if ARel = '' then
@@ -9106,8 +9162,9 @@ function TGittanRepo.UpdateMoved(const ARel, APath, AHash, ATarget: string;
 var
   NestAt, NestHashes, NestKnown, NestRecorded, After, AfterRecorded: TStringList;
   Items: TSubmoduleStatuses;
-  Dir, Sub, Target, Head, Before, Err, Why, Index: string;
-  Read, Listed, Left: boolean;
+  Dir, Sub, Target, Head, Before, Err, Why, Index, Name, Url: string;
+  Args: TStringArray;
+  Read, Listed, Left, IsSet: boolean;
 
   { It could not be told whether the user has moved it, for AError: tried
     again by Update. }
@@ -9198,8 +9255,15 @@ begin
         AddPath(FSubmodulesSkipped, JoinRel(ARel, APath));
         Exit(True);
       end;
-      Result := RunRemote(['-C', Dir, '--literal-pathspecs', 'submodule',
-        'update', '--init', '--no-fetch', '--progress', '--', APath], True, Index);
+      { One set up already needs no --init, which would make it active again
+        were that said after it was looked at. }
+      Args := ['-C', Dir, '--literal-pathspecs', 'submodule', 'update'];
+      IsSet := False;
+      if ReadModule(Dir, APath, Name, Url) and (Name <> '') then
+        SubmoduleUrl(Dir, Name, Url, IsSet);
+      if not IsSet then
+        Args := Concat(Args, ['--init']);
+      Result := RunRemote(Concat(Args, ['--no-fetch', '--progress', '--', APath]), True, Index);
     finally
       SysUtils.DeleteFile(Index);
     end;
@@ -9409,20 +9473,40 @@ begin
   end;
 end;
 
-{ Writes AFile, a config that has a git run take the submodule AName, at
+{ The system's config file, '' for none, or when git is told to leave it
+  out. }
+function SystemConfigFile(const ADir: string): string;
+var
+  Output, Err: string;
+begin
+  Result := '';
+  case LowerCase(EnvironmentVariable('GIT_CONFIG_NOSYSTEM')) of
+    '', '0', 'false', 'no', 'off': ;
+  else
+    Exit;
+  end;
+  if RunGitIn(ADir, ['config', '--system', '--list', '--show-origin', '-z'], Output, Err) and
+    (Copy(Output, 1, Length('file:')) = 'file:') then
+    Result := Copy(Output, Length('file:') + 1, Pos(#0, Output) - Length('file:') - 1);
+end;
+
+{ Writes two configs that have a git run take the submodule AName, at
   APath in ADir, alone for active, whatever the config of ADir says of the
-  others, and gives it ASettings (SetUpSettings). It is included on the
-  command line (include.path), which goes before the config and takes
-  what -c does not: a name with a "=", and as many as there are, where a
-  command line has its limit on Windows. False when the config cannot be
-  read or AFile not written. }
+  others. AFile, for the command line (include.path), goes before the
+  config, and takes what -c does not: a name with a "=", and as many as
+  there are, where a command line has its limit on Windows. ALow, for
+  AEnvironment, stands in for the system's, which it takes in, and has
+  AName active with ASettings (SetUpSettings): the config goes before that,
+  so what the user has said there by the time git reads it holds, as that
+  it is not active. A git before 2.32 knows no such file, and has those in
+  AFile. False when the config cannot be read or a file not written. }
 function ActiveAlone(const ADir, AName, APath: string; const ASettings: TStringArray;
-  const AFile: string): boolean;
+  const AFile, ALow: string; out AEnvironment: TStringArray): boolean;
 const
   Prefix = 'submodule.';
   Suffix = '.active';
 var
-  Output, Err, Key, Name, Text: string;
+  Output, Err, Key, Name, Text, Own, System: string;
   Status, i: integer;
 
   function Quoted(const AText: string): string;
@@ -9432,36 +9516,47 @@ var
   end;
 
   { A line break has its escape in a value; a name has none. }
-  procedure Put(const AKey, AValue: string);
+  function Line(const AKey, AValue: string): string;
   begin
-    Text := Text + #9 + AKey + ' = ' + StringReplace(Quoted(AValue), #10, '\n',
+    Result := #9 + AKey + ' = ' + StringReplace(Quoted(AValue), #10, '\n',
       [rfReplaceAll]) + #10;
   end;
 
 begin
+  AEnvironment := nil;
   { 1 for none set. }
   Result := RunGitStatus(ADir, ['config', '-z', '--name-only', '--get-regexp',
     '^submodule\..*\.active$'], [], Output, Err, '', nil, nil, '', Status) and
     (LogStatus(True, Status) in [0, 1]);
   if not Result then
     Exit;
-  Text := '[submodule]'#10;
-  Put('active', ':(exclude,literal)' + APath);
+  Text := '[submodule]'#10 + Line('active', ':(exclude,literal)' + APath);
   for Key in Output.Split([#0], TStringSplitOptions.ExcludeEmpty) do
   begin
     Name := Copy(Key, Length(Prefix) + 1, Length(Key) - Length(Prefix) - Length(Suffix));
     if Name = AName then
       Continue;
-    Text := Text + '[submodule ' + Quoted(Name) + ']'#10;
-    Put('active', 'false');
+    Text := Text + '[submodule ' + Quoted(Name) + ']'#10 + Line('active', 'false');
   end;
-  Text := Text + '[submodule ' + Quoted(AName) + ']'#10;
-  Put('active', 'true');
+  Own := '[submodule ' + Quoted(AName) + ']'#10 + Line('active', 'true');
   i := 0;
   while i < High(ASettings) do
   begin
-    Put(Copy(ASettings[i], LastDelimiter('.', ASettings[i]) + 1, MaxInt), ASettings[i + 1]);
+    Own := Own + Line(Copy(ASettings[i], LastDelimiter('.', ASettings[i]) + 1, MaxInt),
+      ASettings[i + 1]);
     Inc(i, 2);
+  end;
+  System := SystemConfigFile(ADir);
+  if System <> '' then
+    System := '[include]'#10 + Line('path', System);
+  if not WriteFileReplacing(ALow, System + '[gittan]'#10 + Line('low', 'true') + Own, &600) then
+    Exit(False);
+  AEnvironment := ['GIT_CONFIG_SYSTEM=' + ALow, 'GIT_CONFIG_NOSYSTEM=0'];
+  if not RunGitEnv(ADir, ['config', '--get', 'gittan.low'], AEnvironment, Output, Err) or
+    (Trim(Output) <> 'true') then
+  begin
+    AEnvironment := nil;
+    Text := Text + Own;
   end;
   Result := WriteFileReplacing(AFile, Text, &600);
 end;
@@ -9474,8 +9569,8 @@ end;
   SubmodulesStale says. }
 function TGittanRepo.UpdateAdded(const ARel, APath, ATarget: string; ADepth: integer): boolean;
 var
-  Dir, Rel, Sub, Git, Index, Before, Err, Name, Url, From, Was, Key, Config: string;
-  Args, Settings: TStringArray;
+  Dir, Rel, Sub, Git, Index, Before, Err, Name, Url, From, Was, Key, Config, Low: string;
+  Args, Settings, Environment: TStringArray;
   Cloned, Missing, IsSet, Live: boolean;
 
   { It is not checked out, for AError: tried again by Update. }
@@ -9619,14 +9714,17 @@ begin
       told to leave alone too, and make an inactive one active. Those are
       done one at a time after it, as UpdateAdded sees to each. }
     Config := TempFileName('gittan-submodule-');
+    Low := TempFileName('gittan-submodule-low-');
     try
-      if not ActiveAlone(Dir, Name, APath, Settings, Config) then
+      if not ActiveAlone(Dir, Name, APath, Settings, Config, Low, Environment) then
         Exit(Left(SubmodulesUnread));
       Args := ['-C', Dir, '-c', 'include.path=' + Config, 'submodule', 'update', '--progress'];
       if Cloned then
         Args := Concat(Args, ['--no-fetch']);
-      Result := RunRemote(Concat(Args, ['--', ':(literal)' + APath]), True, Index);
+      Result := RunRemote(Concat(Args, ['--', ':(literal)' + APath]), True, Index, '',
+        Environment);
     finally
+      SysUtils.DeleteFile(Low);
       SysUtils.DeleteFile(Config);
     end;
     Missing := not (FileExists(Git) or DirectoryExists(Git)) or NeverCheckedOut(Sub);
@@ -9646,13 +9744,27 @@ begin
       end;
       Exit(Left(Trim(Err)));
     end;
-    { git went by it and says nothing of a submodule it passes over. }
+    { git went by it and says nothing of a submodule it passes over, as one
+      the user has told it to leave alone just now. }
     if Result and Missing then
-      Exit(Left(Format(SubmoduleRemapped, [APath])));
+      if LeftOff then
+        Exit(True)
+      else
+        Exit(Left(Format(SubmoduleRemapped, [APath])));
     { Nor is one done that a hook left so that git cannot read it: with
-      nothing seen in it, there would be nothing more to do. }
-    if Result and (HeadIn(Sub) = '') then
-      Exit(Left(Format(SubmoduleHeadUnknown, [Rel])));
+      nothing seen in it, there would be nothing more to do. One it left at
+      another commit is not looked into, as in TakenUp. }
+    if Result then
+    begin
+      Before := HeadIn(Sub);
+      if Before = '' then
+        Exit(Left(Format(SubmoduleHeadUnknown, [Rel])));
+      if Before <> ATarget then
+      begin
+        AddPath(FSubmodulesStale, Rel);
+        Exit(True);
+      end;
+    end;
   finally
     SysUtils.DeleteFile(Index);
   end;
@@ -14134,7 +14246,7 @@ begin
 end;
 
 { HEAD is a branch with no commit yet: its name read and no ref of
-  that name there. A HEAD that could not be read is not, or a
+  that name there (git lists those under it too, feature/a for feature). A HEAD that could not be read is not, or a
   rev-parse that failed for a moment would commit every other file
   as deleted. }
 function TGittanRepo.HeadUnborn: boolean;
@@ -14145,7 +14257,7 @@ begin
   Ref := Trim(Ref);
   Result := Result and (Ref <> '') and
     RunGit(FRoot, ['for-each-ref', '--format=%(refname)', Ref], Listed) and
-    (Trim(Listed) = '');
+    (Pos(#10 + Ref + #10, #10 + Listed + #10) = 0);
 end;
 
 { The mode git has for APath in the tree of ARef, '' for none there.
@@ -14286,7 +14398,9 @@ begin
     end
     else if DecodeWideText(Data, Texts[i], Encodings[i]) then
       Wide := True
-    else if Pos(#0, Data) = 0 then
+    { UTF-8 it has to be: another encoding made to fit could look the same
+      as the other side where it is not. }
+    else if (Pos(#0, Data) = 0) and (Utf8Clean(Data) = Data) then
     begin
       Texts[i] := Utf8Clean(Data);
       Encodings[i] := 'UTF-8';

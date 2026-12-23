@@ -93,6 +93,8 @@ type
     procedure TestPullRenamedMoved;
     procedure TestPullRenamedElsewhere;
     procedure TestAddedHookLosesHead;
+    procedure TestAddedHookMovesHead;
+    procedure TestTurnedOffAsUpdateRuns;
     procedure TestUpdateRestaged;
     procedure TestAddedNestedUnread;
     procedure TestHookAndSetUpFail;
@@ -1742,6 +1744,107 @@ end;
 {$ELSE}
 begin
   Ignore('the hook is a shell script');
+end;
+{$ENDIF}
+
+{ A hook that takes HEAD to another commit does well too: lib is left there
+  and told of, and not looked into. }
+procedure TSubmodulesTest.TestAddedHookMovesHead;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Templ, First: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  First := HeadOf(UpLib);
+  CommitFile(UpLib, 'b.txt', 'second');
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Templ := IncludeTrailingPathDelimiter(FDir) + 'templ';
+  PutHook(Templ + '/hooks', 'git update-ref --no-deref HEAD ' + First);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    SetTestVariable('GIT_TEMPLATE_DIR', Templ);
+    try
+      AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    finally
+      UnsetTestVariable('GIT_TEMPLATE_DIR');
+    end;
+    AssertEquals('the hook ran', First, HeadOf(Clone + '/lib'));
+    AssertEquals('no failure', '', Repo.SubmoduleError);
+    AssertEquals('told of', 'lib', Repo.SubmodulesStale);
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the hook is a shell script');
+end;
+{$ENDIF}
+
+{ The user turns off lib, which a pull added, and then lib2, which it moved,
+  as git starts on them: neither is checked out nor made active again. }
+procedure TSubmodulesTest.TestTurnedOffAsUpdateRuns;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Wrap, Real, Old, Was: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  Real := FileSearch('git', GetEnvironmentVariable('PATH'));
+  Wrap := IncludeTrailingPathDelimiter(FDir) + 'wrap';
+  UpLib := NewUp('uplib');
+  MakeClone(UpLib, Super, Clone);
+  Was := HeadOf(Clone + '/lib');
+  CommitFile(UpLib, 'b.txt', 'second');
+  Git(Super + '/lib', ['pull', '-q']);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'extra']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'move lib, add extra']);
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    Add('case " $* " in *" submodule update "*)');
+    Add('  for n in lib extra; do "' + Real + '" -C "' + Clone +
+      '" config submodule.$n.active false; done ;; esac');
+    Add('exec "' + Real + '" "$@"');
+    SaveToFile(Wrap);
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Wrap, &755));
+  Old := GitExe;
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    SetGitExe(Wrap);
+    try
+      AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    finally
+      SetGitExe(Old);
+    end;
+    AssertEquals('no failure', '', Repo.SubmoduleError);
+    AssertFalse('not checked out', FileExists(Clone + '/extra/a.txt'));
+    AssertEquals('not moved', Was, HeadOf(Clone + '/lib'));
+    AssertEquals('nothing kept', '', Repo.SubmodulePending);
+    AssertEquals('told of', 'extra'#0'lib', Repo.SubmodulesSkipped);
+    Git(Clone, ['config', '--unset', 'submodule.extra.active']);
+    Git(Clone, ['config', '--unset', 'submodule.lib.active']);
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the git run between is a shell script');
 end;
 {$ENDIF}
 
@@ -3634,6 +3737,12 @@ begin
   AssertEquals('a late one goes before what was there', B2 + A, MergeLatePending(B2, A + B, A + B));
   AssertEquals('after what came since', B + A, MergeLatePending(B2, A, A + B));
   AssertEquals('and beside it', C + B2 + A, MergeLatePending(B2, A + B, A + B + C));
+  AssertEquals('all done', '', MergeDonePending(A + B, '', A + B));
+  AssertEquals('one done, one come since', C, MergeDonePending(A, '', A + C));
+  AssertEquals('one left', B, MergeDonePending(A + B, B, A + B));
+  AssertEquals('in another way', B2, MergeDonePending(A + B, B2, A + B));
+  AssertEquals('put in its place since', B2, MergeDonePending(A + B, B, A + B2));
+  AssertEquals('done since', C, MergeDonePending(A + B, B, A + C));
 end;
 
 procedure TSubmodulesTest.TestSplitMoved;

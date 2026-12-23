@@ -72,7 +72,7 @@ resourcestring
   rsExtPermAuthor = 'Author: %s' + LineEnding;
   rsExtPermRequested = LineEnding + 'It asks for:' + LineEnding;
   rsExtPermReadOnly = ' (read only)';
-  rsExtPermLedTo = '    A link in them leads to the network folder %s.';
+  rsExtPermLedTo = '    Links in them lead to these network folders:';
   rsExtPermPrograms = '    It may change files that make other programs run, such as git hooks or a ' +
     'shell''s startup files.';
   rsExtPermBaseline = LineEnding + 'Every extension may %s.' + LineEnding +
@@ -292,9 +292,12 @@ begin
             Text := Text + WrapPath(Pattern) + rsExtPermReadOnly + LineEnding
           else
             Text := Text + WrapPath(Pattern) + LineEnding;
-      if g = epFs then
+      if (g = epFs) and (ALedTo <> nil) then
+      begin
+        Text := Text + rsExtPermLedTo + LineEnding;
         for Share in ALedTo do
-          Text := Text + Format(rsExtPermLedTo, [Share]) + LineEnding;
+          Text := Text + WrapPath(Share) + LineEnding;
+      end;
       if (g = epFs) and ARuns then
         Text := Text + rsExtPermPrograms + LineEnding;
     end;
