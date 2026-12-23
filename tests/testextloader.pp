@@ -29,6 +29,7 @@ type
     FAskedAgain: boolean;
     procedure Put(const AName, AScript: string);
     procedure EditModule;
+    procedure MoveLink;
     procedure EditModules(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
     procedure SwapFiles(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
     procedure AddSlowTask(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
@@ -53,6 +54,7 @@ type
     procedure TestInvalidManifest;
     procedure TestPermissionAskedAndKept;
     procedure TestPathsLeadElsewhere;
+    procedure TestPathsMovedWhileAsked;
     procedure TestPermissionDenied;
     procedure TestChangedWhileAsked;
     procedure TestModuleRunsOnlyAsHashed;
@@ -554,6 +556,42 @@ begin
   Ignore('symbolic links are made on Unix only');
 end;
 {$ENDIF}
+
+{ A link of @paths put elsewhere while the question is up: it is asked
+  once more, and where it leads then is what is kept. }
+procedure TExtLoaderTest.TestPathsMovedWhileAsked;
+{$IFDEF UNIX}
+var
+  Inf: TGittanExtInfo;
+begin
+  ForceDirectories(FDir + '/one');
+  ForceDirectories(FDir + '/two');
+  AssertEquals(0, fpSymlink(PChar(FDir + '/one'), PChar(FDir + '/link')));
+  Put('notes.js', '/* @name Notes' + LineEnding + '@perms fs' + LineEnding + '@paths ' + FDir +
+    '/link */ Gittan.alert("notes");');
+  FHost.PermissionAnswer := True;
+  FHost.OnAsk := @MoveLink;
+  FLoader.Load;
+  FHost.OnAsk := nil;
+  AssertEquals('asked twice', 2, FHost.Asked.Count);
+  AssertTrue('loaded', FLoader.FindInfo('notes', Inf) and Inf.Loaded);
+  AssertTrue('where it leads', Pos('two', FSettings.ExtPerm('notes', 'Lead')) > 0);
+  FLoader.Reload;
+  AssertEquals('kept', 2, FHost.Asked.Count);
+end;
+{$ELSE}
+begin
+  Ignore('symbolic links are made on Unix only');
+end;
+{$ENDIF}
+
+procedure TExtLoaderTest.MoveLink;
+begin
+  {$IFDEF UNIX}
+  fpUnlink(PChar(FDir + '/link'));
+  fpSymlink(PChar(FDir + '/two'), PChar(FDir + '/link'));
+  {$ENDIF}
+end;
 
 procedure TExtLoaderTest.TestPermissionDenied;
 var

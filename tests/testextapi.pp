@@ -164,7 +164,7 @@ begin
     HashScript(AScript), AName, 'tests', AGranted);
   AssertNotNull('context', Result);
   Result^.Paths := APaths;
-  Result^.PathsLead := ExtPathsLead(APaths);
+  Result^.PathsLead := ExtPathsAsk(APaths, nil).Lead;
   FEngine.BeginRegistration(Result);
   try
     RegisterGittanApi(FEngine, Result, FSettings);

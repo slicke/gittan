@@ -8346,6 +8346,8 @@ const
   pattern that takes "abc" along. With ANoteOnly nothing is updated and
   what would have been is noted to be done. }
 function JoinRel(const ARel, APath: string): string; forward;
+function FormerHead(const ADir, AName: string; out AHead: string; out ALive: boolean): boolean;
+  forward;
 
 function TGittanRepo.FollowSubmodules(const ARel: string; AAtRecorded, AHashes,
   AKnown: TStrings; ADepth: integer; ANoteOnly: boolean): boolean;
@@ -8353,7 +8355,8 @@ var
   Moved, MovedHashes, Targets, Added, AddedHashes, KnownAfter: TStringList;
   Items: TSubmoduleStatuses;
   Item: TSubmoduleStatus;
-  Dir, Recorded, Err: string;
+  Dir, Recorded, Err, Name, Url, Former: string;
+  Live: boolean;
   i, k: integer;
   InHead, HeadHashes: TStringList;
   HeadRead, AllRead: boolean;
@@ -8448,6 +8451,18 @@ begin
           told of, as UpdateMoved tells of one moved after this. }
         else if (k >= 0) and (HeadTarget(Item.Path) <> AHashes[k]) then
           AddPath(FSubmodulesStale, JoinRel(ARel, Item.Path));
+      end;
+    { One the pull gave another path, moved by the user at the old one, where
+      it is still checked out: left as it is there. }
+    for i := Added.Count - 1 downto 0 do
+      if not FileExists(IncludeTrailingPathDelimiter(SubmoduleDir(JoinRel(ARel, Added[i]))) +
+        '.git') and ReadModule(Dir, Added[i], Name, Url, 'HEAD:.gitmodules') and
+        FormerHead(Dir, Name, Former, Live) and Live and (Former <> '') and
+        (Former <> AddedHashes[i]) and (AHashes.IndexOf(Former) < 0) then
+      begin
+        AddPath(FSubmodulesStale, JoinRel(ARel, Added[i]));
+        Added.Delete(i);
+        AddedHashes.Delete(i);
       end;
     Result := not ANoteOnly;
     { After a failure the rest is only noted. }
@@ -9240,6 +9255,51 @@ begin
   end;
 end;
 
+{ The commit checked out in the repository that git keeps for the
+  submodule AName of ADir, which one of that name at another path, or one
+  there before, left: a clone at a new path takes it up as it is, HEAD and
+  all. '' for none, or for one never checked out. ALive is whether it still
+  has a work tree. False when it cannot be read. }
+function FormerHead(const ADir, AName: string; out AHead: string; out ALive: boolean): boolean;
+var
+  Git, Tree, Err: string;
+begin
+  AHead := '';
+  ALive := False;
+  Result := AName <> '';
+  if not Result then
+    Exit(True);
+  if not RunGitIn(ADir, ['rev-parse', '--git-path', 'modules/' + AName], Git, Err) then
+    Exit(False);
+  Git := TrimRight(Git);
+  if not IsAbsolutePath(Git) then
+    Git := IncludeTrailingPathDelimiter(ADir) + Git;
+  if not FileExists(IncludeTrailingPathDelimiter(Git) + 'index') then
+    Exit(True);
+  { The work tree it is set to may be gone, and git then goes nowhere. }
+  Result := RunGitIn(ADir, ['--git-dir=' + Git, '--work-tree=.', 'rev-parse', '--verify', '-q',
+    'HEAD'], AHead, Err);
+  AHead := Trim(AHead);
+  if Result and RunGitIn(ADir, ['config', '--file', IncludeTrailingPathDelimiter(Git) + 'config',
+    '--get', 'core.worktree'], Tree, Err) then
+  begin
+    Tree := TrimRight(Tree);
+    if not IsAbsolutePath(Tree) then
+      Tree := IncludeTrailingPathDelimiter(Git) + Tree;
+    ALive := FileExists(IncludeTrailingPathDelimiter(ExpandFileName(Tree)) + '.git');
+  end;
+end;
+
+{ Whether a commit in the history of the one checked out in ADir records
+  AHash for a submodule: one it does not is the user's own. }
+function EverRecorded(const ADir, AHash: string): boolean;
+var
+  Output, Err: string;
+begin
+  Result := RunGitIn(ADir, ['log', '-1', '--format=%H', '--find-object=' + AHash, 'HEAD'],
+    Output, Err) and (Trim(Output) <> '');
+end;
+
 { Whether the submodule at ADir was cloned and then not checked out, as
   when its remote lacks the recorded commit: it has no index. git says
   it is at another commit than the recorded one, its remote's. }
@@ -9416,7 +9476,7 @@ function TGittanRepo.UpdateAdded(const ARel, APath, ATarget: string; ADepth: int
 var
   Dir, Rel, Sub, Git, Index, Before, Err, Name, Url, From, Was, Key, Config: string;
   Args, Settings: TStringArray;
-  Cloned, Missing, IsSet: boolean;
+  Cloned, Missing, IsSet, Live: boolean;
 
   { It is not checked out, for AError: tried again by Update. }
   function Left(const AError: string): boolean;
@@ -9490,6 +9550,18 @@ begin
     Cloned := FileExists(Git) or DirectoryExists(Git);
     if Cloned and not NeverCheckedOut(Sub) then
       Exit(TakenUp);
+    { Another path had it before, as when the pull renamed it: a commit of
+      the user's checked out there would be taken away. }
+    if not Cloned then
+    begin
+      if not FormerHead(Dir, Name, Before, Live) then
+        Exit(Left(Format(SubmoduleHeadUnknown, [Rel])));
+      if (Before <> '') and (Before <> ATarget) and not EverRecorded(Dir, Before) then
+      begin
+        AddPath(FSubmodulesStale, Rel);
+        Exit(True);
+      end;
+    end;
     { One not cloned yet is from where .gitmodules says, and that is to
       be the pull's word, not an edit's. }
     if not Cloned and not MappingOfCommit(Dir, APath, Err) then
@@ -9577,6 +9649,10 @@ begin
     { git went by it and says nothing of a submodule it passes over. }
     if Result and Missing then
       Exit(Left(Format(SubmoduleRemapped, [APath])));
+    { Nor is one done that a hook left so that git cannot read it: with
+      nothing seen in it, there would be nothing more to do. }
+    if Result and (HeadIn(Sub) = '') then
+      Exit(Left(Format(SubmoduleHeadUnknown, [Rel])));
   finally
     SysUtils.DeleteFile(Index);
   end;

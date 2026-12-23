@@ -54,6 +54,8 @@ type
     procedure TestBackOverFile;
     procedure TestWildInFolderName;
     procedure TestLeadsElsewhere;
+    procedure TestLeadNamesEntry;
+    procedure TestAskedAgain;
     procedure TestGitByCase;
     procedure TestFolderSwapped;
     {$IFDEF WINDOWS}
@@ -1062,6 +1064,63 @@ begin
   end;
 end;
 
+{ The entry a pattern names is another when the folder it is in is, though
+  both are links to one file: remove would take the other. }
+procedure TExtFsTest.TestLeadNamesEntry;
+{$IFDEF UNIX}
+var
+  Lead, Text: string;
+begin
+  NeedHeld;
+  ForceDirectories(P('out/one'));
+  ForceDirectories(P('out/two'));
+  AssertEquals(0, fpSymlink(PChar(P('out/file')), PChar(P('out/one/note'))));
+  AssertEquals(0, fpSymlink(PChar(P('out/file')), PChar(P('out/two/note'))));
+  AssertEquals(0, fpSymlink(PChar(P('out/one')), PChar(P('in/to'))));
+  Lead := ExtPathsAsk(Arr([P('in/to/note')]), nil).Lead;
+  AssertTrue('as it was', ExtPathsLeadStill(Arr([P('in/to/note')]), Lead));
+  AssertEquals(0, fpUnlink(PChar(P('in/to'))));
+  AssertEquals(0, fpSymlink(PChar(P('out/two')), PChar(P('in/to'))));
+  Text := '';
+  try
+    ExtFsRun(Arr([P('in/to/note')]), 'remove', P('in/to/note'), '', Lead);
+  except
+    on E: Exception do
+      Text := E.Message;
+  end;
+  AssertTrue(Text, Pos('leads elsewhere', Text) > 0);
+  AssertTrue('left', fpReadLink(P('out/two/note')) <> '');
+end;
+{$ELSE}
+begin
+  Ignore('symbolic links are made on Unix only');
+end;
+{$ENDIF}
+
+{ What the user was asked holds as long as nothing of it is another. }
+procedure TExtFsTest.TestAskedAgain;
+var
+  Was, Now: TExtPathsAsked;
+begin
+  Was := ExtPathsAsk(Arr([P('in/a'), P('in/b')]), nil);
+  AssertEquals('no share', 0, Length(Was.LedTo));
+  AssertFalse(Was.Runs);
+  AssertTrue('the same', ExtPathsAsAsked(Was, ExtPathsAsk(Arr([P('in/a'), P('in/b')]), Was.Shares)));
+  Now := Was;
+  Now.Runs := True;
+  AssertFalse('a new warning', ExtPathsAsAsked(Was, Now));
+  AssertTrue('one that went', ExtPathsAsAsked(Now, Was));
+  Now := Was;
+  Now.Reals := Arr([Was.Reals[0], P('in/c')]);
+  AssertFalse('another path', ExtPathsAsAsked(Was, Now));
+  Now := Was;
+  Now.Names := Arr([Was.Names[0], '']);
+  AssertFalse('another entry', ExtPathsAsAsked(Was, Now));
+  Now := Was;
+  Now.Shares := Arr(['\\gittan-test.invalid\share']);
+  AssertFalse('a share not told of', ExtPathsAsAsked(Was, Now));
+end;
+
 { A pattern through a link is good for where it led when it was allowed. }
 procedure TExtFsTest.TestLeadsElsewhere;
 {$IFDEF UNIX}
@@ -1072,7 +1131,7 @@ begin
   ForceDirectories(P('out/one'));
   ForceDirectories(P('out/two'));
   AssertEquals(0, fpSymlink(PChar(P('out/one')), PChar(P('in/to'))));
-  Lead := ExtPathsLead(Arr([P('in/to/*.txt'), P('in/new (read)')]));
+  Lead := ExtPathsAsk(Arr([P('in/to/*.txt'), P('in/new (read)')]), nil).Lead;
   AssertTrue('as it was', ExtPathsLeadStill(Arr([P('in/to/*.txt'), P('in/new (read)')]), Lead));
   ExtFsRun(Arr([P('in/to/*.txt'), P('in/new (read)')]), 'write', P('in/to/a.txt'), 'a', Lead);
   ForceDirectories(P('in/new'));

@@ -589,19 +589,69 @@ begin
   Result := AIndent + n + Width;
 end;
 
+const
+  { Tags that stand for a blank line, and for a line break. }
+  ParaTags: array[0..13] of string = ('p', 'div', 'table', 'blockquote', 'ul', 'ol',
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'center', 'hr');
+  LineTags: array[0..2] of string = ('tr', 'li', 'dt');
+  { Tags that go without a trace. }
+  GoneTags: array[0..8] of string = ('td', 'th', 'thead', 'tbody', 'tfoot', 'picture',
+    'source', 'dd', 'dl');
+  { With those, but for picture, the ones that begin a block of their own
+    at the start of a line, in a paragraph too. }
+  BlockTags: array[0..1] of string = ('details', 'summary');
+
+{ Whether AName is one of AList. }
+function IsIn(const AName: string; const AList: array of string): boolean;
+var
+  k: integer;
+begin
+  for k := 0 to High(AList) do
+    if AList[k] = AName then
+      Exit(True);
+  Result := False;
+end;
+
+{ Whether AText, a line without what it is set in by, begins a block of
+  HTML, which ends the paragraph before it. }
+function BeginsBlock(const AText: string): boolean;
+var
+  k: integer;
+  Word: string;
+begin
+  if Copy(AText, 1, 4) = '<!--' then
+    Exit(True);
+  if Copy(AText, 1, 1) <> '<' then
+    Exit(False);
+  k := 2;
+  if Copy(AText, k, 1) = '/' then
+    Inc(k);
+  Word := '';
+  while (k <= Length(AText)) and (AText[k] in ['a'..'z', 'A'..'Z', '0'..'9']) do
+  begin
+    Word := Word + LowerCase(AText[k]);
+    Inc(k);
+  end;
+  Result := ((k > Length(AText)) or (AText[k] in [' ', #9, '>', '/'])) and
+    (IsIn(Word, BlockTags) or IsIn(Word, ParaTags) or IsIn(Word, LineTags) or
+    IsIn(Word, GoneTags) and (Word <> 'picture'));
+end;
+
 type
   { What FencedLine keeps from one line to the next: the fence open, ''
     for none; the quotes and the items of lists that are open, the inmost
     last, 0 for a quote and for an item how far in its text is from where
     it is; and how many quotes the line is in, before any item. Of a line
     that is no code by a fence, Rest is its text inside those, and Begins
-    whether one of them begins on it. }
+    whether one of them begins on it. InPara is whether its text is of a
+    paragraph, which the next line may go on, and Code whether it is code
+    set in by four columns. }
   TFences = record
     Open: string;
     Depth: integer;
     Boxes: array of integer;
     Rest: string;
-    Begins: boolean;
+    Begins, InPara, Code: boolean;
   end;
 
 { AText, which starts at the column AAt of its line, with the tabs it
@@ -642,17 +692,35 @@ begin
   end;
 end;
 
+{ The number AText begins with, 0 for none; ItemText takes at most nine
+  digits. }
+function NumberOf(const AText: string): integer;
+var
+  n: integer;
+begin
+  Result := 0;
+  n := 1;
+  while (n <= Length(AText)) and (n <= 9) and (AText[n] in ['0'..'9']) do
+  begin
+    Result := Result * 10 + Ord(AText[n]) - Ord('0');
+    Inc(n);
+  end;
+end;
+
 { Whether ALine is code or a fence around it, also in a quote or in the
   item of a list, one in the other in any order, where the fence may
   follow the item's marker. Code in a quote ends with the quote, and code
   in an item with the first line that is not set in as the item's text
-  is. }
+  is. A paragraph in them goes on over a line that is not, when that
+  begins nothing else, and they with it. }
 function FencedLine(const ALine: string; var AFences: TFences): boolean;
 var
   Text, T, Rest, Close: string;
   At, n, Next, RestAt: integer;
-  Fits: boolean;
+  Fits, GoesOn: boolean;
+  Before: array of integer;
 begin
+  AFences.Code := False;
   At := 0;
   Text := BlanksOut(ALine, 0);
   { Those of the line before that the line goes on. }
@@ -685,6 +753,7 @@ begin
     Exit(True);
   end;
   AFences.Open := '';
+  Before := Copy(AFences.Boxes);
   SetLength(AFences.Boxes, n);
   AFences.Begins := False;
   { And those it begins: an item may start right after the marker of
@@ -702,7 +771,11 @@ begin
       if (T = '') or (n >= 4) or HeadingOrRule(T) then
         Break;
       Next := ItemText(T, At + n, Rest, RestAt);
-      if Next = 0 then
+      { In a paragraph only an item with text begins, and of the numbered
+        ones the first: the others follow one that ended. }
+      if (Next = 0) or AFences.InPara and Fits and not AFences.Begins and
+        ((Rest = '') or (T[1] in ['0'..'9']) and
+        (NumberOf(T) <> 1)) then
         Break;
       AFences.Begins := True;
       AFences.Boxes := Concat(AFences.Boxes, [Next - At]);
@@ -710,11 +783,21 @@ begin
       At := Next;
     end;
   until False;
+  T := TrimLeft(Text);
+  n := Length(Text) - Length(T);
+  AFences.Open := FenceOf(Text);
+  { Whether the text goes on the paragraph before it. }
+  GoesOn := AFences.InPara and not AFences.Begins and (T <> '') and (AFences.Open = '') and
+    ((n >= 4) or not (HeadingOrRule(T) or BeginsBlock(T)));
+  if GoesOn then
+    AFences.Boxes := Before;
+  AFences.Code := (n >= 4) and (T <> '') and not GoesOn;
+  AFences.InPara := GoesOn or (T <> '') and (n < 4) and (AFences.Open = '') and
+    not HeadingOrRule(T) and not BeginsBlock(T);
   AFences.Depth := 0;
   while (AFences.Depth < Length(AFences.Boxes)) and (AFences.Boxes[AFences.Depth] = 0) do
     Inc(AFences.Depth);
   AFences.Rest := Text;
-  AFences.Open := FenceOf(Text);
   Result := AFences.Open <> '';
 end;
 
@@ -913,54 +996,6 @@ end;
 function SpanEnd(const AText: string; AAt, ATicks: integer): integer;
 begin
   Result := TicksFrom(AText, AAt + ATicks, ATicks);
-end;
-
-const
-  { Tags that stand for a blank line, and for a line break. }
-  ParaTags: array[0..13] of string = ('p', 'div', 'table', 'blockquote', 'ul', 'ol',
-    'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'center', 'hr');
-  LineTags: array[0..2] of string = ('tr', 'li', 'dt');
-  { Tags that go without a trace. }
-  GoneTags: array[0..8] of string = ('td', 'th', 'thead', 'tbody', 'tfoot', 'picture',
-    'source', 'dd', 'dl');
-  { With those, but for picture, the ones that begin a block of their own
-    at the start of a line, in a paragraph too. }
-  BlockTags: array[0..1] of string = ('details', 'summary');
-
-{ Whether AName is one of AList. }
-function IsIn(const AName: string; const AList: array of string): boolean;
-var
-  k: integer;
-begin
-  for k := 0 to High(AList) do
-    if AList[k] = AName then
-      Exit(True);
-  Result := False;
-end;
-
-{ Whether AText, a line without what it is set in by, begins a block of
-  HTML, which ends the paragraph before it. }
-function BeginsBlock(const AText: string): boolean;
-var
-  k: integer;
-  Word: string;
-begin
-  if Copy(AText, 1, 4) = '<!--' then
-    Exit(True);
-  if Copy(AText, 1, 1) <> '<' then
-    Exit(False);
-  k := 2;
-  if Copy(AText, k, 1) = '/' then
-    Inc(k);
-  Word := '';
-  while (k <= Length(AText)) and (AText[k] in ['a'..'z', 'A'..'Z', '0'..'9']) do
-  begin
-    Word := Word + LowerCase(AText[k]);
-    Inc(k);
-  end;
-  Result := ((k > Length(AText)) or (AText[k] in [' ', #9, '>', '/'])) and
-    (IsIn(Word, BlockTags) or IsIn(Word, ParaTags) or IsIn(Word, LineTags) or
-    IsIn(Word, GoneTags) and (Word <> 'picture'));
 end;
 
 { Whether a line after the one at AIndex of ALines, in the same paragraph,
@@ -1762,7 +1797,7 @@ begin
       S := Lines[i];
       if i > 0 then
         Result := Result + LineEnding;
-      if FencedLine(S, Fences) then
+      if FencedLine(S, Fences) or Fences.Code then
       begin
         Result := Result + S;
         Continue;

@@ -89,6 +89,10 @@ type
     procedure TestHeadUnreadKeepsPlan;
     procedure TestPullChecksCheckoutLast;
     procedure TestPullSwitchedAfter;
+    procedure TestPullRenamed;
+    procedure TestPullRenamedMoved;
+    procedure TestPullRenamedElsewhere;
+    procedure TestAddedHookLosesHead;
     procedure TestUpdateRestaged;
     procedure TestAddedNestedUnread;
     procedure TestHookAndSetUpFail;
@@ -1597,6 +1601,147 @@ end;
 {$ELSE}
 begin
   Ignore('the git run between is a shell script');
+end;
+{$ENDIF}
+
+{ A pull gives lib another path, and another commit: it is checked out
+  there. }
+procedure TSubmodulesTest.TestPullRenamed;
+var
+  UpLib, Super, Clone: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  MakeClone(UpLib, Super, Clone);
+  CommitFile(UpLib, 'b.txt', 'second');
+  Git(Super + '/lib', ['pull', '-q']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'move lib']);
+  Git(Super, ['mv', 'lib', 'new']);
+  Git(Super, ['commit', '-q', '-m', 'rename lib']);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('no failure', '', Repo.SubmoduleError);
+    AssertEquals('checked out', HeadOf(UpLib), HeadOf(Clone + '/new'));
+    AssertEquals('none left', '', Repo.SubmodulesStale);
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ The user has a commit of their own in lib, which a pull gives another
+  path: git would take the repository, and HEAD with it, there. }
+procedure TSubmodulesTest.TestPullRenamedMoved;
+var
+  UpLib, Super, Clone, Own: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  MakeClone(UpLib, Super, Clone);
+  CommitFile(Clone + '/lib', 'own.txt', 'own');
+  Own := HeadOf(Clone + '/lib');
+  Git(Super, ['mv', 'lib', 'new']);
+  Git(Super, ['commit', '-q', '-m', 'rename lib']);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('no failure', '', Repo.SubmoduleError);
+    AssertEquals('the user''s commit', Own, HeadOf(Clone + '/lib'));
+    AssertEquals('told of', 'new', Repo.SubmodulesStale);
+    AssertEquals('nothing kept', '', Repo.SubmodulePending);
+    AssertFalse('not checked out', FileExists(Clone + '/new/a.txt'));
+    { Its work tree gone, the commit is in the repository still. }
+    RemoveTree(Clone + '/lib');
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules('A'#0#0'new'#0#0 + HeadOf(UpLib) + #0 +
+      SubmoduleIdentity(Clone, 'new') + #0));
+    AssertEquals('told of later', 'new', Repo.SubmodulesStale);
+    AssertFalse('nor later', FileExists(Clone + '/new/a.txt'));
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ The user went back to a commit recorded before in lib, which a pull
+  gives another path: it stays there. }
+procedure TSubmodulesTest.TestPullRenamedElsewhere;
+var
+  UpLib, Super, Clone, Older: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  MakeClone(UpLib, Super, Clone);
+  Older := HeadOf(UpLib);
+  CommitFile(UpLib, 'b.txt', 'second');
+  Git(Super + '/lib', ['pull', '-q']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'move lib']);
+  Git(Clone, ['pull', '-q']);
+  Git(Clone, ['submodule', 'update', '-q']);
+  Git(Clone + '/lib', ['checkout', '-q', Older]);
+  Git(Super, ['mv', 'lib', 'new']);
+  Git(Super, ['commit', '-q', '-m', 'rename lib']);
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertEquals('no failure', '', Repo.SubmoduleError);
+    AssertEquals('where the user put it', Older, HeadOf(Clone + '/lib'));
+    AssertEquals('told of', 'new', Repo.SubmodulesStale);
+    AssertEquals('nothing kept', '', Repo.SubmodulePending);
+    AssertFalse('not checked out', FileExists(Clone + '/new/a.txt'));
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ A hook that takes HEAD away does well, and leaves what git cannot read:
+  that is told, and kept to be gone on with. }
+procedure TSubmodulesTest.TestAddedHookLosesHead;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Templ, Git1: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Templ := IncludeTrailingPathDelimiter(FDir) + 'templ';
+  PutHook(Templ + '/hooks', 'd=$(git rev-parse --git-dir) && mv "$d/HEAD" "$d/HEAD.away"');
+  Git1 := Clone + '/.git/modules/lib/';
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    SetTestVariable('GIT_TEMPLATE_DIR', Templ);
+    try
+      AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    finally
+      UnsetTestVariable('GIT_TEMPLATE_DIR');
+    end;
+    AssertTrue('the hook ran', FileExists(Git1 + 'HEAD.away'));
+    AssertTrue(Repo.SubmoduleError, Pos('could not read what is', Repo.SubmoduleError) > 0);
+    AssertEquals('kept', 'lib', PendingSubmodules(Repo.SubmodulePending));
+    AssertTrue(RenameFile(Git1 + 'HEAD.away', Git1 + 'HEAD'));
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
+    AssertEquals('all done', '', Repo.SubmodulePending);
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the hook is a shell script');
 end;
 {$ENDIF}
 

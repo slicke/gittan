@@ -629,6 +629,16 @@ begin
   AssertTrue(P[1].Kind = cpDetails);
   P := CommentParts('```a`b'#10'    <details>literal'#10'c```');
   AssertEquals('one set in by four is text', 1, Length(P));
+  P := CommentParts('```a`b'#10'2. <details>literal'#10'c```');
+  AssertEquals('a second item begins in no paragraph', 1, Length(P));
+  P := CommentParts('```a`b'#10'1. <details>'#10'c```');
+  AssertEquals('a first one does', 3, Length(P));
+  P := CommentParts('1. ```a`b'#10'2. <details>'#10'c```');
+  AssertEquals('and a second after a first', 3, Length(P));
+  P := CommentParts('10. item'#10'lazy'#10#9'~~~html'#10#9'<details>literal</details>'#10#9'~~~');
+  AssertEquals('an item goes on after a line not set in', 1, Length(P));
+  P := CommentParts('10. item'#10#10'text'#10#9'~~~html'#10#9'<details>x</details>'#10#9'~~~');
+  AssertTrue('not after a blank one', Length(P) > 1);
   P := CommentParts('one ``a'#10#10'x <details>b`` two');
   AssertEquals('and so does a blank line', 3, Length(P));
 end;
@@ -644,6 +654,10 @@ begin
   AssertEquals('a span over lines', '```a`b' + LineEnding + 'README.md' + LineEnding +
     'c``` [README.md](gittan-file:README.md)',
     LinkFilePaths('```a`b'#10'README.md'#10'c``` README.md', @IsFile));
+  AssertEquals('code set in by a tab', #9'~~~' + LineEnding + #9'README.md' + LineEnding + #9'~~~',
+    LinkFilePaths(#9'~~~'#10#9'README.md'#10#9'~~~', @IsFile));
+  AssertEquals('a paragraph goes on', 'See' + LineEnding + #9'[README.md](gittan-file:README.md)',
+    LinkFilePaths('See'#10#9'README.md', @IsFile));
   AssertEquals('one nothing ends', '`a' + LineEnding + '[README.md](gittan-file:README.md)',
     LinkFilePaths('`a'#10'README.md', @IsFile));
   AssertEquals('a span ends at as many ` as it began with', '```README.md```` suffix```',

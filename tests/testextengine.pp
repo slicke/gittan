@@ -59,7 +59,8 @@ type
     procedure ShowLog(const AName, ATitle, AText: string); override;
     procedure ReportError(const ATitle, ADetail: string); override;
     function AskPermission(const AName, AFile, AAuthor: string;
-      const ARequested: TExtPermSet; const APaths: TStringArray): boolean; override;
+      const ARequested: TExtPermSet; const APaths, ALedTo: TStringArray;
+      ARuns: boolean): boolean; override;
     procedure Pump; override;
     procedure AddCard(const ARoot: string; const ACard: TGittanReviewThread); override;
     procedure ClearCards(const ARoot, AExtId: string); override;
@@ -225,7 +226,7 @@ begin
 end;
 
 function TFakeExtHost.AskPermission(const AName, AFile, AAuthor: string;
-  const ARequested: TExtPermSet; const APaths: TStringArray): boolean;
+  const ARequested: TExtPermSet; const APaths, ALedTo: TStringArray; ARuns: boolean): boolean;
 begin
   Asked.Add(AName + '|' + AAuthor + '|' + PermSetToCSV(ARequested));
   AskedPaths := string.Join(',', APaths);

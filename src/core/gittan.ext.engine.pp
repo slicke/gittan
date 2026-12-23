@@ -118,7 +118,7 @@ TExtContextInfo = record
   Repos: TStringArray;       // @repos: the repositories it runs for, all when empty
   Forges: TStringArray;      // @forges: the forges it runs for, lower case, all when empty
   Paths: TStringArray;       // @paths: the files and folders Gittan.fs may use
-  PathsLead: string;         // where those led when they were allowed (ExtPathsLead)
+  PathsLead: string;         // where those led when they were allowed (TExtPathsAsked)
   Unasked: string;           // what it uses that @perms leaves out (ExtUnaskedUses)
   Generation: QWord;         // a number of its own, never reused, unlike Ctx's address
   Dropping: boolean;         // failed to load: what is left queued of it starts nothing

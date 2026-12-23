@@ -37,7 +37,8 @@ type
     procedure ShowLog(const AName, ATitle, AText: string); override;
     procedure ReportError(const ATitle, ADetail: string); override;
     function AskPermission(const AName, AFile, AAuthor: string;
-      const ARequested: TExtPermSet; const APaths: TStringArray): boolean; override;
+      const ARequested: TExtPermSet; const APaths, ALedTo: TStringArray;
+      ARuns: boolean): boolean; override;
     procedure Pump; override;
     function Terminated: boolean; override;
     function ActiveRoot: string; override;
@@ -71,6 +72,7 @@ resourcestring
   rsExtPermAuthor = 'Author: %s' + LineEnding;
   rsExtPermRequested = LineEnding + 'It asks for:' + LineEnding;
   rsExtPermReadOnly = ' (read only)';
+  rsExtPermLedTo = '    A link in them leads to the network folder %s.';
   rsExtPermPrograms = '    It may change files that make other programs run, such as git hooks or a ' +
     'shell''s startup files.';
   rsExtPermBaseline = LineEnding + 'Every extension may %s.' + LineEnding +
@@ -271,9 +273,9 @@ begin
 end;
 
 function TGittanExtUIHost.AskPermission(const AName, AFile, AAuthor: string;
-  const ARequested: TExtPermSet; const APaths: TStringArray): boolean;
+  const ARequested: TExtPermSet; const APaths, ALedTo: TStringArray; ARuns: boolean): boolean;
 var
-  Text, Path, Pattern: string;
+  Text, Path, Pattern, Share: string;
   g: TExtPermGroup;
 begin
   Text := Format(rsExtPermText, [AName, ExtractFileName(AFile)]);
@@ -290,7 +292,10 @@ begin
             Text := Text + WrapPath(Pattern) + rsExtPermReadOnly + LineEnding
           else
             Text := Text + WrapPath(Pattern) + LineEnding;
-      if (g = epFs) and ExtPathsRunPrograms(APaths) then
+      if g = epFs then
+        for Share in ALedTo do
+          Text := Text + Format(rsExtPermLedTo, [Share]) + LineEnding;
+      if (g = epFs) and ARuns then
         Text := Text + rsExtPermPrograms + LineEnding;
     end;
   Text := Text + Format(rsExtPermBaseline, [LowerCase(PermGroupDesc[epUI]) + ' and ' +

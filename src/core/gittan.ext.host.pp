@@ -51,9 +51,12 @@ type
     procedure ReportError(const ATitle, ADetail: string); virtual;
     {** Whether the extension AName (AFile by AAuthor) may load with the
       permissions ARequested beyond the baseline; APaths are its @paths,
-      which fs is kept to. }
+      which fs is kept to, ALedTo the network shares they lead to without
+      naming them, and ARuns whether they let it change what makes other
+      programs run (TExtPathsAsked). }
     function AskPermission(const AName, AFile, AAuthor: string;
-      const ARequested: TExtPermSet; const APaths: TStringArray): boolean; virtual;
+      const ARequested: TExtPermSet; const APaths, ALedTo: TStringArray;
+      ARuns: boolean): boolean; virtual;
     {** Lets the main thread's queue run while the engine waits for a
       background promise. }
     procedure Pump; virtual;
@@ -160,7 +163,7 @@ begin
 end;
 
 function TGittanExtHost.AskPermission(const AName, AFile, AAuthor: string;
-  const ARequested: TExtPermSet; const APaths: TStringArray): boolean;
+  const ARequested: TExtPermSet; const APaths, ALedTo: TStringArray; ARuns: boolean): boolean;
 begin
   Result := False;
 end;

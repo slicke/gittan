@@ -15,7 +15,7 @@ uses
       Hash    - SHA-256 of the file contents that was last approved
       Granted - comma-separated promptable groups approved
       Author  - the manifest's author at that approval
-      Lead    - where the @paths led then (ExtPathsLead), with fs
+      Lead    - where the @paths led then (TExtPathsAsked), with fs
 
     Flow:
       - If the file declares no promptable perms, return baseline silently.
@@ -40,7 +40,7 @@ function GrantPermissionsFor(const ExtId, FileName, Hash: string;
 var
   needed, stored: TExtPermSet;
   storedHash, title: string;
-  Runs: boolean;
+  Asked, Before: TExtPathsAsked;
 begin
   ALead := '';
   Result := PermBaseline;
@@ -72,26 +72,33 @@ begin
   else
     title := ExtractFileName(FileName);
 
-  Runs := (epFs in needed) and ExtPathsRunPrograms(Manifest.Paths);
-  if ExtHost.AskPermission(title, FileName, Manifest.Author, needed, Manifest.Paths) then
-  begin
-    // A link put elsewhere while the question was up: what it warns of was not said.
-    if (epFs in needed) and not Runs and ExtPathsRunPrograms(Manifest.Paths) then
-      Exit([]);
-    if epFs in needed then
-      ALead := ExtPathsLead(Manifest.Paths);
-    Result := PermBaseline + needed;
-    if ASettings <> nil then
-    begin
-      ASettings.SetExtPerm(ExtId, 'Hash', Hash);
-      ASettings.SetExtPerm(ExtId, 'Granted', PermSetToCSV(needed));
-      ASettings.SetExtPerm(ExtId, 'Author', Manifest.Author);
-      ASettings.SetExtPerm(ExtId, 'Lead', ALead);
-    end;
-  end
-  else
+  Asked := Default(TExtPathsAsked);
+  if epFs in needed then
+    Asked := ExtPathsAsk(Manifest.Paths, nil);
+  repeat
+    Before := Asked;
     // Denied: skip loading; do not persist (re-ask next launch).
-    Result := [];
+    if not ExtHost.AskPermission(title, FileName, Manifest.Author, needed, Manifest.Paths,
+      Before.LedTo, Before.Runs) then
+    begin
+      ALead := '';
+      Exit([]);
+    end;
+    // A link put elsewhere while the question was up, or one on a share that
+    // was not looked at, leads where the question did not say: it is asked
+    // again. What is kept is what was looked at.
+    if epFs in needed then
+      Asked := ExtPathsAsk(Manifest.Paths, Before.Shares);
+  until ExtPathsAsAsked(Before, Asked);
+  ALead := Asked.Lead;
+  Result := PermBaseline + needed;
+  if ASettings <> nil then
+  begin
+    ASettings.SetExtPerm(ExtId, 'Hash', Hash);
+    ASettings.SetExtPerm(ExtId, 'Granted', PermSetToCSV(needed));
+    ASettings.SetExtPerm(ExtId, 'Author', Manifest.Author);
+    ASettings.SetExtPerm(ExtId, 'Lead', ALead);
+  end;
 end;
 
 end.

@@ -47,6 +47,28 @@ function ExtRealPath(const APath: string; out AReal, AError: string): boolean;
 function ExtPathInScope(const APatterns: TStringArray; const AReal: string;
   AWrite: boolean = False): boolean;
 
+type
+  {** What @paths comes to as the user is asked for them, all of one
+    reading (ExtPathsAsk): Lead is where each leads, to be kept with the
+    grant (ExtPathsLeadStill); Shares the network shares they are on or
+    lead to, and LedTo those of them that no pattern names, which the
+    question tells of; Runs what ExtPathsRunPrograms says. Reals and
+    Names are the paths themselves. }
+  TExtPathsAsked = record
+    Lead: string;
+    Shares, LedTo, Reals, Names: TStringArray;
+    Runs: boolean;
+  end;
+
+{** Reads APatterns for the question. No network share is looked at but the
+  home folder's and AShares, those the user has been told of. }
+function ExtPathsAsk(const APatterns, AShares: TStringArray): TExtPathsAsked;
+
+{** Whether ANow, read after the answer with the shares of AAsked, is what
+  the user was asked: no path leads elsewhere, but for what is on a share
+  not looked at before, no other share is met, and no warning is new. }
+function ExtPathsAsAsked(const AAsked, ANow: TExtPathsAsked): boolean;
+
 {** Whether APatterns let an extension write what makes git or a shell run
   a program: a .git folder (its hooks, its config) one of them names or
   a git directory by another name it is in, or git's config or a shell's
@@ -54,12 +76,7 @@ function ExtPathInScope(const APatterns: TStringArray; const AReal: string;
   so. }
 function ExtPathsRunPrograms(const APatterns: TStringArray): boolean;
 
-{** Where each of APatterns leads now, its folders before the first
-  wildcard with the links on the way followed, network shares too: asked
-  once they are granted, and kept with the grant. '' for no patterns. }
-function ExtPathsLead(const APatterns: TStringArray): string;
-
-{** Whether APatterns lead where ALead, ExtPathsLead's, has them: a link
+{** Whether APatterns lead where ALead (TExtPathsAsked) has them: a link
   or a junction on the way may have been put elsewhere since the user
   allowed them. No share but those of ALead is asked. }
 function ExtPathsLeadStill(const APatterns: TStringArray; const ALead: string): boolean;
@@ -82,7 +99,7 @@ function ExtIsPathPattern(const AEntry: string): boolean;
   (null; the folders on the way
   too, each in scope) and remove (null; a file, a link itself or an
   empty folder). Raises an Exception whose message says what is wrong.
-  With ALead (ExtPathsLead) nothing is done once a pattern leads
+  With ALead (TExtPathsAsked) nothing is done once a pattern leads
   elsewhere than when it was allowed. }
 function ExtFsRun(const APatterns: TStringArray; const AOp, APath, AData: string;
   const ALead: string = ''): string;
@@ -365,9 +382,12 @@ end;
   was taken back over, '' for none: to the system that is no path.
   AFolder is whether a link APath ends in is written as leading to a
   folder (NamesFolder), where a file is nothing either. AVisited, when
-  given, gets each share met on the way. }
+  given, gets each share met on the way, and ANamed APath with its
+  folders taken to their real path and its last part as it is (NamedPath),
+  also when that leads nowhere; '' for a path that ends in no name. }
 function ResolvePath(const APath: string; AAnyShare: boolean; const AShares: TStringArray;
-  out AReal, AError, AThrough: string; out AFolder: boolean; AVisited: TStrings = nil): boolean;
+  out AReal, AError, AThrough: string; out AFolder: boolean; AVisited: TStrings = nil;
+  ANamed: PString = nil): boolean;
 
   function ShareRefused(const ARoot: string): boolean;
   var
@@ -390,12 +410,15 @@ var
   Parts: TStringList;
   Part: string;
   Links, At: integer;
+  Last: boolean;
 begin
   Result := False;
   AReal := '';
   AError := '';
   AThrough := '';
   AFolder := False;
+  if ANamed <> nil then
+    ANamed^ := '';
   if Pos(#0, APath) > 0 then
   begin
     AError := 'a path may hold no NUL';
@@ -416,6 +439,7 @@ begin
     Cur := Root;
     Links := 0;
     At := 0;
+    Last := False;
     while At < Parts.Count do
     begin
       Part := Parts[At];
@@ -429,6 +453,13 @@ begin
         Continue;
       end;
       Next := JoinPath(Cur, Part);
+      { The last of APath's own: what a link has goes in after it. }
+      if (At = Parts.Count) and not Last then
+      begin
+        Last := True;
+        if ANamed <> nil then
+          ANamed^ := Next;
+      end;
       if LinkTarget(Next, Target) then
       begin
         if Target = '' then
@@ -524,9 +555,9 @@ end;
   as a folder on the disk may have a * or a ? in its name, which is no
   wildcard: only those written in @paths are. False too for one on, or
   leading to, a share that AAnyShare and AShares (ResolvePath) leave
-  out. }
+  out. ANamed is ResolvePath's of the folders. }
 function SplitPattern(const APattern: string; AAnyShare: boolean; const AShares: TStringArray;
-  out AReal, AWild: string; AVisited: TStrings = nil): boolean;
+  out AReal, AWild: string; AVisited: TStrings = nil; ANamed: PString = nil): boolean;
 var
   Full, Root, Rest, Fixed, Real, Err, Through: string;
   Parts: TStringList;
@@ -558,7 +589,8 @@ begin
   finally
     Parts.Free;
   end;
-  if not ResolvePath(Fixed, AAnyShare, AShares, Real, Err, Through, Folder, AVisited) then
+  if not ResolvePath(Fixed, AAnyShare, AShares, Real, Err, Through, Folder, AVisited,
+    ANamed) then
     Exit;
   AReal := Slashed(Real);
   Result := AReal <> '';
@@ -583,13 +615,20 @@ type
     Shares: TStringArray;
   end;
 
+{ APath without the separators it ends in, but for a root's. }
+function CutSeparators(const APath: string): string;
+begin
+  Result := APath;
+  while (Length(Result) > 1) and IsSep(Result[Length(Result)]) do
+    SetLength(Result, Length(Result) - 1);
+end;
+
 { APatterns resolved, with no share asked but, without AAnyShare, those of
   AShares: a pattern on or leading to another leads nowhere. }
 function ScopeOf(const APatterns: TStringArray; AAnyShare: boolean;
   const AShares: TStringArray): TPathScope;
 var
   Visited: TStringList;
-  Named, Through: string;
   i: integer;
 begin
   Result := Default(TPathScope);
@@ -600,11 +639,10 @@ begin
       with Result.Entries[i] do
       begin
         ReadOnly := ExtSplitPathEntry(APatterns[i], Pattern);
-        if not SplitPattern(Pattern, AAnyShare, AShares, Real, Wild, Visited) then
+        if not SplitPattern(Pattern, AAnyShare, AShares, Real, Wild, Visited, @Named) then
           Real := '';
-        Named := '';
-        if not HasWild(Pattern) then
-          Named := NamedPath(Trim(Pattern), AAnyShare, AShares, Through, Visited);
+        if (Wild <> '') or NamesFolder(CutSeparators(Trim(Pattern))) then
+          Named := '';
         if Named <> '' then
           Named := Slashed(Named);
       end;
@@ -614,11 +652,12 @@ begin
   end;
 end;
 
-{ ExtPathsLead of AScope. }
+{ AScope as it is kept with the grant, '' for one of no paths: where each
+  leads, the entry each names, which may be a link, and the shares. }
 function LeadOf(const AScope: TPathScope): string;
 var
   Lead: TJSONObject;
-  Paths, Shares: TJSONArray;
+  Paths, Names, Shares: TJSONArray;
   Entry: TScopeEntry;
   Share: string;
 begin
@@ -626,11 +665,15 @@ begin
   if Length(AScope.Entries) = 0 then
     Exit;
   Paths := TJSONArray.Create;
+  Names := TJSONArray.Create;
   Shares := TJSONArray.Create;
-  Lead := TJSONObject.Create(['paths', Paths, 'shares', Shares]);
+  Lead := TJSONObject.Create(['paths', Paths, 'names', Names, 'shares', Shares]);
   try
     for Entry in AScope.Entries do
+    begin
       Paths.Add(Entry.Real);
+      Names.Add(Entry.Named);
+    end;
     for Share in AScope.Shares do
       Shares.Add(Share);
     Result := Lead.AsJSON;
@@ -664,11 +707,6 @@ begin
   finally
     Data.Free;
   end;
-end;
-
-function ExtPathsLead(const APatterns: TStringArray): string;
-begin
-  Result := LeadOf(ScopeOf(APatterns, True, nil));
 end;
 
 function ExtPathsLeadStill(const APatterns: TStringArray; const ALead: string): boolean;
@@ -1201,7 +1239,7 @@ end;
   looked at. A pattern on another covers none of them, but may be a git
   directory named apart from its work tree, which is not looked at
   there: it is warned of all the same. }
-function ExtPathsRunPrograms(const APatterns: TStringArray): boolean;
+function RunsPrograms(const AScope: TPathScope; const AHome: TStringArray): boolean;
 const
   { What git and the shells read as they start, under the home folder. }
   Files: array[0..10] of string = ('.gitconfig', '.config/git/config', '.profile',
@@ -1210,9 +1248,9 @@ const
   { And a folder fish reads every .fish of. }
   FishSnippets = '~/.config/fish/conf.d';
 var
-  Entry, Pattern, Name, Real, Wild, Unc: string;
-  Home: TStringArray;
-  Scope: TPathScope;
+  Entry: TScopeEntry;
+  Name, Real, Git: string;
+  Fish: TPathScope;
 
   { The real path of APath, of the home folder; False for one that a link
     leads to another share, which is not asked. }
@@ -1221,42 +1259,119 @@ var
     Err, Through: string;
     Folder: boolean;
   begin
-    Result := ResolvePath(APath, False, Home, Real, Err, Through, Folder);
+    Result := ResolvePath(APath, False, AHome, Real, Err, Through, Folder);
+  end;
+
+  function Elsewhere(const APath: string): boolean;
+  var
+    Share: string;
+  begin
+    Share := UncRoot(APath);
+    Result := (Share <> '') and not SameText(Share, AHome[0]);
   end;
 
 begin
-  Home := [UncRoot(ExpandHome('~'))];
-  for Entry in APatterns do
+  Fish := ScopeOf([FishSnippets], False, AHome);
+  for Entry in AScope.Entries do
   begin
-    if ExtSplitPathEntry(Entry, Pattern) then
+    if Entry.ReadOnly then
       Continue;
-    Unc := UncRoot(ExpandHome(Pattern));
-    if (Unc <> '') and not SameText(Unc, UncRoot(ExpandHome('~'))) then
+    if Elsewhere(ExpandHome(Trim(Entry.Pattern))) or Elsewhere(Entry.Real) then
       Exit(True);
     {$IFDEF WINDOWS}
     { Nor is one that a link leads to a share. }
-    if not SplitPattern(Pattern, False, Home, Real, Wild) then
+    if Entry.Real = '' then
       Exit(True);
     {$ENDIF}
-    if HasGitPart(Pattern) or
-      SplitPattern(Pattern, False, Home, Real, Wild) and
-      (GitDirOf(Real) <> '') and HasPart(Pattern, ExtractFileName(GitDirOf(Real)),
-      NameIgnoresCase(GitDirOf(Real), CaseOf(Real))) then
+    if HasGitPart(Entry.Pattern) then
+      Exit(True);
+    if Entry.Real = '' then
+      Continue;
+    Git := GitDirOf(Entry.Real);
+    if (Git <> '') and HasPart(Entry.Pattern, ExtractFileName(Git),
+      NameIgnoresCase(Git, CaseOf(Entry.Real))) then
+      Exit(True);
+    { One in it, by whatever name, or one that takes its files. }
+    if InScope(Fish, Entry.Real, True) then
       Exit(True);
   end;
-  { One in it, by whatever name, or one that takes its files. }
-  for Entry in APatterns do
-    if not ExtSplitPathEntry(Entry, Pattern) and
-      SplitPattern(Pattern, False, Home, Real, Wild) and
-      InScope(ScopeOf([FishSnippets], False, Home), Real, True) then
-      Exit(True);
-  Scope := ScopeOf(APatterns, False, Home);
-  if OwnPath(FishSnippets + '/gittan.fish') and InScope(Scope, Real, True) then
+  if OwnPath(FishSnippets + '/gittan.fish') and InScope(AScope, Real, True) then
     Exit(True);
   for Name in Files do
-    if OwnPath('~/' + Name) and InScope(Scope, Real, True) then
+    if OwnPath('~/' + Name) and InScope(AScope, Real, True) then
       Exit(True);
   Result := False;
+end;
+
+{ The share the home folder is on, '' for none. }
+function HomeShare: TStringArray;
+begin
+  Result := [UncRoot(ExpandHome('~'))];
+end;
+
+function ExtPathsRunPrograms(const APatterns: TStringArray): boolean;
+begin
+  Result := RunsPrograms(ScopeOf(APatterns, False, HomeShare), HomeShare);
+end;
+
+function HasShare(const AList: TStringArray; const AShare: string): boolean;
+var
+  Share: string;
+begin
+  for Share in AList do
+    if SameText(Share, AShare) then
+      Exit(True);
+  Result := False;
+end;
+
+function ExtPathsAsk(const APatterns, AShares: TStringArray): TExtPathsAsked;
+var
+  Scope: TPathScope;
+  Entry: TScopeEntry;
+  Told: TStringArray;
+  Share: string;
+begin
+  Result := Default(TExtPathsAsked);
+  Scope := ScopeOf(APatterns, False, Concat(HomeShare, AShares));
+  Result.Lead := LeadOf(Scope);
+  Result.Shares := Scope.Shares;
+  Result.Runs := RunsPrograms(Scope, HomeShare);
+  Told := HomeShare;
+  for Entry in Scope.Entries do
+  begin
+    Result.Reals := Concat(Result.Reals, [Entry.Real]);
+    Result.Names := Concat(Result.Names, [Entry.Named]);
+    Told := Concat(Told, [UncRoot(ExpandHome(Trim(Entry.Pattern)))]);
+  end;
+  for Share in Scope.Shares do
+    if not HasShare(Told, Share) then
+      Result.LedTo := Concat(Result.LedTo, [Share]);
+end;
+
+function ExtPathsAsAsked(const AAsked, ANow: TExtPathsAsked): boolean;
+
+  { One not looked at, as it is on a share, is there now. }
+  function Same(const AWas, AIs: TStringArray): boolean;
+  var
+    i: integer;
+  begin
+    if Length(AWas) <> Length(AIs) then
+      Exit(False);
+    for i := 0 to High(AWas) do
+      if (AWas[i] <> AIs[i]) and ((AWas[i] <> '') or (UncRoot(AIs[i]) = '')) then
+        Exit(False);
+    Result := True;
+  end;
+
+var
+  Share: string;
+begin
+  Result := Same(AAsked.Reals, ANow.Reals) and Same(AAsked.Names, ANow.Names) and
+    (AAsked.Runs or not ANow.Runs);
+  if Result then
+    for Share in ANow.Shares do
+      if not HasShare(AAsked.Shares, Share) then
+        Exit(False);
 end;
 
 { ---------------------------------------------------------------------------
