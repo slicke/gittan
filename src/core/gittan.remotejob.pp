@@ -48,7 +48,8 @@ type
     taken it. One left (Leave) is ended once it has been silent for long. }
   TGittanRemoteJob = class(TGittanJob)
   private
-    FRoot, FArg, FRemote, FPath, FBranch, FPullRef, FPending, FPlanned, FCheckout: string;
+    FRoot, FArg, FRemote, FPath, FBranch, FPullRef, FPending, FPlanned, FCheckout,
+      FRecorded: string;
     FKind: TGittanRemoteKind;
     FMode: TGittanPullMode;
     FSubmoduleError, FSubmodulePending, FSubmodulesSkipped, FSubmodulesStale,
@@ -129,6 +130,10 @@ type
       kept, to tell what has come since (MergeLatePending). Set before
       Start. }
     property Planned: string read FPlanned write FPlanned;
+    {** For a submodule update the user asked for, what the index recorded
+      when it was looked at for the question
+      (TGittanRepo.RecordedGitlinks); set before Start. }
+    property Recorded: string read FRecorded write FRecorded;
     {** For a pull, what it is of: the branch checked out, or #1 and the
       commit's short id for a detached HEAD, as the user saw it when the
       pull was asked for; set before Start. With another checked out by
@@ -491,7 +496,7 @@ begin
             end
             else
             begin
-              FOk := Repo.UpdateSubmodules(FArg);
+              FOk := Repo.UpdateSubmodules(FArg, FRecorded);
               if FOk and (FPlanned <> '') then
                 FSubmodulePending := Repo.PendingAfterUpdate(FPlanned, FArg);
             end;

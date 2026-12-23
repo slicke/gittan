@@ -176,6 +176,9 @@ end;
 procedure TReviewsTest.TestMapLineWithoutDiff;
 begin
   AssertEquals(7, MapLine('', 7));
+  AssertEquals('a binary one has no lines', 0, MapLine('diff --git a/f b/f'#10'index 1..2 100644'#10 +
+    'Binary files a/f and b/f differ'#10, 7));
+  AssertEquals('a line that says so', 7, MapLine('@@ -9 +9 @@'#10'-Binary files a and b differ'#10'+x'#10, 7));
 end;
 
 const
@@ -624,6 +627,8 @@ begin
   P := CommentParts('```a`b'#10'<details>'#10'x c```');
   AssertEquals('a block ends its paragraph', 3, Length(P));
   AssertTrue(P[1].Kind = cpDetails);
+  P := CommentParts('```a`b'#10'    <details>literal'#10'c```');
+  AssertEquals('one set in by four is text', 1, Length(P));
   P := CommentParts('one ``a'#10#10'x <details>b`` two');
   AssertEquals('and so does a blank line', 3, Length(P));
 end;

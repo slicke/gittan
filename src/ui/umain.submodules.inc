@@ -811,7 +811,7 @@ end;
 procedure TRepoFrame.UpdateSubmodulesAsk(const APath, AAsked: string);
 var
   Moved, Nested: TStringList;
-  List, Path, Hash: string;
+  List, Path, Hash, Recorded: string;
   i, Index: integer;
   Seen: boolean;
 begin
@@ -822,6 +822,8 @@ begin
     Exit;
   end;
   List := '';
+  { Before the look: what is staged after it is not what is asked about. }
+  Recorded := FRepo.RecordedGitlinks;
   Moved := TStringList.Create;
   Nested := TStringList.Create;
   try
@@ -875,6 +877,7 @@ begin
   { Unless another waits already, which StartRemote then refuses this for. }
   if not FPendingRemote then
     FSubAsked := List;
+  FSubRecorded := Recorded;
   StartRemote(rkSubmoduleUpdate, pmAuto, APath);
 end;
 

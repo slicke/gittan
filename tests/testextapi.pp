@@ -757,14 +757,15 @@ begin
   ForceDirectories(FDir + '/two');
   AssertEquals(0, fpSymlink(PChar(FDir + '/one'), PChar(Link)));
   Ext := Load('lead', 'var said = "";', AllPerms + [epFs], TStringArray.Create(Link));
-  EvalIn(Ext^.Ctx, 'Gittan.fs.writeText("' + Link + '/a", "x").then(function () { said = "ok"; }, ' +
+  EvalIn(Ext^.Ctx, 'Gittan.fs.writeText("' + string(StringToJSONString(Link + '/a')) +
+    '", "x").then(function () { said = "ok"; }, ' +
     'function (e) { said = e.message; })');
   WaitFor(Ext^.Ctx, 'said');
   AssertEquals('ok', EvalIn(Ext^.Ctx, 'said'));
   AssertEquals(0, fpUnlink(PChar(Link)));
   AssertEquals(0, fpSymlink(PChar(FDir + '/two'), PChar(Link)));
-  EvalIn(Ext^.Ctx, 'said = ""; Gittan.fs.writeText("' + Link +
-    '/a", "x").then(function () { said = "ok"; }, function (e) { said = e.message; })');
+  EvalIn(Ext^.Ctx, 'said = ""; Gittan.fs.writeText("' + string(StringToJSONString(Link + '/a')) +
+    '", "x").then(function () { said = "ok"; }, function (e) { said = e.message; })');
   WaitFor(Ext^.Ctx, 'said');
   AssertTrue(EvalIn(Ext^.Ctx, 'said'), Pos('leads elsewhere', EvalIn(Ext^.Ctx, 'said')) > 0);
   AssertFalse('not written', FileExists(FDir + '/two/a'));

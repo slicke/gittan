@@ -88,6 +88,9 @@ type
     procedure TestRemoteUrlSetMeanwhile;
     procedure TestHeadUnreadKeepsPlan;
     procedure TestPullChecksCheckoutLast;
+    procedure TestPullSwitchedAfter;
+    procedure TestUpdateRestaged;
+    procedure TestAddedNestedUnread;
     procedure TestHookAndSetUpFail;
     procedure TestCheckedOutWithoutUrl;
     procedure TestAddedHookKeptBesideNested;
@@ -1526,6 +1529,158 @@ begin
     AssertEquals('left as it was', Before, HeadOf(Clone));
     AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged, 'other'));
     AssertEquals('pulled', HeadOf(Super), HeadOf(Clone));
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the git run between is a shell script');
+end;
+{$ENDIF}
+
+{ Another branch is checked out as git pull ends: its submodules are not
+  taken for the pull's, and none is checked out nor kept to be. }
+procedure TSubmodulesTest.TestPullSwitchedAfter;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Wrap, Real, Old: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  Real := FileSearch('git', GetEnvironmentVariable('PATH'));
+  Wrap := IncludeTrailingPathDelimiter(FDir) + 'wrap';
+  UpLib := NewUp('uplib');
+  MakeClone(UpLib, Super, Clone);
+  Git(Clone, ['checkout', '-q', '-b', 'other']);
+  Git(Clone, ['submodule', 'add', '-q', UpLib, 'extra']);
+  Git(Clone, ['commit', '-q', '-m', 'add extra']);
+  Git(Clone, ['checkout', '-q', '-']);
+  Git(Clone, ['submodule', 'deinit', '-q', '-f', '--all']);
+  Git(Clone, ['submodule', 'update', '-q', '--init', 'lib']);
+  RemoveTree(Clone + '/extra');
+  RemoveTree(Clone + '/.git/modules/extra');
+  CommitFile(UpLib, 'b.txt', 'second');
+  Git(Super + '/lib', ['pull', '-q']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'move lib']);
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    Add('case " $* " in *" pull "*) "' + Real + '" "$@"; r=$?');
+    Add('  "' + Real + '" -C "' + Clone + '" switch -q other; exit $r ;; esac');
+    Add('exec "' + Real + '" "$@"');
+    SaveToFile(Wrap);
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Wrap, &755));
+  Old := GitExe;
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    SetGitExe(Wrap);
+    try
+      AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged, Repo.CheckedOut));
+    finally
+      SetGitExe(Old);
+    end;
+    AssertEquals('switched', 'other', Repo.CheckedOut);
+    AssertTrue(Repo.SubmoduleError, Pos('another branch was checked out', Repo.SubmoduleError) > 0);
+    AssertEquals('nothing to go on with', '', Repo.SubmodulePending);
+    AssertFalse('not checked out', FileExists(Clone + '/extra/a.txt'));
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the git run between is a shell script');
+end;
+{$ENDIF}
+
+{ Another commit of lib is staged after the user was asked: the update,
+  which would take it there unasked, is refused. }
+procedure TSubmodulesTest.TestUpdateRestaged;
+var
+  UpLib, Super, Clone, Was, Recorded: string;
+  Repo: TGittanRepo;
+begin
+  AllowFileTransport;
+  UpLib := NewUp('uplib');
+  MakeClone(UpLib, Super, Clone);
+  Was := HeadOf(Clone + PathDelim + 'lib');
+  CommitFile(UpLib, 'b.txt', 'second');
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    Recorded := Repo.RecordedGitlinks;
+    AssertTrue('read', Pos(Was, Recorded) > 0);
+    Git(Clone, ['update-index', '--cacheinfo', '160000,' + HeadOf(UpLib) + ',lib']);
+    AssertFalse('refused', Repo.UpdateSubmodules('lib', Recorded));
+    AssertTrue(Repo.Error, Pos('another commit has been staged', Repo.Error) > 0);
+    AssertEquals('left', Was, HeadOf(Clone + PathDelim + 'lib'));
+    AssertTrue(Repo.Error, Repo.UpdateSubmodules('lib', Repo.RecordedGitlinks));
+    AssertEquals('moved', HeadOf(UpLib), HeadOf(Clone + PathDelim + 'lib'));
+  finally
+    Repo.Free;
+  end;
+end;
+
+{ What lib records for the one in it cannot be read after its hook failed:
+  that is not told of as a move of the user's, and lib is kept to be gone
+  on with. }
+procedure TSubmodulesTest.TestAddedNestedUnread;
+{$IFDEF UNIX}
+var
+  UpN, UpLib, Super, Clone, Templ, Wrap, Real, Old: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  Real := FileSearch('git', GetEnvironmentVariable('PATH'));
+  Wrap := IncludeTrailingPathDelimiter(FDir) + 'wrap';
+  UpN := NewUp('upn');
+  UpLib := NewUp('uplib');
+  Git(UpLib, ['submodule', 'add', '-q', UpN, 'nested']);
+  Git(UpLib, ['commit', '-q', '-m', 'add nested']);
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Templ := IncludeTrailingPathDelimiter(FDir) + 'templ';
+  PutHook(Templ + '/hooks', 'case "$PWD" in */lib) exit 1;; esac');
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    Add('case " $* " in *" ls-files "*" nested "*) exit 128 ;; esac');
+    Add('exec "' + Real + '" "$@"');
+    SaveToFile(Wrap);
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Wrap, &755));
+  Old := GitExe;
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    SetTestVariable('GIT_TEMPLATE_DIR', Templ);
+    SetGitExe(Wrap);
+    try
+      AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    finally
+      SetGitExe(Old);
+      UnsetTestVariable('GIT_TEMPLATE_DIR');
+    end;
+    AssertTrue('the hook failed it', Repo.SubmoduleError <> '');
+    AssertEquals('no move of the user''s', '', Repo.SubmodulesStale);
+    AssertTrue('kept', Repo.SubmodulePending <> '');
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
+    AssertTrue('nested', FileExists(Clone + '/lib/nested/a.txt'));
+    AssertEquals('all done', '', Repo.SubmodulePending);
   finally
     Repo.Free;
   end;

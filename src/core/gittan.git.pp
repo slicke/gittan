@@ -335,6 +335,8 @@ type
     FError, FCommitNote: string;
     { Why the submodules a pull moved could not be updated after it, and
       what is left to do (AddPending). }
+    { The branch a pull is of while it runs, '' for none. }
+    FPullOf: string;
     FSubmoduleError, FSubmodulePending, FSubmodulesSkipped, FSubmodulesStale,
       FSubmodulesNotRedone: string;
     FPushedBranch: string;
@@ -409,6 +411,8 @@ type
     function RefGroups(const AGroups: array of string; const ALists: array of TStrings;
       AFullName: boolean): boolean;
     procedure AddPending(AKind: char; const ARel, APath, AHash, ATarget: string);
+    { Whether another branch is checked out than the one being pulled. }
+    function SwitchedSince: boolean;
     procedure AddPendingAs(AKind: char; const ARel, APath, AHash, ATarget,
       AIdentity: string);
     function NoteSkipped(const ARel: string; AOnly: TStrings; ADepth: integer;
@@ -878,8 +882,14 @@ type
     {** Initializes and checks out the submodules at the commits the
       repository records, theirs too (`git submodule update --init
       --recursive`), or the one at APath alone (several with #0 between
-      them); what a submodule lacks is fetched. Goes to the network. }
-    function UpdateSubmodules(const APath: string): boolean;
+      them); what a submodule lacks is fetched. Goes to the network.
+      With ARecorded (RecordedGitlinks) none is updated once the index
+      records others than when that was read: the question before it was
+      of those. }
+    function UpdateSubmodules(const APath: string; const ARecorded: string = ''): boolean;
+    {** The commits the index records for the submodules, as a text to
+      compare; '' when it cannot be read or has none. }
+    function RecordedGitlinks: string;
     {** Copies the URLs .gitmodules gives into the config and into the
       submodules' own remotes (`git submodule sync --recursive`), for
       every submodule or the one at APath alone. }
@@ -7747,14 +7757,12 @@ begin
   end;
 end;
 
-{ ReadRecorded's commit, '' also when it could not be read. }
-function RecordedCommit(const ARoot, APath: string): string;
-begin
-  ReadRecorded(ARoot, APath, Result);
-end;
-
 const
   SubmodulesUnread = 'git could not read the submodules.';
+  SubmodulesOther = 'The submodules were not updated, as another branch was checked out while ' +
+    'the pull ran.';
+  SubmodulesRestaged = 'The submodules were not updated, as another commit has been staged for ' +
+    'one of them since you asked. Update again to go by that.';
   SubmoduleRemapped = 'The submodule %s was not checked out: .gitmodules says something else ' +
     'about it in the work tree than in the commit checked out. Put it back as in the commit, ' +
     'or update the submodule on its own to go by the change.';
@@ -8195,7 +8203,7 @@ var
   AtRecorded, Hashes, Known, Recorded, KnownAfter, RecordedAfter, InHead, HeadHashes: TStringList;
   Items: TSubmoduleStatuses;
   HadModules, HasSubmodules, LinksRead, HeadRead, Clashed: boolean;
-  Err, Why: string;
+  Err, Why, Was: string;
 
   { Those the pull recorded another commit for, checked out where they were
     before it, which another program has put back in the index since: that
@@ -8258,12 +8266,21 @@ begin
       TakeAtRecorded(Items, AtRecorded, Hashes);
     HeadRead := HasSubmodules and HeadGitlinks(FRoot, InHead, HeadHashes);
     { Right before it: what was read above may have taken long. }
-    if (ACheckout <> '') and (CheckedOut <> ACheckout) then
+    Was := CheckedOut;
+    if (ACheckout <> '') and (Was <> ACheckout) then
     begin
       FError := 'Not pulled: another branch is checked out than the one the pull was asked for.';
       Exit(False);
     end;
+    { With no branch the commit is told, which a pull changes. }
+    if Copy(Was, 1, 1) <> #1 then
+      FPullOf := Was;
     Result := PullOnly(AMode, ADiverged, Clashed);
+    if (Result or Clashed) and (HadModules or HasModules(FRoot)) and SwitchedSince then
+    begin
+      FSubmoduleError := SubmodulesOther;
+      Exit;
+    end;
     if not (Result or Clashed) or not HasModules(FRoot) then
       Exit;
     if LinksRead and IndexGitlinks(FRoot, KnownAfter, RecordedAfter) and
@@ -8302,6 +8319,7 @@ begin
     end;
     NotePutBack;
   finally
+    FPullOf := '';
     HeadHashes.Free;
     InHead.Free;
     RecordedAfter.Free;
@@ -8338,7 +8356,7 @@ var
   Dir, Recorded, Err: string;
   i, k: integer;
   InHead, HeadHashes: TStringList;
-  HeadRead: boolean;
+  HeadRead, AllRead: boolean;
 
   function HeadTarget(const APath: string): string;
   var
@@ -8366,7 +8384,15 @@ begin
   try
     InHead.CaseSensitive := True;
     HeadRead := HeadGitlinks(Dir, InHead, HeadHashes);
-    if not ReadSubmodules(Dir, Items, KnownAfter, Err) or not HeadRead then
+    AllRead := ReadSubmodules(Dir, Items, KnownAfter, Err) and HeadRead;
+    { What was read is another branch's when one was checked out by now:
+      none of it is the pull's. }
+    if (ARel = '') and SwitchedSince then
+    begin
+      FError := SubmodulesOther;
+      Exit(False);
+    end;
+    if not AllRead then
     begin
       if Err = '' then
         Err := SubmodulesUnread;
@@ -8707,7 +8733,12 @@ begin
       Rel := JoinRel(ARel, Item.Path);
       Target := ATarget;
       if (Target = '') and (Item.Mark = '+') then
-        Target := RecordedCommit(Dir, Item.Path);
+        if not ReadRecorded(Dir, Item.Path, Target) then
+        begin
+          FError := SubmodulesUnread;
+          Result := False;
+          Continue;
+        end;
       Left := Item.Mark = '-';
       if (Item.Mark = '+') and not LeftAlone(SubmoduleDir(Rel), Target, Left) then
       begin
@@ -9240,7 +9271,7 @@ var
   Known, InHead, HeadHashes: TStringList;
   Items: TSubmoduleStatuses;
   Item: TSubmoduleStatus;
-  Dir, Rel, Err, Target: string;
+  Dir, Rel, Err, Target, Recorded: string;
   k: integer;
 begin
   Dir := SubmoduleDir(ARel);
@@ -9270,7 +9301,10 @@ begin
           Target := HeadHashes[k]
         else
           Target := '';
-        if (Target = '') or (RecordedCommit(Dir, Item.Path) <> Target) then
+        { Not read is not another: the caller keeps the one they are in. }
+        if not ReadRecorded(Dir, Item.Path, Recorded) then
+          Exit(False);
+        if (Target = '') or (Recorded <> Target) then
         begin
           AddPath(FSubmodulesStale, Rel);
           Continue;
@@ -10773,7 +10807,25 @@ end;
   ---------------------------------------------------------------------------
   An update and an add clone and fetch, so they run as a fetch does,
   with RemoteEnvironment; a sync only writes the config. }
-function TGittanRepo.UpdateSubmodules(const APath: string): boolean;
+function TGittanRepo.RecordedGitlinks: string;
+var
+  Known, Hashes: TStringList;
+  i: integer;
+begin
+  Result := '';
+  Known := TStringList.Create;
+  Hashes := TStringList.Create;
+  try
+    if IndexGitlinks(FRoot, Known, Hashes) then
+      for i := 0 to Known.Count - 1 do
+        Result := Result + Known[i] + #0 + Hashes[i] + #0;
+  finally
+    Hashes.Free;
+    Known.Free;
+  end;
+end;
+
+function TGittanRepo.UpdateSubmodules(const APath: string; const ARecorded: string): boolean;
 var
   Args: TStringArray;
   Only: TStringList;
@@ -10781,6 +10833,11 @@ begin
   FSubmodulesSkipped := '';
   FSubmodulesStale := '';
   FSubmodulesNotRedone := '';
+  if (ARecorded <> '') and (RecordedGitlinks <> ARecorded) then
+  begin
+    FError := SubmodulesRestaged;
+    Exit(False);
+  end;
   { Several paths, with #0 between them, which no path has (a line
     break it may): the ones left behind, and not the ones never
     checked out, which every submodule would clone. Taken as they are:
@@ -13364,6 +13421,11 @@ begin
     else
       Result := '';
   end;
+end;
+
+function TGittanRepo.SwitchedSince: boolean;
+begin
+  Result := (FPullOf <> '') and (CheckedOut <> FPullOf);
 end;
 
 function TGittanRepo.CheckedOut: string;

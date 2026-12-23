@@ -589,6 +589,12 @@ begin
     'const { /*/ permissions } = Gittan; */ x } = y; if (permissions.has("net")) Gittan.net.fetch(u);', []));
   AssertEquals('a brace in a comment in the binding', '', ExtUnaskedUses(
     'const { /* } */ permissions } = Gittan; if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('a name in quotes', '', ExtUnaskedUses(
+    'const {"permissions": permissions} = Gittan; if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('in single ones', '', ExtUnaskedUses(
+    'const {''permissions'' : permissions} = Gittan; if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('by another name', 'Gittan.net needs net', ExtUnaskedUses(
+    'const {"permissions": p} = Gittan; if (permissions.has("net")) Gittan.net.fetch(u);', []));
   AssertEquals('an address in a string is no comment', '', ExtUnaskedUses(
     'const url = "https://example.com"; const {permissions} = Gittan;' + LineEnding +
     'if (permissions.has("net")) Gittan.net.fetch(url);', []));

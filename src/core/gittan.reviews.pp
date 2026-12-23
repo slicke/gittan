@@ -246,6 +246,9 @@ begin
     Parts.StrictDelimiter := True;
     for i := 0 to Lines.Count - 1 do
     begin
+      { Of a binary file, UTF-16 too, git tells that it differs alone. }
+      if Copy(Lines[i], 1, Length('Binary files ')) = 'Binary files ' then
+        Exit(0);
       if Copy(Lines[i], 1, 3) <> '@@ ' then
         Continue;
       Parts.DelimitedText := Lines[i];
@@ -976,7 +979,10 @@ begin
     if FencedLine(ALines[k], Ahead) or Ahead.Begins then
       Exit;
     Rest := TrimLeft(Ahead.Rest);
-    if (Rest = '') or HeadingOrRule(Rest) or BeginsBlock(Rest) then
+    { Set in by four columns it is text of the paragraph, whatever it
+      looks like. }
+    if (Rest = '') or (IndentOf(Ahead.Rest, Rest) < 4) and
+      (HeadingOrRule(Rest) or BeginsBlock(Rest)) then
       Exit;
     if TicksFrom(ALines[k], 1, ATicks) > 0 then
       Exit(True);

@@ -1062,8 +1062,6 @@ begin
   end;
 end;
 
-{ A * in the name of a folder on the disk is no wildcard: a link of
-  @paths that leads to a*b does not take axb along. }
 { A pattern through a link is good for where it led when it was allowed. }
 procedure TExtFsTest.TestLeadsElsewhere;
 {$IFDEF UNIX}
@@ -1113,6 +1111,8 @@ begin
   Refused([P('in')], 'mkdir', P('in/.git'));
 end;
 
+{ A * in the name of a folder on the disk is no wildcard: a link of
+  @paths that leads to a*b does not take axb along. }
 procedure TExtFsTest.TestWildInFolderName;
 begin
   {$IFDEF UNIX}

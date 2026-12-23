@@ -1375,8 +1375,8 @@ type
     FCatchUpShown: string;
     { What UpdateSubmodulesAsk told of last, '' for nothing: the question
       the user said yes to, when its update waits for the background
-      fetch. }
-    FSubAsked: string;
+      fetch; and what the index recorded for the submodules as it looked. }
+    FSubAsked, FSubRecorded: string;
     { Git LFS locks (umain.lfslocks.inc): whether git-lfs is installed,
       as the check found, the files that may be locked, as it read
       them (sorted), the locks the job last read,

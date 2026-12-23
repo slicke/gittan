@@ -119,6 +119,8 @@ begin
   { Of a pull, to tell what came after it (LeftRemoteJobDone). }
   if (AKind = rkPull) or (AKind = rkSubmoduleUpdate) and (APending = '') then
     FRemoteJob.Planned := FPullSubPending;
+  if (AKind = rkSubmoduleUpdate) and (APending = '') then
+    FRemoteJob.Recorded := FSubRecorded;
   { What the user asks to pull, which the job checks is still there. }
   if AKind = rkPull then
     FRemoteJob.Checkout := CheckoutName;
@@ -1391,8 +1393,11 @@ var
   Wait: integer;
 begin
   { Not between two commits of Commit All either, as no fetch of the
-    user's starts then: the timer tries again after it. }
-  if (FRepo.Root = '') or (FAutoFetchJob <> nil) or (FRemoteJob <> nil) or FComposing then
+    user's starts then: the timer tries again after it. Nor before an
+    update of submodules that waited for the last one has run: what is
+    asked for during this one would take its place. }
+  if (FRepo.Root = '') or (FAutoFetchJob <> nil) or (FRemoteJob <> nil) or FComposing or
+    FPendingSubQueued then
     Exit;
   if not AForce then
   begin

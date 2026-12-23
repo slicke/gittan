@@ -932,24 +932,31 @@ var
         AStart := Min(PastBlanks(ASource, AStart, APast), AEnd);
     end;
 
-    function Name: boolean;
+    { In quotes it is the property's name alone, with a ":" after it. }
+    function Name(AProperty: boolean): boolean;
     const
       Wanted = 'permissions';
+    var
+      Quote: string;
     begin
       SkipBlank;
-      Result := (AStart + Length(Wanted) <= AEnd) and
-        (CompareByte(ASource[AStart], Wanted[1], Length(Wanted)) = 0);
+      Quote := '';
+      if AProperty and (AStart < AEnd) and (ASource[AStart] in ['"', '''']) then
+        Quote := ASource[AStart];
+      Result := (AStart + Length(Wanted) + 2 * Length(Quote) <= AEnd) and
+        (Copy(ASource, AStart, Length(Wanted) + 2 * Length(Quote)) = Quote + Wanted + Quote);
       if Result then
-        Inc(AStart, Length(Wanted));
+        Inc(AStart, Length(Wanted) + 2 * Length(Quote));
       SkipBlank;
+      Result := Result and ((Quote = '') or (AStart < AEnd) and (ASource[AStart] = ':'));
     end;
 
   begin
-    Result := Name;
+    Result := Name(True);
     if Result and (AStart < AEnd) and (ASource[AStart] = ':') then
     begin
       Inc(AStart);
-      Result := Name;
+      Result := Name(False);
     end;
     Result := Result and ((AStart = AEnd) or (ASource[AStart] = '='));
   end;
