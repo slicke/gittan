@@ -3,534 +3,195 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Gittan — Git Tree Analyzer &amp; Navigator</title>
-<meta name="description" content="Gittan, the Git Tree Analyzer &amp; Navigator, is a native git client built around the diff: see what you changed, who last changed each line and how the code got the way it is, then commit, pull, push, merge, rebase, stash and resolve conflicts. macOS, Windows and Linux, and more.">
+<title>Gittan, a native git client built around the diff</title>
+<meta name="description" content="A free, native git client for macOS, Windows and Linux. Read what you changed, plan the commits, and see how each line got there.">
 <link rel="canonical" href="https://gittan.app/">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f4f6f9" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#141a26" media="(prefers-color-scheme: dark)">
-<meta property="og:title" content="Gittan — Git Tree Analyzer &amp; Navigator">
-<meta property="og:description" content="See what you changed, who wrote each line and how the code got here. Then commit, sync and merge. macOS, Windows and Linux, and more.">
+<meta name="theme-color" content="#f0a01c" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#d98a0c" media="(prefers-color-scheme: dark)">
+<meta property="og:title" content="Gittan, a native git client built around the diff">
+<meta property="og:description" content="A free, native git client for macOS, Windows and Linux. Read what you changed, plan the commits, and see how each line got there.">
 <meta property="og:image" content="https://gittan.app/assets/social.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Gittan: Wonder what changed, struck through as a deleted line, over Understand every change as an added line; a free, native git client built around the diff, for macOS, Windows and Linux">
+<meta property="og:image:alt" content="Gittan: a reindeer with git branches for antlers, looking over the app's window">
 <meta property="og:url" content="https://gittan.app/">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
 <link rel="apple-touch-icon" href="assets/icon-256.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Afacad:wght@400;600&family=Varela+Round&display=swap">
-<link rel="preload" as="image" type="image/avif" href="assets/shots/unified-dark.avif" media="(prefers-color-scheme: dark)">
-<link rel="preload" as="image" type="image/avif" href="assets/shots/unified-light.avif" media="(prefers-color-scheme: light)">
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "SoftwareApplication",
-  "name": "Gittan",
-  "alternateName": "Git Tree Analyzer & Navigator",
-  "applicationCategory": "DeveloperApplication",
-  "operatingSystem": "macOS, Windows, Linux, Haiku, FreeBSD",
-  "url": "https://gittan.app/",
-  "downloadUrl": "https://github.com/slicke/gittan/releases/latest",
-  "image": "https://gittan.app/assets/shots/unified-dark.png",
-  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
-}
-</script>
+<link rel="preload" as="font" type="font/woff2" href="assets/familjen-grotesk.woff2" crossorigin>
 <script>
-  // Before the first paint: the theme someone picked, and whether script runs.
   (function () {
-    var d = document.documentElement, t = null;
-    d.classList.add('js');
+    var t = null;
     try { t = localStorage.getItem('theme'); } catch (e) {}
-    if (t === 'light' || t === 'dark') d.setAttribute('data-theme', t);
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
   })();
 </script>
-<link rel="stylesheet" href="assets/site.css?v=20261109">
+<link rel="stylesheet" href="assets/site.css?v=2.0">
+<script type="application/ld+json">
+{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Gittan", "alternateName": "Git Tree Analyzer & Navigator", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows, Linux, Haiku, FreeBSD", "url": "https://gittan.app/", "downloadUrl": "https://github.com/slicke/gittan/releases/latest", "image": "https://gittan.app/assets/shots/unified-light.png", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}
+</script>
 </head>
-<body data-entrance="aperture">
-<header class="bar">
-  <div class="wrap">
-    <a class="brand" href="#"><img src="assets/icon-64.png" alt="" width="26" height="26"><picture class="name"><source srcset="assets/name-dark.svg" media="(prefers-color-scheme: dark)" data-dark><img src="assets/name-light.svg" alt="Gittan" width="52" height="20"></picture></a>
-    <nav class="sections" aria-label="Sections">
-      <a href="#unique">Only here</a>
-      <a href="#tour">Tour</a>
-      <a href="#workflow">Workflow</a>
-      <a href="features.html#new">What&#39;s new</a>
-      <div class="has-sub">
-        <a href="features.html">All features</a>
-        <button class="sub-toggle" type="button" aria-expanded="false" aria-controls="sub-features" aria-label="More sections of All features"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
-        <div class="sub" id="sub-features">
-          <a href="features.html#workflow">Workflow</a>
-          <a href="features.html#features">The diff</a>
-          <a href="features.html#history">History</a>
-          <a href="features.html#build">Build from source</a>
-        </div>
-      </div>
-    </nav>
-    <div class="acts">
-      <button class="icon-btn theme-btn" type="button" aria-label="Switch between light and dark">
-        <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
-        <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
-      </button>
-      <button class="plain menu-btn" type="button" aria-expanded="false" aria-controls="menu">Menu</button>
-      <a class="tag small bar-cta" href="#download"><span>Download</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></a>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="top">
+  <nav class="wrap bar" aria-label="Main">
+    <a class="brand" href="./"><img src="assets/name-light-on-amber.svg" alt="Gittan" width="99" height="34"></a>
+    <a href="#new">New in 2</a>
+    <a href="features.html">Features</a>
+    <a href="#download">Download</a>
+    <a href="https://github.com/slicke/gittan">GitHub</a>
+    <button class="theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M10 2a8 8 0 0 1 0 16z" fill="currentColor"/></svg></button>
+  </nav>
+  <div class="wrap hero">
+    <div class="words">
+      <h1><span>Read the change.</span> <span>Then commit it.</span></h1>
+      <p>Gittan is a free, native git client built around the diff. It shows what you changed as you change it, and how each line got there.</p>
+      <div class="get"><a class="button" id="get" href="#download">Download</a><small id="get-sub">For macOS, Windows, Linux and more</small></div>
     </div>
+    <div class="deer"><svg viewBox="12 28 232 141" aria-hidden="true"><g id="h" fill="none" stroke="#fff" stroke-width="12" stroke-linecap="round"><path d="M110 126C104 104 88 96 62 96V58"/><path d="M62 96C42 96 28 92 28 82"/><path d="M93 103V88"/><circle cx="62" cy="44" r="10" stroke-width="9"/><circle cx="28" cy="68" r="10" stroke-width="9"/><circle cx="93" cy="74" r="10" stroke-width="9"/></g><use href="#h" transform="translate(256 0) scale(-1 1)"/><g fill="#fff"><ellipse cx="82" cy="136" rx="18" ry="9" transform="rotate(28 82 136)"/><ellipse cx="174" cy="136" rx="18" ry="9" transform="rotate(-28 174 136)"/><path fill-rule="evenodd" d="M94 150A34 34 0 0 1 162 150L150 198A22 22 0 0 1 106 198ZM106 154a6 6 0 1 0 12 0a6 6 0 1 0 -12 0ZM138 154a6 6 0 1 0 12 0a6 6 0 1 0 -12 0ZM117 204a11 8 0 1 0 22 0a11 8 0 1 0 -22 0Z"/></g></svg></div>
   </div>
 </header>
-<div class="menu-panel" id="menu" hidden role="dialog" aria-modal="true" aria-label="Menu">
-  <div class="wrap">
-    <div class="top"><span>Gittan</span><button class="plain menu-close" type="button">Close</button></div>
-    <nav aria-label="Sections">
-      <a href="#unique">Only in Gittan</a>
-      <a href="#tour">Tour</a>
-      <a href="#download">Download</a>
-      <a href="features.html#new">What's new</a>
-      <a href="#workflow">Workflow</a>
-      <a href="features.html">All features</a>
-      <a href="features.html#features">The diff</a>
-      <a href="features.html#history">History</a>
-      <a href="features.html#build">Build from source</a>
-    </nav>
-    <a class="tag" href="#download"><span>Download Gittan</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></a>
-    <p class="contact">Questions and ideas: <a href="https://github.com/slicke/gittan/issues">GitHub Issues</a> · <a href="https://github.com/slicke/gittan">Source on GitHub</a></p>
-  </div>
-</div>
-<main>
-<header class="hero" data-hero>
-  <div class="wrap grid">
-    <div class="hero-words">
-      <p class="eyebrow"><i></i><i></i>Free, native git client</p>
-      <div class="diffhead" data-e="headline">
-        <p class="del" aria-hidden="true">Wonder what changed.</p>
-        <h1 class="add"><span>Understand</span><span>every change.</span></h1>
-      </div>
-      <p class="tag-line" data-e="lead">Then commit it. Gittan, the Git Tree Analyzer &amp; Navigator, is a free, native git client built around the diff.</p>
-      <div data-e="action">
-        <a class="tag" id="get" href="#download" data-twin><span>Download</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></a>
-        <p class="sub" id="get-sub">Free and open source · macOS, Windows and Linux, and more</p>
-      </div>
-      <ul class="hero-facts">
-        <li><b>Free</b>Open source on <a href="https://github.com/slicke/gittan">GitHub</a>.</li>
-        <li><b>Native</b>macOS, Windows, Linux and more, from one code base.</li>
-        <li><b>Your git</b>Runs git 2.30 or later, set up as you have it.</li>
-      </ul>
-    </div>
-    <figure class="hero-shot" data-e="picture" data-ui>
-      <picture>
-  <source srcset="assets/shots/unified-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-  <source srcset="assets/shots/unified-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-  <source srcset="assets/shots/unified-light.avif" type="image/avif">
-  <img src="assets/shots/unified-light.png" width="1280" height="800" fetchpriority="high" alt="Gittan showing the changes to a Vue component: Home over Graph, Repository, Commands, Files and Project in the sidebar, the changed files with check boxes under them, the diff with only the changed lines and a few around them, the block under the mouse framed with Reviewed, Leave Out of Commit, Put into Its Commit and Discard pills at its first row, the Commit section under the tree, and the status bar with the repository, its branch and a Pull button over one commit behind and two ahead">
-</picture>
-    </figure>
-  </div>
-</header>
+<main id="main">
+<div class="stage"><div class="wrap window">
+    <div class="shot"><picture>
+      <source srcset="assets/shots/unified-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
+      <source srcset="assets/shots/unified-dark.png" media="(prefers-color-scheme: dark)" data-dark>
+      <source srcset="assets/shots/unified-light.avif" type="image/avif">
+      <img src="assets/shots/unified-light.png" width="1280" height="800" fetchpriority="high" alt="Gittan with the changes to a Vue component: the changed files in the sidebar over the Commit section, the added lines in green in the diff, and the status bar with the repository, its branch and a Push button">
+    </picture></div>
+</div></div>
 
-<section id="unique" data-name="Only here">
+<section id="new">
   <div class="wrap">
-    <div class="sechead">
-      <p class="eyebrow"><i></i><i></i>Only here</p>
-      <h2>What I haven't found anywhere else</h2>
-      <p class="lead">Most of what Gittan does, every git client does. These things I have not found in TortoiseGit, SourceTree, Fork, GitKraken, Tower or the git views of the IDEs. If you know one that has it, <a href="https://github.com/slicke/gittan/issues">tell me</a> and I will take the line out.</p>
+    <div class="intro">
+      <h2>New in Gittan 2</h2>
+      <p>The work around a commit has moved in: planning it, running things, and finding your way in the repository.</p>
     </div>
-    <div class="stack">
-      <article class="scard">
-        <div class="words">
-          <h3>Put a change into the commit it belongs to</h3>
-          <div>
-            <p>Hover a change and press Put into Its Commit: Gittan finds the commit of your branch that last wrote those lines and folds the change into it, so a round of fixes lands in the commits it fixes, not in a “fixes” commit on top. Pushed commits are never rewritten, and Undo takes it back. The command line has <code>git absorb</code>; no client I know has it.</p>
-          </div>
-          <a class="more" href="features.html?tab=b-absorb#workflow">See it in the change view</a>
-        </div>
-        <div class="pic" data-ui aria-hidden="true">
-          <div class="absorb">
-            <div class="change">
-              <div class="uipills"><span>Reviewed</span><span>Leave Out of Commit</span><span class="hot">Put into Its Commit</span><span>Discard</span></div>
-              <div class="file">src/components/TrailCard.vue · line 70</div>
-              <div class="mini">
-                <div class="d">&lt;p class="stats"&gt;{{ km }} km · {{ climb }} m&lt;/p&gt;</div>
-                <div class="a">&lt;p class="stats"&gt;{{ km }} km · {{ climb }} m climb&lt;/p&gt;</div>
-              </div>
-            </div>
-            <div class="commits">
-              <div><b>a39a377</b><span>Show the length of each trail</span></div>
-              <div class="hit"><b>4da5e9c</b><span>Say what unit the climb is in</span><i>+1 −1</i></div>
-              <div><b>3bc4f5e</b><span>Load the sample trails on start</span></div>
-              <div class="dim"><b>origin/main</b><span>pushed, never rewritten</span></div>
-            </div>
-          </div>
-        </div>
-      </article>
-      <article class="scard">
-        <div class="words">
-          <h3>Undo for what git did</h3>
-          <div>
-            <p>Branch &gt; Undo takes back a commit, an amend, a merge, a reset, a rebase or a switch, named after what it was, and Redo does it again. It follows what git did in a terminal too.</p>
-          </div>
-          <a class="more" href="features.html#only">Read more</a>
-        </div>
-        <div class="pic" data-ui aria-hidden="true">
-          <div class="menu undo">
-            <div>Switch to Branch…<i>⌘B</i></div>
-            <div>New Branch…</div>
-            <hr>
-            <div class="sel">Undo Merge offline-maps<i>⌘Z</i></div>
-            <div>Redo<i>⇧⌘Z</i></div>
-            <hr>
-            <div>Reflog…</div>
-          </div>
-        </div>
-      </article>
-      <article class="scard">
-        <div class="words">
-          <h3>Reviewed, and gone</h3>
-          <div>
-            <p>A change you have read gets Reviewed and turns into plain code for the rest of the session, so the diff shrinks to what you have not looked at yet. The file and git are not touched.</p>
-          </div>
-          <a class="more" href="features.html#only">Read more</a>
-        </div>
-        <div class="pic" data-ui aria-hidden="true">
-          <div class="reviewed">
-            <div class="uipills"><span class="hot">✓ Reviewed</span><span>Leave Out of Commit</span><span>Put into Its Commit</span><span>Discard</span></div>
-            <div class="mini">
-              <div>const km = computed(() =&gt; …)</div>
-              <div class="settle">const favourite = computed(() =&gt;</div>
-              <div class="settle">  store.favourites.has(props.trail.id))</div>
-              <div class="settle">const start = computed(() =&gt; props.trail.path[0])</div>
-              <div>const { forecast, loading } = useForecast(start)</div>
-            </div>
-          </div>
-        </div>
-      </article>
-    </div>
-    <p class="all-link"><a class="tag quiet" href="features.html#only"><span>Nine more, only in Gittan</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></a></p>
+    <article class="feature">
+      <div class="say">
+        <h3>Plan the commits before you make them</h3>
+        <p>Compose Commits lays your changes out as the commits they will become. A fix and a refactoring in the same file go into different ones: drag a change to where it belongs, write the messages, and Commit All makes them in order.</p>
+      </div>
+      <div class="shot"><picture>
+      <source srcset="assets/shots/compose-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
+      <source srcset="assets/shots/compose-dark.png" media="(prefers-color-scheme: dark)" data-dark>
+      <source srcset="assets/shots/compose-light.avif" type="image/avif">
+      <img src="assets/shots/compose-light.png" width="1120" height="688" loading="lazy" alt="The Compose Commits dialog: a list of planned commits down the left, the message and the changes of the chosen one in the middle, and the lines of the chosen change on the right">
+    </picture></div>
+    </article>
+    <article class="feature">
+      <div class="say">
+        <h3>A terminal that knows the repository</h3>
+        <p><kbd>⌘J</kbd> opens your own shell under the editor. <kbd>⌘click</kbd> a commit id to see its diff, or <code>src/a.ts:12:5</code> from a compiler to open the file at that line. Beside it are a log of every git command Gittan runs and a search through all files.</p>
+      </div>
+      <div class="shot"><picture>
+      <source srcset="assets/shots/terminal-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
+      <source srcset="assets/shots/terminal-dark.png" media="(prefers-color-scheme: dark)" data-dark>
+      <source srcset="assets/shots/terminal-light.avif" type="image/avif">
+      <img src="assets/shots/terminal-light.png" width="1280" height="800" loading="lazy" alt="The terminal open under the diff in Gittan, with the output of git log and of a grep whose hits name their file and line">
+    </picture></div>
+    </article>
+    <ul class="list three">
+      <li><h3>Your editor’s colors</h3><p>The themes of VS Code, VSCodium and Cursor you already have color the code in Gittan too.</p></li>
+      <li><h3>Push and pull in words</h3><p>The status bar says “7 ahead of origin/main”, and the button says how many commits it pushes.</p></li>
+      <li><h3>Submodules that keep up</h3><p>A pull updates the submodules it moves. One left behind gets a Catch Up button.</p></li>
+    </ul>
+    <p class="onward"><a href="features.html#new">Everything new in Gittan 2</a></p>
   </div>
 </section>
 
-<section id="tour" data-name="Tour">
+<section id="history">
   <div class="wrap">
-    <div class="sechead">
-      <p class="eyebrow"><i></i><i></i>Tour</p>
-    <h2>A closer look</h2>
-      <p class="lead">A small Vue and TypeScript project as Gittan shows it: a few changes not committed yet, two commits not pushed, and a submodule that moved on.</p>
+    <div class="intro">
+      <h2>Ask a line how it got there</h2>
+      <p>The history sits beside the code, so you rarely have to go looking for it.</p>
     </div>
-  </div>
-  <div class="wrap wide">
-    <div class="tour">
-      <div class="tabs">
-        <div role="tablist" aria-label="Screenshots" aria-orientation="vertical">
-          <button role="tab" id="b-history" aria-selected="true" aria-controls="t-history"><b>Code History</b></button>
-          <button role="tab" id="b-timelapse" aria-selected="false" aria-controls="t-timelapse" tabindex="-1"><b>Time-lapse</b></button>
-          <button role="tab" id="b-side" aria-selected="false" aria-controls="t-side" tabindex="-1"><b>Side by side</b></button>
-          <button role="tab" id="b-preview" aria-selected="false" aria-controls="t-preview" tabindex="-1"><b>Preview</b></button>
-          <button role="tab" id="b-graph" aria-selected="false" aria-controls="t-graph" tabindex="-1"><b>Commit graph</b></button>
-          <button role="tab" id="b-ai" aria-selected="false" aria-controls="t-ai" tabindex="-1"><b>AI review</b></button>
-          <button role="tab" data-more id="b-blame" aria-selected="false" aria-controls="t-blame" tabindex="-1"><b>Blame</b></button>
-          <button role="tab" data-more id="b-summary" aria-selected="false" aria-controls="t-summary" tabindex="-1"><b>Summary</b></button>
-          <button role="tab" data-more id="b-repo" aria-selected="false" aria-controls="t-repo" tabindex="-1"><b>Repository</b></button>
-          <button role="tab" data-more id="b-project" aria-selected="false" aria-controls="t-project" tabindex="-1"><b>Project</b></button>
-          <button role="tab" data-more id="b-stats" aria-selected="false" aria-controls="t-stats" tabindex="-1"><b>Statistics</b></button>
-          <button role="tab" data-more id="b-files" aria-selected="false" aria-controls="t-files" tabindex="-1"><b>Files</b></button>
-          <button role="tab" data-more id="b-commands" aria-selected="false" aria-controls="t-commands" tabindex="-1"><b>Commands</b></button>
-          <button role="tab" data-more id="b-palette" aria-selected="false" aria-controls="t-palette" tabindex="-1"><b>Command palette</b></button>
-          <button role="tab" data-more id="b-submodule" aria-selected="false" aria-controls="t-submodule" tabindex="-1"><b>Submodules</b></button>
-          <button role="tab" data-more id="b-clean" aria-selected="false" aria-controls="t-clean" tabindex="-1"><b>Clean tree</b></button>
-        </div>
-        <button class="tabs-more" type="button" aria-expanded="false"><span class="when-folded">Ten more views</span><span class="when-open">Fewer views</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
+    <article class="feature">
+      <div class="say">
+        <h3>Code History, under the lines</h3>
+        <p>Select some lines, or put the caret in a function, and their earlier versions appear under them, one color per commit. Time-lapse plays the whole file instead, from its first version to today’s.</p>
       </div>
-      <div class="stage">
-        <figure id="t-history" class="on" role="tabpanel" aria-labelledby="b-history">
-          <figcaption><b>Code History</b> lays the earlier versions of each line under the line itself, one color per commit, for the lines you select or the function the caret is in. In this component's script the import of the distance helpers has had three versions, and the duration two.</figcaption>
-          <div class="frame" data-ui><picture>
-            <source srcset="assets/shots/history-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/history-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/history-light.avif" type="image/avif">
-            <img src="assets/shots/history-light.png" width="1280" height="800" loading="lazy" alt="History of the script in TrailCard.vue: three commits and the change not committed yet listed at the top, each with its own color and the author's initial, and the earlier versions of each line shown under it in that color">
-          </picture></div>
-        </figure>
-        <figure id="t-timelapse" role="tabpanel" aria-labelledby="b-timelapse">
-          <figcaption><b>Time-lapse</b> (<kbd>⌘⌥H</kbd>) plays a file through its history, oldest first: each version as it was, with the lines that commit changed marked in its author's color. Pause it, step it, or drag the track to a version.</figcaption>
-          <div class="frame" data-ui><picture>
-            <source srcset="assets/shots/timelapse-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/timelapse-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/timelapse-light.avif" type="image/avif">
-            <img src="assets/shots/timelapse-light.png" width="1280" height="800" loading="lazy" alt="Time-lapse of TrailCard.vue paused at version 3 of 4, Show the walking time in hours and minutes by Inés Moreau: the import, the duration and the stats lines that commit changed marked in orange, and a play button and a track with four marks under the file">
-          </picture></div>
-        </figure>
-        <figure id="t-blame" role="tabpanel" aria-labelledby="b-blame">
-          <figcaption><b>Blame</b> puts who last changed each line, and how long ago, in a column beside the diff. Click a cell to compare that commit with its parent.</figcaption>
-          <div class="frame" data-ui><picture>
-            <source srcset="assets/shots/blame-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/blame-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/blame-light.avif" type="image/avif">
-            <img src="assets/shots/blame-light.png" width="1280" height="800" loading="lazy" alt="The diff of TrailCard.vue with a blame column naming the author and age of each line, and Not committed beside the new lines">
-          </picture></div>
-        </figure>
-        <figure id="t-side" role="tabpanel" aria-labelledby="b-side">
-          <figcaption><b>Side by side</b>: the old file on the left, the new one on the right, scrolled in step and numbered from their own files. Changed words are marked within a line.</figcaption>
-          <div class="frame" data-ui><picture>
-            <source srcset="assets/shots/side-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/side-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/side-light.avif" type="image/avif">
-            <img src="assets/shots/side-light.png" width="1280" height="800" loading="lazy" alt="The side-by-side diff of stores/trails.ts, the old version on the left and the new one on the right, with the changed words marked in the line that now filters by region">
-          </picture></div>
-        </figure>
-        <figure id="t-preview" role="tabpanel" aria-labelledby="b-preview">
-          <figcaption><b>Preview</b> draws a Markdown, HTML or SVG file beside its diff, as it will read, with no browser engine, and marks on the page what changed: a bar beside a reworded paragraph, new items in green, removed ones struck through. A changed SVG is drawn before and after. The pill in the file header turns it on and off.</figcaption>
-          <div class="frame" data-ui><picture>
-            <source srcset="assets/shots/preview-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/preview-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/preview-light.avif" type="image/avif">
-            <img src="assets/shots/preview-light.png" width="1280" height="800" loading="lazy" alt="README.md with its diff on the left and the rendered page on the right: the reworded paragraph with an amber bar beside it, the new feature The walking time, by Naismith's rule tinted green, the removed An elevation chart for each trail struck through in red, and the npm commands in a code block, with a Preview pill lit in the file header">
-          </picture></div>
-        </figure>
-        <figure id="t-summary" role="tabpanel" aria-labelledby="b-summary">
-          <figcaption><b>The summary</b> is the Home of the sidebar: every changed file with its counts and a bar, and for a submodule the commits it moved between. The status bar under it names the repository and its branch, and its middle button is always the next step: Pull here, or Push, Resolve, Continue or Commit Merge.</figcaption>
-          <div class="frame" data-ui><picture>
-            <source srcset="assets/shots/summary-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/summary-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/summary-light.avif" type="image/avif">
-            <img src="assets/shots/summary-light.png" width="1280" height="800" loading="lazy" alt="The repository summary: seven changed files with added and deleted line counts and bars, and a submodule moved from 64a3db3 to af86be3; Home heads the sidebar over Graph, Repository, Commands, Files and Project, and the status bar offers Pull with one commit behind and two ahead">
-          </picture></div>
-        </figure>
-        <figure id="t-repo" role="tabpanel" aria-labelledby="b-repo">
-          <figcaption><b>The Repository page</b> (<kbd>⌘⇧I</kbd>) sums up the repository itself in tiles that lead on: Commits opens the graph, Branches and Tags drop their lists, Files opens the Files page at HEAD. Under them the composition counts the code, test, documentation and configuration files and their lines. The remotes can be edited from here, and a click on an author shows their commits.</figcaption>
-          <div class="frame" data-ui><picture>
-            <source srcset="assets/shots/repo-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/repo-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/repo-light.avif" type="image/avif">
-            <img src="assets/shots/repo-light.png" width="1280" height="800" loading="lazy" alt="The Repository page of trailhead: main tracking origin/main with the last commit 15 days ago, tiles for 16 commits since 4 Aug 2026, 3 branches, the tag v0.1.0, 18 tracked files, one submodule and 516 KiB, then the composition: 355 lines in all, 11 code files with 226 lines, no test files, one documentation file and 6 configuration files with 120 lines, each with a bar, then the origin remote with Edit Remotes and three contributors with their share of the commits">
-          </picture></div>
-        </figure>
-        <figure id="t-project" role="tabpanel" aria-labelledby="b-project">
-          <figcaption><b>The Project page</b> (Project in the sidebar, or <kbd>⌘⌥7</kbd>) reads the repository as its own tools do, for Lazarus, Node, Rust, Go and Python: here trailhead, a Node project, its package manager with an Install button, and each dependency as package.json asks for it and as the lock file resolved it, with what was added and what moved since the tag v0.1.0. A Lazarus project shows its build modes with a Build button each and where every package comes from.</figcaption>
-          <div class="frame" data-ui><picture>
-            <source srcset="assets/shots/project-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/project-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/project-light.avif" type="image/avif">
-            <img src="assets/shots/project-light.png" width="1280" height="800" loading="lazy" alt="The Project page of trailhead: Node, package.json, 0.1.0, 7 dependencies and 4 changed since v0.1.0; the package trailhead, the package manager npm with an Install button and the module type module; the dependencies pinia, @vueuse/core, marked added, and vue, moved from 3.5.13 to 3.5.17; and under Development @vitejs/plugin-vue, typescript, vite, moved from 6.3.5 to 6.4.1, and vue-tsc, moved from 2.2.8 to 2.2.10, each with the version asked for and the version resolved">
-          </picture></div>
-        </figure>
-        <figure id="t-graph" role="tabpanel" aria-labelledby="b-graph">
-          <figcaption><b>The commit graph</b> (Graph in the sidebar, or <kbd>⌘⌥3</kbd>) draws every branch and tag, marks the commits not pushed and the ones waiting on the remote, shows any commit against its parent with a click, and filters as you type in its search field. First Parent follows only the main line through each merge, and No Merges leaves the merges out. Drag a commit onto your branch's row to merge it.</figcaption>
-          <div class="frame" data-ui><picture>
-            <source srcset="assets/shots/graph-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/graph-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/graph-light.avif" type="image/avif">
-            <img src="assets/shots/graph-light.png" width="1280" height="800" loading="lazy" alt="The commit graph with First Parent, No Merges, Statistics and a search field in its header: main two commits ahead and one behind origin/main, the offline-maps branch on the remote, elevation-chart only local, the tag v0.1.0, and two merged branches">
-          </picture></div>
-        </figure>
-        <figure id="t-stats" role="tabpanel" aria-labelledby="b-stats">
-          <figcaption><b>Statistics</b> turns the graph into the commits per week, stacked by author, with a row of weeks for each author. The search applies, and a click on an author narrows the log to them.</figcaption>
-          <div class="frame" data-ui><picture>
-            <source srcset="assets/shots/stats-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/stats-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/stats-light.avif" type="image/avif">
-            <img src="assets/shots/stats-light.png" width="1280" height="800" loading="lazy" alt="The commit graph's statistics: 20 commits by 3 authors as weekly bars from August to October stacked in each author's color, the week of 5 October under the mouse with seven commits, and rows for Sam Okafor, Maja Lindqvist and Inés Moreau with their own weeks">
-          </picture></div>
-        </figure>
-        <figure id="t-files" role="tabpanel" aria-labelledby="b-files">
-          <figcaption><b>Files</b> in the sidebar, or <kbd>⌘⌥5</kbd>, shows the tree of HEAD one folder at a time, with crumbs leading back up. Browse Files… on a commit, a tag or a reflog entry opens it as it was then. A file opens read-only in the editor under its lexer, an image scaled to fit, and Open or Save As takes it out.</figcaption>
-          <div class="frame" data-ui><picture>
-            <source srcset="assets/shots/files-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/files-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/files-light.avif" type="image/avif">
-            <img src="assets/shots/files-light.png" width="1280" height="800" loading="lazy" alt="The Files page of trailhead at main, Say what unit the climb is in: crumbs trailhead › src over the folders components, data, stores and utils and the files App.vue, main.ts, style.css and types.ts with their sizes, and Files marked in the sidebar">
-          </picture></div>
-        </figure>
-        <figure id="t-commands" role="tabpanel" aria-labelledby="b-commands">
-          <figcaption><b>Commands</b> in the sidebar, or <kbd>⌘⌥4</kbd>, turns a repository's own commands into tiles: the scripts of <code>package.json</code>, the targets of a Makefile, the commands of the project's own tools, and what <code>.gittan/commands.toml</code> adds, commands that share a name before a colon grouped together. Commands of your own go in <code>.git/gittan/commands.toml</code>, never committed, under Personal. A click runs one in the root, with its output in a panel under the tiles that tells its state and time and offers Stop, Run Again and Copy; the terminal mark runs it in your own terminal instead. A key from the file runs it from any view with <kbd>⌃⌘</kbd>, once you have trusted the file.</figcaption>
-          <div class="frame" data-ui><picture>
-            <source srcset="assets/shots/commands-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/commands-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/commands-light.avif" type="image/avif">
-            <img src="assets/shots/commands-light.png" width="1280" height="800" loading="lazy" alt="The Commands page of trailhead: authors, graph and reset-cache from .gittan/commands.toml, its icons:list and icons:update grouped under icons, an empty Personal section for .git/gittan/commands.toml with Create…, and build, dev and preview from package.json, each with its shortcut and terminal mark, and under them the output of graph, Done in 34 ms, a colored git log graph, with Run Again and Copy">
-          </picture></div>
-        </figure>
-        <figure id="t-palette" role="tabpanel" aria-labelledby="b-palette">
-          <figcaption><b>The command palette</b> (<kbd>⌘P</kbd>) lists every action the menus offer right now, filtered by the words you type in any order, with the ones you used last first. Undo, Redo and Stash stand to its left, Pull, Push and New Branch to its right.</figcaption>
-          <div class="frame" data-ui><picture>
-            <source srcset="assets/shots/palette-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/palette-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/palette-light.avif" type="image/avif">
-            <img src="assets/shots/palette-light.png" width="1280" height="800" loading="lazy" alt="The command palette over TrailCard.vue filtered by branch: Switch to Branch with ⌘B, New Branch, Merge into main, Rebase main onto, Git Flow and the rest of the Branch menu, with Undo, Redo and Stash in a column on the left and Pull, Push and New Branch on the right">
-          </picture></div>
-        </figure>
-        <figure id="t-submodule" role="tabpanel" aria-labelledby="b-submodule">
-          <figcaption><b>Submodules</b> get a section and a page of their own. Gittan asks each remote for new commits, and the page shows what a submodule moved to, what it no longer has and what is new on the remote, with Update when the checkout is not the recorded commit.</figcaption>
-          <div class="frame" data-ui><picture>
-            <source srcset="assets/shots/submodule-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/submodule-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/submodule-light.avif" type="image/avif">
-            <img src="assets/shots/submodule-light.png" width="1280" height="800" loading="lazy" alt="The page of the trail-icons submodule: its URL and the branch it follows, cards for 3 new commits on the remote and Changed 64a3db3 to af86be3, the recorded, checked-out and remote commits, the two commits it moved on to and the three new on the remote, and Update and Open in the header">
-          </picture></div>
-        </figure>
-        <figure id="t-clean" role="tabpanel" aria-labelledby="b-clean">
-          <figcaption><b>A clean tree</b> says so, in the summary and in the empty file list, and tells how far the branch is from its upstream. The commits not pushed yet are marked in the list under it.</figcaption>
-          <div class="frame" data-ui><picture>
-            <source srcset="assets/shots/clean-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/clean-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/clean-light.avif" type="image/avif">
-            <img src="assets/shots/clean-light.png" width="1280" height="800" loading="lazy" alt="The summary of a clean working tree: a green check, two commits not pushed and one not pulled, the ten newest commits with the two unpushed ones marked, and a gray check with No changes in the empty file list">
-          </picture></div>
-        </figure>
-        <figure id="t-ai" role="tabpanel" aria-labelledby="b-ai">
-          <figcaption><b>AI review</b> is optional and off until you turn it on in the settings. Then it runs Claude Code or GitHub Copilot with your own sign-in, or a model behind an OpenAI-compatible API with your own key, on what the diff compares. View &gt; Review Changes with AI, or <kbd>⌘⌥R</kbd>, puts what it finds under the lines it is about, as bugs, risks or questions, beside a pull request's comments, and ✦ Fix on a finding has the agent fix it. <b>✦ AI</b> in the Commit section writes the message for the ticked files.</figcaption>
-          <div class="frame" data-ui><picture>
-            <source srcset="assets/shots/ai-review-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/ai-review-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/ai-review-light.avif" type="image/avif">
-            <img src="assets/shots/ai-review-light.png" width="1280" height="800" loading="lazy" alt="The new file useForecast.ts with three cards from Claude Code under its lines, each with ✦ Fix: a Bug saying two fetches race and the older answer can win, a Bug saying res.ok is never checked, and a Risk saying the old forecast stays on screen while a new one loads; the tree counts 3 findings on useForecast.ts and 1 each on TrailCard.vue and trails.ts">
-          </picture></div>
-        </figure>
+      <div class="shot"><picture>
+      <source srcset="assets/shots/history-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
+      <source srcset="assets/shots/history-dark.png" media="(prefers-color-scheme: dark)" data-dark>
+      <source srcset="assets/shots/history-light.avif" type="image/avif">
+      <img src="assets/shots/history-light.png" width="1280" height="800" loading="lazy" alt="Code History in TrailCard.vue: the earlier versions of the lines laid under them, each commit in a color of its own">
+    </picture></div>
+    </article>
+    <article class="feature">
+      <div class="say">
+        <h3>A graph you can search and work in</h3>
+        <p>Type <code>author:</code>, <code>path:</code> or <code>change:</code> to find the commit that added or removed a text. Drag a commit onto your branch to merge it, or reword and drop commits from the menu.</p>
       </div>
-    </div>
+      <div class="shot"><picture>
+      <source srcset="assets/shots/graph-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
+      <source srcset="assets/shots/graph-dark.png" media="(prefers-color-scheme: dark)" data-dark>
+      <source srcset="assets/shots/graph-light.avif" type="image/avif">
+      <img src="assets/shots/graph-light.png" width="1198" height="587" loading="lazy" alt="The commit graph: the uncommitted changes and two commits not pushed yet at the top, the branch offline-maps beside main, two merged branches and the tag v0.1.0">
+    </picture></div>
+    </article>
   </div>
 </section>
 
-<section id="workflow" data-name="Then commit it">
+<section id="unique">
   <div class="wrap">
-    <div class="sechead">
-      <p class="eyebrow"><i></i><i></i>Then commit it</p>
-      <h2>Commit, sync and merge, from the diff</h2>
-      <p class="lead">The work that follows a change happens where you read it. Anything that would throw work away asks first, and nothing is merged or rebased unless you ask for it. <a href="features.html#workflow">The whole workflow</a> has eighteen views.</p>
+    <div class="intro">
+      <h2>What I haven’t found anywhere else</h2>
+      <p>I have looked in TortoiseGit, SourceTree, Fork, GitKraken, Tower and the git views of the IDEs. If you know one that has it, <a href="https://github.com/slicke/gittan/issues">tell me</a> and I will take the line out.</p>
     </div>
-    <ol class="flow">
-      <li>
-        <div class="shot" data-ui style="--zoom:2;--x:0%;--y:-40%"><picture>
-            <source srcset="assets/shots/commit-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/commit-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/commit-light.avif" type="image/avif">
-            <img src="assets/shots/commit-light.png" width="1280" height="800" loading="lazy" alt="TrailCard.vue changed in the diff view with the button block left out of the commit in a muted tint and Reviewed, Include in Commit, Put into Its Commit and Discard pills over it, the file's box in the tree half ticked, README.md unticked, Include All in the file header, and the Commit section with a message and the Commit button">
-          </picture></div>
-        <h3>Commit what you ticked</h3>
-        <p>Tick the files that belong together and commit with <kbd>⌘↩</kbd>, or commit a block, or only the lines you select, line by line, and leave the rest for the next commit. There is no index to think about.</p>
-        <a href="features.html?tab=b-commit#workflow">Committing, in the workflow</a>
-      </li>
-      <li>
-        <div class="shot" data-ui style="--zoom:2;--x:-20%;--y:-40%"><picture>
-            <source srcset="assets/shots/sync-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/sync-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/sync-light.avif" type="image/avif">
-            <img src="assets/shots/sync-light.png" width="1280" height="800" loading="lazy" alt="The list over the status bar with Pull (one behind), Push (two ahead), Force Push replacing one, Fetch and Commit Graph">
-          </picture></div>
-        <h3>Pull and push from the status bar</h3>
-        <p>Its middle button is always the next step: Pull here, with one commit behind and two ahead. Force Push takes a lease and says how many of the remote's commits it replaces, and with <code>gh</code> signed in the branch's pull request and its checks sit beside them.</p>
-        <a href="features.html?tab=b-sync#workflow">Pull and push, in the workflow</a>
-      </li>
-      <li>
-        <div class="shot" data-ui style="--zoom:1.8;--x:-44%;--y:-10%"><picture>
-            <source srcset="assets/shots/merge-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/merge-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-            <source srcset="assets/shots/merge-light.avif" type="image/avif">
-            <img src="assets/shots/merge-light.png" width="1280" height="800" loading="lazy" alt="The merge editor on TrailCard.vue with the base shown: Mine at HEAD, Base at 241f7b2 and Theirs on offline-maps side by side, each conflict headed by a fork, Conflict 2 of 3 and the side's name as a pill, the second conflict with no lines in the base and the third with the stats line both sides started from, check boxes on each side's lines, Hide Base in the header, and the Result pane under them, 1 of 3 conflicts resolved, with the third conflict's markers holding the base's line">
-          </picture></div>
-        <h3>Resolve what conflicts</h3>
-        <p>A merge that stops names its conflicts. Use Mine, Use Theirs, or the merge editor: yours and theirs side by side, the result under them, conflict by conflict, and Branch &gt; Undo if it was a mistake.</p>
-        <a href="features.html?tab=b-merge#workflow">The merge editor, in the workflow</a>
-      </li>
-    </ol>
+    <ul class="list">
+      <li><h3>Put a change into the commit it belongs to</h3><p>A late fix goes into the commit of your branch that last wrote those lines. Pushed commits are never rewritten.</p></li>
+      <li><h3>Undo for what git did</h3><p>Take back a commit, a merge, a reset, a rebase or a deleted branch, also when it was done in a terminal.</p></li>
+      <li><h3>Reviewed, and gone</h3><p>A change you have read turns into plain code, so the diff shrinks to what is left to read.</p></li>
+      <li><h3>A merge preview</h3><p>Your branch is behind main? Gittan says whether merging would conflict, and in which files, before you press anything.</p></li>
+      <li><h3>No index to think about</h3><p>A commit takes what you ticked, as the diff shows it. Gittan never says “staged”.</p></li>
+      <li><h3>AI from the agent you already have</h3><p>Off until you turn it on. Then Claude Code or GitHub Copilot, signed in as you, reviews changes and suggests commits.</p></li>
+    </ul>
+    <p class="onward"><a href="features.html">All features</a></p>
   </div>
 </section>
 
-<section id="download" data-name="Download">
+<section id="download">
   <div class="wrap">
-    <div class="sechead">
-      <p class="eyebrow"><i></i><i></i>Download</p>
-    <h2>Get Gittan</h2>
-      <p class="lead">Packaged builds for every platform are on the Releases page. Pick the file for your system.</p>
+    <div class="intro">
+      <h2>Download Gittan</h2>
+      <p>Free and open source. It needs git 2.30 or later on your PATH, and works with the hooks and signing you have set up.</p>
     </div>
-    <div class="dl">
-      <div class="card" data-os="mac">
-        <div class="os"><svg viewBox="0 0 24 24"><path d="M16.4 12.6c0-2.6 2.1-3.8 2.2-3.9-1.2-1.8-3.1-2-3.7-2-1.6-.2-3.1.9-3.9.9-.8 0-2-.9-3.4-.9-1.7 0-3.3 1-4.2 2.6-1.8 3.1-.5 7.7 1.3 10.2.9 1.2 1.9 2.6 3.2 2.6 1.3-.1 1.8-.8 3.3-.8 1.6 0 2 .8 3.4.8 1.4 0 2.3-1.3 3.1-2.5 1-1.4 1.4-2.8 1.4-2.9-.1 0-2.7-1-2.7-4.1zM13.9 5c.7-.9 1.2-2 1.1-3.2-1 0-2.3.7-3 1.6-.7.8-1.2 2-1.1 3.1 1.1.1 2.3-.6 3-1.5z"/></svg>macOS <span class="yours">Your system</span></div>
-        <div class="file">Apple Silicon · Gittan-macos-silicon.dmg</div>
-        <a class="tag" data-label="For Apple Silicon" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-macos-silicon.dmg"><span>Download .dmg</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></a>
-        <div class="more">Intel Mac? <a data-short="Intel" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-macos-intel.dmg">Gittan-macos-intel.dmg</a></div>
-      </div>
-      <div class="card" data-os="win">
-        <div class="os"><svg viewBox="0 0 24 24"><path d="M3 5.1 10.4 4v7.1H3zm8.3-1.2L21 2.5v8.6h-9.7zM3 12.9h7.4V20L3 18.9zm8.3 0H21v8.6l-9.7-1.4z"/></svg>Windows <span class="yours">Your system</span></div>
-        <div class="file">x64 · Gittan-windows-x64-setup.exe</div>
-        <a class="tag" data-label="x64 installer" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-windows-x64-setup.exe"><span>Download installer</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></a>
-        <div class="more">
-          <div>Without installing: <a data-short=".zip" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-windows-x64.zip">Gittan-windows-x64.zip</a></div>
-          <div data-arch="arm64">Windows on Arm, native: <a data-short="Arm .zip" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-windows-arm64.zip">.zip</a></div>
-        </div>
-      </div>
-      <div class="card" data-os="linux">
-        <div class="os"><svg viewBox="0 0 24 24"><path d="M12 2c-2.2 0-3.6 1.8-3.6 4.4 0 1.4.3 2.3-.6 3.6C6.5 11.8 5 14 5 16.3c0 .6.1 1.1.3 1.6-.6.4-1.6.8-1.6 1.7 0 1.2 1.9 1.1 3.1 1.6 1.1.5 2 .8 2.9.4.6-.3.9-.8 1-1.2h2.6c.1.4.4.9 1 1.2.9.4 1.8.1 2.9-.4 1.2-.5 3.1-.4 3.1-1.6 0-.9-1-1.3-1.6-1.7.2-.5.3-1 .3-1.6 0-2.3-1.5-4.5-2.8-6.3-.9-1.3-.6-2.2-.6-3.6C15.6 3.8 14.2 2 12 2zm-1.6 4.2c.5 0 .8.6.8 1.2s-.3 1.1-.8 1.1-.8-.5-.8-1.1.3-1.2.8-1.2zm3.2 0c.5 0 .8.6.8 1.2s-.3 1.1-.8 1.1-.8-.5-.8-1.1.3-1.2.8-1.2zM12 9.3c.9 0 2 .6 2 1 0 .5-1.1 1.2-2 1.2s-2-.7-2-1.2c0-.4 1.1-1 2-1z"/></svg>Linux <span class="yours">Your system</span></div>
-        <div class="file">amd64, GTK 3 · Gittan-linux-amd64.deb</div>
-        <a class="tag" data-label="amd64 .deb" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-linux-amd64.deb"><span>Download .deb</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></a>
-        <div class="more">
-          <div>Or <a data-short=".rpm" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-linux-x86_64.rpm">.rpm</a> · <a data-short=".tar.gz" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-linux-amd64.tar.gz">.tar.gz</a></div>
-          <div data-arch="arm64">arm64, Raspberry Pi: <a data-short=".deb" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-linux-arm64.deb">.deb</a> · <a data-short=".rpm" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-linux-aarch64.rpm">.rpm</a> · <a data-short=".tar.gz" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-linux-arm64.tar.gz">.tar.gz</a></div>
-        </div>
-      </div>
-    </div>
-    <div class="dl also">
-      <div class="card" data-os="haiku">
-        <div class="os"><svg viewBox="0 0 24 24"><path d="M20.5 3C11.5 3 5.5 7.2 5.5 14c0 1.5.3 2.9.9 4.1L3.3 21.3l1.4 1.4 3.1-3.1c1.2.6 2.5.9 3.9.9 7.3 0 9.6-8.3 8.8-17.5zM9.3 16.1l-1.4-1.4c2.3-2.9 5-5.1 8.3-6.7-2.8 2.3-5.1 5-6.9 8.1z"/></svg>Haiku <span class="yours">Your system</span></div>
-        <div class="file">x86_64, Qt 6</div>
-        <div class="links"><a data-main data-label="x86_64 package" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-haiku-x86_64.hpkg">.hpkg</a> · <a data-short=".tar.gz" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-haiku-x86_64.tar.gz">.tar.gz</a></div>
-      </div>
-      <div class="card" data-os="freebsd">
-        <div class="os"><svg viewBox="0 0 24 24"><path d="M3.5 3c0 2.7.8 4.9 2.3 6.5a8.3 8.3 0 1 0 12.4 0C19.7 7.9 20.5 5.7 20.5 3c-2.3.2-4.3 1-5.9 2.3a8.3 8.3 0 0 0-5.2 0C7.8 4 5.8 3.2 3.5 3z"/></svg>FreeBSD <span class="yours">Your system</span></div>
-        <div class="file">amd64, GTK 3 · 15.1 or later</div>
-        <div class="links"><a data-main data-label="amd64 .tar.gz" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-freebsd-amd64.tar.gz">.tar.gz</a></div>
-      </div>
-    </div>
-    <details class="install">
-      <summary>Before you install</summary>
+    <ul class="systems">
+      <li data-os="mac"><h3>macOS</h3><p>Apple silicon. On an Intel Mac, take the <a href="https://github.com/slicke/gittan/releases/latest/download/Gittan-macos-intel.dmg">Intel .dmg</a>.</p><a class="button" data-label="For Apple silicon" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-macos-silicon.dmg">Download .dmg</a></li>
+      <li data-os="win"><h3>Windows</h3><p>x64 installer. Without installing: <a href="https://github.com/slicke/gittan/releases/latest/download/Gittan-windows-x64.zip">x64 .zip</a> or <a href="https://github.com/slicke/gittan/releases/latest/download/Gittan-windows-arm64.zip">Arm .zip</a>.</p><a class="button" data-label="x64 installer" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-windows-x64-setup.exe">Download .exe</a></li>
+      <li data-os="linux"><h3>Linux</h3><p>x64 with GTK 3, also as <a href="https://github.com/slicke/gittan/releases/latest/download/Gittan-linux-x86_64.rpm">.rpm</a> and <a href="https://github.com/slicke/gittan/releases/latest/download/Gittan-linux-amd64.tar.gz">.tar.gz</a>. For arm64 and Raspberry Pi: <a data-arm href="https://github.com/slicke/gittan/releases/latest/download/Gittan-linux-arm64.deb">.deb</a>, <a href="https://github.com/slicke/gittan/releases/latest/download/Gittan-linux-aarch64.rpm">.rpm</a>, <a href="https://github.com/slicke/gittan/releases/latest/download/Gittan-linux-arm64.tar.gz">.tar.gz</a>.</p><a class="button" data-label="x64 .deb" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-linux-amd64.deb">Download .deb</a></li>
+      <li data-os="haiku"><h3>Haiku</h3><p>x86_64 with Qt 6, also as <a href="https://github.com/slicke/gittan/releases/latest/download/Gittan-haiku-x86_64.tar.gz">.tar.gz</a>.</p><a class="button" data-label="x86_64 package" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-haiku-x86_64.hpkg">Download .hpkg</a></li>
+      <li data-os="freebsd"><h3>FreeBSD</h3><p>amd64 with GTK 3, FreeBSD 15.1 or later.</p><a class="button" data-label="amd64 .tar.gz" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-freebsd-amd64.tar.gz">Download .tar.gz</a></li>
+    </ul>
+    <details class="notes">
+      <summary>If your system blocks it, and other notes</summary>
       <ul>
-        <li><b>Git</b>Gittan runs the <code>git</code> command line tool, so git 2.30 or later must be installed and on your PATH.</li>
-        <li><b>Windows</b>The Windows installer needs no administrator for yourself alone, and adds Open in Gittan to folders' menu and the <code>gittan</code> command; it is not signed, so SmartScreen warns at first: More info, then Run anyway. The x64 build runs on Windows 11 on Arm too, emulated; Gittan-windows-arm64.zip runs there natively.</li>
-        <li><b>Linux</b>On Linux the .deb (Debian, Ubuntu, Raspberry Pi OS 64-bit) and the .rpm (Fedora, openSUSE) put Gittan in the desktop's menu with its icon, and the .tar.gz runs where you unpack it; all use GTK 3, which every common desktop already has.</li>
-        <li><b>macOS</b>The macOS build is signed ad hoc, so macOS blocks it at first: drag it to Applications, then run <code>xattr -cr /Applications/Gittan.app</code> in Terminal.</li>
-        <li><b>Haiku</b>On Haiku (64-bit), <a href="https://github.com/slicke/gittan/releases/latest/download/Gittan-haiku-x86_64.hpkg">Gittan-haiku-x86_64.hpkg</a> is a package: <code>pkgman install Gittan-haiku-x86_64.hpkg</code> brings Qt 6 and git with it, and Gittan is then in the Deskbar menu under Applications. Without installing, <a href="https://github.com/slicke/gittan/releases/latest/download/Gittan-haiku-x86_64.tar.gz">Gittan-haiku-x86_64.tar.gz</a> runs where you unpack it and needs Qt 6: <code>pkgman install libqt6pas</code>.</li>
-        <li><b>FreeBSD</b>On FreeBSD 15.1 or later (amd64), <a href="https://github.com/slicke/gittan/releases/latest/download/Gittan-freebsd-amd64.tar.gz">Gittan-freebsd-amd64.tar.gz</a> runs where you unpack it and needs GTK 3 and git: <code>pkg install gtk3 git</code>. The Windows on Arm, Haiku and FreeBSD builds are added to a release when they build, so the newest release may lack one; the Releases page then has the latest that has it.</li>
-        <li><b>Other versions</b>Every release, with what changed in it, is on the <a href="https://github.com/slicke/gittan/releases">Releases page</a>. To try changes before they are released, open the newest run on <a href="https://github.com/slicke/gittan/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess">GitHub Actions</a> and download the file for your system under Artifacts, which needs a GitHub account.</li>
+        <li><b>macOS</b> blocks the app at first, since the build is signed ad hoc. Drag it to Applications, then run <code>xattr -cr /Applications/Gittan.app</code> in Terminal.</li>
+        <li><b>Windows</b> SmartScreen warns, since the installer is not signed: choose More info, then Run anyway. It needs no administrator when you install for yourself alone. On Windows 11 on Arm the x64 build runs emulated and the Arm .zip natively.</li>
+        <li><b>Haiku:</b> <code>pkgman install Gittan-haiku-x86_64.hpkg</code> brings Qt 6 and git with it. The .tar.gz needs <code>pkgman install libqt6pas</code>.</li>
+        <li><b>FreeBSD:</b> install what it needs with <code>pkg install gtk3 git</code>.</li>
+        <li>The Windows on Arm, Haiku and FreeBSD builds are added to a release when they finish, so the newest may lack one for a while. Earlier ones are on the <a href="https://github.com/slicke/gittan/releases">Releases page</a>.</li>
       </ul>
     </details>
   </div>
 </section>
 </main>
-
-<footer class="foot">
-  <div class="wrap grid">
-    <figure class="foot-pic" data-ui data-reveal="picture">
-      <picture>
-  <source srcset="assets/shots/graph-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
-  <source srcset="assets/shots/graph-dark.png" media="(prefers-color-scheme: dark)" data-dark>
-  <source srcset="assets/shots/graph-light.avif" type="image/avif">
-  <img src="assets/shots/graph-light.png" width="1280" height="800" loading="lazy" alt="The commit graph with First Parent, No Merges, Statistics and a search field in its header: main two commits ahead and one behind origin/main, the offline-maps branch on the remote, elevation-chart only local, the tag v0.1.0, and two merged branches">
-</picture>
-    </figure>
-    <div class="foot-side">
-      <img class="foot-logo" src="assets/logo-dark.svg" alt="Gittan, Git Tree Analyzer &amp; Navigator" width="437" height="143" loading="lazy">
-      <h2>See what changed, who changed it, and why. Then commit it.</h2>
-      <a class="tag" href="#download" data-twin><span>Download Gittan</span><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></a>
-      <div class="foot-cols">
-        <ul>
-          <li><a href="#unique">Only in Gittan</a></li>
-          <li><a href="#tour">Tour</a></li>
-          <li><a href="#workflow">Then commit it</a></li>
-          <li><a href="features.html">All features</a></li>
-          <li><a href="features.html#new">What's new</a></li>
-          <li><a href="features.html#build">Build from source</a></li>
-        </ul>
-        <ul>
-          <li><a href="https://github.com/slicke/gittan">Source on GitHub</a></li>
-          <li><a href="https://github.com/slicke/gittan/releases">Releases</a></li>
-          <li><a href="https://github.com/slicke/gittan/issues">Issues and ideas</a></li>
-        </ul>
-      </div>
-      <p class="foot-legal">Gittan, Git Tree Analyzer &amp; Navigator, free and open source. Made with <a href="https://www.lazarus-ide.org/">Lazarus</a>, <a href="https://github.com/Alexey-T/ATSynEdit">ATSynEdit</a>, the <a href="https://github.com/Alexey-T/CudaText-lexers">CudaText lexers</a>, <a href="https://github.com/zamtmn/metadarkstyle">MetaDarkStyle</a> and <a href="https://github.com/slicke/LazInk">LazInk</a>.</p>
-    </div>
+<footer>
+  <div class="wrap">
+    <span class="deerlet"><svg viewBox="12 28 232 200" aria-hidden="true"><g id="f" fill="none" stroke="currentColor" stroke-width="12" stroke-linecap="round"><path d="M110 126C104 104 88 96 62 96V58"/><path d="M62 96C42 96 28 92 28 82"/><path d="M93 103V88"/><circle cx="62" cy="44" r="10" stroke-width="9"/><circle cx="28" cy="68" r="10" stroke-width="9"/><circle cx="93" cy="74" r="10" stroke-width="9"/></g><use href="#f" transform="translate(256 0) scale(-1 1)"/><g fill="currentColor"><ellipse cx="82" cy="136" rx="18" ry="9" transform="rotate(28 82 136)"/><ellipse cx="174" cy="136" rx="18" ry="9" transform="rotate(-28 174 136)"/><path fill-rule="evenodd" d="M94 150A34 34 0 0 1 162 150L150 198A22 22 0 0 1 106 198ZM106 154a6 6 0 1 0 12 0a6 6 0 1 0 -12 0ZM138 154a6 6 0 1 0 12 0a6 6 0 1 0 -12 0ZM117 204a11 8 0 1 0 22 0a11 8 0 1 0 -22 0Z"/></g></svg></span>
+    <nav aria-label="Footer">
+      <a href="features.html">Features</a>
+      <a href="features.html#build">Build from source</a>
+      <a href="https://github.com/slicke/gittan/releases">Releases</a>
+      <a href="https://github.com/slicke/gittan/issues">Issues and ideas</a>
+      <a href="https://github.com/slicke/gittan">Source on GitHub</a>
+    </nav>
+    <p class="credit">Gittan, the Git Tree Analyzer &amp; Navigator, is free software under the GPLv3. Made with <a href="https://www.lazarus-ide.org/">Lazarus</a>, <a href="https://github.com/Alexey-T/ATSynEdit">ATSynEdit</a>, the <a href="https://github.com/Alexey-T/CudaText-lexers">CudaText lexers</a>, <a href="https://github.com/zamtmn/metadarkstyle">MetaDarkStyle</a> and <a href="https://github.com/slicke/LazInk">LazInk</a>.</p>
   </div>
-  <div class="foot-end"></div>
 </footer>
-<script src="assets/site.js?v=20261109"></script>
+<script src="assets/site.js?v=2.0"></script>
 </body>
 </html>
