@@ -5622,6 +5622,7 @@ end;
 procedure TRepoFrame.Activated;
 begin
   FHasNews := False;
+  FBanner.RestartTime;
   {$IFDEF LCLCocoa}
   CocoaConfigMenu.appMenu.customMenus := FAppMenuItem;
   {$ENDIF}

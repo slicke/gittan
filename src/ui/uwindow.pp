@@ -210,10 +210,8 @@ implementation
 { The terminal's view, which the keys of the tabs and of GTK 3's menu
   leave alone: off macOS, and on GTK 3 also when it is compiled on macOS
   to check it. }
-{$IF NOT DEFINED(DARWIN) OR DEFINED(LCLGtk3)}
 uses
-  gittan.termview;
-{$ENDIF}
+  {$IF NOT DEFINED(DARWIN) OR DEFINED(LCLGtk3)}gittan.termview, {$ENDIF}WSControls;
 
 const
   { How often CheckAccounts looks besides the window's activation, in ms. }
@@ -515,6 +513,27 @@ begin
   ActivateFrame(Result);
 end;
 
+{ Hides the native views of the controls in AParent that are not
+  visible, for it was shown just now: since LCL issue #42363 a control
+  hidden while its parent was, as the notice of a pull that ended in a
+  tab in the background, keeps its view, which would come back with the
+  parent as a picture nothing paints. }
+procedure HideLeftViews(AParent: TWinControl);
+var
+  i: integer;
+  Child: TWinControl;
+begin
+  for i := 0 to AParent.ControlCount - 1 do
+  begin
+    if not (AParent.Controls[i] is TWinControl) then
+      Continue;
+    Child := TWinControl(AParent.Controls[i]);
+    if not Child.IsControlVisible and Child.HandleAllocated then
+      TWSWinControlClass(Child.WidgetSetClass).ShowHide(Child);
+    HideLeftViews(Child);
+  end;
+end;
+
 { Also what hides the forge view: the frame then takes the window back
   (Activated), the one under the view too. }
 procedure TGittanWindow.ActivateFrame(AFrame: TRepoFrame);
@@ -532,6 +551,7 @@ begin
     FForgeView.Hidden;
   end;
   AFrame.Visible := True;
+  HideLeftViews(AFrame);
   AFrame.BringToFront;
   if (Old <> nil) and (Old <> AFrame) then
     Old.Visible := False;
@@ -577,6 +597,7 @@ begin
     Exit;
   FForgeShown := True;
   FForgeView.Visible := True;
+  HideLeftViews(FForgeView);
   FForgeView.BringToFront;
   {$IFDEF LCLCocoa}
   CocoaConfigMenu.appMenu.customMenus := FForgeView.AppMenuItem;

@@ -127,6 +127,9 @@ type
       puzzle piece. }
     procedure AddExtension(const ATitle, ADetail: string; AKind: TGittanBannerKind;
       ASeconds: integer = 0);
+    {** Gives the message in view its whole time again, as the frame it is
+      in is shown: one that came while it was not has not been seen. }
+    procedure RestartTime;
     {** Closes every message whose action calls AOnAction (an offer that
       a newer one replaces), showing what is left. }
     procedure CloseAction(AOnAction: TNotifyEvent);
@@ -352,10 +355,19 @@ end;
 
 procedure TGittanBanner.TimerTimer(Sender: TObject);
 begin
-  { Not while the user is reading it with the mouse on it. }
-  if MouseInClient then
+  { Not while the user is reading it with the mouse on it, nor before it
+    has been seen: the frame's tab may be in the background. }
+  if MouseInClient or not IsVisible then
     Exit;
   CloseCurrent;
+end;
+
+procedure TGittanBanner.RestartTime;
+begin
+  if not FTimer.Enabled then
+    Exit;
+  FTimer.Enabled := False;
+  FTimer.Enabled := True;
 end;
 
 function TGittanBanner.LineHeight(AFont: TFont): integer;
