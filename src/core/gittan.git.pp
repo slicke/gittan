@@ -29,6 +29,8 @@ const
     push, where a server may be as silent while it runs its hooks. }
   RemoteLowSpeedLimit = 1;
   RemoteLowSpeedTime = 60;
+  {** The largest side of a file TGittanRepo.DecodedChanges decodes. }
+  MaxDecodedBytes = 16 * 1024 * 1024;
 
 type
   {** A piece of what a git process wrote, on stdout or stderr, as it
@@ -171,6 +173,13 @@ type
     {** The id of the commit HEAD is on; empty before the first commit. }
     Head: string;
     HasUpstream: boolean;
+    {** The upstream's short name (origin/main) while HasUpstream and
+      HEAD is on a branch, '' otherwise or when git cannot tell. }
+    UpstreamName: string;
+    {** Where Push and ForcePush send the branch, as PushName gives it
+      (origin/topic for a topic that tracks origin/main), while
+      HasUpstream and HEAD is on a branch; '' otherwise. }
+    PushName: string;
     Ahead, Behind: integer;
     {** How many commits of DefaultBranch the branch lacks, from
       BehindDefault; 0 on a detached HEAD. }
@@ -182,6 +191,11 @@ type
       tell (older than 2.38, GitHasMergeTree). }
     DefaultConflicts: integer;
     DefaultConflictPaths: TStringArray;
+    {** While BehindDefault is above 0: the commits of DefaultBranch the
+      branch lacks change nothing since the two parted (DefaultBranch
+      against their merge base), as when all there is is the merge of
+      the branch itself. }
+    DefaultNoChanges: boolean;
     {** For a branch without an upstream in a repository with a remote,
       how many of its commits no remote-tracking branch has, from
       NotOnRemotes (0 when all are there); -1 with an upstream, without
@@ -283,10 +297,29 @@ type
   end;
   TGittanCommitParts = array of TGittanCommitPart;
 
+  {** A file of a commit to make and its FileFingerprint as the caller
+    looked at it: the commit is not made when the file is another once
+    it has been read for it (TGittanRepo.Commit's ASeen). }
+  TGittanSeenFile = record
+    Path, Stamp: string;
+    {** The path git had the file renamed or copied from then, '' for
+      none; a Stamp of '' is a file not held to its fingerprint. }
+    Source: string;
+    {** The kinds of the file's entries in git status then, a bit for
+      each TGittanChangeKind (as ChangedPaths tells them: a file taken
+      out of the index and kept on disk is deleted, not untracked too);
+      0 for a file not held to them. }
+    Kinds: integer;
+  end;
+  TGittanSeenFiles = array of TGittanSeenFile;
+
   {** How a commit is made besides its message and files: with a
-    Signed-off-by line of the committer (`--signoff`), and without the
-    pre-commit and commit-msg hooks (`--no-verify`). }
-  TGittanCommitOption = (coSignOff, coNoVerify);
+    Signed-off-by line of the committer (`--signoff`), without the
+    pre-commit and commit-msg hooks (`--no-verify`), and not at all
+    while a merge or another operation is in progress (coNoOperation):
+    for a commit laid out as its files alone, which a merge begun
+    meanwhile would turn into a commit of the whole index. }
+  TGittanCommitOption = (coSignOff, coNoVerify, coNoOperation);
   TGittanCommitOptions = set of TGittanCommitOption;
 
   {** One opened repository. Open finds the work tree root for a folder, and
@@ -300,6 +333,22 @@ type
       (LastFetch), '' until they are asked for. }
     FLfsStore, FFetchHead: string;
     FError, FCommitNote: string;
+    { Why the submodules a pull moved could not be updated after it, and
+      what is left to do (AddPending). }
+    { The branch a pull is of while it runs, '' for none. }
+    FPullOf: string;
+    FSubmoduleError, FSubmodulePending, FSubmodulesSkipped, FSubmodulesStale,
+      FSubmodulesNotRedone: string;
+    FPushedBranch: string;
+    { The index.lock LockIndex holds (FIndexLocked), the index file it
+      is the lock of (FIndexTarget, what a link at the index's path
+      leads to), and the copy of the index git makes the new one in
+      meanwhile. FLockLeft is a lock UnlockIndex could not remove, and
+      FIndexWritten whether it put the new index in place. }
+    FIndexLocked: boolean;
+    FIndexLock: THandle;
+    FLockedIndex, FIndexTarget, FLockLeft: string;
+    FIndexWritten: boolean;
     FBase: string;
     FWholeTree: boolean;
     FTempIndex: string;
@@ -323,16 +372,27 @@ type
     FConflictsOf: string;
     FConflicts: integer;
     FConflictPaths: TStringArray;
+    { DefaultNoChanges of the same two commits. }
+    FNoChanges: boolean;
+    { Fingerprint's config files, those git reads beyond the repository's
+      and the global one (an include.path's, the system's), listed again
+      only when FConfigFilesOf, the fingerprint up to them, changes. }
+    FConfigFilesOf: string;
+    FConfigFiles: TStringArray;
+    function ConfigFiles: TStringArray;
     function RunGit(const ADir: string; const AArgs: array of string;
       out AOutput: string; const AIndexFile: string = ''): boolean;
     function ResetToWorkTree(const ATarget: string): boolean;
-    function RunRemote(const AArgs: array of string; ACancellable: boolean = True): boolean;
+    function RunRemote(const AArgs: array of string; ACancellable: boolean = True;
+      const AIndexFile: string = ''; const AConfigDir: string = '';
+      const AEnvironment: TStringArray = nil): boolean;
     function StoredSize(const APath, ARef: string; out ASize: int64): boolean;
     function LfsPointerAt(const APath, ARef: string; AStoredSize: int64; out AOid: string;
       out ASize: int64): boolean;
     function LfsStore: string;
     function LfsInstalled: boolean;
     function IndexPath: string;
+    function IndexTarget(out ATarget: string): boolean;
     function CopyIndex(const ATarget: string): boolean;
     function CommitTree(const ATree, AParent, AMessage: string; out AId: string): boolean;
     function WholeTreeActive: boolean;
@@ -351,6 +411,28 @@ type
     function FullPath(const APath: string): string;
     function RefGroups(const AGroups: array of string; const ALists: array of TStrings;
       AFullName: boolean): boolean;
+    procedure AddPending(AKind: char; const ARel, APath, AHash, ATarget: string);
+    { Whether another branch is checked out than the one being pulled. }
+    function SwitchedSince: boolean;
+    procedure AddPendingAs(AKind: char; const ARel, APath, AHash, ATarget,
+      AIdentity: string);
+    function NoteSkipped(const ARel: string; AOnly: TStrings; ADepth: integer;
+      const ATarget: string = ''): boolean;
+    function IsAbsent(const APath: string): boolean;
+    function TreeMode(const APath, ARef: string; out AMode: string): boolean;
+    function HeadUnborn: boolean;
+    { The folder of the submodule ARel, the root for ''. }
+    function SubmoduleDir(const ARel: string): string;
+    function FetchTarget(const ASub, ATarget: string; const AFrom: string = ''): boolean;
+    function PendingDone(const ARel, APath, ATarget, AIdentity: string): boolean;
+    function UpdateMoved(const ARel, APath, AHash, ATarget: string; ADepth: integer): boolean;
+    function PinGitlink(const ADir, APath, ATarget: string; out AIndex: string): boolean;
+    function UpdateAdded(const ARel, APath, ATarget: string; ADepth: integer): boolean;
+    function FinishAdded(const ARel: string; AOnly: TStrings; const ATarget: string;
+      ADepth: integer): boolean;
+    function NoteUnfinished(const ARel: string; AOnly: TStrings; const ATarget: string;
+      ADepth: integer): boolean;
+    procedure NoteBroken(const ARel, APath, ATarget: string; ADepth: integer);
   public
     {** Opens the repository that contains ADir. Returns false, with the git
       message in Error, when ADir is not inside a work tree. }
@@ -488,10 +570,45 @@ type
       over them, and the real index takes the committed paths as the new
       HEAD has them, so what was left out shows as not staged; during a
       merge, a cherry-pick or a revert AParts go into the real index.
-      AOptions add a sign-off or skip the hooks. }
+      Outside those operations a commit with coNoOperation, AHead or
+      ABranch is made that way with whole files alone too, as git
+      commit --only holds to none of them.
+      AOptions add a sign-off or skip the hooks. AHead, when given, is
+      the commit HEAD was agreed to be at (#0 for an unborn branch, as
+      HeadCommit in gittan.commitjob gives it): a commit made through
+      the temporary index reads its tree from that commit and takes it
+      as the parent it is to have, and with HEAD elsewhere then nothing
+      is committed. ABranch, when given, is the branch agreed to (as
+      Branch names it, #0 for a detached HEAD): such a commit is made
+      only while HEAD names it, asked again once index.lock is held.
+      The lock keeps a checkout out until git has written, not a
+      rename of the branch or another move of HEAD that takes no index
+      lock: git writes to what HEAD names then, so HEAD is read again
+      afterwards, and a commit that went elsewhere is said as not made
+      as agreed to (False, AId the commit written, '?' when it is not
+      found, the index left as it was).
+
+      With ASeen the commit goes through an index of its own too, and
+      each of its files is looked at once that index has read the work
+      tree: one whose FileFingerprint is not the one given commits
+      nothing. The caller's look, the index's read and this look come in
+      that order, so a file the same at the first and the last was read
+      as the caller saw it, and an edit after the last is not in the
+      index; only an edit undone again between the two, to the byte,
+      would go in unseen. The renames are held to ASeen too, in the
+      status the commit itself reads its paths from: a file git has
+      renamed or copied from another path than its Source, or from one
+      when it had none, or from none when it had one, commits nothing,
+      since the old path goes into the commit with the new one. So are
+      the kinds (Kinds): a file taken out of the index and kept on disk
+      since holds the same bytes, and would be committed as deleted.
+      Not for a commit that takes the whole index, a merge's or the
+      like without coNoOperation, which reads no file for itself: that
+      is refused with ASeen. }
     function Commit(const AMessage: string; APaths: TStrings; AAmend: boolean;
       out AId: string; const AParts: TGittanCommitParts = nil;
-      AOptions: TGittanCommitOptions = []): boolean;
+      AOptions: TGittanCommitOptions = []; const AHead: string = '';
+      const ABranch: string = ''; const ASeen: TGittanSeenFiles = nil): boolean;
     {** The whole message of HEAD, without its trailing line ends; false
       before the first commit. }
     function HeadMessage(out AMessage: string): boolean;
@@ -500,6 +617,10 @@ type
       keeps in the commit beside those it adds; false before the first
       commit. }
     function HeadPaths(AList: TStrings): boolean;
+    {** The paths that differ between the commits AFrom and ATo, a rename
+      as its two paths and a gitlink that moved whatever .gitmodules'
+      ignore says, in AList; false when git cannot tell. }
+    function PathsBetween(const AFrom, ATo: string; AList: TStrings): boolean;
     {** Whether ARef names a commit in the repository. }
     function HasCommit(const ARef: string): boolean;
     {** Whether ARef can be compared with: a commit, or a range a..b or
@@ -519,6 +640,10 @@ type
     {** How many commits AFrom..ATo holds (those ATo reaches and AFrom
       does not), -1 when git cannot tell. }
     function CountCommits(const AFrom, ATo: string): integer;
+    {** CountCommits without those ABesides reaches either ('' for none):
+      what a branch has of its own since AFrom, when the default branch
+      has been merged into it or it was started anew from there. }
+    function CountCommitsBesides(const AFrom, ATo, ABesides: string): integer;
     {** The name the repository commits under (`git config user.name`,
       the repository's own setting before the global one), empty when
       none is set. }
@@ -537,10 +662,72 @@ type
       must choose pmMerge or pmRebase. A merge takes git's message as it
       is, without an editor; a rebase stashes the local changes for the
       time it runs (--autostash). A conflict leaves git merging or
-      rebasing, as on the command line. }
-    function Pull(AMode: TGittanPullMode; out ADiverged: boolean): boolean;
+      rebasing, as on the command line. A pull leaves the submodules
+      where they are, so afterwards each one that was at its recorded
+      commit before and is still checked out there, the pull having
+      recorded another, is updated to it, and one the pull added is
+      checked out with the submodules in it (`git submodule update
+      --init --recursive -- <paths>`); one the user moved, before or
+      during the pull, or did not initialize, stays as it was. The ones
+      in an updated submodule are taken the same way, level by level
+      (FollowSubmodules). When that update fails the pull is still done:
+      SubmoduleError says why, and SubmodulePending what is left. So
+      they do, with False, for a pull that went through and whose
+      autostash came back in conflict: none is updated then. With
+      ACheckout (CheckedOut) nothing is pulled when another branch or
+      commit is checked out by the time git pull is to run. }
+    function Pull(AMode: TGittanPullMode; out ADiverged: boolean;
+      const ACheckout: string = ''): boolean;
+    {** The pull itself, without the submodules. False with AClashed when
+      it went through and what it stashed came back in conflict. }
+    function PullOnly(AMode: TGittanPullMode; out ADiverged, AClashed: boolean): boolean;
+    {** Updates the submodules of ARel (a submodule's path from the root,
+      '' for the repository itself) that were at their recorded commits
+      before (AAtRecorded, with the commits in AHashes) and are checked
+      out there still, now that another is recorded, and checks out the
+      ones not among AKnown, the gitlinks before, with the submodules in
+      them; then the same in each one it updated, from what that one held
+      before its update. False with FError when an update failed, what
+      was not done then in SubmodulePending; ANoteOnly puts all of it
+      there. }
+    function FollowSubmodules(const ARel: string; AAtRecorded, AHashes, AKnown: TStrings;
+      ADepth: integer; ANoteOnly: boolean = False): boolean;
+    {** Does what a pull or an earlier ResumeSubmodules left undone
+      (APending, its SubmodulePending), with the same care: a submodule
+      the user moved meanwhile stays, as does one that another commit is
+      recorded for now than the pull's (SubmodulesStale), and so does one
+      in it that was not to be updated. False with Error when an update failed, with what is
+      left in SubmodulePending. }
+    function ResumeSubmodules(const APending: string): boolean;
+    {** What is still to do of APending (a SubmodulePending) after an
+      UpdateSubmodules(APaths) that went well: the entries of submodules
+      that are none of APaths and in none of them, and of its own those
+      whose update failed at the commit ('C'), which it did not do again,
+      those that are not at the pull's commit, as git was told to leave them
+      alone, or that are of another checkout than the one there now. }
+    function PendingAfterUpdate(const APending, APaths: string): string;
+    {** Why the last Pull could not update the submodules it moved, ''
+      when it did or had none to. }
+    property SubmoduleError: string read FSubmoduleError;
+    {** What the last Pull or ResumeSubmodules was to do and could not,
+      for ResumeSubmodules; '' otherwise. PendingSubmodules has the
+      paths. }
+    property SubmodulePending: string read FSubmodulePending;
+    {** The submodules that Pull, ResumeSubmodules or UpdateSubmodules
+      came to and git left as they were, since the configuration says so
+      (submodule.<name>.update is none, or it is not active): neither
+      updated nor failed. Their paths from the root, #0 between them. }
+    property SubmodulesSkipped: string read FSubmodulesSkipped;
+    {** The ones Pull or ResumeSubmodules did nothing with, as another
+      commit than the pull's is recorded for them by now or the user
+      checked them out or moved them. }
+    property SubmodulesStale: string read FSubmodulesStale;
+    {** The ones ResumeSubmodules found checked out at their commit after
+      their update had failed there before, as by a hook: what failed is
+      not run again, and is the user's to look at. }
+    property SubmodulesNotRedone: string read FSubmodulesNotRedone;
     {** Pushes the branch to its upstream (`git push <remote>
-      HEAD:<branch>`), to its pushRemote or remote.pushDefault when one
+      refs/heads/<name>:<branch>`), to its pushRemote or remote.pushDefault when one
       is set, and under its own name when the upstream's differs (unless
       push.default is upstream), or, without an upstream, to a
       branch of the same name on the remote RemoteFor gives, which then
@@ -559,6 +746,9 @@ type
       since the last fetch, AUnseen when the upstream has commits that
       were fetched but never in the branch. }
     function ForcePush(out AStale, AUnseen: boolean): boolean;
+    {** The branch the last Push or ForcePush was of, the one checked out
+      as it began; '' when there was none. }
+    property PushedBranch: string read FPushedBranch;
     {** Pushes the local branch ABranch to a branch of the same name on
       ARemote and makes that its upstream (`git push -u`). }
     function PushBranch(const ABranch, ARemote: string): boolean;
@@ -631,7 +821,10 @@ type
       branch could not be made, nothing was committed, or a file of
       ARest is not in the commit to go back to (a new file, a rename),
       which is refused before anything is done; the branch is then gone
-      again and HEAD where it was. ARest holds, for each file
+      again and HEAD where it was. A commit that failed but was written
+      all the same (AId set: it could not be checked, or a merge begun
+      meanwhile went into it) stays, with HEAD on AName and Error
+      saying so. ARest holds, for each file
       of AParts, the work tree's text without what went into the commit
       (LeaveOutText with AOthers), written to the file once HEAD is
       back. ABack tells whether HEAD is back; when it is not (the switch
@@ -653,6 +846,16 @@ type
     {** The remote-tracking branch the local branch AName tracks, such as
       origin/main; empty when it tracks none. }
     function Upstream(const AName: string): string;
+    {** Where Push and ForcePush send the branch AName that has an
+      upstream: ARemote, the remote (branch.<name>.pushRemote,
+      remote.pushDefault or the upstream's, PushTarget), and ADest, the
+      branch there (refs/heads/...). False when the branch has no
+      upstream; ARemote is then '', and also when the branch tracks a
+      local one and the repository has no remote. }
+    function PushDestination(const AName: string; out ARemote, ADest: string): boolean;
+    {** PushDestination's remote and branch as one short name, such as
+      origin/topic; '' without one. }
+    function PushName(const AName: string): string;
     {** Splits a remote-tracking branch such as origin/feature/x into the
       remote (origin) and the branch on it (feature/x), by the remotes
       the repository has, so a remote whose name has a slash is found
@@ -679,9 +882,15 @@ type
     function DeleteRemoteTag(const ARemote, AName: string): boolean;
     {** Initializes and checks out the submodules at the commits the
       repository records, theirs too (`git submodule update --init
-      --recursive`), or the one at APath alone; what a submodule lacks
-      is fetched. Goes to the network. }
-    function UpdateSubmodules(const APath: string): boolean;
+      --recursive`), or the one at APath alone (several with #0 between
+      them); what a submodule lacks is fetched. Goes to the network.
+      With ARecorded (RecordedGitlinks) none is updated once the index
+      records others than when that was read: the question before it was
+      of those. }
+    function UpdateSubmodules(const APath: string; const ARecorded: string = ''): boolean;
+    {** The commits the index records for the submodules, as a text to
+      compare; '' when it cannot be read or has none. }
+    function RecordedGitlinks: string;
     {** Copies the URLs .gitmodules gives into the config and into the
       submodules' own remotes (`git submodule sync --recursive`), for
       every submodule or the one at APath alone. }
@@ -938,13 +1147,16 @@ type
     {** Changed files as "XY path" entries in the shape of `git status
       --porcelain`, untracked files included, one per file: a rename is
       listed under its new path alone. Paths are plain UTF-8 with "/"
-      separators, never quoted. Returns false when git failed. }
-    function ChangedFiles(AList: TStrings): boolean;
+      separators, never quoted. Returns false when git failed.
+      ASources, when given, gets the old path of each rename or copy git
+      status lists, as "<new path>"#0"<old path>". }
+    function ChangedFiles(AList: TStrings; ASources: TStrings = nil): boolean;
     {** Paths of the changed files from ChangedFiles, relative to Root.
       Each Objects entry holds the file's TGittanChangeKind as
       TObject(PtrUInt(Ord(Kind))), with flagStaged and flagUnstaged added
-      from the two status columns. Returns false when git failed. }
-    function ChangedPaths(AList: TStrings): boolean;
+      from the two status columns. Returns false when git failed.
+      ASources as ChangedFiles gives it. }
+    function ChangedPaths(AList: TStrings; ASources: TStrings = nil): boolean;
     {** The changed files of ChangedPaths with their added and deleted line
       counts from `git diff --numstat`. A file git does not know yet has
       every line counted as added. Returns false when git failed. }
@@ -970,6 +1182,9 @@ type
     function Branch: string;
     {** The same, with ADetached true when HEAD is on no branch. }
     function Branch(out ADetached: boolean): string;
+    {** What is checked out, as TGittanRemoteJob.Checkout has it: the
+      branch, or #1 and the commit for none. }
+    function CheckedOut: string;
     {** The remote-tracking branch the repository was cloned from, such as
       origin/main: what the remote's HEAD points at, else main or master
       on the remote RemoteFor gives, else empty. }
@@ -1071,6 +1286,38 @@ type
       "cherry-picking", "reverting" or "bisecting", from the files it
       leaves in the git directory meanwhile; empty when nothing. }
     function Operation: string;
+    {** Takes the repository's index.lock, as every git that writes the
+      index does, again for a second or two while another git holds it:
+      until UnlockIndex no other git writes the index, so none checks
+      out another branch or begins a merge, cherry-pick, revert or
+      rebase, each of which writes it first. An index that is a
+      symbolic link is locked where git locks it, beside the file the
+      link leads to. The index is copied to LockedIndex, where
+      RunLocked has git make the new one. False, with Error, when it
+      could not be taken. }
+    function LockIndex: boolean;
+    {** Runs git with LockedIndex for its index, while LockIndex holds
+      the real one's lock. }
+    function RunLocked(const AArgs: array of string; out AOutput: string): boolean;
+    {** Gives index.lock back: with AWrite LockedIndex becomes the
+      index, put in its place in one rename, else the index stays as it
+      was. False, with Error, when the new one could not be put there
+      (the old one is left then), and when index.lock could not be
+      removed, which LockLeft then names: no git writes the index
+      until that file is deleted. IndexWritten tells the two apart.
+      Nothing when no lock is held. }
+    function UnlockIndex(AWrite: boolean): boolean;
+    {** The index.lock the last UnlockIndex could not remove; '' when it
+      removed it, which it takes as done only once the system says no
+      file is at that path. }
+    property LockLeft: string read FLockLeft;
+    {** Whether the last UnlockIndex that gave a lock back put the new
+      index in place (AWrite, and the write went through), also when it
+      could not remove the lock afterwards. }
+    property IndexWritten: boolean read FIndexWritten;
+    {** The copy of the index git works on while LockIndex holds the
+      lock; '' when none is held. }
+    property LockedIndex: string read FLockedIndex;
     {** The branch a rebase in progress is rebasing, which HEAD, detached
       meanwhile, no longer names; empty when there is no rebase. }
     function RebaseBranch: string;
@@ -1116,6 +1363,18 @@ type
       gives no lines. The last line of a side that ends without a newline
       has NoNewlineMark as its object. Returns false when git failed. }
     function FileChanges(const APath: string; ALines: TStrings): boolean;
+    {** A file git calls binary as the lines of a diff, as FileChanges
+      gives them, when its sides are text after all: UTF-16 or UTF-32
+      (DecodeWideText), shown as UTF-8, with a side that has no NUL in
+      it taken as UTF-8 (a file converted from UTF-16), or with APlain
+      every side as UTF-8 whatever it holds (text with stray NULs). The
+      control characters are shown as their pictures (ControlPictures),
+      so no NUL reaches the editor. AEncoding names the encoding, "A →
+      B" when the sides differ in it, and is "UTF-8" with APlain. False
+      when a side is no such text, is larger than MaxDecodedBytes or a
+      symbolic link, or is in Git LFS and not downloaded, or git failed. }
+    function DecodedChanges(const APath: string; APlain: boolean; ALines: TStrings;
+      out AEncoding: string): boolean;
     {** The two commits a diff of a file is between: ALeft is Base (HEAD
       by default), ARight the right commit of a range, or empty for the
       work tree. For a three-dot range A...B ALeft is the merge base of
@@ -1125,9 +1384,11 @@ type
     {** The bytes of APath as it is in the commit ARef (`git cat-file
       blob`, no filter applied), or in the work tree when ARef is empty.
       A Git LFS pointer gives the file it stands for when the local
-      store has it (LfsObjectFile), else the pointer itself. Returns
-      false when the version has no such file. }
-    function FileBlob(const APath, ARef: string; out AData: RawByteString): boolean;
+      store has it (LfsObjectFile), else the pointer itself; one of
+      more than AMaxBytes there is not read. Returns false for that, and
+      when the version has no such file. }
+    function FileBlob(const APath, ARef: string; out AData: RawByteString;
+      AMaxBytes: int64 = High(int64)): boolean;
     {** The size in bytes of APath in the commit ARef (`git cat-file -s`),
       or in the work tree when ARef is empty, without reading it; for a
       Git LFS pointer the size it gives. Returns false when the version
@@ -1239,7 +1500,9 @@ type
     property Error: string read FError;
     {** After a Commit that returned true: why the index could not be
       brought up to the new commit (index.lock held by another git), so
-      the files committed show as changed; '' when it was. }
+      the files committed show as changed, or was left as it was since
+      another branch or commit was checked out meanwhile; '' when it
+      was brought up. }
     property CommitNote: string read FCommitNote;
     {** The commit the work tree is compared against: a branch, tag or
       commit id, or empty for HEAD. A range "A..B" compares the commits A
@@ -1444,6 +1707,13 @@ function RunTool(const AExe, ADir: string; const AArgs, ASkip, AEnv: array of st
   git waited for its end as long as the command lived. }
 procedure SpawnProcess(AProcess: TProcess);
 
+{** Takes (AHold) and gives back the lock SpawnProcess starts a process
+  under, for a descriptor made elsewhere that no process Gittan starts
+  may inherit (gittan.pty's terminal and its report pipe): made and set
+  close-on-exec while it is held, no fork comes in between. Nothing on
+  Windows, where a handle is made not inheritable. }
+procedure HoldSpawn(AHold: boolean);
+
 {** Runs a command line tool (AExe: a forge's, gh) in ADir with AArgs and
   AEnv ("NAME=value") added to the environment, and answers whether it
   exited with 0, with its standard output in AOutput and, on failure,
@@ -1573,11 +1843,87 @@ function RunGitIn(const ADir: string; const AArgs: array of string;
   trailing NUL ends the last field and adds none. }
 procedure SplitNul(const AOutput: string; AFields: TStrings);
 
+type
+  {** One line of `git submodule status`: its mark (" " at the recorded
+    commit, "+" at another, "-" not initialized, "U" in conflict), the
+    commit and the path. }
+  TSubmoduleStatus = record
+    Mark: char;
+    Hash, Path: string;
+  end;
+  TSubmoduleStatuses = array of TSubmoduleStatus;
+
+{** Reads `git submodule status`, whose paths are among AKnown, the
+  gitlinks of the index: git prints a path as it is, with any line break
+  in it, and " (<describe>)" after it when it can name the commit. So "a
+  (heads/main)" is the submodule a on main, or one of that name: git
+  lists them in the order of the index, where a comes first, and each
+  once, so a line is the shortest one of AKnown that fits and has had
+  none. AKnown holds those asked about and no other, then. What is none
+  of them is left out. }
+function ParseSubmoduleStatus(const AOutput: string; AKnown: TStrings): TSubmoduleStatuses;
+
+{** The paths in ASubmodulePending (TGittanRepo.SubmodulePending), from
+  the root, with #0 between them. }
+function PendingSubmodules(const ASubmodulePending: string): string;
+
+{** What two pulls left to do (SubmodulePending) as one: ANew, then each
+  entry of AOld of a submodule ANew has none of. An entry the commit
+  checked out no longer goes with is told of as out of date when it is
+  tried (ResumeSubmodules), so an old one does no harm. }
+function MergePending(const ANew, AOld: string): string;
+
+{** MergePending of what is left now, ANow, and what an update that was
+  begun when AThen was left ends with, AJobs: what has come to ANow since
+  is newer than AJobs' and goes before it, the rest is older. }
+function MergeLatePending(const AJobs, AThen, ANow: string): string;
+
+{** What is left now, ANow, once an update of what AWas has is done, which
+  left ALeft of that: an entry that has come since, or taken the place of
+  one of AWas, stays, and goes first. }
+function MergeDonePending(const AWas, ALeft, ANow: string): string;
+
 {** The branch HEAD is on in ADir, by its full ref with refs/heads/ taken
   off: symbolic-ref --short gives heads/main when a tag main exists too,
   which git switch and branch.<name> config do not take. False when HEAD
   is detached. }
 function HeadBranchIn(const ADir: string; out AName: string): boolean;
+
+{** Whether git leaves the submodule APath of the repository at ADir alone
+  in an update: its submodule.<name>.update is none, in the config or
+  else in .gitmodules, or (with AInactive) its submodule.<name>.active is
+  false. Then there is nothing to fetch for it, and nothing in it moves.
+  An update with --init and its path makes an inactive one active again,
+  so a look ahead of such an update leaves AInactive off. }
+function UpdateLeftOff(const ADir, APath: string; AInactive: boolean = True): boolean;
+
+{** UpdateLeftOff, with AInactive off as for --init, of the submodule
+  APath as it is once the repository at ADir has checked out ATarget
+  ('' for no checkout): the .gitmodules git reads then is ATarget's (the
+  work tree's when it is the same as HEAD's), and a setting of the
+  config goes before it. False, with ALeftOff off, when it cannot be
+  told: ATarget changes .gitmodules and the work tree's or the index's
+  has changes of its own, which the checkout keeps or stops at, or a
+  file cannot be read. }
+function UpdateLeftOffAt(const ADir, APath, ATarget: string; out ALeftOff: boolean): boolean;
+
+{** The update setting (checkout, merge, rebase, none or a !command; ''
+  for none set) of the submodule APath as UpdateLeftOffAt reads it, none
+  for one the commit ATarget names no submodule there; False, with
+  AMode '', when it cannot be told. }
+function UpdateModeAt(const ADir, APath, ATarget: string; out AMode: string): boolean;
+
+{** The URL of a submodule whose URL AUrl is relative ("./" or "../"),
+  taken from ASuperUrl, the URL of the repository's own remote or, without
+  one, its folder, as git does: each "../" drops one part of it, "./"
+  none; '' when it has no part left to drop. Any other URL is answered as
+  it is. }
+function ResolveSubmoduleUrl(const ASuperUrl, AUrl: string): string;
+
+{** Who the submodule APath of the repository at ADir is, as its
+  .gitmodules says: its name and its URL, a tab between them; '' when it
+  names none at APath. }
+function SubmoduleIdentity(const ADir, APath: string): string;
 
 {** RunGitIn with the variables AEnv ("NAME=value") set besides those
   Gittan always sets, and AOnOutput told of each piece git writes as it
@@ -1678,6 +2024,44 @@ function ApplyInsteadOf(const AConfig: string): string;
   by nothing, ".git" or a slash. }
 function RemoteUrlsHold(const AUrls, ARepoPath: string): boolean;
 
+{** The bytes of the file at AFull itself, never those of a file it is
+  a link to: False for a symbolic link (on Windows a junction too),
+  also one put in the file's place between a look at it and this read,
+  for what is not a plain file (a FIFO, a device; on Unix), for one of
+  more than AMaxBytes and for a file that cannot be read. }
+function ReadOwnBytes(const AFull: string; out ABytes: RawByteString;
+  AMaxBytes: int64 = High(int64)): boolean;
+
+{** What tells whether the file at AFull is still what it was, for a
+  file of a commit to make: its mode and what it holds (a fast hash of
+  it, not a secret one; past FingerprintMax, 1 GB, its size, its
+  modification and change times to the nanosecond and its inode), a
+  symbolic link's target, "d" and the commit checked out for a
+  submodule's folder, "s" and the mode for a FIFO, socket or device,
+  never opened, "-" for no file. Two edits within a second that
+  keep the size differ by it, and so does a change of the mode alone. }
+function FileFingerprint(const AFull: string): string;
+
+{** FileFingerprint, with AOk False when the file could not be read
+  (or a submodule's commit not asked, or a folder on the way to it not
+  searched, which does not make it gone), which no other look should take
+  for the file as it was: its fingerprint then ends in "?". }
+function FileFingerprint(const AFull: string; out AOk: boolean): string;
+
+{** What stat tells of the file at AFull itself, not following a
+  symbolic link: its size, its modification and change times to the
+  nanosecond, its inode and its mode (on Windows the size, the write
+  and change times, the file's id and its attributes); '' when there is
+  no such file or it cannot be looked at. Cheap, for a file too large
+  or too opaque to compare by what it holds: the change time moves
+  with every write. }
+function FileStatStamp(const AFull: string): string;
+
+{** A symbolic link's target as Windows keeps it in the link's reparse
+  data, with git's slashes: "\??\C:\x" is "C:/x" and "\??\UNC\srv\sh"
+  the share "//srv/sh"; a relative one stays relative. }
+function KernelLinkTarget(const AName: string): string;
+
 {** S quoted as the C runtime of Windows splits a command line: in double
   quotes, with a quote inside escaped and the backslashes before it or
   before the closing quote doubled; S as it is when it holds no space, tab
@@ -1695,7 +2079,7 @@ implementation
 
 uses
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}BaseUnix,{$ENDIF}
-  Pipes, md5, StrUtils, DateUtils, gittan.textfile;
+  Pipes, md5, StrUtils, DateUtils, gittan.textfile, gittan.cmdlog;
 
 constructor TGittanDeadline.Create(ASeconds: integer);
 begin
@@ -1719,6 +2103,34 @@ function GetEnvironmentStringsW: PWideChar; stdcall;
   external 'kernel32' name 'GetEnvironmentStringsW';
 function FreeEnvironmentStringsW(ABlock: PWideChar): LongBool; stdcall;
   external 'kernel32' name 'FreeEnvironmentStringsW';
+function CreateFileW(AName: PWideChar; AAccess, AShare: cardinal; ASecurity: Pointer;
+  ACreation, AFlags: cardinal; ATemplate: THandle): THandle; stdcall;
+  external 'kernel32' name 'CreateFileW';
+function DeviceIoControl(AHandle: THandle; ACode: cardinal; AIn: Pointer; AInSize: cardinal;
+  AOut: Pointer; AOutSize: cardinal; out AGot: cardinal; AOverlapped: Pointer): LongBool; stdcall;
+  external 'kernel32' name 'DeviceIoControl';
+function CloseHandle(AHandle: THandle): LongBool; stdcall;
+  external 'kernel32' name 'CloseHandle';
+type
+  { BY_HANDLE_FILE_INFORMATION. }
+  TByHandleInfo = record
+    Attributes: cardinal;
+    Times: array[0..5] of cardinal;
+    Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow: cardinal;
+  end;
+function GetFileInformationByHandle(AHandle: THandle; out AInfo: TByHandleInfo): LongBool;
+  stdcall; external 'kernel32' name 'GetFileInformationByHandle';
+type
+  { FILE_BASIC_INFO, the class FileBasicInfo (0) of
+    GetFileInformationByHandleEx. }
+  TFileBasicInfo = record
+    Created, Accessed, Written, Changed: int64;
+    Attributes: cardinal;
+  end;
+function GetFileInformationByHandleEx(AHandle: THandle; AClass: integer; AInfo: Pointer;
+  ASize: cardinal): LongBool; stdcall; external 'kernel32' name 'GetFileInformationByHandleEx';
+function GetFileAttributesW(AName: PWideChar): cardinal; stdcall;
+  external 'kernel32' name 'GetFileAttributesW';
 {$endif}
 
 function EnvironmentVariable(const AName: string): string;
@@ -1940,6 +2352,7 @@ const
 var
   Found, Output, Err, Entry, Name: string;
   Status, p: integer;
+  Ran: boolean;
 {$endif}
 begin
   Result := TGitRun.Create;
@@ -1951,8 +2364,15 @@ begin
   Found := Trim(Found);
   if (Found = '') or (Found = Shim) or not FileExists(Found) then
     Exit;
-  if not RunTool(Xcrun, GetTempDir, ['/usr/bin/env', '-0'], [], [], Output, Err,
-    Status, nil) or (Status <> 0) then
+  { The environment is not for the Git Log. }
+  CmdLogSecret(True);
+  try
+    Ran := RunTool(Xcrun, GetTempDir, ['/usr/bin/env', '-0'], [], [], Output, Err,
+      Status, nil);
+  finally
+    CmdLogSecret(False);
+  end;
+  if not Ran or (Status <> 0) then
     Exit;
   for Entry in Output.Split([#0]) do
   begin
@@ -2020,6 +2440,8 @@ begin
     Run := MakeGitRun(Exe);
   GGitRuns.Add(Run);
   GGitRun := Run;
+  { So the Git Log knows this git for one whatever its file is called. }
+  SetCmdLogGitExes(GGitExe, Run.Exe);
 end;
 
 function GitExe: string;
@@ -2633,6 +3055,16 @@ begin
 end;
 {$endif}
 
+procedure HoldSpawn(AHold: boolean);
+begin
+  {$ifdef unix}
+  if AHold then
+    EnterCriticalSection(GSpawnLock)
+  else
+    LeaveCriticalSection(GSpawnLock);
+  {$endif}
+end;
+
 procedure SpawnProcess(AProcess: TProcess);
 begin
   {$ifdef unix}
@@ -2649,6 +3081,22 @@ begin
   {$endif}
 end;
 
+{ The exit code the log shows for RunTool's status, which on Unix is the
+  raw wait status (1 is 256 there): the code, 128 + the signal, or -1
+  for a tool that did not run to its end. }
+function LogStatus(ARan: boolean; AStatus: integer): integer;
+begin
+  Result := AStatus;
+  if not ARan then
+    Exit(-1);
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  if wifexited(AStatus) then
+    Result := wexitstatus(AStatus)
+  else if wifsignaled(AStatus) then
+    Result := 128 + wtermsig(AStatus);
+  {$ENDIF}
+end;
+
 function RunTool(const AExe, ADir: string; const AArgs, ASkip, AEnv: array of string;
   out AOutput, AError: string; out AStatus: integer;
   AOnOutput: TGittanOutputEvent; const AInput: string = '';
@@ -2658,14 +3106,22 @@ var
   Writer: TToolInputWriter;
   Skip: array of string;
   i: integer;
-  Got, OutOpen, ErrOpen: boolean;
+  Got, OutOpen, ErrOpen, Spawned, IsGit: boolean;
   OutLen, ErrLen: SizeInt;
+  Began: QWord;
 begin
   AOutput := '';
   AError := '';
   OutLen := 0;
   ErrLen := 0;
   AStatus := -1;
+  Result := False;
+  Spawned := False;
+  Began := GetTickCount64;
+  { Whether the Git Log takes the tool for git is asked as it starts:
+    SetGitExe may give git another path while it runs, and git's
+    credential command run by the old one must still keep no output. }
+  IsGit := (CmdLog <> nil) and CmdLog.IsGitExe(AExe);
   { An argument is passed as a C string (Windows: in the command line),
     which a NUL ends: the tool would get less than the caller checked
     or meant. }
@@ -2721,6 +3177,7 @@ begin
     except
       Exit(False);
     end;
+    Spawned := True;
     { The input ends once AInput is written (at once without one): a
       hook or an alias that reads it would otherwise wait for ever, and
       the app with it. }
@@ -2760,6 +3217,16 @@ begin
     { The buffers to what was read, on every way out. }
     SetLength(AOutput, OutLen);
     SetLength(AError, ErrLen);
+    { The Git Log panel's line (gittan.cmdlog); the log is gone while
+      the program ends. A log that cannot take the line (no memory)
+      must not keep the tool from being cleaned up below, nor turn a
+      command that worked into one that raised. }
+    try
+      if CmdLog <> nil then
+        CmdLog.Add(AExe, ADir, AArgs, IsGit, integer(GetTickCount64 - Began), Spawned,
+          LogStatus(Result, AStatus), AOutput, AError);
+    except
+    end;
     { The tool has ended (or was ended); the writer is told to stop, as
       the pipe may still be held by what the tool left behind. }
     if Writer <> nil then
@@ -2803,19 +3270,24 @@ begin
   Result := False;
 end;
 
-function RunGitEnv(const ADir: string; const AArgs, AEnv: array of string;
+{ RunGitEnv without the exit status looked at: true when git ran, with
+  its status in AStatus as RunTool gives it (LogStatus decodes it), for
+  a command whose exit code 1 is no failure. }
+function RunGitStatus(const ADir: string; const AArgs, AEnv: array of string;
   out AOutput, AError: string; const AIndexFile: string;
   AOnOutput: TGittanOutputEvent; ACancel: TGittanCancelEvent;
-  const AInput: string): boolean;
+  const AInput: string; out AStatus: integer): boolean;
 var
   Args, Env: array of string;
-  Status, i: integer;
+  i: integer;
   Run: TGitRun;
   Entry: string;
 begin
   Run := GGitRun;
   SetLength(Args, 6 + Length(AArgs));
   Args[0] := '-c';
+  { The three settings here are the ones the Git Log leaves out of its
+    short line (EveryCallSetting in gittan.cmdlog). }
   Args[1] := 'core.quotepath=false';
   { With it git writes a blank context line as an empty line, not a
     space, and the readers of a hunk would lose the line. }
@@ -2832,13 +3304,18 @@ begin
   for i := 0 to High(AEnv) do
     Env[i] := AEnv[i];
   i := Length(AEnv);
-  Env[i] := 'LC_ALL=C';
+  { A caller's own LC_ALL stands (the search's UTF-8 one, so -i folds
+    the case of more than ASCII). }
+  if HasEnvName(AEnv, 'LC_ALL') then
+    Env[i] := 'GIT_TERMINAL_PROMPT=0'
+  else
+    Env[i] := 'LC_ALL=C';
   Env[i + 1] := 'GIT_TERMINAL_PROMPT=0';
   { git status refreshes the index when it may, under index.lock; the
     watcher's poll would then make a commit started meanwhile fail. A
     caller that wants just that (RefreshIndex) passes its own. }
   if HasEnvName(AEnv, 'GIT_OPTIONAL_LOCKS') then
-    Env[i + 2] := 'LC_ALL=C'
+    Env[i + 2] := 'GIT_TERMINAL_PROMPT=0'
   else
     Env[i + 2] := 'GIT_OPTIONAL_LOCKS=0';
   if AIndexFile <> '' then
@@ -2859,15 +3336,25 @@ begin
     if not HasEnvName(AEnv, Copy(Entry, 1, Pos('=', Entry) - 1)) then
       Env := Concat(Env, [Entry]);
   { The user's own GIT_INDEX_FILE goes even when none is given. }
-  if not RunTool(Run.Exe, ADir, Args, ['GIT_INDEX_FILE='], Env, AOutput, AError,
-    Status, AOnOutput, AInput, ACancel) then
-  begin
+  Result := RunTool(Run.Exe, ADir, Args, ['GIT_INDEX_FILE='], Env, AOutput, AError,
+    AStatus, AOnOutput, AInput, ACancel);
+  if not Result then
     if Assigned(ACancel) and ACancel() then
       AError := ''
     else if AError = '' then
       AError := GitNotRunMessage(GGitExe);
+end;
+
+function RunGitEnv(const ADir: string; const AArgs, AEnv: array of string;
+  out AOutput, AError: string; const AIndexFile: string;
+  AOnOutput: TGittanOutputEvent; ACancel: TGittanCancelEvent;
+  const AInput: string): boolean;
+var
+  Status: integer;
+begin
+  if not RunGitStatus(ADir, AArgs, AEnv, AOutput, AError, AIndexFile, AOnOutput, ACancel,
+    AInput, Status) then
     Exit(False);
-  end;
   Result := Status = 0;
   if not Result then
   begin
@@ -2907,6 +3394,44 @@ begin
     Result := ParseIssueTrackerConfig('');
 end;
 
+{ The config file of the repository at ADir, a linked work tree's too. }
+function ConfigFileOf(const ADir: string; out AFile, AError: string): boolean;
+begin
+  Result := RunGitIn(ADir, ['rev-parse', '--git-path', 'config'], AFile, AError);
+  if not Result then
+    Exit;
+  AFile := SetDirSeparators(Trim(AFile));
+  if (AFile = '') or not ((AFile[1] in ['/', '\']) or
+    ((Length(AFile) > 1) and (AFile[2] = ':'))) then
+    AFile := IncludeTrailingPathDelimiter(ADir) + AFile;
+end;
+
+{ Makes ALock as git makes its lock files, only when there is none
+  (O_EXCL, CREATE_NEW), so it is held by one process at a time; tried for
+  a second and a half. The caller closes AHandle and deletes it. }
+function MakeLockFile(const ALock: string; out AHandle: THandle): boolean;
+const
+  GenericWrite = $40000000;
+  CreateNew = 1;
+var
+  Tries: integer;
+begin
+  Tries := 0;
+  repeat
+    {$IFDEF WINDOWS}
+    AHandle := CreateFileW(PWideChar(UTF8Decode(ALock)), GenericWrite, 0, nil, CreateNew, 0, 0);
+    {$ELSE}
+    AHandle := THandle(FpOpen(ALock, O_WRONLY or O_CREAT or O_EXCL, &666));
+    {$ENDIF}
+    Result := AHandle <> THandle(-1);
+    if Result then
+      Exit;
+    Inc(Tries);
+    if Tries < 10 then
+      Sleep(150);
+  until Tries = 10;
+end;
+
 { An empty value cannot go to git config as an argument: RunTool
   refuses an empty one on Unix, where TProcess would end the argument
   list there and git config would read the key instead. The key is
@@ -2938,12 +3463,9 @@ begin
   { --unset-all exits with 5 when the key is not there. }
   RunGitIn(ARoot, ['config', '--local', '--unset-all', AKey], Output, AError);
   AError := '';
-  Result := RunGitIn(ARoot, ['rev-parse', '--git-path', 'config'], Path, AError);
+  Result := ConfigFileOf(ARoot, Path, AError);
   if not Result then
     Exit;
-  Path := SetDirSeparators(Trim(Path));
-  if (Path = '') or not ((Path[1] in ['/', '\']) or ((Length(Path) > 1) and (Path[2] = ':'))) then
-    Path := IncludeTrailingPathDelimiter(ARoot) + Path;
   try
     F := TFileStream.Create(Path, fmOpenReadWrite or fmShareDenyWrite);
     try
@@ -3274,6 +3796,7 @@ end;
 
 destructor TGittanRepo.Destroy;
 begin
+  UnlockIndex(False);
   FHashKeys.Free;
   DropTempIndex;
   inherited Destroy;
@@ -3394,13 +3917,14 @@ end;
   when another git holds it. }
 function TGittanRepo.RefreshIndex: boolean;
 var
-  Output: string;
+  Output, Target: string;
 begin
   Result := False;
-  if (FRoot = '') or FileExists(IndexPath + '.lock') then
+  if (FRoot = '') or not IndexTarget(Target) or FileExists(Target + '.lock') then
     Exit;
   Result := RunGitEnv(FRoot, ['status', '--porcelain', '-uno', '--no-renames',
-    '--ignore-submodules=all'], ['GIT_OPTIONAL_LOCKS=1'], Output, FError) and not FileExists(IndexPath + '.lock');
+    '--ignore-submodules=all'], ['GIT_OPTIONAL_LOCKS=1'], Output, FError) and
+    not FileExists(Target + '.lock');
 end;
 
 function TGittanRepo.IndexPath: string;
@@ -3411,6 +3935,96 @@ begin
   Dir := GitDir;
   if Dir <> '' then
     Result := IncludeTrailingPathDelimiter(Dir) + 'index';
+end;
+
+{ The target of the symbolic link AName, '' for what is no link. }
+function LinkTarget(const AName: string): string;
+{$IF NOT (DEFINED(UNIX) OR DEFINED(HAIKU))}
+var
+  Name, Target: RawByteString;
+{$ENDIF}
+begin
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  Result := fpReadLink(AName);
+  {$ELSE}
+  Result := '';
+  Name := AName;
+  Target := '';
+  { It raises for a name that is not there. }
+  try
+    if FileGetSymLinkTarget(Name, Target) then
+      Result := Target;
+  except
+    Result := '';
+  end;
+  {$ENDIF}
+end;
+
+function PathAbsent(const AFull: string): boolean; forward;
+
+{ Whether the target ALink of a symbolic link is absolute as git takes
+  it (is_absolute_path): from the root, and on Windows from a drive
+  too. Elsewhere a colon or a backslash is a character of a name like
+  any other, and "a:index" a file beside the link. }
+function AbsoluteLink(const ALink: string): boolean;
+begin
+  {$IFDEF WINDOWS}
+  Result := (ALink <> '') and ((ALink[1] in ['/', '\']) or ((Length(ALink) > 1) and
+    (ALink[1] in ['A'..'Z', 'a'..'z']) and (ALink[2] = ':')));
+  {$ELSE}
+  Result := (ALink <> '') and (ALink[1] = '/');
+  {$ENDIF}
+end;
+
+{ APath up to its last separator, that one included: what a relative
+  link target is put after. Not ExtractFilePath, which cuts at a
+  backslash and a colon on every system. }
+function LinkFolder(const APath: string): string;
+var
+  i: integer;
+begin
+  i := Length(APath);
+  while (i > 0) and (APath[i] <> '/') {$IFDEF WINDOWS} and (APath[i] <> '\'){$ENDIF} do
+    Dec(i);
+  Result := Copy(APath, 1, i);
+end;
+
+{ The file git locks and writes for the index: the index's path, or
+  what a symbolic link there leads to, followed as git's lockfile does
+  it (resolve_symlink): through five links at most, an absolute target
+  (AbsoluteLink) taken as it is and a relative one put in the place of
+  the link's name, the path not tidied, so the system reads it as it
+  does git's.
+  False, with Error, when nothing is open or the fifth link leads to
+  one more: git locks beside that link then and would write its index
+  over it, which is not followed here. }
+function TGittanRepo.IndexTarget(out ATarget: string): boolean;
+const
+  GitLinkDepth = 5;
+var
+  Link: string;
+  n: integer;
+begin
+  ATarget := IndexPath;
+  if ATarget = '' then
+  begin
+    FError := 'No repository is open.';
+    Exit(False);
+  end;
+  for n := 1 to GitLinkDepth + 1 do
+  begin
+    Link := LinkTarget(ATarget);
+    if Link = '' then
+      Exit(True);
+    if n > GitLinkDepth then
+      Break;
+    if AbsoluteLink(Link) then
+      ATarget := Link
+    else
+      ATarget := LinkFolder(ATarget) + Link;
+  end;
+  FError := 'The index is a symbolic link through too many others: ''' + IndexPath + '''.';
+  Result := False;
 end;
 
 function TGittanRepo.GitDir: string;
@@ -3445,6 +4059,111 @@ begin
     Result := 'reverting'
   else if FileExists(Dir + 'BISECT_LOG') then
     Result := 'bisecting';
+end;
+
+{ index.lock is made as git makes it, only when there is none (O_EXCL,
+  CREATE_NEW), so it is held by one process at a time, and where git
+  makes it: beside the file a linked index leads to (IndexTarget), not
+  beside the link, where no git would look for it. The new index goes
+  in through WriteFileReplacing, a rename over the old one as git does
+  it, before the lock is taken away; the target found as the lock was
+  taken is the one read and written, whatever the link says later. }
+function TGittanRepo.LockIndex: boolean;
+var
+  Lock: string;
+begin
+  Result := False;
+  if FIndexLocked then
+  begin
+    FError := 'The index is locked already.';
+    Exit;
+  end;
+  if not IndexTarget(FIndexTarget) then
+    Exit;
+  FLockLeft := '';
+  Lock := FIndexTarget + '.lock';
+  FIndexLocked := MakeLockFile(Lock, FIndexLock);
+  if not FIndexLocked then
+  begin
+    FError := 'Unable to create ''' + Lock + ''': another git process seems to be running ' +
+      'in this repository.';
+    Exit;
+  end;
+  FLockedIndex := TempFileName('gittan-locked-index-');
+  try
+    { No index yet is an empty one to git, as a missing file is. }
+    if FileExists(FIndexTarget) then
+      WriteBytes(FLockedIndex, ReadFileBytes(FIndexTarget));
+    Result := True;
+  except
+    on E: Exception do
+    begin
+      FError := 'The index could not be read: ' + E.Message;
+      UnlockIndex(False);
+    end;
+  end;
+end;
+
+function TGittanRepo.RunLocked(const AArgs: array of string; out AOutput: string): boolean;
+begin
+  AOutput := '';
+  if not FIndexLocked then
+  begin
+    FError := 'The index is not locked.';
+    Exit(False);
+  end;
+  Result := RunGit(FRoot, AArgs, AOutput, FLockedIndex);
+end;
+
+{ A lock that cannot be removed (the git directory read-only since,
+  say) stays in every git's way: said with its path, after the error of
+  a write that failed too, and kept in LockLeft. Removed it is only
+  when the system says nothing is at its path (PathAbsent): with the
+  folder closed to searching the removal fails and so does every look
+  for the file, which is still there when the folder opens again.
+  IndexWritten keeps the two apart for a caller: the new index in
+  place, whatever became of the lock. }
+function TGittanRepo.UnlockIndex(AWrite: boolean): boolean;
+var
+  Lock, Left: string;
+begin
+  Result := True;
+  if not FIndexLocked then
+    Exit;
+  FLockLeft := '';
+  FIndexWritten := False;
+  Lock := FIndexTarget + '.lock';
+  if AWrite then
+    try
+      Result := FileExists(FLockedIndex) and
+        WriteFileReplacing(FIndexTarget, ReadFileBytes(FLockedIndex), &666);
+      FIndexWritten := Result;
+      if not Result then
+        FError := 'The new index could not be written.';
+    except
+      on E: Exception do
+      begin
+        FError := 'The new index could not be written: ' + E.Message;
+        Result := False;
+      end;
+    end;
+  FileClose(FIndexLock);
+  if not DeleteFile(Lock) and not PathAbsent(Lock) then
+  begin
+    FLockLeft := Lock;
+    Left := 'The lock on the index could not be removed: delete ''' + Lock +
+      ''', or git cannot write the index.';
+    if Result then
+      FError := Left
+    else
+      FError := FError + LineEnding + Left;
+    Result := False;
+  end;
+  FIndexLocked := False;
+  DeleteFile(FLockedIndex);
+  DeleteFile(FLockedIndex + '.lock');
+  FLockedIndex := '';
+  FIndexTarget := '';
 end;
 
 function TGittanRepo.RebaseBranch: string;
@@ -3699,6 +4418,20 @@ begin
   if (FRoot = '') or (AFrom = '') or (ATo = '') or
     not RunGit(FRoot, ['rev-list', '--count', AFrom + '..' + ATo], Output) or
     not TryStrToInt(Trim(Output), Result) then
+    Result := -1;
+end;
+
+function TGittanRepo.CountCommitsBesides(const AFrom, ATo, ABesides: string): integer;
+var
+  Output: string;
+  Args: array of string;
+begin
+  if (FRoot = '') or (AFrom = '') or (ATo = '') then
+    Exit(-1);
+  Args := ['rev-list', '--count', ATo, '^' + AFrom];
+  if ABesides <> '' then
+    Args := Concat(Args, ['^' + ABesides]);
+  if not RunGit(FRoot, Args, Output) or not TryStrToInt(Trim(Output), Result) then
     Result := -1;
 end;
 
@@ -4316,6 +5049,599 @@ begin
   Result := ReadLinkAt(AFull, Target);
 end;
 
+function KernelLinkTarget(const AName: string): string;
+begin
+  { A whole path is kept as the kernel's: \??\C:\there, and a share's
+    as \??\UNC\server\share. }
+  if Copy(AName, 1, 8) = '\??\UNC\' then
+    Result := '\\' + Copy(AName, 9, MaxInt)
+  else if Copy(AName, 1, 4) = '\??\' then
+    Result := Copy(AName, 5, MaxInt)
+  else
+    Result := AName;
+  Result := StringReplace(Result, '\', '/', [rfReplaceAll]);
+end;
+
+{ ReadLinkAt for what reads a file's text to show it: on Windows too,
+  where a symbolic link made in the work tree would be read as the
+  file it leads to, with the slashes git keeps a target with. The
+  target is read from the link itself (its reparse data), as it was
+  written: FPC's FileGetSymLinkTarget makes a relative one whole from
+  the link's folder, and has none for a link to nothing. A junction is
+  a folder to git and no link here. }
+function LinkTargetAt(const AFull: string; out ATarget: string): boolean;
+{$IFDEF WINDOWS}
+const
+  GetReparsePoint = $000900A8;
+  TagSymlink = $A000000C;
+  OpenReparsePoint = $00200000;
+  BackupSemantics = $02000000;
+  ShareAll = 7;
+  OpenExisting = 3;
+  { The most reparse data a file has. }
+  MaxData = 16384;
+type
+  { REPARSE_DATA_BUFFER as a symbolic link has it; the names follow,
+    at their offsets from Names. }
+  TLinkData = packed record
+    Tag: cardinal;
+    DataLength, Reserved: word;
+    SubstituteOffset, SubstituteLength, PrintOffset, PrintLength: word;
+    Flags: cardinal;
+    Names: array[0..MaxData div 2 - 1] of WideChar;
+  end;
+var
+  Handle: THandle;
+  Data: TLinkData;
+  Got: cardinal;
+  Name: UnicodeString;
+begin
+  ATarget := '';
+  Result := False;
+  Handle := CreateFileW(PWideChar(UTF8Decode(AFull)), 0, ShareAll, nil, OpenExisting,
+    OpenReparsePoint or BackupSemantics, 0);
+  if Handle = THandle(-1) then
+    Exit;
+  try
+    Got := 0;
+    if not DeviceIoControl(Handle, GetReparsePoint, nil, 0, @Data, MaxData, Got, nil) then
+      Exit;
+    if (Got < 20) or (Data.Tag <> TagSymlink) or
+      (20 + cardinal(Data.SubstituteOffset) + Data.SubstituteLength > Got) then
+      Exit;
+    SetString(Name, PWideChar(@Data.Names[Data.SubstituteOffset div 2]),
+      Data.SubstituteLength div 2);
+    ATarget := KernelLinkTarget(UTF8Encode(Name));
+    Result := ATarget <> '';
+  finally
+    CloseHandle(Handle);
+  end;
+end;
+{$ELSE}
+begin
+  Result := ReadLinkAt(AFull, ATarget);
+end;
+{$ENDIF}
+
+{ The file opened is held against what the name is now, so a link
+  there when it was opened or after is told either way. On Windows the
+  name itself is opened, not what a link leads to, and read through
+  that handle; a reparse point that is no link (a file of a cloud
+  folder) is opened again the usual way, and read when that is the
+  same file. }
+function ReadOwnBytes(const AFull: string; out ABytes: RawByteString;
+  AMaxBytes: int64): boolean;
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+var
+  Fd: cint;
+  Opened, Named: Stat;
+begin
+  ABytes := '';
+  Result := False;
+  { Without waiting: a FIFO put there would block the open until a
+    writer came, and is refused below with what is not a plain file. }
+  repeat
+    Fd := FpOpen(AFull, O_RDONLY or O_NONBLOCK);
+  until (Fd >= 0) or (fpgeterrno <> ESysEINTR);
+  if Fd < 0 then
+    Exit;
+  try
+    if (FpFStat(Fd, Opened) <> 0) or not FpS_ISREG(Opened.st_mode) or
+      (FpLStat(AFull, Named) <> 0) or
+      FpS_ISLNK(Named.st_mode) or (Named.st_ino <> Opened.st_ino) or
+      (Named.st_dev <> Opened.st_dev) then
+      Exit;
+    { One too large for the memory raises: not read, as any other. }
+    try
+      Result := ReadPlainHandleBytes(Fd, AMaxBytes, ABytes);
+    except
+      on Exception do
+      begin
+        ABytes := '';
+        Result := False;
+      end;
+    end;
+  finally
+    FpClose(Fd);
+  end;
+end;
+{$ELSEIF DEFINED(WINDOWS)}
+const
+  GenericRead = $80000000;
+  ShareAll = 7;
+  OpenExisting = 3;
+  OpenReparsePoint = $00200000;
+  AttrDirectory = $10;
+  AttrReparsePoint = $400;
+  GetReparsePoint = $000900A8;
+  TagSymlink = $A000000C;
+  TagMountPoint = $A0000003;
+var
+  Name: UnicodeString;
+  Own, Through: THandle;
+  OwnInfo, ThroughInfo: TByHandleInfo;
+  Data: array of byte;
+  Got: cardinal;
+
+  { The size asked once: a file that grows meanwhile is read up to it,
+    one that shrinks as far as it goes, never past AMaxBytes. }
+  function ReadFrom(AHandle: THandle): boolean;
+  var
+    Stream: THandleStream;
+    Size: Int64;
+    Done, n: integer;
+  begin
+    Result := False;
+    Stream := THandleStream.Create(AHandle);
+    try
+      try
+        Size := Stream.Size;
+        if (Size < 0) or (Size > AMaxBytes) then
+          Exit;
+        SetLength(ABytes, Size);
+        Done := 0;
+        while Done < Size do
+        begin
+          n := Stream.Read(ABytes[Done + 1], Size - Done);
+          { An error of the system reads as -1: no part of the file passes
+            for all of it. A file cut short meanwhile ends at 0. }
+          if n < 0 then
+          begin
+            ABytes := '';
+            Exit;
+          end;
+          if n = 0 then
+            Break;
+          Inc(Done, n);
+        end;
+        SetLength(ABytes, Done);
+        Result := True;
+      except
+        on Exception do
+          ABytes := '';
+      end;
+    finally
+      Stream.Free;
+    end;
+  end;
+
+begin
+  ABytes := '';
+  Result := False;
+  Name := UTF8Decode(AFull);
+  Own := CreateFileW(PWideChar(Name), GenericRead, ShareAll, nil, OpenExisting,
+    OpenReparsePoint, 0);
+  if Own = THandle(-1) then
+    Exit;
+  try
+    if not GetFileInformationByHandle(Own, OwnInfo) or
+      (OwnInfo.Attributes and AttrDirectory <> 0) then
+      Exit;
+    if OwnInfo.Attributes and AttrReparsePoint = 0 then
+      Exit(ReadFrom(Own));
+    Data := nil;
+    SetLength(Data, 16384);
+    Got := 0;
+    if not DeviceIoControl(Own, GetReparsePoint, nil, 0, @Data[0], Length(Data), Got, nil) or
+      (Got < 4) or (PCardinal(@Data[0])^ = TagSymlink) or
+      (PCardinal(@Data[0])^ = TagMountPoint) then
+      Exit;
+    Through := CreateFileW(PWideChar(Name), GenericRead, ShareAll, nil, OpenExisting, 0, 0);
+    if Through = THandle(-1) then
+      Exit;
+    try
+      if GetFileInformationByHandle(Through, ThroughInfo) and
+        (ThroughInfo.Volume = OwnInfo.Volume) and
+        (ThroughInfo.IndexHigh = OwnInfo.IndexHigh) and
+        (ThroughInfo.IndexLow = OwnInfo.IndexLow) then
+        Result := ReadFrom(Through);
+    finally
+      CloseHandle(Through);
+    end;
+  finally
+    CloseHandle(Own);
+  end;
+end;
+{$ELSE}
+begin
+  ABytes := '';
+  try
+    ABytes := ReadFileBytes(AFull);
+    Result := True;
+  except
+    on Exception do
+      Result := False;
+  end;
+end;
+{$ENDIF}
+
+type
+  { What FileHash raises for a file larger than it may read. }
+  EFileTooLarge = class(Exception);
+
+{ A hash of the file at AFull for telling an edit, not a secret: four
+  lanes of 64-bit words multiplied in turn, the last words filled with
+  zeros (the size is told apart). 256 MB took 30 ms where MD5 took
+  850. A file of more than AMax bytes, as it opens or grown past that
+  while it is read, raises EFileTooLarge; one that cannot be read to
+  its end raises too. }
+{$PUSH}{$Q-}{$R-}
+function FileHash(const AFull: string; AMax: int64): string;
+const
+  P1 = QWord($9E3779B185EBCA87);
+  P2 = QWord($C2B2AE3D27D4EB4F);
+  BufSize = 1 shl 20;
+var
+  Buf: array of QWord;
+  L: array[0..3] of QWord;
+  Got, Part, Words, i: SizeInt;
+  Total: int64;
+  H: QWord;
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  Fd: cint;
+  St: Stat;
+  {$ELSE}
+  Fd: THandle;
+  {$IFDEF WINDOWS}
+  ById: TByHandleInfo;
+  {$ENDIF}
+  {$ENDIF}
+begin
+  L[0] := QWord($60EA27EEADC0B5D6); // P1 + P2
+  L[1] := P2;
+  L[2] := 0;
+  L[3] := QWord($61C8864E7A143579); // -P1
+  Buf := nil;
+  SetLength(Buf, BufSize div 8);
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  { Opened without waiting and read only when a regular file: a FIFO
+    put in the file's place would hold the window up for a writer. }
+  repeat
+    Fd := FpOpen(AFull, O_RDONLY or O_NONBLOCK);
+  until (Fd >= 0) or (fpgeterrno <> ESysEINTR);
+  if Fd < 0 then
+    raise EFOpenError.CreateFmt('Cannot open %s', [AFull]);
+  if (FpFStat(Fd, St) <> 0) or not FpS_ISREG(St.st_mode) then
+  begin
+    FpClose(Fd);
+    raise EFOpenError.CreateFmt('Not a regular file: %s', [AFull]);
+  end;
+  if St.st_size > AMax then
+  begin
+    FpClose(Fd);
+    raise EFileTooLarge.CreateFmt('Too large: %s', [AFull]);
+  end;
+  {$ELSE}
+  Fd := FileOpen(AFull, fmOpenRead or fmShareDenyNone);
+  if Fd = feInvalidHandle then
+    raise EFOpenError.CreateFmt('Cannot open %s', [AFull]);
+  {$IFDEF WINDOWS}
+  if GetFileInformationByHandle(Fd, ById) and
+    (int64(ById.SizeHigh) shl 32 + ById.SizeLow > AMax) then
+  begin
+    FileClose(Fd);
+    raise EFileTooLarge.CreateFmt('Too large: %s', [AFull]);
+  end;
+  {$ENDIF}
+  {$ENDIF}
+  Total := 0;
+  try
+    repeat
+      { The buffer filled whole but at the end, so the words fall the
+        same whatever pieces a read gives. A read that fails raises:
+        a part of the file hashed would tell an edit as no edit. }
+      Got := 0;
+      repeat
+        {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+        repeat
+          Part := FpRead(Fd, PByte(@Buf[0])[Got], BufSize - Got);
+        until (Part >= 0) or (fpgeterrno <> ESysEINTR);
+        {$ELSE}
+        Part := FileRead(Fd, PByte(@Buf[0])[Got], BufSize - Got);
+        {$ENDIF}
+        if Part < 0 then
+          raise EReadError.CreateFmt('Cannot read %s', [AFull]);
+        Inc(Got, Part);
+      until (Part = 0) or (Got = BufSize);
+      if Got = 0 then
+        Break;
+      { Grown past the most since it was opened. }
+      Inc(Total, Got);
+      if Total > AMax then
+        raise EFileTooLarge.CreateFmt('Too large: %s', [AFull]);
+      Words := (Got + 31) div 32 * 4;
+      FillChar(PByte(@Buf[0])[Got], Words * 8 - Got, 0);
+      i := 0;
+      while i < Words do
+      begin
+        L[0] := RolQWord(L[0] + Buf[i] * P2, 31) * P1;
+        L[1] := RolQWord(L[1] + Buf[i + 1] * P2, 31) * P1;
+        L[2] := RolQWord(L[2] + Buf[i + 2] * P2, 31) * P1;
+        L[3] := RolQWord(L[3] + Buf[i + 3] * P2, 31) * P1;
+        Inc(i, 4);
+      end;
+    until Got < BufSize;
+  finally
+    {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+    FpClose(Fd);
+    {$ELSE}
+    FileClose(Fd);
+    {$ENDIF}
+  end;
+  H := RolQWord(L[0], 1) + RolQWord(L[1], 7) + RolQWord(L[2], 12) + RolQWord(L[3], 18);
+  H := (H xor (H shr 33)) * P2;
+  H := (H xor (H shr 29)) * P1;
+  Result := IntToHex(H xor (H shr 32), 16);
+end;
+{$POP}
+
+function FileStatStamp(const AFull: string): string;
+var
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  St: Stat;
+  {$ELSEIF DEFINED(WINDOWS)}
+  Handle: THandle;
+  Basic: TFileBasicInfo;
+  ById: TByHandleInfo;
+  {$ELSE}
+  Info: TSearchRec;
+  {$ENDIF}
+begin
+  Result := '';
+  { The change time moves with every write and cannot be set back as
+    the modification time can. }
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  if FpLStat(AFull, St) = 0 then
+    Result := IntToStr(St.st_size) + '@' + IntToStr(St.st_mtime) + '.' +
+      {$IFDEF LINUX}IntToStr(St.st_mtime_nsec){$ELSE}IntToStr(St.st_mtimensec){$ENDIF} +
+      '/' + IntToStr(St.st_ctime) + '.' +
+      {$IFDEF LINUX}IntToStr(St.st_ctime_nsec){$ELSE}IntToStr(St.st_ctimensec){$ENDIF} +
+      '/' + IntToStr(St.st_ino) + '/' + OctStr(St.st_mode, 6);
+  {$ELSEIF DEFINED(WINDOWS)}
+  { Backup semantics for a folder, and the link itself, not where it
+    leads. }
+  Handle := CreateFileW(PWideChar(UTF8Decode(AFull)), 0, 7, nil, 3, $02200000, 0);
+  if Handle <> THandle(-1) then
+    try
+      if GetFileInformationByHandleEx(Handle, 0, @Basic, SizeOf(Basic)) and
+        GetFileInformationByHandle(Handle, ById) then
+        Result := IntToStr(int64(ById.SizeHigh) shl 32 + ById.SizeLow) + '@' +
+          IntToStr(Basic.Written) + '/' + IntToStr(Basic.Changed) + '/' +
+          IntToHex(ById.Volume, 8) + IntToHex(ById.IndexHigh, 8) +
+          IntToHex(ById.IndexLow, 8) + '/' + IntToHex(Basic.Attributes, 8);
+    finally
+      CloseHandle(Handle);
+    end;
+  {$ELSE}
+  if StatExact(AFull, Info) then
+  begin
+    Result := IntToStr(Info.Size) + '@' + FloatToStr(Info.TimeStamp) + '/' +
+      IntToStr(Info.Attr);
+    FindClose(Info);
+  end;
+  {$ENDIF}
+end;
+
+{ True only when the path is surely not there: the look itself says so,
+  not a folder on the way that cannot be searched. }
+function PathAbsent(const AFull: string): boolean;
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+var
+  St: Stat;
+begin
+  Result := (FpLStat(AFull, St) <> 0) and
+    ((fpgeterrno = ESysENOENT) or (fpgeterrno = ESysENOTDIR));
+end;
+{$ELSEIF DEFINED(WINDOWS)}
+const
+  InvalidAttributes = cardinal($FFFFFFFF);
+  ErrorFileNotFound = 2;
+  ErrorPathNotFound = 3;
+var
+  Err: integer;
+begin
+  Result := GetFileAttributesW(PWideChar(UTF8Decode(AFull))) = InvalidAttributes;
+  if Result then
+  begin
+    Err := GetLastOSError;
+    Result := (Err = ErrorFileNotFound) or (Err = ErrorPathNotFound);
+  end;
+end;
+{$ELSE}
+begin
+  Result := True;
+end;
+{$ENDIF}
+
+{ Whether the folder of AFull lists its name as written, byte for byte:
+  a name of its own, not another spelling of one there. }
+function NameListed(const AFull: string): boolean;
+var
+  Rec: TSearchRec;
+  Name: string;
+begin
+  Result := False;
+  Name := ExtractFileName(AFull);
+  if FindFirst(ExtractFilePath(AFull) + AllFilesMask, faAnyFile, Rec) = 0 then
+    try
+      repeat
+        if Rec.Name = Name then
+          Exit(True);
+      until FindNext(Rec) <> 0;
+    finally
+      FindClose(Rec);
+    end;
+end;
+
+function SameDiskEntry(const A, B: string): boolean; forward;
+
+{ Whether A, a file with more than one link that is the same file as B,
+  is B's own name under another spelling, not a hard link of its own:
+  their folders are one, and the name is the same or not listed as A
+  writes it (a volume that ignores case lists the name it keeps). }
+function SpellingOf(const A, B: string): boolean;
+begin
+  Result := SameDiskEntry(ExcludeTrailingPathDelimiter(ExtractFilePath(A)),
+    ExcludeTrailingPathDelimiter(ExtractFilePath(B))) and
+    ((ExtractFileName(A) = ExtractFileName(B)) or not NameListed(A));
+end;
+
+{ True when both paths are the same entry on disk: one file under two
+  spellings on a volume that ignores case (or composes names), its
+  device and inode, or volume and file index, the same. A file with
+  more than one link is so only when A is no name its folder lists
+  (SpellingOf): two hard links are two names of their own, and the old
+  one is a file on disk again. }
+function SameDiskEntry(const A, B: string): boolean;
+{$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+var
+  StA, StB: Stat;
+begin
+  Result := (FpLStat(A, StA) = 0) and (FpLStat(B, StB) = 0) and
+    (StA.st_dev = StB.st_dev) and (StA.st_ino = StB.st_ino) and
+    (fpS_ISDIR(StA.st_mode) or (StA.st_nlink = 1) or SpellingOf(A, B));
+end;
+{$ELSEIF DEFINED(WINDOWS)}
+  function Identity(const AName: string; out AInfo: TByHandleInfo): boolean;
+  var
+    Handle: THandle;
+  begin
+    { Backup semantics for a folder, and the link itself. }
+    Handle := CreateFileW(PWideChar(UTF8Decode(AName)), 0, 7, nil, 3, $02200000, 0);
+    Result := Handle <> THandle(-1);
+    if Result then
+      try
+        Result := GetFileInformationByHandle(Handle, AInfo);
+      finally
+        CloseHandle(Handle);
+      end;
+  end;
+var
+  InfoA, InfoB: TByHandleInfo;
+begin
+  Result := Identity(A, InfoA) and Identity(B, InfoB) and
+    (InfoA.Volume = InfoB.Volume) and (InfoA.IndexHigh = InfoB.IndexHigh) and
+    (InfoA.IndexLow = InfoB.IndexLow) and
+    { FILE_ATTRIBUTE_DIRECTORY }
+    ((InfoA.Attributes and $10 <> 0) or (InfoA.Links = 1) or SpellingOf(A, B));
+end;
+{$ELSE}
+begin
+  Result := False;
+end;
+{$ENDIF}
+
+function FileFingerprint(const AFull: string): string;
+var
+  Ok: boolean;
+begin
+  Result := FileFingerprint(AFull, Ok);
+end;
+
+function FileFingerprint(const AFull: string; out AOk: boolean): string;
+const
+  { A larger file is told by its size, its times to the nanosecond and
+    its inode (FileStatStamp): reading it all would hold the window
+    up. }
+  FingerprintMax = 1024 * 1024 * 1024;
+var
+  Target, Output, Error, Stamp: string;
+  Info: TSearchRec;
+  Hashed: boolean;
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  St: Stat;
+  {$ENDIF}
+begin
+  AOk := True;
+  if LinkTargetAt(AFull, Target) then
+    Exit('l' + Target);
+  { Gone only when the look says so: a folder on the way that cannot be
+    searched hides the file without its being gone. }
+  if not StatExact(AFull, Info) then
+  begin
+    AOk := PathAbsent(AFull);
+    if AOk then
+      Exit('-');
+    Exit('-?');
+  end;
+  { A submodule: the commit checked out in it, which a checkout there
+    moves while the folder's size and mode stay. }
+  if (Info.Attr and faDirectory) <> 0 then
+  begin
+    FindClose(Info);
+    { One not checked out has no .git of its own, and git would answer
+      with the HEAD of the repository around it. }
+    Target := IncludeTrailingPathDelimiter(AFull) + '.git';
+    if not FileExists(Target) and not DirectoryExists(Target) then
+      Exit('d-');
+    if RunGitIn(AFull, ['rev-parse', '--verify', '--quiet', 'HEAD'], Output, Error) then
+      Exit('d' + Trim(Output));
+    AOk := False;
+    Exit('d?');
+  end;
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  { A FIFO, socket or device is told by its mode alone, never opened:
+    a FIFO would wait for a writer. }
+  if (FpLStat(AFull, St) = 0) and not FpS_ISREG(St.st_mode) then
+  begin
+    FindClose(Info);
+    Exit('s' + OctStr(St.st_mode, 6));
+  end;
+  {$ENDIF}
+  Result := IntToStr(Info.Size);
+  FindClose(Info);
+  Hashed := False;
+  if Info.Size <= FingerprintMax then
+    try
+      Result := Result + '/' + FileHash(AFull, FingerprintMax);
+      Hashed := True;
+    except
+      { Grown past the most since: told as a larger file is. }
+      on EFileTooLarge do ;
+      on Exception do
+      begin
+        AOk := False;
+        Exit(Result + '?');
+      end;
+    end;
+  if not Hashed then
+  begin
+    { The change time is not taken for a file hashed, as a mere
+      attribute set on it moves it too. }
+    Stamp := FileStatStamp(AFull);
+    if Stamp = '' then
+    begin
+      AOk := False;
+      Exit(Result + '?');
+    end;
+    Result := Result + '@' + Stamp;
+  end;
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  if FpStat(AFull, St) = 0 then
+    Result := Result + '/' + OctStr(St.st_mode, 6);
+  {$ENDIF}
+end;
+
 function TGittanRepo.RevertFiles(APaths, ASaved: TStrings): boolean;
 var
   Output, Entry, Path, Id, ListFile, Target: string;
@@ -4847,13 +6173,35 @@ end;
   gone. }
 function TGittanRepo.Commit(const AMessage: string; APaths: TStrings;
   AAmend: boolean; out AId: string; const AParts: TGittanCommitParts;
-  AOptions: TGittanCommitOptions): boolean;
+  AOptions: TGittanCommitOptions; const AHead: string; const ABranch: string;
+  const ASeen: TGittanSeenFiles): boolean;
 var
-  Output, Entry, Path, XY, Op, Err, SpecFile, AddFile, MsgFile, PartFile, Index: string;
-  Fields, Chosen, Spec, Added, Untrack: TStringList;
+  Output, Entry, Path, XY, Op, Err, SpecFile, AddFile, MsgFile, PartFile, Index,
+    Source: string;
+  Fields, Chosen, Spec, Added, Untrack, Aliased, AliasedTo, Gone: TStringList;
   Args: TStringArray;
-  Whole: boolean;
-  i: integer;
+  Whole, Same, EmptyOld: boolean;
+  i, SeenFound: integer;
+  SeenAt: TStringList;
+  SeenMet, SeenRemoved: array of boolean;
+  SeenKinds: array of integer;
+
+  { Whether ADir holds nothing at all, no hidden file either. }
+  function EmptyFolder(const ADir: string): boolean;
+  var
+    Found: TSearchRec;
+  begin
+    Result := True;
+    if FindFirst(IncludeTrailingPathDelimiter(ADir) + AllFilesMask, faAnyFile, Found) = 0 then
+      try
+        repeat
+          if (Found.Name <> '.') and (Found.Name <> '..') then
+            Exit(False);
+        until FindNext(Found) <> 0;
+      finally
+        FindClose(Found);
+      end;
+  end;
 
   { Runs git on the real index, again for a second or two while another
     git holds index.lock. }
@@ -4873,11 +6221,13 @@ var
   end;
 
   { -F with the message, then --amend, --signoff and --no-verify as
-    asked. }
-  procedure AddCommitArgs;
+    asked. Quiet (-q) but for a commit whose id is read from what git
+    says it made (CommitThroughIndex). }
+  procedure AddCommitArgs(AQuiet: boolean);
   begin
     AddArg(Args, 'commit');
-    AddArg(Args, '-q');
+    if AQuiet then
+      AddArg(Args, '-q');
     AddArg(Args, '-F');
     AddArg(Args, MsgFile);
     if AAmend then
@@ -4886,6 +6236,17 @@ var
       AddArg(Args, '--signoff');
     if coNoVerify in AOptions then
       AddArg(Args, '--no-verify');
+  end;
+
+  { Whether a commit that is not to be made during a merge or the like
+    (coNoOperation) finds one in progress now; FError says so then. }
+  { Whether AOp, what the repository is in the middle of as last asked,
+    stops a commit that is to take its files alone. }
+  function StoppedByOperation(const AOp: string): boolean;
+  begin
+    Result := (coNoOperation in AOptions) and (AOp <> '');
+    if Result then
+      FError := 'Not committed: the repository is ' + AOp + ' now.';
   end;
 
   { Writes AParts over their paths in the index AIndex ('' for the
@@ -4927,22 +6288,350 @@ var
     index (Untrack) is taken out of this one too, since git commit
     --only would commit it as the work tree has it. The real index then
     takes the committed paths as the new HEAD has them, as git commit
-    --only leaves them. }
+    --only leaves them. A chosen deletion with a folder at its path now
+    (Gone) is taken out by its name alone: add -A would take in the
+    files under it, which are changes of their own. HEAD is read once,
+    for the tree and for the parent the new commit is to have: another
+    commit made on the branch in the meantime would be its parent, and
+    the commit would undo it with the old tree's files. So HEAD is
+    read again right before git commit, under index.lock when the
+    commit holds it, and nothing is committed when it is at another
+    commit; one that gets in after that look is said, with the commit
+    made. With AHead, HEAD read anywhere else commits nothing. }
   function CommitThroughIndex: boolean;
+  var
+    HeadId, HeadRef, Tip, Expected, Now, Left, Written: string;
+    Parents: TStringArray;
+    Raced, Parted, Readable: boolean;
+    j, k: integer;
+
+    { The branch HEAD names, '' for a detached HEAD. }
+    function HeadBranch: string;
+    begin
+      if RunGit(FRoot, ['symbolic-ref', '-q', 'HEAD'], Result) then
+        Result := Trim(Result)
+      else
+        Result := '';
+    end;
+
+    { Whether HEAD is still the checkout the commit was made in: the
+      branch it named then (or still detached), at the commit itself.
+      A commit made on top of it since has its own index entries for
+      the paths, which a reset to this one would stage the reversal
+      of. }
+    function SameCheckout: boolean;
+    var
+      Now: string;
+    begin
+      Result := (HeadBranch = HeadRef) and
+        RunGit(FRoot, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'], Now) and
+        (Trim(Now) = AId);
+    end;
+
+    { Whether HEAD names the branch agreed to (ABranch, #0 for a
+      detached HEAD), any when none was given; FError says so when
+      not. }
+    function OnAgreedBranch(const ARef: string): boolean;
+    begin
+      Result := (ABranch = '') or ((ABranch = #0) and (ARef = '')) or
+        ((ABranch <> #0) and (ARef = 'refs/heads/' + ABranch));
+      if not Result then
+        FError := 'Not committed: another branch is checked out now.';
+    end;
+
+    { ARef, a branch's ref or '' for a detached HEAD, as it is said. }
+    function RefSaid(const ARef: string): string;
+    begin
+      if ARef = '' then
+        Result := 'a detached HEAD'
+      else if Pos('refs/heads/', ARef) = 1 then
+        Result := 'the branch ' + Copy(ARef, Length('refs/heads/') + 1, MaxInt)
+      else
+        Result := ARef;
+    end;
+
+    { The id of the commit git says it made, in what it printed
+      (ASaid): the line "[<branch> <id>] <subject>" it ends a commit
+      with unless told to be quiet, the last such line, with the id as
+      short as git gave it read out in full, as the id of an object
+      and not as a name. '' when git said none, or one that names no
+      commit, or more than one. The id is the first
+      word of hexadecimal digits before a "]", since a branch's name
+      can hold a "]" but no space, and the subject comes after it. }
+    function SaidCommit(const ASaid: string): string;
+    var
+      Lines, Ids: TStringArray;
+      Line, Token, Full, Kind: string;
+      n, p, q: integer;
+      Hex: boolean;
+    begin
+      Result := '';
+      Lines := ASaid.Split([#10]);
+      for n := High(Lines) downto 0 do
+      begin
+        Line := TrimRight(Lines[n]);
+        if (Line = '') or (Line[1] <> '[') then
+          Continue;
+        for p := 2 to Length(Line) do
+        begin
+          if (Line[p] <> ']') or ((p < Length(Line)) and (Line[p + 1] <> ' ')) then
+            Continue;
+          q := p - 1;
+          while (q > 1) and (Line[q] <> ' ') do
+            Dec(q);
+          if Line[q] <> ' ' then
+            Continue;
+          Token := Copy(Line, q + 1, p - q - 1);
+          Hex := Length(Token) >= 4;
+          for q := 1 to Length(Token) do
+            if not (Token[q] in ['0'..'9', 'a'..'f']) then
+              Hex := False;
+          if not Hex then
+            Continue;
+          { As an object's id and never a name: a tag or a branch
+            called what git printed would be taken before the object by
+            a plain rev-parse, and is some other commit. Every object
+            the digits begin is listed, and the commit among them is
+            the one, when there is one alone. }
+          if not RunGit(FRoot, ['rev-parse', '--disambiguate=' + Token], Full) then
+            Exit;
+          Ids := Trim(Full).Split([#10]);
+          for q := 0 to High(Ids) do
+          begin
+            Full := Trim(Ids[q]);
+            if (Full = '') or not RunGit(FRoot, ['cat-file', '-t', Full], Kind) or
+              (Trim(Kind) <> 'commit') then
+              Continue;
+            if Result <> '' then
+              Exit('');
+            Result := Full;
+          end;
+          Exit;
+        end;
+      end;
+    end;
+
+    { Whether git wrote the commit somewhere else than the branch the
+      temporary index was made on (HeadRef), with FError saying where.
+      git commit writes to what HEAD names at the moment it writes, and
+      nothing binds it to a name: index.lock keeps a checkout out, but
+      a branch renamed (git branch -m) or a HEAD pointed elsewhere
+      (git symbolic-ref) takes no index lock, and a commit that does
+      not hold the lock can meet a checkout too. So HEAD is read again
+      once git has written: while it names the same branch nothing
+      moved. Naming another, the commit is looked for by its id, the
+      one git said it made (Written), and by nothing else: a commit
+      with the same tree, on the same parent even, can be another's.
+      First on the branch it was meant for (a checkout after git wrote
+      it: the commit is where it belongs, and the caller goes on), then
+      at HEAD: there, it went to the other branch, or to the branch
+      under its new name, and AId is that commit. At neither it is made
+      and unchecked, with its id all the same; with no id from git it
+      is unchecked too, and AId '?'. Either way the commit is not as
+      agreed to, and the real index is left as it was. }
+    function WrittenElsewhere: boolean;
+    var
+      After, Seen: string;
+
+      { Whether ARev is the commit written. }
+      function IsWritten(const ARev: string): boolean;
+      begin
+        Result := (Written <> '') and
+          RunGit(FRoot, ['rev-parse', '--verify', '-q', ARev + '^{commit}'], Seen) and
+          (Trim(Seen) = Written);
+      end;
+
+    begin
+      Result := False;
+      After := HeadBranch;
+      if After = HeadRef then
+        Exit;
+      if (HeadRef <> '') and IsWritten(HeadRef) then
+        Exit;
+      Result := True;
+      if IsWritten('HEAD') then
+      begin
+        AId := Written;
+        FError := 'The commit was made on ' + RefSaid(After) + ', not on ' + RefSaid(HeadRef) +
+          ': HEAD was moved there, by a checkout or by a rename of the branch, while the ' +
+          'commit was made.';
+      end
+      else
+      begin
+        if Written <> '' then
+          AId := Written
+        else
+          AId := '?';
+        FError := 'The commit was made but could not be checked: HEAD was moved from ' +
+          RefSaid(HeadRef) + ' to ' + RefSaid(After) + ' while it was made.';
+      end;
+      FError := FError + LineEnding +
+        'The index was left as it was, so the committed files may show as staged.';
+    end;
+
+    { Whether git made the commit ACommit the end of an operation that
+      began meanwhile, as its entry in the reflog of Tip (the branch, or
+      HEAD) says ("commit (cherry-pick): ..."), with the operation's
+      name in AWhat. }
+    function TookOperation(const ACommit: string; out AWhat: string): boolean;
+    var
+      Log, Line, Entry: string;
+      Lines: TStringArray;
+    begin
+      Result := False;
+      AWhat := '';
+      if not RunGit(FRoot, ['log', '-g', '-n', '20', '--format=%H%x09%gs', Tip], Log) then
+        Exit;
+      Lines := Log.Split([#10]);
+      for Line in Lines do
+        if Pos(ACommit + #9, Line) = 1 then
+        begin
+          Entry := Copy(Line, Length(ACommit) + 2, MaxInt);
+          if Pos('commit (cherry-pick)', Entry) = 1 then
+            AWhat := 'cherry-pick'
+          else if Pos('commit (rebase)', Entry) = 1 then
+            AWhat := 'rebase'
+          else if Pos('commit (merge)', Entry) = 1 then
+            AWhat := 'merge';
+          Exit(AWhat <> '');
+        end;
+    end;
+
+    { update-index --force-remove of the Gone paths, in AIndex ('' for
+      the repository's): that name alone, not what is under it. The
+      names go on its standard input, NUL separated, so many of them do
+      not grow the command line past what Windows takes; the real
+      index again for a second or two while another git holds
+      index.lock, as RunUnlocked does. }
+    function RemoveGone(const AIndex: string): boolean;
+    var
+      Tries: integer;
+      Why: string;
+    begin
+      Tries := 0;
+      repeat
+        Result := RunGitEnv(FRoot, ['update-index', '--force-remove', '-z', '--stdin'], [],
+          Output, Why, AIndex, nil, nil, NulList(Gone));
+        if Result then
+          Exit;
+        FError := Why;
+        if (AIndex <> '') or (Pos('index.lock', Why) = 0) then
+          Exit;
+        Inc(Tries);
+        if Tries < 10 then
+          Sleep(150);
+      until Tries = 10;
+    end;
+
+    { The new name of a rename in case alone keeps the mode the real
+      index has for it (git mv's, the old name's), else HEAD's for the
+      old name: with core.filemode false git add gives a name new to
+      this index 100644, and a script would lose its executable bit. }
+    function KeepAliasModes: boolean;
+    var
+      j: integer;
+      Mode, Now, Blob: string;
+    begin
+      Result := True;
+      if not RunGit(FRoot, ['config', '--type=bool', 'core.filemode'], Mode) or
+        (Trim(Mode) <> 'false') then
+        Exit;
+      for j := 0 to Aliased.Count - 1 do
+      begin
+        if not RunGit(FRoot, ['--literal-pathspecs', 'ls-files', '-s', '--', AliasedTo[j]],
+          Now, Index) then
+          Exit(False);
+        { "<mode> <blob> <stage>\t<path>" }
+        Blob := Copy(Now, Pos(' ', Now) + 1, MaxInt);
+        Blob := Copy(Blob, 1, Pos(' ', Blob) - 1);
+        Now := Copy(Now, 1, Pos(' ', Now) - 1);
+        if (Now <> '100644') and (Now <> '100755') then
+          Continue;
+        Mode := '';
+        if RunGit(FRoot, ['--literal-pathspecs', 'ls-files', '-s', '--', AliasedTo[j]], Mode) then
+          Mode := Copy(Mode, 1, Pos(' ', Mode) - 1);
+        if (Mode = '') and RunGit(FRoot, ['--literal-pathspecs', 'ls-tree', 'HEAD', '--',
+          Aliased[j]], Mode) then
+          Mode := Copy(Mode, 1, Pos(' ', Mode) - 1);
+        if ((Mode = '100644') or (Mode = '100755')) and (Mode <> Now) and
+          not RunGit(FRoot, ['update-index', '--cacheinfo', Mode + ',' + Blob + ',' +
+          AliasedTo[j]], Output, Index) then
+          Exit(False);
+      end;
+    end;
+
   begin
     Result := False;
+    Gone.CaseSensitive := True;
+    for j := Spec.Count - 1 downto 0 do
+      if Gone.IndexOf(Spec[j]) >= 0 then
+        Spec.Delete(j);
     Index := TempFileName('gittan-commit-index-');
     DeleteFile(Index);
-    if HasCommit('HEAD') then
-      Result := RunGit(FRoot, ['read-tree', 'HEAD'], Output, Index)
-    else
+    HeadId := '';
+    Expected := '';
+    HeadRef := HeadBranch;
+    if not OnAgreedBranch(HeadRef) then
+      Exit;
+    if RunGit(FRoot, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'], HeadId) then
+    begin
+      HeadId := Trim(HeadId);
+      { The commit agreed to, not another made on the branch since,
+        which the tree would be read from and the commit made on. }
+      if (AHead <> '') and (HeadId <> AHead) then
+      begin
+        FError := 'Not committed: HEAD has moved to another commit since.';
+        Exit;
+      end;
+      { The new commit's first parent: HEAD, or for an amend HEAD's
+        own, none for a root commit. }
+      if AAmend then
+      begin
+        if not RunGit(FRoot, ['rev-list', '--parents', '-n', '1', HeadId], Expected) then
+          Exit;
+        Parents := Trim(Expected).Split([' ']);
+        Expected := '';
+        if Length(Parents) > 1 then
+          Expected := Parents[1];
+      end
+      else
+        Expected := HeadId;
+      Result := RunGit(FRoot, ['read-tree', HeadId], Output, Index);
+    end
+    else if HeadUnborn then
+    begin
+      if (AHead <> '') and (AHead <> #0) then
+      begin
+        FError := 'Not committed: HEAD has moved to another commit since.';
+        Exit;
+      end;
       Result := RunGit(FRoot, ['read-tree', '--empty'], Output, Index);
+    end
+    else
+    begin
+      FError := 'Not committed: HEAD could not be read.';
+      Exit;
+    end;
     if not Result then
       Exit;
+    { The old name of a rename in case alone goes first: git adds no
+      file under a name the index holds in another case. }
+    if Aliased.Count > 0 then
+    begin
+      WriteBytes(AddFile, NulList(Aliased));
+      Result := RunGit(FRoot, ['--literal-pathspecs', 'rm', '--cached', '-q',
+        '--ignore-unmatch', '--pathspec-from-file=' + AddFile, '--pathspec-file-nul'],
+        Output, Index);
+      if not Result then
+        Exit;
+    end;
+    if (Gone.Count > 0) and not RemoveGone(Index) then
+      Exit(False);
+    { No pathspec at all would be the whole tree to add -A. }
     WriteBytes(SpecFile, NulList(Spec));
-    Result := RunGit(FRoot, ['--literal-pathspecs', 'add', '-A',
-      '--pathspec-from-file=' + SpecFile, '--pathspec-file-nul'], Output, Index) and
-      WriteParts(Index);
+    Result := ((Spec.Count = 0) or RunGit(FRoot, ['--literal-pathspecs', 'add', '-A',
+      '--pathspec-from-file=' + SpecFile, '--pathspec-file-nul'], Output, Index)) and
+      KeepAliasModes and WriteParts(Index);
     if Result and (Untrack.Count > 0) then
     begin
       WriteBytes(AddFile, NulList(Untrack));
@@ -4951,19 +6640,231 @@ var
     end;
     if not Result then
       Exit;
+    { The files as the caller looked at them (ASeen), now that the index
+      has read them: one edited between that look and the read is
+      another now, and one edited from here on is not in the index. }
+    for j := 0 to High(ASeen) do
+      if (ASeen[j].Stamp <> '') and
+        ((FileFingerprint(FullPath(ASeen[j].Path), Readable) <> ASeen[j].Stamp) or
+        not Readable) then
+      begin
+        FError := 'Not committed: ' + ASeen[j].Path + ' was edited while the commit was ' +
+          'prepared.';
+        Exit(False);
+      end;
     WriteBytes(MsgFile, AMessage);
     Args := nil;
-    AddCommitArgs;
-    Result := RunGit(FRoot, Args, Output, Index);
-    if not Result then
-      Exit;
-    Err := FError;
-    if not RunUnlocked(['--literal-pathspecs', 'reset', '-q', '--pathspec-from-file=' +
-      SpecFile, '--pathspec-file-nul']) then
-      FCommitNote := FError;
-    FError := Err;
-    if RunGit(FRoot, ['rev-parse', 'HEAD'], Output) then
-      AId := Trim(Output);
+    AddCommitArgs(False);
+    { A commit that is not to be made during an operation holds
+      index.lock from here until the real index is set below: a merge,
+      cherry-pick, revert or rebase writes the index before it writes
+      the file that says it is in progress, and fails at the lock now,
+      so none can begin while the commit is made, and git cannot make
+      the commit that operation's own; nor can a checkout come between
+      the commit and the index set to it. Hooks get the temporary index
+      from git (GIT_INDEX_FILE) and need not the real one's lock. }
+    if (coNoOperation in AOptions) and not LockIndex then
+      Exit(False);
+    try
+      { Asked again, the lock held: what was in progress before it is
+        seen here. }
+      if StoppedByOperation(Operation) then
+        Exit(False);
+      { And the branch: one checked out while the temporary index was
+        made (at the same commit, or the look at HEAD above would not
+        have passed for long) would get the commit, and under the lock
+        no checkout comes after this look. Held against the branch
+        agreed to, and against the one the index was made on, which
+        the commit is looked at on afterwards. What takes no index
+        lock, a rename of the branch say, can still come between this
+        look and git's write: WrittenElsewhere finds that afterwards. }
+      Now := HeadBranch;
+      if not OnAgreedBranch(Now) then
+        Exit(False);
+      if Now <> HeadRef then
+      begin
+        FError := 'Not committed: another branch was checked out while the commit was ' +
+          'prepared.';
+        Exit(False);
+      end;
+      { And the commit HEAD is at, the one the tree was read from (the
+        one agreed to, AHead, when one was): git commit takes HEAD as
+        it finds it for the parent, and a commit made on the branch
+        while the temporary index was made would have its changes
+        undone by the old tree's files. Nothing is written then. With
+        the lock held no commit that takes it comes after this look;
+        what takes none (git update-ref, a commit-tree) still can, and
+        so can any commit when the lock is not held: that is found
+        afterwards (Raced), with the commit made. }
+      { A look that fails says nothing: the branch is without a commit
+        only when git says so now (HeadUnborn), asked again here, as
+        the first commit may have been made on it since the temporary
+        index was begun empty; taken for unborn, that index would be
+        committed on top of it. }
+      if not RunGit(FRoot, ['rev-parse', '--verify', '-q', 'HEAD^{commit}'], Now) then
+      begin
+        if not HeadUnborn then
+        begin
+          FError := 'Not committed: HEAD could not be read.';
+          Exit(False);
+        end;
+        Now := '';
+      end;
+      if Trim(Now) <> HeadId then
+      begin
+        FError := 'Not committed: HEAD moved to another commit while the commit was ' +
+          'prepared.';
+        Exit(False);
+      end;
+      { Files in conflict are an operation's whose index was written
+        just before the lock was taken, and its file not yet. }
+      if coNoOperation in AOptions then
+      begin
+        if not RunLocked(['ls-files', '-u'], Output) then
+          Exit(False);
+        if Trim(Output) <> '' then
+        begin
+          FError := 'Not committed: the index has files in conflict now.';
+          Exit(False);
+        end;
+      end;
+      Result := RunGit(FRoot, Args, Output, Index);
+      if not Result then
+        Exit;
+      Written := SaidCommit(Output);
+      { On the branch it was made for, or said with the id of the
+        commit git wrote, wherever that is. }
+      if WrittenElsewhere then
+        Exit(False);
+      { And should a merge have begun all the same (in the moment
+        between its index and its MERGE_HEAD, or with the lock
+        stale-removed by hand), the commit is its merge commit: said,
+        so that nothing goes on from it, with its id, which tells a
+        commit made from one that was refused. The index is the
+        merge's to finish now, and left alone. A look that fails is no
+        answer either: the commit is made, unchecked, and said so, and
+        the real index is left as it was, since what HEAD is now is
+        not known to reset it against: the files committed may show
+        as staged still, which is said too. All of it looked at on the
+        branch the commit was made on, not HEAD, which a checkout may
+        have taken elsewhere since. }
+      if HeadRef = '' then
+        Tip := 'HEAD'
+      else
+        Tip := HeadRef;
+      if not RunGit(FRoot, ['rev-list', '--parents', '-n', '1', Tip], Output) then
+      begin
+        Err := FError;
+        if RunGit(FRoot, ['rev-parse', Tip], Output) then
+          AId := Trim(Output);
+        if AId = '' then
+          AId := '?';
+        FError := 'The commit was made but could not be checked: ' + Err + LineEnding +
+          'The index was left as it was, so the committed files may show as staged.';
+        Exit(False);
+      end;
+      Parents := Trim(Output).Split([' ']);
+      if (coNoOperation in AOptions) and (Length(Parents) > 2) then
+      begin
+        AId := Parents[0];
+        FError := 'A merge begun while the commit was made went into it: the last commit ' +
+          'is that merge''s, with these files alone.';
+        Exit(False);
+      end;
+      { The commit just made, as the look found it: HEAD read again after
+        the reset below could be another's by then. }
+      if Parents[0] <> '' then
+        AId := Parents[0];
+      { A cherry-pick has no parent of its own to tell it by: git took
+        it in when its reflog says so, and has ended it. The same as for
+        a merge, said with the id, and the index, with what the
+        cherry-pick staged, left alone. }
+      if (coNoOperation in AOptions) and TookOperation(AId, Output) then
+      begin
+        FError := 'A ' + Output + ' begun while the commit was made went into it: the ' +
+          'last commit is in its place, with these files alone, and git has ended the ' +
+          Output + '; what it staged is still in the index.';
+        Exit(False);
+      end;
+      { Made on another commit than the tree was read from: the real
+        index is still set right below, and then it is said. }
+      if Length(Parents) > 1 then
+        Raced := Parents[1] <> Expected
+      else
+        Raced := Expected <> '';
+      Err := FError;
+      { A path deleted with a folder in its place whose lines were partly
+        taken (AParts): the commit has the file, which the real index
+        gets from it as the others do, not a removal. }
+      Parted := False;
+      for j := Gone.Count - 1 downto 0 do
+        for k := 0 to High(AParts) do
+          if AParts[k].Path = Gone[j] then
+          begin
+            Spec.Add(Gone[j]);
+            Gone.Delete(j);
+            Parted := True;
+            Break;
+          end;
+      if Aliased.Count > 0 then
+        Spec.AddStrings(Aliased);
+      if (Aliased.Count > 0) or Parted then
+        WriteBytes(SpecFile, NulList(Spec));
+      { The real index set against the commit just made, under
+        index.lock (taken now for a commit that did not hold it, again
+        for a second or two while another git has it), and only while
+        HEAD is still the checkout the commit was made in: another
+        branch or commit checked out meanwhile has an index of its own,
+        which the commit's files are not to be staged into. }
+      if (Spec.Count > 0) or (Gone.Count > 0) then
+      begin
+        if not FIndexLocked and not LockIndex then
+          FCommitNote := FError
+        else if not SameCheckout then
+          FCommitNote := 'Another branch or commit was checked out, or another commit ' +
+            'made, while the commit was made: the index was left as it was.'
+        else
+        begin
+          if (Spec.Count > 0) and not RunLocked(['--literal-pathspecs', 'reset', '-q', AId,
+            '--pathspec-from-file=' + SpecFile, '--pathspec-file-nul'], Output) then
+            FCommitNote := FError
+          else if (Gone.Count > 0) and not RemoveGone(FLockedIndex) then
+            FCommitNote := FError
+          else if not UnlockIndex(True) then
+            FCommitNote := FError;
+        end;
+      end;
+      FError := Err;
+      if (AId = '') and RunGit(FRoot, ['rev-parse', Tip], Output) then
+        AId := Trim(Output);
+      if Raced then
+      begin
+        FError := 'Another commit was made on the branch while this one was prepared: ' +
+          'the last commit is on top of it, and may undo its changes to other files.';
+        { Nor could the index be set to it: the files committed may
+          show as staged still. }
+        if FCommitNote <> '' then
+          FError := FError + LineEnding + 'The index could not be updated, so the ' +
+            'committed files may still show as staged: ' + FCommitNote;
+        Exit(False);
+      end;
+    finally
+      { A lock that could not be removed is said beside what the
+        commit itself has to say, not in its place: after its error,
+        or as the note of a commit made. }
+      Err := FError;
+      if not UnlockIndex(False) then
+      begin
+        Left := FError;
+        FError := Err;
+        if not Result then
+          FError := FError + LineEnding + Left
+        else if FCommitNote = '' then
+          FCommitNote := Left
+        else if Pos(Left, FCommitNote) = 0 then
+          FCommitNote := FCommitNote + LineEnding + Left;
+      end;
+    end;
   end;
 
 begin
@@ -4971,11 +6872,24 @@ begin
   FCommitNote := '';
   if FRoot = '' then
     Exit(False);
+  { Asked once for both: a merge quit between two looks would let the
+    commit through and still take the whole index. }
   Op := Operation;
-  Whole := (Op = 'merging') or (Op = 'cherry-picking') or (Op = 'reverting');
+  if StoppedByOperation(Op) then
+    Exit(False);
+  Whole := not (coNoOperation in AOptions) and
+    ((Op = 'merging') or (Op = 'cherry-picking') or (Op = 'reverting'));
   if (APaths.Count = 0) and not AAmend and not Whole then
   begin
     FError := 'No files chosen to commit.';
+    Exit(False);
+  end;
+  { The whole index is committed as it is, no file read for it: files
+    held to what they were looked at as cannot be. }
+  if Whole and (Length(ASeen) > 0) then
+  begin
+    FError := 'Not committed: the repository is ' + Op + ' now, and the commit would take ' +
+      'the whole index.';
     Exit(False);
   end;
   if not RunGit(FRoot, ['status', '--porcelain', '-z', '--untracked-files=all'], Output) then
@@ -4985,12 +6899,30 @@ begin
   Spec := TStringList.Create;
   Added := TStringList.Create;
   Untrack := TStringList.Create;
+  Aliased := TStringList.Create;
+  AliasedTo := TStringList.Create;
+  Gone := TStringList.Create;
   SpecFile := TempFileName('gittan-paths-');
   AddFile := TempFileName('gittan-add-');
   MsgFile := TempFileName('gittan-message-');
   PartFile := TempFileName('gittan-part-');
   Index := '';
+  EmptyOld := False;
+  SeenAt := TStringList.Create;
   try
+    SeenAt.UseLocale := False;
+    SeenAt.CaseSensitive := True;
+    SeenAt.Sorted := True;
+    SeenAt.Duplicates := dupIgnore;
+    for i := 0 to High(ASeen) do
+      if not SeenAt.Find(ASeen[i].Path, SeenFound) then
+        SeenAt.AddObject(ASeen[i].Path, TObject(PtrInt(i)));
+    SeenMet := nil;
+    SetLength(SeenMet, Length(ASeen));
+    SeenRemoved := nil;
+    SetLength(SeenRemoved, Length(ASeen));
+    SeenKinds := nil;
+    SetLength(SeenKinds, Length(ASeen));
     Chosen.CaseSensitive := True;
     Chosen.Sorted := True;
     Chosen.Duplicates := dupIgnore;
@@ -5011,10 +6943,82 @@ begin
         FError := 'Resolve the conflict in ' + Path + ' first.';
         Exit(False);
       end;
+      { The kinds of a file looked at (ASeen), as ChangedFiles tells
+        them: one taken out of the index and kept on disk is listed as
+        deleted and again as untracked, which is not counted. }
+      if (Length(ASeen) > 0) and SeenAt.Find(Path, SeenFound) then
+      begin
+        SeenFound := PtrInt(SeenAt.Objects[SeenFound]);
+        if Entry[1] = 'D' then
+          SeenRemoved[SeenFound] := True;
+        if (XY <> '??') or not SeenRemoved[SeenFound] then
+          SeenKinds[SeenFound] := SeenKinds[SeenFound] or (1 shl Ord(ChangeKind(XY)));
+      end;
       if (Entry[1] in ['R', 'C']) or (Entry[2] in ['R', 'C']) then
       begin
+        { The source as the caller saw it (ASeen), in the status the
+          paths below are taken from. }
+        if (i < Fields.Count) and (Length(ASeen) > 0) and (Chosen.IndexOf(Path) >= 0) then
+        begin
+          if SeenAt.Find(Path, SeenFound) then
+          begin
+            SeenFound := PtrInt(SeenAt.Objects[SeenFound]);
+            SeenMet[SeenFound] := True;
+          end
+          else
+            SeenFound := -1;
+          if (SeenFound < 0) or (ASeen[SeenFound].Source <> Fields[i]) then
+          begin
+            FError := Format('Not committed: git now has %s as renamed from %s, which is ' +
+              'not what was looked at.', [Path, Fields[i]]);
+            Exit(False);
+          end;
+        end;
         if (i < Fields.Count) and (Pos('R', XY) > 0) and (Chosen.IndexOf(Path) >= 0) then
-          Spec.Add(Fields[i]);
+        begin
+          { A rename in case alone on a volume that ignores case finds
+            the new file under the old name too: the same entry, which
+            is no source back. git commit --only refuses both names
+            ("will not add file alias"), so the commit goes through an
+            index of its own, the old name taken out of it first. }
+          Same := SameDiskEntry(FullPath(Fields[i]), FullPath(Path));
+          { A planned commit takes the rename as it was laid out: with
+            its source on disk again, the source's path would commit
+            that file back, and the rename would be a copy. }
+          if (coNoOperation in AOptions) and not Same and
+            (FileExists(FullPath(Fields[i])) or LinkTargetAt(FullPath(Fields[i]), Source) or
+            (DirectoryExists(FullPath(Fields[i])) and not EmptyFolder(FullPath(Fields[i])))) then
+          begin
+            FError := Format('Not committed: %s, renamed to %s, is on disk again.',
+              [Fields[i], Path]);
+            Exit(False);
+          end;
+          { An empty folder there holds no file to commit back, but git
+            commit --only cannot index the path ("does not have a commit
+            checked out"); an index of its own takes the old path out by
+            its name alone (Gone), so a file that turns up under the
+            folder meanwhile is not added with it. }
+          if not Same and DirectoryExists(FullPath(Fields[i])) and
+            not LinkTargetAt(FullPath(Fields[i]), Source) and
+            EmptyFolder(FullPath(Fields[i])) then
+          begin
+            EmptyOld := True;
+            Gone.Add(Fields[i]);
+          end
+          else if Same then
+          begin
+            Aliased.Add(Fields[i]);
+            AliasedTo.Add(Path);
+          end
+          { A planned commit takes the old path out by its name alone
+            too: it is not on disk now (asked above), and one put there
+            again before add -A reads the work tree would be added with
+            the commit's files, unseen. }
+          else if coNoOperation in AOptions then
+            Gone.Add(Fields[i])
+          else
+            Spec.Add(Fields[i]);
+        end;
         Inc(i);
       end;
       if Chosen.IndexOf(Path) < 0 then
@@ -5024,7 +7028,27 @@ begin
       else if Whole and (XY[1] <> 'D') then
         Added.Add(Path)
       else if (XY[1] = 'D') and FileExists(FullPath(Path)) then
-        Untrack.Add(Path);
+        Untrack.Add(Path)
+      { A deleted file with a folder in its place: the folder's files
+        are changes of their own (??), not chosen with it. }
+      else if not Whole and (Pos('D', XY) > 0) and DirectoryExists(FullPath(Path)) and
+        not LinkTargetAt(FullPath(Path), Source) then
+        Gone.Add(Path);
+    end;
+    for i := 0 to High(ASeen) do
+    begin
+      if (ASeen[i].Source <> '') and not SeenMet[i] then
+      begin
+        FError := Format('Not committed: git no longer has %s as renamed from %s.',
+          [ASeen[i].Path, ASeen[i].Source]);
+        Exit(False);
+      end;
+      if (ASeen[i].Kinds <> 0) and (SeenKinds[i] <> ASeen[i].Kinds) then
+      begin
+        FError := Format('Not committed: %s is another kind of change in git status than ' +
+          'when it was looked at.', [ASeen[i].Path]);
+        Exit(False);
+      end;
     end;
     { A file taken out of the index but kept (git rm --cached) is
       untracked too, and is not to go back in. }
@@ -5033,7 +7057,14 @@ begin
       if Added.IndexOf(Path) >= 0 then
         Added.Delete(Added.IndexOf(Path));
 
-    if ((Length(AParts) > 0) or (Untrack.Count > 0)) and not Whole then
+    { A commit held to something, to no operation (coNoOperation), a
+      branch (ABranch) or a commit (AHead), goes through the index of
+      its own with whole files alone too: git commit --only asks about
+      none of them, and a branch checked out at the same commit since
+      the caller looked would get the commit. }
+    if ((Length(AParts) > 0) or (Untrack.Count > 0) or (Aliased.Count > 0) or EmptyOld or
+      (Gone.Count > 0) or (coNoOperation in AOptions) or (AHead <> '') or (ABranch <> '') or
+      (Length(ASeen) > 0)) and not Whole then
       Exit(CommitThroughIndex);
     if Added.Count > 0 then
     begin
@@ -5047,7 +7078,7 @@ begin
     WriteBytes(MsgFile, AMessage);
     Args := nil;
     AddArg(Args, '--literal-pathspecs');
-    AddCommitArgs;
+    AddCommitArgs(True);
     if not Whole then
     begin
       AddArg(Args, '--only');
@@ -5076,11 +7107,15 @@ begin
     if RunGit(FRoot, ['rev-parse', 'HEAD'], Output) then
       AId := Trim(Output);
   finally
+    SeenAt.Free;
     Fields.Free;
     Chosen.Free;
     Spec.Free;
     Added.Free;
     Untrack.Free;
+    Aliased.Free;
+    AliasedTo.Free;
+    Gone.Free;
     DeleteFile(SpecFile);
     DeleteFile(AddFile);
     DeleteFile(MsgFile);
@@ -5289,12 +7324,15 @@ begin
     (Pos('/', Copy(S, 1, Colon)) = 0);
 end;
 
-{ With NoVerify a push gets --no-verify right after the command. }
-function TGittanRepo.RunRemote(const AArgs: array of string; ACancellable: boolean): boolean;
+{ With NoVerify a push gets --no-verify right after the command. AConfigDir
+  is the repository whose config says how ssh is run, '' for this one.
+  AEnvironment goes along with what that gives. }
+function TGittanRepo.RunRemote(const AArgs: array of string; ACancellable: boolean;
+  const AIndexFile, AConfigDir: string; const AEnvironment: TStringArray): boolean;
 var
   Asked: TGittanCancelEvent;
   Output, Err: string;
-  Args: TStringArray;
+  Args, Environment: TStringArray;
   i: integer;
   IsPush: boolean;
 begin
@@ -5308,8 +7346,13 @@ begin
   Asked := nil;
   if ACancellable then
     Asked := FCancel;
-  Result := (FRoot <> '') and RunGitEnv(FRoot, Args, RemoteEnvironment(IsPush), Output, Err, '',
-    FOnOutput, Asked);
+  if AConfigDir = '' then
+    Environment := RemoteEnvironment(IsPush)
+  else
+    Environment := RemoteEnvironmentIn(AConfigDir, 0, IsPush, FAsk);
+  Environment := Concat(Environment, AEnvironment);
+  Result := (FRoot <> '') and RunGitEnv(FRoot, Args, Environment, Output, Err,
+    AIndexFile, FOnOutput, Asked);
   if not Result then
     FError := AskpassError(Err);
 end;
@@ -5563,33 +7606,2437 @@ begin
     (Output <> 'off') and (Output <> '0');
 end;
 
-{ git says "Not possible to fast-forward" for --ff-only and pull.ff=only,
-  and "divergent branches" when it is told nothing. A rebase the config
-  asks for stashes local changes as Pull Rebase does. }
-function TGittanRepo.Pull(AMode: TGittanPullMode; out ADiverged: boolean): boolean;
+function ParseSubmoduleStatus(const AOutput: string; AKnown: TStrings): TSubmoduleStatuses;
+var
+  At, Space, After, Best, i: integer;
+  Path: string;
+  Fits: boolean;
+  Taken: array of boolean;
+  Item: TSubmoduleStatus;
+
+  { The start of the line after At. }
+  function NextLine(AFrom: integer): integer;
+  begin
+    Result := PosEx(#10, AOutput, AFrom);
+    if Result = 0 then
+      Result := Length(AOutput) + 1
+    else
+      Inc(Result);
+  end;
+
+begin
+  Result := nil;
+  Taken := nil;
+  SetLength(Taken, AKnown.Count);
+  At := 1;
+  while At <= Length(AOutput) do
+  begin
+    { After the commit: the mark itself may be a space. }
+    Space := PosEx(' ', AOutput, At + 1);
+    if Space = 0 then
+      Break;
+    Best := -1;
+    for i := 0 to AKnown.Count - 1 do
+    begin
+      Path := AKnown[i];
+      if (Path = '') or Taken[i] or
+        ((Best >= 0) and (Length(Path) >= Length(AKnown[Best]))) or
+        (Copy(AOutput, Space + 1, Length(Path)) <> Path) then
+        Continue;
+      After := Space + 1 + Length(Path);
+      Fits := (After > Length(AOutput)) or (AOutput[After] = #10) or
+        (Copy(AOutput, After, 2) = #13#10) or (Copy(AOutput, After, 2) = ' (');
+      if Fits then
+        Best := i;
+    end;
+    if Best < 0 then
+    begin
+      At := NextLine(At);
+      Continue;
+    end;
+    Taken[Best] := True;
+    Item.Mark := AOutput[At];
+    Item.Hash := Copy(AOutput, At + 1, Space - At - 1);
+    Item.Path := AKnown[Best];
+    Result := Concat(Result, [Item]);
+    { The description, a ref's name, has no line break. }
+    At := NextLine(Space + 1 + Length(Item.Path));
+  end;
+end;
+
+{ The gitlinks of the index of ARoot (mode 160000), each once, with the
+  commits they record in AHashes, when given, at the same index: '' for
+  one in conflict, which records more than one. APath alone, unless it is
+  empty. }
+function IndexGitlinks(const ARoot: string; AKnown: TStrings; AHashes: TStrings = nil;
+  const APath: string = ''): boolean;
+var
+  Staged, Err, Field, Path, Hash: string;
+  Fields: TStringList;
+  Args: TStringArray;
+begin
+  AKnown.Clear;
+  if AHashes <> nil then
+    AHashes.Clear;
+  Args := ['--literal-pathspecs', 'ls-files', '--stage', '-z'];
+  if APath <> '' then
+    Args := Concat(Args, ['--', APath]);
+  Result := RunGitIn(ARoot, Args, Staged, Err);
+  if not Result then
+    Exit;
+  Fields := TStringList.Create;
+  try
+    SplitNul(Staged, Fields);
+    for Field in Fields do
+      if (Copy(Field, 1, 7) = '160000 ') and (Pos(#9, Field) > 0) then
+      begin
+        { "160000 <commit> <stage>\t<path>" }
+        Path := Copy(Field, Pos(#9, Field) + 1, MaxInt);
+        Hash := Copy(Field, 8, PosEx(' ', Field, 8) - 8);
+        { A conflict has one for each stage, one after the other. }
+        if (AKnown.Count = 0) or (AKnown[AKnown.Count - 1] <> Path) then
+        begin
+          AKnown.Add(Path);
+          if Copy(Field, Pos(#9, Field) - 1, 1) <> '0' then
+            Hash := '';
+          if AHashes <> nil then
+            AHashes.Add(Hash);
+        end;
+      end;
+  finally
+    Fields.Free;
+  end;
+end;
+
+{ The submodules in the commit checked out in ARoot, with the commits it
+  has for them, whatever the index has been given since. False when they
+  could not be read. }
+function HeadGitlinks(const ARoot: string; AKnown, AHashes: TStrings): boolean;
+const
+  Link = '160000 commit ';
+var
+  Output, Err, Field: string;
+  Fields: TStringList;
+  Tab: integer;
+begin
+  AKnown.Clear;
+  AHashes.Clear;
+  Result := RunGitIn(ARoot, ['ls-tree', '-r', '-z', 'HEAD'], Output, Err);
+  if not Result then
+    Exit;
+  Fields := TStringList.Create;
+  try
+    SplitNul(Output, Fields);
+    for Field in Fields do
+    begin
+      Tab := Pos(#9, Field);
+      if (Copy(Field, 1, Length(Link)) <> Link) or (Tab = 0) then
+        Continue;
+      AKnown.Add(Copy(Field, Tab + 1, MaxInt));
+      AHashes.Add(Copy(Field, Length(Link) + 1, Tab - Length(Link) - 1));
+    end;
+  finally
+    Fields.Free;
+  end;
+end;
+
+{ The commit the index of ARoot records for the submodule APath, '' when
+  it has none or is in conflict. False when the index could not be
+  read. }
+function ReadRecorded(const ARoot, APath: string; out AHash: string): boolean;
+var
+  Known, Hashes: TStringList;
+  i: integer;
+begin
+  AHash := '';
+  Known := TStringList.Create;
+  Hashes := TStringList.Create;
+  try
+    Result := IndexGitlinks(ARoot, Known, Hashes, APath);
+    for i := 0 to Known.Count - 1 do
+      if Known[i] = APath then
+      begin
+        AHash := Hashes[i];
+        Break;
+      end;
+  finally
+    Hashes.Free;
+    Known.Free;
+  end;
+end;
+
+const
+  SubmodulesUnread = 'git could not read the submodules.';
+  SubmodulesOther = 'The submodules were not updated, as another branch was checked out while ' +
+    'the pull ran.';
+  SubmodulesRestaged = 'The submodules were not updated, as another commit has been staged for ' +
+    'one of them since you asked. Update again to go by that.';
+  SubmoduleRemapped = 'The submodule %s was not checked out: .gitmodules says something else ' +
+    'about it in the work tree than in the commit checked out. Put it back as in the commit, ' +
+    'or update the submodule on its own to go by the change.';
+  SubmoduleNoUrl = 'The submodule %s was not checked out: the .gitmodules of the commit gives it ' +
+    'no name, or no URL that can be used.';
+  SubmoduleHeadUnknown = 'The submodule %s was not updated, as git could not read what is ' +
+    'checked out in it.';
+  SubmoduleHeadUnread = 'The submodule %s was updated, but git could not read what is checked ' +
+    'out in it, so the ones in it were not looked at.';
+  SubmodulesWait = 'The submodules were left as they were, as the changes put back after the ' +
+    'pull are in conflict. Resolve that first, then update them.';
+
+{ What `git submodule status` says of the submodules of ARoot: "+"
+  checked out at another commit than the recorded one, "-" not
+  initialized, " " at it. AKnown gets every gitlink of the index, also
+  when the status cannot be read and they can. False, with AError, when
+  either cannot. With AOnly git is asked of those alone, as one that
+  .gitmodules does not name fails the status of them all; those of AOnly
+  the index has none of are in no list. Without it, one the index has and
+  the commit checked out has not, as a hook may stage it, is left out
+  when they cannot be read with it, and is "?" then. }
+function ReadSubmodules(const ARoot: string; out AItems: TSubmoduleStatuses;
+  AKnown: TStrings; out AError: string; AOnly: TStrings = nil): boolean;
+var
+  Output: string;
+  Listed: boolean;
+  InHead, HeadHashes, Committed: TStringList;
+  Item: TSubmoduleStatus;
+  i: integer;
+
+  { The status of the ones of APaths, which are those asked about and no
+    other (ParseSubmoduleStatus). }
+  function Ask(APaths: TStrings; out AReason: string): boolean;
+  var
+    Args: TStringArray;
+    k: integer;
+  begin
+    AReason := '';
+    { None named would be all of them. }
+    if APaths.Count = 0 then
+      Exit(True);
+    Args := ['--literal-pathspecs', 'submodule', 'status', '--'];
+    for k := 0 to APaths.Count - 1 do
+      Args := Concat(Args, [APaths[k]]);
+    Result := RunGitIn(ARoot, Args, Output, AReason);
+    if Result then
+      AItems := ParseSubmoduleStatus(Output, APaths);
+  end;
+
+begin
+  AItems := nil;
+  AError := '';
+  Listed := IndexGitlinks(ARoot, AKnown);
+  if AOnly <> nil then
+  begin
+    for i := AKnown.Count - 1 downto 0 do
+      if AOnly.IndexOf(AKnown[i]) < 0 then
+        AKnown.Delete(i);
+    Result := Listed and Ask(AKnown, AError);
+  end
+  else
+  begin
+    Result := RunGitIn(ARoot, ['submodule', 'status'], Output, AError) and Listed;
+    if Result then
+      AItems := ParseSubmoduleStatus(Output, AKnown)
+    else if Listed then
+    begin
+      InHead := TStringList.Create;
+      HeadHashes := TStringList.Create;
+      Committed := TStringList.Create;
+      try
+        InHead.CaseSensitive := True;
+        if HeadGitlinks(ARoot, InHead, HeadHashes) then
+        begin
+          for i := 0 to AKnown.Count - 1 do
+            if InHead.IndexOf(AKnown[i]) >= 0 then
+              Committed.Add(AKnown[i]);
+          if Committed.Count < AKnown.Count then
+            Result := Ask(Committed, AError);
+        end;
+        if Result then
+          for i := 0 to AKnown.Count - 1 do
+            if InHead.IndexOf(AKnown[i]) < 0 then
+            begin
+              Item := Default(TSubmoduleStatus);
+              Item.Mark := '?';
+              Item.Path := AKnown[i];
+              AItems := Concat(AItems, [Item]);
+            end;
+      finally
+        Committed.Free;
+        HeadHashes.Free;
+        InHead.Free;
+      end;
+    end;
+  end;
+  AError := Trim(AError);
+  if not Result and (AError = '') then
+    AError := SubmodulesUnread;
+end;
+
+{ The ones of AItems at their recorded commits, into APaths, with the
+  commits in AHashes at the same index. }
+procedure TakeAtRecorded(const AItems: TSubmoduleStatuses; APaths, AHashes: TStrings);
+var
+  Item: TSubmoduleStatus;
+begin
+  APaths.Clear;
+  AHashes.Clear;
+  for Item in AItems do
+    if Item.Mark = ' ' then
+    begin
+      APaths.Add(Item.Path);
+      AHashes.Add(Item.Hash);
+    end;
+end;
+
+{ The commit checked out in ADir, '' for none, or when it cannot be read. }
+function HeadIn(const ADir: string): string;
+var
+  Err: string;
+begin
+  if RunGitIn(ADir, ['rev-parse', '--verify', '-q', 'HEAD'], Result, Err) then
+    Result := Trim(Result)
+  else
+    Result := '';
+end;
+
+{ Whether the submodule at ADir has not got ATarget, the commit recorded
+  for it, in ALeft, after an update that went well: git was told to leave it alone
+  (submodule.<name>.update is none, or it is not active). One whose
+  update merges or rebases has the commit among its own. False when what
+  is checked out there cannot be read. }
+function LeftAlone(const ADir, ATarget: string; out ALeft: boolean): boolean;
+var
+  Output, Err, Head: string;
+begin
+  Head := HeadIn(ADir);
+  ALeft := (ATarget <> '') and (Head <> ATarget) and ((Head = '') or
+    not RunGitIn(ADir, ['merge-base', '--is-ancestor', ATarget, Head], Output, Err));
+  { A branch with no commit yet is a HEAD all the same. }
+  Result := (ATarget = '') or (Head <> '') or
+    RunGitIn(ADir, ['symbolic-ref', '-q', 'HEAD'], Output, Err);
+end;
+
+{ The .gitmodules git goes by in ADir, in ABlob: the work tree's ('') or,
+  when it has none, as when the user deleted it, the index's or else
+  HEAD's. False when there is none at all. }
+function ModulesNow(const ADir: string; out ABlob: string): boolean;
+var
+  Output, Err: string;
+begin
+  ABlob := '';
+  if FileExists(IncludeTrailingPathDelimiter(ADir) + '.gitmodules') then
+    Exit(True);
+  Result := RunGitIn(ADir, ['rev-parse', '--verify', '-q', ':.gitmodules'], Output, Err) or
+    RunGitIn(ADir, ['rev-parse', '--verify', '-q', 'HEAD:.gitmodules'], Output, Err);
+  if Result then
+    ABlob := Trim(Output);
+end;
+
+{ Whether git has a .gitmodules to go by in ADir (ModulesNow). }
+function HasModules(const ADir: string): boolean;
+var
+  Blob: string;
+begin
+  Result := ModulesNow(ADir, Blob);
+end;
+
+{ The name .gitmodules of ADir (ModulesNow), or ABlob, gives the
+  submodule at APath ('' for none) and its URL; False when .gitmodules is there and cannot be read,
+  not the same as naming none. Read whole, as git config with a pattern
+  ends with 1 both for none found and for a file it cannot read. }
+function ReadModule(const ADir, APath: string; out AName, AUrl: string;
+  const ABlob: string = ''): boolean;
+var
+  Output, Err, Entry, Key, Blob: string;
+  Nl: integer;
+  Entries: TStringArray;
+begin
+  AName := '';
+  AUrl := '';
+  Blob := ABlob;
+  if (Blob = '') and not ModulesNow(ADir, Blob) then
+    Exit(True);
+  if Blob <> '' then
+    Result := RunGitIn(ADir, ['config', '-z', '--blob', Blob, '--list'], Output, Err)
+  else
+    Result := RunGitIn(ADir, ['config', '-z', '-f', '.gitmodules', '--list'], Output, Err);
+  if not Result then
+    Exit;
+  Entries := Output.Split([#0]);
+  for Entry in Entries do
+  begin
+    Nl := Pos(#10, Entry);
+    Key := Copy(Entry, 1, Nl - 1);
+    if (Nl > 0) and (Copy(Key, 1, Length('submodule.')) = 'submodule.') and
+      (Copy(Key, Length(Key) - Length('.path') + 1, MaxInt) = '.path') and
+      (Copy(Entry, Nl + 1, MaxInt) = APath) then
+    begin
+      AName := Copy(Key, Length('submodule.') + 1, Length(Key) - Length('submodule.') -
+        Length('.path'));
+      Break;
+    end;
+  end;
+  if AName = '' then
+    Exit;
+  for Entry in Entries do
+    if Copy(Entry, 1, Length('submodule.' + AName + '.url' + #10)) =
+      'submodule.' + AName + '.url' + #10 then
+      AUrl := Trim(Copy(Entry, Length('submodule.' + AName + '.url' + #10) + 1, MaxInt));
+end;
+
+{ All that the .gitmodules of ADir (ModulesNow), or ABlob, says of the submodule at
+  APath: the settings of each name that has the path; '' for none. False
+  when it cannot be read. }
+function ReadMapping(const ADir, APath, ABlob: string; out AMapping: string): boolean;
+var
+  Output, Err, Entry, Key, Name, Blob: string;
+  Entries, Names: TStringArray;
+begin
+  AMapping := '';
+  Blob := ABlob;
+  if (Blob = '') and not ModulesNow(ADir, Blob) then
+    Exit(True);
+  if Blob <> '' then
+    Result := RunGitIn(ADir, ['config', '-z', '--blob', Blob, '--list'], Output, Err)
+  else
+    Result := RunGitIn(ADir, ['config', '-z', '-f', '.gitmodules', '--list'], Output, Err);
+  if not Result then
+    Exit;
+  Names := nil;
+  Entries := Output.Split([#0]);
+  for Entry in Entries do
+  begin
+    Key := Copy(Entry, 1, Pos(#10, Entry) - 1);
+    if (Copy(Key, 1, Length('submodule.')) = 'submodule.') and
+      (Copy(Key, Length(Key) - Length('.path') + 1, MaxInt) = '.path') and
+      (Copy(Entry, Length(Key) + 2, MaxInt) = APath) then
+      Names := Concat(Names, [Copy(Key, 1, Length(Key) - Length('path'))]);
+  end;
+  for Entry in Entries do
+    for Name in Names do
+      if Copy(Entry, 1, Length(Name)) = Name then
+      begin
+        AMapping := AMapping + Entry + #0;
+        Break;
+      end;
+end;
+
+{ Whether the work tree's .gitmodules, which git goes by for a submodule
+  not set up yet, says of the one at APath what that of the commit
+  checked out in ADir does; False with AError. An edit since, or one the
+  pull put back, may name another server, which no pull was asked to
+  go to. }
+function MappingOfCommit(const ADir, APath: string; out AError: string): boolean;
+var
+  Output, Err, Blob, Committed, Now: string;
+begin
+  AError := '';
+  Committed := '';
+  if RunGitIn(ADir, ['rev-parse', '--verify', '-q', 'HEAD:.gitmodules'], Output, Err) then
+    Blob := Trim(Output)
+  else
+    Blob := '';
+  if (Blob <> '') and not ReadMapping(ADir, APath, Blob, Committed) or
+    not ReadMapping(ADir, APath, '', Now) then
+    AError := SubmodulesUnread
+  else if Now <> Committed then
+    AError := Format(SubmoduleRemapped, [APath]);
+  Result := AError = '';
+end;
+
+{ The name the .gitmodules git goes by now gives the submodule at APath,
+  '' for none, and that file in ABlob (ModulesNow). False when it cannot
+  be read. }
+function ModuleNow(const ADir, APath: string; out AName, ABlob: string): boolean;
+var
+  Url: string;
+begin
+  AName := '';
+  Result := not ModulesNow(ADir, ABlob) or ReadModule(ADir, APath, AName, Url, ABlob);
+end;
+
+{ The update setting of the submodule AName as the config has it, else
+  the .gitmodules ABlob ('' for the work tree's); '' for none. }
+function UpdateSetting(const ADir, AName, ABlob: string): string;
+var
+  Output, Err, Key: string;
+begin
+  Result := '';
+  Key := 'submodule.' + AName + '.update';
+  if RunGitIn(ADir, ['config', '--get', Key], Output, Err) or
+    (ABlob = '') and RunGitIn(ADir, ['config', '-f', '.gitmodules', '--get', Key], Output, Err) or
+    (ABlob <> '') and RunGitIn(ADir, ['config', '--blob', ABlob, '--get', Key], Output, Err) then
+    Result := Trim(Output);
+end;
+
+{ SubmoduleIdentity, False when .gitmodules cannot be read. }
+function ReadIdentity(const ADir, APath: string; out AIdentity: string): boolean;
+var
+  Name, Url: string;
+begin
+  Result := ReadModule(ADir, APath, Name, Url);
+  if Result and (Name <> '') then
+    AIdentity := Name + #9 + Url
+  else
+    AIdentity := '';
+end;
+
+{ Who the submodule APath is in the .gitmodules of the commit checked out
+  in ADir, '' for none. }
+function CommittedIdentity(const ADir, APath: string): string;
+var
+  Name, Url: string;
+begin
+  Result := '';
+  if ReadModule(ADir, APath, Name, Url, 'HEAD:.gitmodules') and (Name <> '') then
+    Result := Name + #9 + Url;
+end;
+
+function SubmoduleIdentity(const ADir, APath: string): string;
+begin
+  ReadIdentity(ADir, APath, Result);
+end;
+
+{ Whether git takes the submodule APath, named AName, of the repository
+  at ADir for active: its submodule.<name>.active, else whether a pattern
+  of submodule.active takes its path in, else active (git asks whether
+  it has a URL then, which a submodule not yet initialized lacks, and
+  --init gives it one). }
+function IsActive(const ADir, APath, AName: string): boolean;
+var
+  Output, Err, Field: string;
+  Patterns, Args: TStringArray;
+  Fields: TStringList;
+begin
+  if RunGitIn(ADir, ['config', '--type=bool', '--get', 'submodule.' + AName + '.active'],
+    Output, Err) then
+    Exit(Trim(Output) <> 'false');
+  if not RunGitIn(ADir, ['config', '-z', '--get-all', 'submodule.active'], Output, Err) then
+    Exit(True);
+  Patterns := Output.Split([#0], TStringSplitOptions.ExcludeEmpty);
+  if Length(Patterns) = 0 then
+    Exit(True);
+  { The patterns are pathspecs, which ls-files matches as git does. }
+  Args := ['ls-files', '-z', '--'];
+  if not RunGitIn(ADir, Concat(Args, Patterns), Output, Err) then
+    Exit(True);
+  Result := False;
+  Fields := TStringList.Create;
+  try
+    SplitNul(Output, Fields);
+    for Field in Fields do
+      if Field = APath then
+        Exit(True);
+  finally
+    Fields.Free;
+  end;
+end;
+
+function UpdateLeftOff(const ADir, APath: string; AInactive: boolean): boolean;
+var
+  Name, Blob: string;
+begin
+  Result := ModuleNow(ADir, APath, Name, Blob) and (Name <> '') and
+    (AInactive and not IsActive(ADir, APath, Name) or
+    (UpdateSetting(ADir, Name, Blob) = 'none'));
+end;
+
+function UpdateLeftOffAt(const ADir, APath, ATarget: string; out ALeftOff: boolean): boolean;
+var
+  Mode: string;
+begin
+  Result := UpdateModeAt(ADir, APath, ATarget, Mode);
+  ALeftOff := Mode = 'none';
+end;
+
+{ UpdateModeAt with no checkout to come. }
+function UpdateModeNow(const ADir, APath: string; out AMode: string): boolean;
+var
+  Name, Blob: string;
+begin
+  AMode := '';
+  Result := ModuleNow(ADir, APath, Name, Blob);
+  if Result and (Name <> '') then
+    AMode := UpdateSetting(ADir, Name, Blob);
+end;
+
+function UpdateModeAt(const ADir, APath, ATarget: string; out AMode: string): boolean;
+var
+  Output, Err, Head, Target, Name, Url: string;
+begin
+  AMode := '';
+  if ATarget = '' then
+    Exit(UpdateModeNow(ADir, APath, AMode));
+  { The .gitmodules of each, '' for none. }
+  if RunGitIn(ADir, ['rev-parse', '--verify', '-q', 'HEAD:.gitmodules'], Output, Err) then
+    Head := Trim(Output)
+  else
+    Head := '';
+  if RunGitIn(ADir, ['rev-parse', '--verify', '-q', ATarget + ':.gitmodules'], Output, Err) then
+    Target := Trim(Output)
+  else
+    Target := '';
+  if Head = Target then
+    Exit(UpdateModeNow(ADir, APath, AMode));
+  { Changes of the work tree's or the index's own stop the checkout or
+    are kept by it: which is not told here. }
+  if not RunGitIn(ADir, ['diff-index', '--quiet', 'HEAD', '--', '.gitmodules'], Output, Err) then
+    Exit(False);
+  { Without a .gitmodules the commit names no submodule, and git moves
+    no gitlink without a name: it stops at it. }
+  if Target = '' then
+  begin
+    AMode := 'none';
+    Exit(True);
+  end;
+  if not ReadModule(ADir, APath, Name, Url, Target) then
+    Exit(False);
+  if Name = '' then
+  begin
+    AMode := 'none';
+    Exit(True);
+  end;
+  AMode := UpdateSetting(ADir, Name, Target);
+  Result := True;
+end;
+
+{ Only a submodule that another commit is recorded for after the pull, or
+  that it added, is to be updated, so with the same gitlinks before and
+  after there is nothing to do, nor to read. }
+procedure AddPath(var AList: string; const APath: string); forward;
+
+function TGittanRepo.Pull(AMode: TGittanPullMode; out ADiverged: boolean;
+  const ACheckout: string): boolean;
+var
+  AtRecorded, Hashes, Known, Recorded, KnownAfter, RecordedAfter, InHead, HeadHashes: TStringList;
+  Items: TSubmoduleStatuses;
+  HadModules, HasSubmodules, LinksRead, HeadRead, Clashed: boolean;
+  Err, Why, Was: string;
+
+  { Those the pull recorded another commit for, checked out where they were
+    before it, which another program has put back in the index since: that
+    is left as it is, and told of. The index is as before the pull there,
+    so nothing else shows it. }
+  procedure NotePutBack;
+  var
+    Now, NowHashes: TStringList;
+    i, h, n, k: integer;
+  begin
+    Now := TStringList.Create;
+    NowHashes := TStringList.Create;
+    try
+      Now.CaseSensitive := True;
+      if not HeadRead or not HeadGitlinks(FRoot, Now, NowHashes) then
+        Exit;
+      for i := 0 to AtRecorded.Count - 1 do
+      begin
+        h := InHead.IndexOf(AtRecorded[i]);
+        n := Now.IndexOf(AtRecorded[i]);
+        k := KnownAfter.IndexOf(AtRecorded[i]);
+        if (h >= 0) and (n >= 0) and (k >= 0) and (NowHashes[n] <> HeadHashes[h]) and
+          (RecordedAfter[k] = Hashes[i]) and (NowHashes[n] <> Hashes[i]) and
+          (Pos(#0 + AtRecorded[i] + #0, #0 + FSubmodulesStale + #0) = 0) then
+          AddPath(FSubmodulesStale, AtRecorded[i]);
+      end;
+    finally
+      NowHashes.Free;
+      Now.Free;
+    end;
+  end;
+
 begin
   ADiverged := False;
+  FSubmoduleError := '';
+  FSubmodulePending := '';
+  FSubmodulesSkipped := '';
+  FSubmodulesStale := '';
+  FSubmodulesNotRedone := '';
+  Err := '';
+  AtRecorded := TStringList.Create;
+  Hashes := TStringList.Create;
+  Known := TStringList.Create;
+  Recorded := TStringList.Create;
+  KnownAfter := TStringList.Create;
+  RecordedAfter := TStringList.Create;
+  InHead := TStringList.Create;
+  HeadHashes := TStringList.Create;
+  try
+    AtRecorded.CaseSensitive := True;
+    Known.CaseSensitive := True;
+    KnownAfter.CaseSensitive := True;
+    InHead.CaseSensitive := True;
+    { Also with the file deleted in the work tree alone: git goes by the
+      index's then, and the pull moves the submodules all the same. }
+    HadModules := HasModules(FRoot);
+    LinksRead := HadModules and IndexGitlinks(FRoot, Known, Recorded);
+    HasSubmodules := HadModules and ReadSubmodules(FRoot, Items, Known, Err);
+    if HasSubmodules then
+      TakeAtRecorded(Items, AtRecorded, Hashes);
+    HeadRead := HasSubmodules and HeadGitlinks(FRoot, InHead, HeadHashes);
+    { Right before it: what was read above may have taken long. }
+    Was := CheckedOut;
+    if (ACheckout <> '') and (Was <> ACheckout) then
+    begin
+      FError := 'Not pulled: another branch is checked out than the one the pull was asked for.';
+      Exit(False);
+    end;
+    { With no branch the commit is told, which a pull changes. }
+    if Copy(Was, 1, 1) <> #1 then
+      FPullOf := Was;
+    Result := PullOnly(AMode, ADiverged, Clashed);
+    if (Result or Clashed) and (HadModules or HasModules(FRoot)) and SwitchedSince then
+    begin
+      FSubmoduleError := SubmodulesOther;
+      Exit;
+    end;
+    if not (Result or Clashed) or not HasModules(FRoot) then
+      Exit;
+    if LinksRead and IndexGitlinks(FRoot, KnownAfter, RecordedAfter) and
+      KnownAfter.Equals(Known) and RecordedAfter.Equals(Recorded) then
+    begin
+      NotePutBack;
+      Exit;
+    end;
+    { Without the state before, every submodule not initialized would
+      pass for one the pull added, and one the user moved for one it
+      moved: none is touched, and the user told. }
+    if HadModules and not HasSubmodules then
+    begin
+      FSubmoduleError := 'The submodules were not updated, as what was checked out before ' +
+        'the pull is not known: ' + Err;
+      Exit;
+    end;
+    { The commits are in, and the work tree is the user's to put right
+      first: what is to be done is only noted, as the next pull finds
+      nothing new. }
+    if Clashed then
+    begin
+      Why := FError;
+      FollowSubmodules('', AtRecorded, Hashes, Known, 0, True);
+      FError := Why;
+      if FSubmodulePending <> '' then
+        FSubmoduleError := SubmodulesWait;
+      Exit;
+    end;
+    if not FollowSubmodules('', AtRecorded, Hashes, Known, 0) then
+    begin
+      Err := FError;
+      if Err = '' then
+        Err := 'git submodule update failed.';
+      FSubmoduleError := Err;
+    end;
+    NotePutBack;
+  finally
+    FPullOf := '';
+    HeadHashes.Free;
+    InHead.Free;
+    RecordedAfter.Free;
+    KnownAfter.Free;
+    Recorded.Free;
+    Known.Free;
+    Hashes.Free;
+    AtRecorded.Free;
+  end;
+end;
+
+const
+  { As deep as anyone nests them, and an end should one ever hold itself. }
+  MaxSubmoduleDepth = 16;
+
+{ A submodule still checked out at the commit it was at before (the
+  same hash: not moved by the user meanwhile) and marked "+" now, so
+  another is recorded, is updated alone, without --recursive, which
+  would check the ones in it out at their recorded commits too, a local
+  commit in one of them or one left uninitialized: what each of those
+  held before its parent moved is read first, and they are taken as the
+  parent was. One the pull added comes with all of its own, unless the
+  user checked it out meanwhile (UpdateAdded). --literal-pathspecs: a path "a*" is no
+  pattern that takes "abc" along. With ANoteOnly nothing is updated and
+  what would have been is noted to be done. }
+function JoinRel(const ARel, APath: string): string; forward;
+function FormerHead(const ADir, AName: string; out AHead: string; out ALive: boolean): boolean;
+  forward;
+
+function TGittanRepo.FollowSubmodules(const ARel: string; AAtRecorded, AHashes,
+  AKnown: TStrings; ADepth: integer; ANoteOnly: boolean): boolean;
+var
+  Moved, MovedHashes, Targets, Added, AddedHashes, KnownAfter: TStringList;
+  Items: TSubmoduleStatuses;
+  Item: TSubmoduleStatus;
+  Dir, Recorded, Err, Name, Url, Former: string;
+  Live: boolean;
+  i, k: integer;
+  InHead, HeadHashes: TStringList;
+  HeadRead, AllRead: boolean;
+
+  function HeadTarget(const APath: string): string;
+  var
+    n: integer;
+  begin
+    Result := '';
+    n := InHead.IndexOf(APath);
+    if HeadRead and (n >= 0) then
+      Result := HeadHashes[n];
+  end;
+
+begin
+  Result := True;
+  if ADepth > MaxSubmoduleDepth then
+    Exit;
+  Dir := SubmoduleDir(ARel);
+  Moved := TStringList.Create;
+  MovedHashes := TStringList.Create;
+  Targets := TStringList.Create;
+  Added := TStringList.Create;
+  AddedHashes := TStringList.Create;
+  KnownAfter := TStringList.Create;
+  InHead := TStringList.Create;
+  HeadHashes := TStringList.Create;
+  try
+    InHead.CaseSensitive := True;
+    HeadRead := HeadGitlinks(Dir, InHead, HeadHashes);
+    AllRead := ReadSubmodules(Dir, Items, KnownAfter, Err) and HeadRead;
+    { What was read is another branch's when one was checked out by now:
+      none of it is the pull's. }
+    if (ARel = '') and SwitchedSince then
+    begin
+      FError := SubmodulesOther;
+      Exit(False);
+    end;
+    if not AllRead then
+    begin
+      if Err = '' then
+        Err := SubmodulesUnread;
+      { Not the same as none to update. What is to be done is known from
+        the gitlinks, if they could be read, and whether it still is, is
+        asked when it is tried again. The commit each is to go to is the
+        one the commit checked out records, as when the status is read:
+        the index may have another by now, which no pull brought. Without
+        those nothing is noted, as nothing is known to be the pull's. }
+      FError := Err;
+      for i := 0 to KnownAfter.Count - 1 do
+      begin
+        k := AAtRecorded.IndexOf(KnownAfter[i]);
+        Recorded := HeadTarget(KnownAfter[i]);
+        if Recorded = '' then
+          Continue;
+        if AKnown.IndexOf(KnownAfter[i]) < 0 then
+          AddPending('A', ARel, KnownAfter[i], '', Recorded)
+        else if (k >= 0) and (AHashes[k] <> Recorded) then
+          AddPending('M', ARel, KnownAfter[i], AHashes[k], Recorded);
+      end;
+      Exit(False);
+    end;
+    for Item in Items do
+      { One the pull added: not a gitlink before it. Whatever its mark:
+        another program may have checked it out meanwhile, and
+        UpdateAdded finishes it, or tells of it when it is elsewhere. One
+        the commit has none of, staged by a hook, is not the pull's. }
+      if (AKnown.IndexOf(Item.Path) < 0) and (Item.Mark <> 'U') and
+        (HeadTarget(Item.Path) = '') then
+        AddPath(FSubmodulesStale, JoinRel(ARel, Item.Path))
+      else if (AKnown.IndexOf(Item.Path) < 0) and (Item.Mark <> 'U') then
+      begin
+        Added.Add(Item.Path);
+        { What the commit checked out records, as for one moved: not the
+          index's, which another may have changed before the status. }
+        AddedHashes.Add(HeadTarget(Item.Path));
+      end
+      else if Item.Mark = '+' then
+      begin
+        k := AAtRecorded.IndexOf(Item.Path);
+        if (k >= 0) and (Item.Hash = AHashes[k]) and (HeadTarget(Item.Path) <> '') then
+        begin
+          Moved.Add(Item.Path);
+          MovedHashes.Add(Item.Hash);
+          { What the commit checked out records, read before the status:
+            not what the index has, which another may have given another
+            since, before or while the ones before it are updated. }
+          Targets.Add(HeadTarget(Item.Path));
+        end
+        { At what was recorded before the pull, and the pull recorded
+          another, but the user moved it meanwhile: left as it is, and
+          told of, as UpdateMoved tells of one moved after this. }
+        else if (k >= 0) and (HeadTarget(Item.Path) <> AHashes[k]) then
+          AddPath(FSubmodulesStale, JoinRel(ARel, Item.Path));
+      end;
+    { One the pull gave another path, moved by the user at the old one, where
+      it is still checked out: left as it is there. }
+    for i := Added.Count - 1 downto 0 do
+      if not FileExists(IncludeTrailingPathDelimiter(SubmoduleDir(JoinRel(ARel, Added[i]))) +
+        '.git') and ReadModule(Dir, Added[i], Name, Url, 'HEAD:.gitmodules') and
+        FormerHead(Dir, Name, Former, Live) and Live and (Former <> '') and
+        (Former <> AddedHashes[i]) and (AHashes.IndexOf(Former) < 0) then
+      begin
+        AddPath(FSubmodulesStale, JoinRel(ARel, Added[i]));
+        Added.Delete(i);
+        AddedHashes.Delete(i);
+      end;
+    Result := not ANoteOnly;
+    { After a failure the rest is only noted. }
+    for i := 0 to Added.Count - 1 do
+      if Result then
+        Result := UpdateAdded(ARel, Added[i], AddedHashes[i], ADepth)
+      else
+        AddPending('A', ARel, Added[i], '', AddedHashes[i]);
+    for i := 0 to Moved.Count - 1 do
+      if Result then
+        Result := UpdateMoved(ARel, Moved[i], MovedHashes[i], Targets[i], ADepth)
+      else
+        AddPending('M', ARel, Moved[i], MovedHashes[i], Targets[i]);
+  finally
+    HeadHashes.Free;
+    InHead.Free;
+    KnownAfter.Free;
+    AddedHashes.Free;
+    Added.Free;
+    Targets.Free;
+    MovedHashes.Free;
+    Moved.Free;
+  end;
+end;
+
+const
+  { The fields of one entry of SubmodulePending. }
+  PendingFields = 6;
+
+{ One thing left to do, in the submodule ARel ('' for the repository):
+  kind, ARel, path, commit, the commit recorded and who the submodule is
+  (SubmoduleIdentity, as ARel's .gitmodules has it now; as the commit
+  checked out there has it for 'A', which is the pull's to add and not an
+  edit's, and where the file cannot be read, as in conflict), each ended by
+  #0, which no path has. 'A' is one the pull added, to be checked out with
+  all in it, 'M' one it moved, still to be taken from AHash to ATarget,
+  'C' one checked out at ATarget whose update failed after that, as by a
+  hook, which a new try does not run again and tells of:
+  once another commit is recorded (the user switched branch) the entry is
+  of a checkout that is gone (ResumeSubmodules). }
+procedure TGittanRepo.AddPending(AKind: char; const ARel, APath, AHash, ATarget: string);
+var
+  Identity: string;
+begin
+  if (AKind = 'A') or not ReadIdentity(SubmoduleDir(ARel), APath, Identity) then
+    Identity := CommittedIdentity(SubmoduleDir(ARel), APath);
+  AddPendingAs(AKind, ARel, APath, AHash, ATarget, Identity);
+end;
+
+{ AddPending with who the submodule was when it was first noted. }
+procedure TGittanRepo.AddPendingAs(AKind: char; const ARel, APath, AHash, ATarget,
+  AIdentity: string);
+begin
+  FSubmodulePending := FSubmodulePending + AKind + #0 + ARel + #0 + APath + #0 + AHash + #0 +
+    ATarget + #0 + AIdentity + #0;
+end;
+
+{ APath of the submodule ARel, from the root. }
+function JoinRel(const ARel, APath: string): string;
+begin
+  if ARel = '' then
+    Result := APath
+  else
+    Result := ARel + '/' + APath;
+end;
+
+function PendingSubmodules(const ASubmodulePending: string): string;
+var
+  Fields: TStringList;
+  i: integer;
+begin
+  Result := '';
+  Fields := TStringList.Create;
+  try
+    SplitNul(ASubmodulePending, Fields);
+    i := 0;
+    while i + PendingFields <= Fields.Count do
+    begin
+      if Result <> '' then
+        Result := Result + #0;
+      Result := Result + JoinRel(Fields[i + 1], Fields[i + 2]);
+      Inc(i, PendingFields);
+    end;
+  finally
+    Fields.Free;
+  end;
+end;
+
+{ The commit the commit checked out in ADir records for APath, '' for
+  none; False when that cannot be read. }
+function ReadCheckoutLink(const ADir, APath: string; out AHash: string): boolean;
+var
+  InHead, HeadHashes: TStringList;
+  k: integer;
+begin
+  AHash := '';
+  InHead := TStringList.Create;
+  HeadHashes := TStringList.Create;
+  try
+    InHead.CaseSensitive := True;
+    Result := HeadGitlinks(ADir, InHead, HeadHashes);
+    if Result then
+    begin
+      k := InHead.IndexOf(APath);
+      if k >= 0 then
+        AHash := HeadHashes[k];
+    end;
+  finally
+    HeadHashes.Free;
+    InHead.Free;
+  end;
+end;
+
+{ Whether the submodule APath of ARel, which a pull was to take to
+  ATarget, has that commit now, and is still the one the pull was of: the
+  same commit recorded, in the index and in the commit checked out, for
+  the same submodule. What cannot be read is not done. }
+function TGittanRepo.PendingDone(const ARel, APath, ATarget, AIdentity: string): boolean;
+var
+  Dir, Recorded, InHead, Identity: string;
+  Left: boolean;
+begin
+  Dir := SubmoduleDir(ARel);
+  Result := (ATarget <> '') and ReadRecorded(Dir, APath, Recorded) and (Recorded = ATarget) and
+    ReadCheckoutLink(Dir, APath, InHead) and (InHead = ATarget) and
+    ReadIdentity(Dir, APath, Identity) and (Identity = AIdentity) and
+    LeftAlone(SubmoduleDir(JoinRel(ARel, APath)), ATarget, Left) and not Left;
+end;
+
+function TGittanRepo.PendingAfterUpdate(const APending, APaths: string): string;
+var
+  Fields: TStringList;
+  Paths: TStringArray;
+  Path, Done: string;
+  i, k: integer;
+  Inside: boolean;
+begin
+  Result := '';
+  Paths := APaths.Split([#0], TStringSplitOptions.ExcludeEmpty);
+  Fields := TStringList.Create;
+  try
+    SplitNul(APending, Fields);
+    i := 0;
+    while i + PendingFields <= Fields.Count do
+    begin
+      Path := JoinRel(Fields[i + 1], Fields[i + 2]);
+      Inside := APaths = '';
+      for Done in Paths do
+        if (Path = Done) or (Copy(Path, 1, Length(Done) + 1) = Done + '/') then
+          Inside := True;
+      { That a hook failed is told of once Update is asked for what the pull
+        left: an update of the user's does not run it again either. }
+      if not Inside or (Fields[i] = 'C') or
+        not PendingDone(Fields[i + 1], Fields[i + 2], Fields[i + 4], Fields[i + 5]) then
+        for k := i to i + PendingFields - 1 do
+          Result := Result + Fields[k] + #0;
+      Inc(i, PendingFields);
+    end;
+  finally
+    Fields.Free;
+  end;
+end;
+
+function MergePending(const ANew, AOld: string): string;
+var
+  Fields, Seen: TStringList;
+  Field: string;
+  i, k: integer;
+begin
+  Result := ANew;
+  if AOld = '' then
+    Exit;
+  Fields := TStringList.Create;
+  Seen := TStringList.Create;
+  try
+    Seen.CaseSensitive := True;
+    for Field in PendingSubmodules(ANew).Split([#0]) do
+      Seen.Add(Field);
+    SplitNul(AOld, Fields);
+    i := 0;
+    while i + PendingFields <= Fields.Count do
+    begin
+      if Seen.IndexOf(JoinRel(Fields[i + 1], Fields[i + 2])) < 0 then
+        for k := i to i + PendingFields - 1 do
+          Result := Result + Fields[k] + #0;
+      Inc(i, PendingFields);
+    end;
+  finally
+    Seen.Free;
+    Fields.Free;
+  end;
+end;
+
+function MergeLatePending(const AJobs, AThen, ANow: string): string;
+var
+  Fields, Old: TStringList;
+  Since, Entry: string;
+  i, k: integer;
+
+  function EntryAt(AFields: TStringList; AAt: integer): string;
+  var
+    n: integer;
+  begin
+    Result := '';
+    for n := AAt to AAt + PendingFields - 1 do
+      Result := Result + AFields[n] + #0;
+  end;
+
+begin
+  Since := '';
+  Fields := TStringList.Create;
+  Old := TStringList.Create;
+  try
+    SplitNul(ANow, Fields);
+    SplitNul(AThen, Old);
+    i := 0;
+    while i + PendingFields <= Fields.Count do
+    begin
+      Entry := EntryAt(Fields, i);
+      k := 0;
+      while (k + PendingFields <= Old.Count) and (EntryAt(Old, k) <> Entry) do
+        Inc(k, PendingFields);
+      if k + PendingFields > Old.Count then
+        Since := Since + Entry;
+      Inc(i, PendingFields);
+    end;
+  finally
+    Old.Free;
+    Fields.Free;
+  end;
+  Result := MergePending(Since, MergePending(AJobs, ANow));
+end;
+
+function MergeDonePending(const AWas, ALeft, ANow: string): string;
+var
+  Was, Now, Left, Kept: string;
+  Entry: string;
+
+  { Takes the first entry off AList. }
+  function Next(var AList: string; out AEntry: string): boolean;
+  var
+    i, n: integer;
+  begin
+    n := 0;
+    i := 0;
+    while (i < Length(AList)) and (n < PendingFields) do
+    begin
+      Inc(i);
+      if AList[i] = #0 then
+        Inc(n);
+    end;
+    Result := n = PendingFields;
+    AEntry := Copy(AList, 1, i);
+    Delete(AList, 1, i);
+  end;
+
+  function Has(AList: string; const AEntry: string): boolean;
+  var
+    E: string;
+  begin
+    while Next(AList, E) do
+      if E = AEntry then
+        Exit(True);
+    Result := False;
+  end;
+
+begin
+  Kept := '';
+  Now := ANow;
+  while Next(Now, Entry) do
+    if not Has(AWas, Entry) then
+      Kept := Kept + Entry;
+  { One it was of that is there no more has been done since. }
+  Was := '';
+  Left := ALeft;
+  while Next(Left, Entry) do
+    if Has(ANow, Entry) or not Has(AWas, Entry) then
+      Was := Was + Entry;
+  Result := MergePending(Kept, Was);
+end;
+
+function TGittanRepo.SubmoduleDir(const ARel: string): string;
+begin
+  if ARel = '' then
+    Result := FRoot
+  else
+    Result := FullPath(ARel);
+end;
+
+{ Adds APath, from the root, to AList, which has #0 between its paths. }
+procedure AddPath(var AList: string; const APath: string);
+begin
+  if AList <> '' then
+    AList := AList + #0;
+  AList := AList + APath;
+end;
+
+{ After an update of the submodules AOnly of ARel (every one for nil)
+  that went well: the ones git left alone as it is told to (LeftAlone),
+  at any depth, into SubmodulesSkipped. They are no failure, as trying
+  again would do the same, and they are not updated. ATarget is the
+  commit AOnly's were to be taken to, '' for the one recorded now. False
+  with FError when they, or what is checked out in one, cannot be read:
+  whether one was left alone is not known then. }
+function TGittanRepo.NoteSkipped(const ARel: string; AOnly: TStrings; ADepth: integer;
+  const ATarget: string): boolean;
+var
+  Items: TSubmoduleStatuses;
+  Item: TSubmoduleStatus;
+  Known: TStringList;
+  Dir, Rel, Target, Err: string;
+  Left: boolean;
+begin
+  Result := True;
+  Dir := SubmoduleDir(ARel);
+  if (ADepth > MaxSubmoduleDepth) or
+    not HasModules(Dir) then
+    Exit;
+  Known := TStringList.Create;
+  try
+    Known.CaseSensitive := True;
+    if not ReadSubmodules(Dir, Items, Known, Err, AOnly) then
+    begin
+      FError := Err;
+      Exit(False);
+    end;
+    for Item in Items do
+    begin
+      if (AOnly <> nil) and (AOnly.IndexOf(Item.Path) < 0) then
+        Continue;
+      Rel := JoinRel(ARel, Item.Path);
+      Target := ATarget;
+      if (Target = '') and (Item.Mark = '+') then
+        if not ReadRecorded(Dir, Item.Path, Target) then
+        begin
+          FError := SubmodulesUnread;
+          Result := False;
+          Continue;
+        end;
+      Left := Item.Mark = '-';
+      if (Item.Mark = '+') and not LeftAlone(SubmoduleDir(Rel), Target, Left) then
+      begin
+        FError := Format(SubmoduleHeadUnread, [Rel]);
+        Result := False;
+      end
+      else if Left then
+        AddPath(FSubmodulesSkipped, Rel)
+      else if not (Item.Mark in ['U', '?']) and not NoteSkipped(Rel, nil, ADepth + 1) then
+        Result := False;
+    end;
+  finally
+    Known.Free;
+  end;
+end;
+
+{ Makes AIndex, a temporary index with the gitlink of APath at ATarget
+  and nothing else. An update run with it takes the submodule there,
+  whatever the index of ADir is given after the look at it: git gets a
+  path and reads the commit itself. False with FError. }
+function TGittanRepo.PinGitlink(const ADir, APath, ATarget: string;
+  out AIndex: string): boolean;
+var
+  Output, Err: string;
+begin
+  AIndex := TempFileName('gittan-gitlink-');
+  Result := RunGitIn(ADir, ['update-index', '--add', '--cacheinfo', '160000,' + ATarget + ',' +
+    APath], Output, Err, AIndex);
+  if Result then
+    Exit;
+  SysUtils.DeleteFile(AIndex);
+  FError := Trim(Err);
+  if FError = '' then
+    FError := SubmodulesUnread;
+end;
+
+{ The remote git takes for that of ADir: the one its branch has, else the
+  only one, else origin. }
+function DefaultRemote(const ADir: string): string;
+var
+  Output, Err, Named: string;
+begin
+  Result := '';
+  if HeadBranchIn(ADir, Named) and RunGitIn(ADir, ['config', 'branch.' + Trim(Named) +
+    '.remote'], Output, Err) then
+    Result := Trim(Output);
+  if (Result = '') and RunGitIn(ADir, ['remote'], Output, Err) and
+    (Pos(#10, Trim(Output)) = 0) then
+    Result := Trim(Output);
+  if Result = '' then
+    Result := 'origin';
+end;
+
+function ResolveSubmoduleUrl(const ASuperUrl, AUrl: string): string;
+var
+  Base, Rel, Sep: string;
+  Local: boolean;
+  Cut: integer;
+
+  function IsSlash(C: char): boolean;
+  begin
+    Result := (C = '/') {$IFDEF WINDOWS}or (C = '\'){$ENDIF};
+  end;
+
+begin
+  if (Copy(AUrl, 1, 2) <> './') and (Copy(AUrl, 1, 3) <> '../') then
+    Exit(AUrl);
+  Base := ASuperUrl;
+  { One, as git does: of two the other ends an empty part. }
+  if (Base <> '') and IsSlash(Base[Length(Base)]) then
+    Delete(Base, Length(Base), 1);
+  { A folder named from here: a colon before any slash is a host's. }
+  Cut := Pos('/', Base);
+  Local := not IsAbsolutePath(Base) and ((Pos(':', Base) = 0) or
+    (Cut > 0) and (Cut < Pos(':', Base)));
+  if Local and (Copy(Base, 1, 2) <> './') and (Copy(Base, 1, 3) <> '../') then
+    Base := './' + Base;
+  Rel := AUrl;
+  Sep := '/';
+  repeat
+    if Copy(Rel, 1, 2) = './' then
+      Delete(Rel, 1, 2)
+    else if Copy(Rel, 1, 3) = '../' then
+    begin
+      Delete(Rel, 1, 3);
+      { The last part goes, after a slash or, with none left, after the
+        colon of an scp-like address (host:repo). }
+      Cut := Length(Base);
+      while (Cut > 0) and not IsSlash(Base[Cut]) do
+        Dec(Cut);
+      if Cut = 0 then
+      begin
+        Cut := RPos(':', Base);
+        if Cut = 0 then
+          Exit('');
+        Sep := ':';
+      end;
+      SetLength(Base, Cut - 1);
+    end
+    else
+      Break;
+  until False;
+  Result := Base + Sep + Rel;
+  if IsSlash(Result[Length(Result)]) then
+    SetLength(Result, Length(Result) - 1);
+  if Copy(Result, 1, 2) = './' then
+    Delete(Result, 1, 2);
+end;
+
+{ The URL git takes the submodule AName of ADir from: the config's, else
+  AUrl, .gitmodules' one, a relative one from the remote of ADir. '' for
+  one that cannot be used. ASet is whether it is the config's. }
+function SubmoduleUrl(const ADir, AName, AUrl: string; out ASet: boolean): string;
+var
+  Output, Err, Base: string;
+  C: char;
+begin
+  ASet := RunGitIn(ADir, ['config', '--get', 'submodule.' + AName + '.url'], Output, Err);
+  if ASet then
+    Exit(Trim(Output));
+  Result := AUrl;
+  if (Copy(Result, 1, 2) = './') or (Copy(Result, 1, 3) = '../') then
+  begin
+    if RunGitIn(ADir, ['config', '--get', 'remote.' + DefaultRemote(ADir) + '.url'],
+      Output, Err) then
+      Base := Trim(Output)
+    else
+      Base := ExcludeTrailingPathDelimiter(ADir);
+    Result := ResolveSubmoduleUrl(Base, Result);
+  end;
+  { One that starts with a dash would be an option to git. }
+  if (Result <> '') and (Result[1] = '-') then
+    Exit('');
+  for C in Result do
+    if C < ' ' then
+      Exit('');
+end;
+
+{ AUrl as git clone writes it down for the remote of a clone it makes in
+  ADir: a folder in full, any other as it is. }
+function RemoteOfClone(const ADir, AUrl: string): string;
+var
+  Colon, Slash: integer;
+begin
+  Result := AUrl;
+  Colon := Pos(':', AUrl);
+  Slash := Pos('/', AUrl);
+  if not IsAbsolutePath(AUrl) then
+  begin
+    if (AUrl = '') or (Colon > 0) and ((Slash = 0) or (Colon < Slash)) then
+      Exit;
+    Result := IncludeTrailingPathDelimiter(ADir) + AUrl;
+  end;
+  Result := StringReplace(ExcludeTrailingPathDelimiter(ExpandFileName(Result)), PathDelim,
+    '/', [rfReplaceAll]);
+end;
+
+{ What `git submodule init` would put in the config of ADir for the
+  submodule AName, but from the .gitmodules ABlob, which gives it AUrl,
+  and not the work tree's, which may be edited between a look at it and
+  git's own: its update setting and its URL, name and value in turn; none
+  when a URL is there already, the user's. False when AUrl cannot be
+  used. }
+function SetUpSettings(const ADir, AName, AUrl, ABlob: string;
+  out ASettings: TStringArray): boolean;
+var
+  Output, Err, Key, Url, Mode: string;
+  IsSet: boolean;
+begin
+  ASettings := nil;
+  Key := 'submodule.' + AName;
+  Url := SubmoduleUrl(ADir, AName, AUrl, IsSet);
+  if IsSet then
+    Exit(True);
+  if Url = '' then
+    Exit(False);
+  { A !command of a .gitmodules git runs for nobody. }
+  Mode := UpdateSetting(ADir, AName, ABlob);
+  if ((Mode = 'checkout') or (Mode = 'merge') or (Mode = 'rebase') or (Mode = 'none')) and
+    not RunGitIn(ADir, ['config', '--get', Key + '.update'], Output, Err) then
+    ASettings := [Key + '.update', Mode];
+  ASettings := Concat(ASettings, [Key + '.url', Url]);
+  Result := True;
+end;
+
+{ Puts AChanges, key and value in turn, into the config file of ADir as
+  long as AGuard is AWas, '' for not set, in all of the config or with
+  ALocal in that file. Another value is the user's, set since, and all
+  stays as it is, which is no failure. Of the other keys one that is set
+  stays too. All goes in at once or none does. What is to be written is
+  made ready first; under the lock git's own writers take, the file is
+  only compared with what that was made from, and made over when it has
+  changed, so none comes in between, and the lock is the new file, put in
+  the old one's place as git does it: it is there for a moment, and
+  nothing is left to take away. False, with the reason in AError, when it
+  cannot be written. }
+function ChangeConfig(const ADir: string; const AChanges: TStringArray;
+  const AGuard, AWas: string; ALocal: boolean; out AError: string): boolean;
+var
+  Output, Target, Lock, Temp: string;
+  Text, Changed: RawByteString;
+  Scope: TStringArray;
+  Held: THandle;
+  Mode, Tries, i: integer;
+  Found: boolean;
+  {$IFNDEF WINDOWS}
+  Info: Stat;
+  {$ENDIF}
+begin
+  AError := '';
+  Result := ConfigFileOf(ADir, Target, AError);
+  if not Result then
+    Exit;
+  Scope := ['config'];
+  if ALocal then
+    Scope := ['config', '--local'];
+  { Beside the file a link leads to, as git has it. }
+  Target := ThroughLinks(Target);
+  Lock := Target + '.lock';
+  Temp := TempFileName('gittan-config-');
+  try
+    try
+      for Tries := 1 to 10 do
+      begin
+        Text := ReadFileBytes(Target);
+        if not WriteFileReplacing(Temp, Text, &600) then
+        begin
+          AError := 'Cannot write ' + Temp + '.';
+          Exit(False);
+        end;
+        i := 0;
+        while i < High(AChanges) do
+        begin
+          if (AChanges[i] = AGuard) or
+            not RunGitIn(ADir, Concat(Scope, ['--get', AChanges[i]]), Output, AError) then
+            if not RunGitIn(ADir, ['config', '-f', Temp, AChanges[i], AChanges[i + 1]], Output,
+              AError) then
+              Exit(False);
+          Inc(i, 2);
+        end;
+        Changed := ReadFileBytes(Temp);
+        { Last: it may be set in a file the config includes, which the lock
+          is not for and the look under it does not see. }
+        Found := RunGitIn(ADir, Concat(Scope, ['--get', AGuard]), Output, AError);
+        AError := '';
+        if (Found <> (AWas <> '')) or Found and (Trim(Output) <> AWas) then
+          Exit(True);
+        if not MakeLockFile(Lock, Held) then
+        begin
+          AError := 'Unable to create ''' + Lock + ''': another git process seems to be writing ' +
+            'the config of this repository.';
+          Exit(False);
+        end;
+        try
+          Result := ReadFileBytes(Target) = Text;
+          if Result then
+          begin
+            Mode := &644;
+            {$IFNDEF WINDOWS}
+            if FpStat(Target, Info) = 0 then
+              Mode := Info.st_mode and &777;
+            FpChmod(Lock, Mode);
+            {$ENDIF}
+            Result := (FileWrite(Held, Changed[1], Length(Changed)) = Length(Changed)) and
+              FileFlush(Held);
+            FileClose(Held);
+            Held := THandle(-1);
+            Result := Result and MoveReplacing(Lock, Target);
+            if not Result then
+            begin
+              AError := 'Cannot write ' + Target + '.';
+              SysUtils.DeleteFile(Lock);
+            end;
+            Exit;
+          end;
+        finally
+          if Held <> THandle(-1) then
+          begin
+            FileClose(Held);
+            SysUtils.DeleteFile(Lock);
+          end;
+        end;
+      end;
+      AError := Target + ' is being changed all the time.';
+      Result := False;
+    except
+      on E: Exception do
+      begin
+        AError := E.Message;
+        Result := False;
+      end;
+    end;
+  finally
+    SysUtils.DeleteFile(Temp);
+  end;
+end;
+
+{ Puts ASettings of SetUpSettings into the config of ADir: a URL that has
+  come there since is the user's, and all stays as it is, so does an
+  update setting. False, with the reason in AError, when it cannot be
+  written. }
+function WriteSetUp(const ADir: string; const ASettings: TStringArray;
+  out AError: string): boolean;
+begin
+  AError := '';
+  { The URL is the last. }
+  Result := (ASettings = nil) or
+    ChangeConfig(ADir, ASettings, ASettings[High(ASettings) - 1], '', False, AError);
+end;
+
+{ Whether the submodule at ASub has the commit ATarget, fetched when it
+  has not, as git submodule update fetches it: from its remote, and then
+  the commit itself, by the submodule's own config (core.sshCommand).
+  From the URL AFrom instead, unless it is empty, with no word of it in
+  the config. False with FError. }
+function TGittanRepo.FetchTarget(const ASub, ATarget: string; const AFrom: string): boolean;
+var
+  Output, Err, From: string;
+
+  function Has: boolean;
+  begin
+    Result := RunGitIn(ASub, ['cat-file', '-e', ATarget + '^{commit}'], Output, Err);
+  end;
+
+begin
+  if Has then
+    Exit(True);
+  From := AFrom;
+  if From = '' then
+  begin
+    From := DefaultRemote(ASub);
+    RunRemote(['-C', ASub, 'fetch', '--progress'], True, '', ASub);
+  end
+  else
+    RunRemote(['-C', ASub, 'fetch', '--progress', '--', From, '+refs/heads/*:refs/remotes/' +
+      DefaultRemote(ASub) + '/*'], True, '', ASub);
+  if Has then
+    Exit(True);
+  RunRemote(['-C', ASub, 'fetch', '--progress', '--', From, ATarget], True, '', ASub);
+  Result := Has;
+  if not Result and (FError = '') then
+    FError := 'The commit ' + ATarget + ' could not be fetched into ' + ASub + '.';
+end;
+
+{ Takes the submodule APath of ARel, checked out at AHash, to the
+  commit recorded now (ATarget alone, unless it is empty), and the ones
+  in it as FollowSubmodules does. }
+function TGittanRepo.UpdateMoved(const ARel, APath, AHash, ATarget: string;
+  ADepth: integer): boolean;
+var
+  NestAt, NestHashes, NestKnown, NestRecorded, After, AfterRecorded: TStringList;
+  Items: TSubmoduleStatuses;
+  Dir, Sub, Target, Head, Before, Err, Why, Index, Name, Url: string;
+  Args: TStringArray;
+  Read, Listed, Left, IsSet: boolean;
+
+  { It could not be told whether the user has moved it, for AError: tried
+    again by Update. }
+  function NotKnown(const AError: string): boolean;
+  begin
+    FError := AError;
+    AddPending('M', ARel, APath, AHash, Target);
+    Result := False;
+  end;
+
+begin
+  NestAt := TStringList.Create;
+  NestHashes := TStringList.Create;
+  NestKnown := TStringList.Create;
+  NestRecorded := TStringList.Create;
+  After := TStringList.Create;
+  AfterRecorded := TStringList.Create;
+  try
+    NestAt.CaseSensitive := True;
+    NestKnown.CaseSensitive := True;
+    Err := '';
+    Dir := SubmoduleDir(ARel);
+    Sub := SubmoduleDir(JoinRel(ARel, APath));
+    Listed := IndexGitlinks(Sub, NestKnown, NestRecorded);
+    { Without a .gitmodules it had none to keep at a commit, which is
+      known, and not a state that could not be read: the first one it
+      gets is new. }
+    Read := Listed;
+    if HasModules(Sub) then
+    begin
+      Read := ReadSubmodules(Sub, Items, NestKnown, Err);
+      TakeAtRecorded(Items, NestAt, NestHashes);
+    end;
+    { Asked last: the ones before it may have taken long to fetch, and the
+      user committed in this one, or recorded another commit, meanwhile. }
+    if not ReadRecorded(Dir, APath, Target) and (ATarget <> '') then
+    begin
+      Target := ATarget;
+      Exit(NotKnown(SubmodulesUnread));
+    end;
+    if (Target = '') or ((ATarget <> '') and (Target <> ATarget)) then
+    begin
+      AddPath(FSubmodulesStale, JoinRel(ARel, APath));
+      Exit(True);
+    end;
+    if not PinGitlink(Dir, APath, Target, Index) then
+    begin
+      AddPending('M', ARel, APath, AHash, Target);
+      Exit(False);
+    end;
+    try
+      Head := HeadIn(Sub);
+      if Head = '' then
+        Exit(NotKnown(Format(SubmoduleHeadUnknown, [JoinRel(ARel, APath)])));
+      if Head <> AHash then
+      begin
+        AddPath(FSubmodulesStale, JoinRel(ARel, APath));
+        Exit(True);
+      end;
+      { The commit fetched first, on its own: a fetch may take long, and a
+        commit the user made in it meanwhile is looked for once more
+        right before the checkout, which then fetches nothing. }
+      if UpdateLeftOff(Dir, APath) then
+      begin
+        AddPath(FSubmodulesSkipped, JoinRel(ARel, APath));
+        Exit(True);
+      end;
+      if not FetchTarget(Sub, Target) then
+      begin
+        AddPending('M', ARel, APath, AHash, Target);
+        Exit(False);
+      end;
+      { Another commit may be recorded for it by now, too. }
+      Head := HeadIn(Sub);
+      if Head = '' then
+        Exit(NotKnown(Format(SubmoduleHeadUnknown, [JoinRel(ARel, APath)])));
+      if not ReadRecorded(Dir, APath, Before) then
+        Exit(NotKnown(SubmodulesUnread));
+      if (Head <> AHash) or (Before <> Target) then
+      begin
+        AddPath(FSubmodulesStale, JoinRel(ARel, APath));
+        Exit(True);
+      end;
+      { And the user may have told git to leave it alone, which --init
+        would undo. }
+      if UpdateLeftOff(Dir, APath) then
+      begin
+        AddPath(FSubmodulesSkipped, JoinRel(ARel, APath));
+        Exit(True);
+      end;
+      { One set up already needs no --init, which would make it active again
+        were that said after it was looked at. }
+      Args := ['-C', Dir, '--literal-pathspecs', 'submodule', 'update'];
+      IsSet := False;
+      if ReadModule(Dir, APath, Name, Url) and (Name <> '') then
+        SubmoduleUrl(Dir, Name, Url, IsSet);
+      if not IsSet then
+        Args := Concat(Args, ['--init']);
+      Result := RunRemote(Concat(Args, ['--no-fetch', '--progress', '--', APath]), True, Index);
+    finally
+      SysUtils.DeleteFile(Index);
+    end;
+    if not Result then
+    begin
+      { A hook that fails after the checkout leaves it at the commit, where
+        a new try finds nothing to do: that it is checked out and what
+        failed is not done again is noted ('C'), and the ones in it are
+        what is left. }
+      Why := FError;
+      if RunGitIn(Sub, ['rev-parse', '--verify', '-q', 'HEAD'], Head, Err) and
+        (Trim(Head) = Target) then
+      begin
+        AddPending('C', ARel, APath, AHash, Target);
+        if Read and HasModules(Sub) then
+          FollowSubmodules(JoinRel(ARel, APath), NestAt, NestHashes, NestKnown, ADepth + 1,
+            True);
+      end
+      else
+        AddPending('M', ARel, APath, AHash, Target);
+      FError := Why;
+    end
+    else if not LeftAlone(Sub, Target, Left) then
+    begin
+      { git says it went well, and a new try would find it moved. }
+      FError := Format(SubmoduleHeadUnread, [JoinRel(ARel, APath)]);
+      AddPending('C', ARel, APath, AHash, Target);
+      Result := False;
+    end
+    else if Left then
+      { Nothing in it moved either. }
+      AddPath(FSubmodulesSkipped, JoinRel(ARel, APath))
+    else if HasModules(Sub) then
+      if Read then
+        Result := FollowSubmodules(JoinRel(ARel, APath), NestAt, NestHashes, NestKnown,
+          ADepth + 1)
+      else if not (Listed and IndexGitlinks(Sub, After, AfterRecorded) and
+        After.Equals(NestKnown) and AfterRecorded.Equals(NestRecorded)) then
+      begin
+        { Which of them were the user's elsewhere is not known: none is
+          touched, now or later. }
+        FError := 'The submodules in ' + JoinRel(ARel, APath) + ' were not updated, as what ' +
+          'was checked out there before is not known: ' + Err;
+        Result := False;
+      end;
+  finally
+    AfterRecorded.Free;
+    After.Free;
+    NestRecorded.Free;
+    NestKnown.Free;
+    NestHashes.Free;
+    NestAt.Free;
+  end;
+end;
+
+{ The commit checked out in the repository that git keeps for the
+  submodule AName of ADir, which one of that name at another path, or one
+  there before, left: a clone at a new path takes it up as it is, HEAD and
+  all. '' for none, or for one never checked out. ALive is whether it still
+  has a work tree. False when it cannot be read. }
+function FormerHead(const ADir, AName: string; out AHead: string; out ALive: boolean): boolean;
+var
+  Git, Tree, Err: string;
+begin
+  AHead := '';
+  ALive := False;
+  Result := AName <> '';
+  if not Result then
+    Exit(True);
+  if not RunGitIn(ADir, ['rev-parse', '--git-path', 'modules/' + AName], Git, Err) then
+    Exit(False);
+  Git := TrimRight(Git);
+  if not IsAbsolutePath(Git) then
+    Git := IncludeTrailingPathDelimiter(ADir) + Git;
+  if not FileExists(IncludeTrailingPathDelimiter(Git) + 'index') then
+    Exit(True);
+  { The work tree it is set to may be gone, and git then goes nowhere. }
+  Result := RunGitIn(ADir, ['--git-dir=' + Git, '--work-tree=.', 'rev-parse', '--verify', '-q',
+    'HEAD'], AHead, Err);
+  AHead := Trim(AHead);
+  if Result and RunGitIn(ADir, ['config', '--file', IncludeTrailingPathDelimiter(Git) + 'config',
+    '--get', 'core.worktree'], Tree, Err) then
+  begin
+    Tree := TrimRight(Tree);
+    if not IsAbsolutePath(Tree) then
+      Tree := IncludeTrailingPathDelimiter(Git) + Tree;
+    ALive := FileExists(IncludeTrailingPathDelimiter(ExpandFileName(Tree)) + '.git');
+  end;
+end;
+
+{ Whether a commit in the history of the one checked out in ADir records
+  AHash for a submodule: one it does not is the user's own. }
+function EverRecorded(const ADir, AHash: string): boolean;
+var
+  Output, Err: string;
+begin
+  Result := RunGitIn(ADir, ['log', '-1', '--format=%H', '--find-object=' + AHash, 'HEAD'],
+    Output, Err) and (Trim(Output) <> '');
+end;
+
+{ Whether the submodule at ADir was cloned and then not checked out, as
+  when its remote lacks the recorded commit: it has no index. git says
+  it is at another commit than the recorded one, its remote's. }
+function NeverCheckedOut(const ADir: string): boolean;
+var
+  Output, Err: string;
+begin
+  Result := FileExists(IncludeTrailingPathDelimiter(ADir) + '.git') and
+    RunGitIn(ADir, ['rev-parse', '--git-path', 'index'], Output, Err);
+  if not Result then
+    Exit;
+  Output := Trim(Output);
+  if not IsAbsolutePath(Output) then
+    Output := IncludeTrailingPathDelimiter(ADir) + Output;
+  Result := not FileExists(Output);
+end;
+
+{ Notes what is not checked out yet of the submodules AOnly of ARel
+  (every one for nil), at any depth, each with the commit that the commit
+  ARel is checked out at records for it: one whose checkout broke off
+  below it is not looked through again when it is gone on with, where
+  another may be recorded by then. One whose index has another commit
+  for it, as a hook may have staged, is not the pull's and is only told
+  of (SubmodulesStale). AOnly's with ATarget, which they were to be taken
+  to. False when they cannot be read. }
+function TGittanRepo.NoteUnfinished(const ARel: string; AOnly: TStrings;
+  const ATarget: string; ADepth: integer): boolean;
+var
+  Known, InHead, HeadHashes: TStringList;
+  Items: TSubmoduleStatuses;
+  Item: TSubmoduleStatus;
+  Dir, Rel, Err, Target, Recorded: string;
+  k: integer;
+begin
+  Dir := SubmoduleDir(ARel);
+  if (ADepth > MaxSubmoduleDepth) or
+    not HasModules(Dir) then
+    Exit(True);
+  Known := TStringList.Create;
+  InHead := TStringList.Create;
+  HeadHashes := TStringList.Create;
+  try
+    InHead.CaseSensitive := True;
+    Result := ReadSubmodules(Dir, Items, Known, Err, AOnly) and
+      ((AOnly <> nil) or HeadGitlinks(Dir, InHead, HeadHashes));
+    if not Result then
+      Exit;
+    for Item in Items do
+    begin
+      if (AOnly <> nil) and (AOnly.IndexOf(Item.Path) < 0) then
+        Continue;
+      Rel := JoinRel(ARel, Item.Path);
+      if AOnly <> nil then
+        Target := ATarget
+      else
+      begin
+        k := InHead.IndexOf(Item.Path);
+        if k >= 0 then
+          Target := HeadHashes[k]
+        else
+          Target := '';
+        { Not read is not another: the caller keeps the one they are in. }
+        if not ReadRecorded(Dir, Item.Path, Recorded) then
+          Exit(False);
+        if (Target = '') or (Recorded <> Target) then
+        begin
+          AddPath(FSubmodulesStale, Rel);
+          Continue;
+        end;
+      end;
+      if (Item.Mark = '-') or ((Item.Mark = '+') and NeverCheckedOut(SubmoduleDir(Rel))) then
+        AddPending('A', ARel, Item.Path, '', Target)
+      else if (Item.Mark = ' ') and not NoteUnfinished(Rel, nil, '', ADepth + 1) then
+        AddPending('A', ARel, Item.Path, '', Target);
+    end;
+  finally
+    HeadHashes.Free;
+    InHead.Free;
+    Known.Free;
+  end;
+end;
+
+{ After an update of the submodule APath of ARel, which a pull added, to
+  ATarget that failed: what is left of it, or all of it when that is not
+  known. One checked out all the same, as when a hook failed after, is
+  noted for that too, as UpdateMoved notes it, whatever is left in it. }
+procedure TGittanRepo.NoteBroken(const ARel, APath, ATarget: string; ADepth: integer);
+var
+  Before, Sub: string;
+  Only: TStringList;
+begin
+  Sub := SubmoduleDir(JoinRel(ARel, APath));
+  Before := FSubmodulePending;
+  Only := TStringList.Create;
+  try
+    { lib and Lib are two. }
+    Only.CaseSensitive := True;
+    Only.Add(APath);
+    if not NeverCheckedOut(Sub) and (HeadIn(Sub) = ATarget) then
+      AddPending('C', ARel, APath, '', ATarget);
+    if not NoteUnfinished(ARel, Only, ATarget, ADepth) then
+      AddPending('A', ARel, APath, '', ATarget)
+    else if FSubmodulePending = Before then
+      AddPending('A', ARel, APath, '', ATarget);
+  finally
+    Only.Free;
+  end;
+end;
+
+{ The system's config file, '' for none, or when git is told to leave it
+  out. }
+function SystemConfigFile(const ADir: string): string;
+var
+  Output, Err: string;
+begin
+  Result := '';
+  case LowerCase(EnvironmentVariable('GIT_CONFIG_NOSYSTEM')) of
+    '', '0', 'false', 'no', 'off': ;
+  else
+    Exit;
+  end;
+  if RunGitIn(ADir, ['config', '--system', '--list', '--show-origin', '-z'], Output, Err) and
+    (Copy(Output, 1, Length('file:')) = 'file:') then
+    Result := Copy(Output, Length('file:') + 1, Pos(#0, Output) - Length('file:') - 1);
+end;
+
+{ Writes two configs that have a git run take the submodule AName, at
+  APath in ADir, alone for active, whatever the config of ADir says of the
+  others. AFile, for the command line (include.path), goes before the
+  config, and takes what -c does not: a name with a "=", and as many as
+  there are, where a command line has its limit on Windows. ALow, for
+  AEnvironment, stands in for the system's, which it takes in, and has
+  AName active with ASettings (SetUpSettings): the config goes before that,
+  so what the user has said there by the time git reads it holds, as that
+  it is not active. A git before 2.32 knows no such file, and has those in
+  AFile. False when the config cannot be read or a file not written. }
+function ActiveAlone(const ADir, AName, APath: string; const ASettings: TStringArray;
+  const AFile, ALow: string; out AEnvironment: TStringArray): boolean;
+const
+  Prefix = 'submodule.';
+  Suffix = '.active';
+var
+  Output, Err, Key, Name, Text, Own, System: string;
+  Status, i: integer;
+
+  function Quoted(const AText: string): string;
+  begin
+    Result := StringReplace(AText, '\', '\\', [rfReplaceAll]);
+    Result := '"' + StringReplace(Result, '"', '\"', [rfReplaceAll]) + '"';
+  end;
+
+  { A line break has its escape in a value; a name has none. }
+  function Line(const AKey, AValue: string): string;
+  begin
+    Result := #9 + AKey + ' = ' + StringReplace(Quoted(AValue), #10, '\n',
+      [rfReplaceAll]) + #10;
+  end;
+
+begin
+  AEnvironment := nil;
+  { 1 for none set. }
+  Result := RunGitStatus(ADir, ['config', '-z', '--name-only', '--get-regexp',
+    '^submodule\..*\.active$'], [], Output, Err, '', nil, nil, '', Status) and
+    (LogStatus(True, Status) in [0, 1]);
+  if not Result then
+    Exit;
+  Text := '[submodule]'#10 + Line('active', ':(exclude,literal)' + APath);
+  for Key in Output.Split([#0], TStringSplitOptions.ExcludeEmpty) do
+  begin
+    Name := Copy(Key, Length(Prefix) + 1, Length(Key) - Length(Prefix) - Length(Suffix));
+    if Name = AName then
+      Continue;
+    Text := Text + '[submodule ' + Quoted(Name) + ']'#10 + Line('active', 'false');
+  end;
+  Own := '[submodule ' + Quoted(AName) + ']'#10 + Line('active', 'true');
+  i := 0;
+  while i < High(ASettings) do
+  begin
+    Own := Own + Line(Copy(ASettings[i], LastDelimiter('.', ASettings[i]) + 1, MaxInt),
+      ASettings[i + 1]);
+    Inc(i, 2);
+  end;
+  System := SystemConfigFile(ADir);
+  if System <> '' then
+    System := '[include]'#10 + Line('path', System);
+  if not WriteFileReplacing(ALow, System + '[gittan]'#10 + Line('low', 'true') + Own, &600) then
+    Exit(False);
+  AEnvironment := ['GIT_CONFIG_SYSTEM=' + ALow, 'GIT_CONFIG_NOSYSTEM=0'];
+  if not RunGitEnv(ADir, ['config', '--get', 'gittan.low'], AEnvironment, Output, Err) or
+    (Trim(Output) <> 'true') then
+  begin
+    AEnvironment := nil;
+    Text := Text + Own;
+  end;
+  Result := WriteFileReplacing(AFile, Text, &600);
+end;
+
+{ Checks out the submodule APath of ARel, which a pull added, at ATarget
+  with all in it. Looked at right before: the ones before it may have
+  taken long to clone, and the user checked this one out, or recorded
+  another commit, meanwhile. One checked out at ATarget is looked into
+  for what is missing there, one elsewhere is the user's and stays, which
+  SubmodulesStale says. }
+function TGittanRepo.UpdateAdded(const ARel, APath, ATarget: string; ADepth: integer): boolean;
+var
+  Dir, Rel, Sub, Git, Index, Before, Err, Name, Url, From, Was, Key, Config, Low: string;
+  Args, Settings, Environment: TStringArray;
+  Cloned, Missing, IsSet, Live: boolean;
+
+  { It is not checked out, for AError: tried again by Update. }
+  function Left(const AError: string): boolean;
+  begin
+    FError := AError;
+    AddPending('A', ARel, APath, '', ATarget);
+    Result := False;
+  end;
+
+  { Whether git leaves it alone, by the config and the commit's
+    .gitmodules: an edit of the work tree's is no word of the pull's, and
+    is told of below. }
+  function LeftOff: boolean;
+  begin
+    Result := (Name <> '') and (not IsActive(Dir, APath, Name) or
+      (UpdateSetting(Dir, Name, 'HEAD:.gitmodules') = 'none'));
+    if Result then
+      AddPath(FSubmodulesSkipped, Rel);
+  end;
+
+  { It is checked out now: at ATarget it is looked into, elsewhere it
+    is the user's. One at ATarget may have been checked out by an update
+    that ended before it was set up in the config. }
+  function TakenUp: boolean;
+  begin
+    Before := HeadIn(Sub);
+    if Before = '' then
+      Exit(Left(Format(SubmoduleHeadUnknown, [Rel])));
+    if Before <> ATarget then
+    begin
+      AddPath(FSubmodulesStale, Rel);
+      Exit(True);
+    end;
+    if Name <> '' then
+    begin
+      { No URL to set up is not one that is set already. }
+      if not SetUpSettings(Dir, Name, Url, 'HEAD:.gitmodules', Settings) then
+        Exit(Left(Format(SubmoduleNoUrl, [APath])));
+      if not WriteSetUp(Dir, Settings, Err) then
+        Exit(Left(Trim(Err)));
+    end;
+    Before := FSubmodulePending;
+    Result := FinishAdded(Rel, nil, '', ADepth + 1);
+    if not Result and (FSubmodulePending = Before) then
+      AddPending('A', ARel, APath, '', ATarget);
+  end;
+
+begin
+  Dir := SubmoduleDir(ARel);
+  Rel := JoinRel(ARel, APath);
+  Sub := SubmoduleDir(Rel);
+  Git := IncludeTrailingPathDelimiter(Sub) + '.git';
+  if not PinGitlink(Dir, APath, ATarget, Index) then
+  begin
+    AddPending('A', ARel, APath, '', ATarget);
+    Exit(False);
+  end;
+  try
+    if not ReadRecorded(Dir, APath, Before) then
+      Exit(Left(SubmodulesUnread));
+    if Before <> ATarget then
+    begin
+      AddPath(FSubmodulesStale, Rel);
+      Exit(True);
+    end;
+    { As for one moved: neither checked out nor looked into. }
+    if not ReadModule(Dir, APath, Name, Url, 'HEAD:.gitmodules') then
+      Name := '';
+    if LeftOff then
+      Exit(True);
+    Cloned := FileExists(Git) or DirectoryExists(Git);
+    if Cloned and not NeverCheckedOut(Sub) then
+      Exit(TakenUp);
+    { Another path had it before, as when the pull renamed it: a commit of
+      the user's checked out there would be taken away. }
+    if not Cloned then
+    begin
+      if not FormerHead(Dir, Name, Before, Live) then
+        Exit(Left(Format(SubmoduleHeadUnknown, [Rel])));
+      if (Before <> '') and (Before <> ATarget) and not EverRecorded(Dir, Before) then
+      begin
+        AddPath(FSubmodulesStale, Rel);
+        Exit(True);
+      end;
+    end;
+    { One not cloned yet is from where .gitmodules says, and that is to
+      be the pull's word, not an edit's. }
+    if not Cloned and not MappingOfCommit(Dir, APath, Err) then
+      Exit(Left(Err));
+    if Name = '' then
+      Exit(Left(Format(SubmoduleNoUrl, [APath])));
+    { One cloned before and never checked out: the commit fetched first,
+      on its own, as for one moved, since the user may check it out and
+      commit in it while that takes long; looked at once more right
+      before the checkout, which then fetches nothing. }
+    if Cloned then
+    begin
+      { It may be of an earlier pull that had it from elsewhere: git
+        fetches from the remote it was cloned with, and the user would
+        too, so that follows, as git submodule sync has it. Nothing was
+        ever checked out there. It is set once the commit is had: a fetch
+        may take long, and one the user sets meanwhile stays. }
+      From := SubmoduleUrl(Dir, Name, Url, IsSet);
+      if From = '' then
+        Exit(Left(Format(SubmoduleNoUrl, [APath])));
+      Key := 'remote.' + DefaultRemote(Sub) + '.url';
+      if not RunGitIn(Sub, ['config', '--local', '--get', Key], Was, Err) then
+        Was := '';
+      Was := Trim(Was);
+      From := RemoteOfClone(Dir, From);
+      if RemoteOfClone(Dir, Was) = From then
+        From := '';
+      if not FetchTarget(Sub, ATarget, From) then
+      begin
+        AddPending('A', ARel, APath, '', ATarget);
+        Exit(False);
+      end;
+      if not ReadRecorded(Dir, APath, Before) then
+        Exit(Left(SubmodulesUnread));
+      if Before <> ATarget then
+      begin
+        AddPath(FSubmodulesStale, Rel);
+        Exit(True);
+      end;
+      if not NeverCheckedOut(Sub) then
+        Exit(TakenUp);
+      { Or told git to leave it alone meanwhile. }
+      if LeftOff then
+        Exit(True);
+      if (From <> '') and not ChangeConfig(Sub, [Key, From], Key, Was, True, Err) then
+        Exit(Left(Trim(Err)));
+    end;
+    if not SetUpSettings(Dir, Name, Url, 'HEAD:.gitmodules', Settings) then
+      Exit(Left(Format(SubmoduleNoUrl, [APath])));
+    { Without --init, which goes by the work tree's .gitmodules, that may
+      have been edited since it was looked at: the commit's name alone is
+      active in this run, and any other the file gives the path by now
+      has git do nothing, one set up for another path too (ActiveAlone).
+      It alone: --recursive would check out the ones in it that git is
+      told to leave alone too, and make an inactive one active. Those are
+      done one at a time after it, as UpdateAdded sees to each. }
+    Config := TempFileName('gittan-submodule-');
+    Low := TempFileName('gittan-submodule-low-');
+    try
+      if not ActiveAlone(Dir, Name, APath, Settings, Config, Low, Environment) then
+        Exit(Left(SubmodulesUnread));
+      Args := ['-C', Dir, '-c', 'include.path=' + Config, 'submodule', 'update', '--progress'];
+      if Cloned then
+        Args := Concat(Args, ['--no-fetch']);
+      Result := RunRemote(Concat(Args, ['--', ':(literal)' + APath]), True, Index, '',
+        Environment);
+    finally
+      SysUtils.DeleteFile(Low);
+      SysUtils.DeleteFile(Config);
+    end;
+    Missing := not (FileExists(Git) or DirectoryExists(Git)) or NeverCheckedOut(Sub);
+    { It is set up in the config once it is checked out: were Gittan to end
+      before that, what is there would be taken for the user's own by a
+      later pull that brings another URL. }
+    if not Missing and not WriteSetUp(Dir, Settings, Err) then
+    begin
+      { Both are told of, and that what failed after the checkout is not
+        done again, as NoteBroken notes it: the next try finds it checked
+        out. }
+      if not Result then
+      begin
+        if HeadIn(Sub) = ATarget then
+          AddPending('C', ARel, APath, '', ATarget);
+        Err := Trim(FError) + LineEnding + Trim(Err);
+      end;
+      Exit(Left(Trim(Err)));
+    end;
+    { git went by it and says nothing of a submodule it passes over, as one
+      the user has told it to leave alone just now. }
+    if Result and Missing then
+      if LeftOff then
+        Exit(True)
+      else
+        Exit(Left(Format(SubmoduleRemapped, [APath])));
+    { Nor is one done that a hook left so that git cannot read it: with
+      nothing seen in it, there would be nothing more to do. One it left at
+      another commit is not looked into, as in TakenUp. }
+    if Result then
+    begin
+      Before := HeadIn(Sub);
+      if Before = '' then
+        Exit(Left(Format(SubmoduleHeadUnknown, [Rel])));
+      if Before <> ATarget then
+      begin
+        AddPath(FSubmodulesStale, Rel);
+        Exit(True);
+      end;
+    end;
+  finally
+    SysUtils.DeleteFile(Index);
+  end;
+  if not Result then
+  begin
+    NoteBroken(ARel, APath, ATarget, ADepth);
+    Exit;
+  end;
+  { Those git leaves alone in it FinishAdded's UpdateAdded tells of. }
+  Before := FSubmodulePending;
+  Result := FinishAdded(Rel, nil, '', ADepth + 1);
+  if not Result and (FSubmodulePending = Before) then
+    AddPending('A', ARel, APath, '', ATarget);
+end;
+
+{ Goes on with the submodules AOnly of ARel (every one for nil), which a
+  pull added and whose checkout broke off: the ones not checked out are,
+  with all in them, and the ones that are, at the recorded commit, are
+  looked into. One at another commit is the user's by now, which
+  SubmodulesStale says. Those in one that is looked into are the ones of
+  the commit it is at: one its index has another commit for, or has
+  alone, was recorded since and is left as well. ATarget is the commit
+  the pull recorded for AOnly's. }
+function TGittanRepo.FinishAdded(const ARel: string; AOnly: TStrings; const ATarget: string;
+  ADepth: integer): boolean;
+var
+  Known, Hashes, InHead, HeadHashes: TStringList;
+  Items: TSubmoduleStatuses;
+  Err, Rel, Sub, Target: string;
+  Item: TSubmoduleStatus;
+  i, k: integer;
+begin
+  Result := True;
+  if ADepth > MaxSubmoduleDepth then
+    Exit;
+  Hashes := TStringList.Create;
+  InHead := TStringList.Create;
+  HeadHashes := TStringList.Create;
+  Known := TStringList.Create;
+  try
+    Known.CaseSensitive := True;
+    InHead.CaseSensitive := True;
+    Sub := SubmoduleDir(ARel);
+    if not HasModules(Sub) then
+      Exit;
+    if not ReadSubmodules(Sub, Items, Known, Err, AOnly) then
+    begin
+      { Not known to be done; without AOnly the caller notes the one they
+        are in. }
+      FError := Err;
+      if AOnly <> nil then
+        for Rel in AOnly do
+          AddPending('A', ARel, Rel, '', ATarget);
+      Exit(False);
+    end;
+    if (AOnly = nil) and not (IndexGitlinks(Sub, Known, Hashes) and
+      HeadGitlinks(Sub, InHead, HeadHashes)) then
+    begin
+      FError := SubmodulesUnread;
+      Exit(False);
+    end;
+    for Item in Items do
+    begin
+      if (AOnly <> nil) and (AOnly.IndexOf(Item.Path) < 0) then
+        Continue;
+      Rel := JoinRel(ARel, Item.Path);
+      Target := ATarget;
+      if AOnly = nil then
+      begin
+        i := Known.IndexOf(Item.Path);
+        k := InHead.IndexOf(Item.Path);
+        if (i < 0) or (k < 0) or (Hashes[i] <> HeadHashes[k]) then
+        begin
+          AddPath(FSubmodulesStale, Rel);
+          Continue;
+        end;
+        Target := HeadHashes[k];
+      end;
+      if not Result then
+        AddPending('A', ARel, Item.Path, '', Target)
+      else if Item.Mark = 'U' then
+        AddPath(FSubmodulesStale, Rel)
+      else
+        Result := UpdateAdded(ARel, Item.Path, Target, ADepth);
+    end;
+  finally
+    Known.Free;
+    HeadHashes.Free;
+    InHead.Free;
+    Hashes.Free;
+  end;
+end;
+
+function TGittanRepo.ResumeSubmodules(const APending: string): boolean;
+var
+  Fields, Only, Known: TStringList;
+  Items: TSubmoduleStatuses;
+  Item, Found: TSubmoduleStatus;
+  Rel, Path, Recorded, Err, InHead, Identity, Told: string;
+  i, k: integer;
+begin
+  Result := True;
+  Fields := TStringList.Create;
+  Only := TStringList.Create;
+  Known := TStringList.Create;
+  try
+    Only.CaseSensitive := True;
+    { Read first: APending may be SubmodulePending itself. }
+    SplitNul(APending, Fields);
+    FError := '';
+    FSubmodulePending := '';
+    FSubmodulesSkipped := '';
+    FSubmodulesStale := '';
+    FSubmodulesNotRedone := '';
+    Told := '';
+    i := 0;
+    while i + PendingFields <= Fields.Count do
+    begin
+      Rel := Fields[i + 1];
+      Path := Fields[i + 2];
+      Only.Clear;
+      Only.Add(Path);
+      if not Result then
+        AddPendingAs(Fields[i][1], Rel, Path, Fields[i + 3], Fields[i + 4], Fields[i + 5])
+      else if not ReadSubmodules(SubmoduleDir(Rel), Items, Known, Err, Only) and
+        HasModules(SubmoduleDir(Rel)) then
+      begin
+        FError := Err;
+        AddPendingAs(Fields[i][1], Rel, Path, Fields[i + 3], Fields[i + 4], Fields[i + 5]);
+        Result := False;
+      end
+      else if not ReadRecorded(SubmoduleDir(Rel), Path, Recorded) and
+        HasModules(SubmoduleDir(Rel)) then
+      begin
+        FError := SubmodulesUnread;
+        AddPendingAs(Fields[i][1], Rel, Path, Fields[i + 3], Fields[i + 4], Fields[i + 5]);
+        Result := False;
+      end
+      { The submodule it is in may be gone, and what the pull recorded
+        may be no more: on another branch, after another pull, what is
+        recorded now is not what was to be checked out. }
+      else if (Fields[i + 4] = '') or (Recorded <> Fields[i + 4]) then
+        AddPath(FSubmodulesStale, JoinRel(Rel, Path))
+      { What is checked out around it and who it is, which a failure to
+        read leaves to the next try. }
+      else if not ReadCheckoutLink(SubmoduleDir(Rel), Path, InHead) or
+        not ReadIdentity(SubmoduleDir(Rel), Path, Identity) then
+      begin
+        FError := SubmodulesUnread;
+        AddPendingAs(Fields[i][1], Rel, Path, Fields[i + 3], Fields[i + 4], Fields[i + 5]);
+        Result := False;
+      end
+      else if (InHead <> Fields[i + 4]) or (Identity <> Fields[i + 5]) then
+        { Nor is it when the commit checked out where it is records
+          another, as the index may (staged since), or when it is another
+          submodule by now, by name or URL: the same commit at the same
+          path, as on another branch, is not what the user was asked
+          about. }
+        AddPath(FSubmodulesStale, JoinRel(Rel, Path))
+      else if Fields[i] = 'C' then
+      begin
+        InHead := HeadIn(SubmoduleDir(JoinRel(Rel, Path)));
+        if InHead = '' then
+        begin
+          FError := Format(SubmoduleHeadUnknown, [JoinRel(Rel, Path)]);
+          AddPendingAs('C', Rel, Path, Fields[i + 3], Fields[i + 4], Fields[i + 5]);
+          Result := False;
+        end
+        else if InHead = Recorded then
+        begin
+          AddPath(FSubmodulesNotRedone, JoinRel(Rel, Path));
+          for k := i to i + PendingFields - 1 do
+            Told := Told + Fields[k] + #0;
+        end
+        else
+          AddPath(FSubmodulesStale, JoinRel(Rel, Path));
+      end
+      else if Fields[i] = 'A' then
+        Result := FinishAdded(Rel, Only, Recorded, 0)
+      else
+      begin
+        Found := Default(TSubmoduleStatus);
+        for Item in Items do
+          if Item.Path = Path then
+            Found := Item;
+        if (Found.Mark = '+') and (Found.Hash = Fields[i + 3]) then
+          Result := UpdateMoved(Rel, Path, Found.Hash, Recorded, 0)
+        else if Found.Mark <> ' ' then
+          { The user's elsewhere by now. }
+          AddPath(FSubmodulesStale, JoinRel(Rel, Path));
+      end;
+      Inc(i, PendingFields);
+    end;
+    { A failure is told of alone: what was not done again is told of by the
+      try that goes well. }
+    if not Result then
+      FSubmodulePending := Told + FSubmodulePending;
+  finally
+    Known.Free;
+    Only.Free;
+    Fields.Free;
+  end;
+end;
+
+{ git says "Not possible to fast-forward" for --ff-only and pull.ff=only,
+  and "divergent branches" when it is told nothing. A rebase the config
+  asks for stashes local changes as Pull Rebase does. With
+  submodule.recurse set git would check the submodules out itself, one
+  the user keeps at another commit too: that is FollowSubmodules' to do,
+  and only the fetch goes into them, as the config has it. Before 2.37
+  pull gives its fetch submodule.recurse on the command line, over
+  fetch.recurseSubmodules: the fetch that goes into them is then made
+  after it, on its own, and not at all when fetch.recurseSubmodules is
+  off: a pull that went well stays done when that
+  fetch fails, as the update fetches what it needs. }
+function TGittanRepo.PullOnly(AMode: TGittanPullMode; out ADiverged, AClashed: boolean): boolean;
+var
+  Alone: TStringArray;
+  Value, Err, Version: string;
+  Major, Minor: integer;
+  OldGit: boolean;
+begin
+  ADiverged := False;
+  AClashed := False;
+  Alone := nil;
+  OldGit := False;
+  if RunGitIn(FRoot, ['config', '--type=bool', 'submodule.recurse'], Value, Err) and
+    (Trim(Value) = 'true') then
+  begin
+    { submodule.recurse is fetch.recurseSubmodules' value too, unless that
+      has its own; the last of the two given counts. }
+    if not RunGitIn(FRoot, ['config', 'fetch.recurseSubmodules'], Value, Err) or
+      (Trim(Value) = '') then
+      Value := 'true';
+    Alone := ['-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=' + Trim(Value)];
+    { The fetch after it only when one into the submodules is to be
+      made: with fetch.recurseSubmodules off there is none to make up. }
+    OldGit := not MatchStr(LowerCase(Trim(Value)), ['false', 'no', 'off', '0']) and
+      GitVersion(Version, Major, Minor) and (Major = 2) and (Minor < 37);
+  end;
   case AMode of
     pmMerge:
-      Result := RunRemote(WithConflictStyle(FRoot, ['pull', '--progress', '--no-rebase', '--ff',
-        '--no-edit']));
+      Result := RunRemote(Concat(Alone, WithConflictStyle(FRoot, ['pull', '--progress',
+        '--no-rebase', '--ff', '--no-edit'])));
     pmRebase:
-      Result := RunRemote(WithConflictStyle(FRoot, ['pull', '--progress', '--rebase',
-        '--autostash']));
+      Result := RunRemote(Concat(Alone, WithConflictStyle(FRoot, ['pull', '--progress',
+        '--rebase', '--autostash'])));
     else
       if PullRebases(FRoot, Branch) then
-        Result := RunRemote(WithConflictStyle(FRoot, ['pull', '--progress', '--autostash',
-          '--no-edit']))
+        Result := RunRemote(Concat(Alone, WithConflictStyle(FRoot, ['pull', '--progress',
+          '--autostash', '--no-edit'])))
       else if PullConfigured(FRoot, Branch) then
-        Result := RunRemote(WithConflictStyle(FRoot, ['pull', '--progress', '--no-edit']))
+        Result := RunRemote(Concat(Alone, WithConflictStyle(FRoot, ['pull', '--progress',
+          '--no-edit'])))
       else
-        Result := RunRemote(['pull', '--progress', '--ff-only']);
+        Result := RunRemote(Concat(Alone, TStringArray(['pull', '--progress', '--ff-only'])));
+  end;
+  if Result and OldGit then
+  begin
+    Err := FError;
+    RunRemote(Concat(Alone, TStringArray(['fetch', '--progress'])));
+    FError := Err;
   end;
   if not Result then
     ADiverged := (Pos('Not possible to fast-forward', FError) > 0) or
       (Pos('divergent branches', FError) > 0)
-  else if (AMode <> pmMerge) and StashClashed then
+  { A merge has an autostash too, with merge.autostash set. }
+  else if StashClashed then
+  begin
+    AClashed := True;
     Result := False;
+  end;
 end;
 
 { A config value of ARoot, trimmed; '' when it is not set. }
@@ -5628,11 +10075,47 @@ begin
   end;
 end;
 
+function TGittanRepo.PushDestination(const AName: string; out ARemote, ADest: string): boolean;
+var
+  Remote, Merge: string;
+begin
+  ARemote := '';
+  ADest := '';
+  Remote := ConfigIn(FRoot, 'branch.' + AName + '.remote');
+  Merge := ConfigIn(FRoot, 'branch.' + AName + '.merge');
+  Result := (FRoot <> '') and (AName <> '') and
+    ((Remote = '.') or ((Remote <> '') and (Merge <> '')));
+  if not Result then
+    Exit;
+  { "." is the repository itself (a branch tracking a local one): a push
+    there would move the local branch, not reach a server. The branch
+    goes to the remote under its own name, its upstream kept. }
+  if Remote = '.' then
+  begin
+    Remote := RemoteFor('');
+    Merge := '';
+  end;
+  if Remote <> '' then
+    ARemote := PushTarget(FRoot, AName, Remote, Merge, ADest);
+end;
+
+function TGittanRepo.PushName(const AName: string): string;
+var
+  Remote, Dest: string;
+begin
+  if not PushDestination(AName, Remote, Dest) or (Remote = '') then
+    Exit('');
+  if Copy(Dest, 1, 11) = 'refs/heads/' then
+    Delete(Dest, 1, 11);
+  Result := Remote + '/' + Dest;
+end;
+
 function TGittanRepo.Push(out ARejected: boolean): boolean;
 var
-  Name, Remote, Merge, Dest: string;
+  Name, Remote, Dest: string;
 begin
   ARejected := False;
+  FPushedBranch := '';
   Result := False;
   if FRoot = '' then
     Exit;
@@ -5641,27 +10124,17 @@ begin
     FError := 'HEAD is not on a branch.';
     Exit;
   end;
+  { Pushed by its name: HEAD may be on another by the time git reads it. }
   Name := Trim(Name);
-  Remote := ConfigIn(FRoot, 'branch.' + Name + '.remote');
-  Merge := ConfigIn(FRoot, 'branch.' + Name + '.merge');
-  if (Remote = '.') or ((Remote <> '') and (Merge <> '')) then
+  FPushedBranch := Name;
+  if PushDestination(Name, Remote, Dest) then
   begin
-    { "." is the repository itself (a branch tracking a local one): a push
-      there would move the local branch, not reach a server. The branch
-      goes to the remote under its own name, its upstream kept. }
-    if Remote = '.' then
-    begin
-      Remote := RemoteFor('');
-      Merge := '';
-    end;
-    if Remote <> '' then
-      Remote := PushTarget(FRoot, Name, Remote, Merge, Dest);
     if Remote = '' then
     begin
       FError := 'The repository has no remote to push to.';
       Exit;
     end;
-    Result := RunRemote(['push', '--progress', Remote, 'HEAD:' + Dest]);
+    Result := RunRemote(['push', '--progress', Remote, 'refs/heads/' + Name + ':' + Dest]);
   end
   else
   begin
@@ -5677,7 +10150,10 @@ begin
       FError := 'The repository has no remote to push to.';
       Exit;
     end;
-    Result := RunRemote(['push', '--progress', '-u', Remote, 'HEAD']);
+    { To its own name, said: alone, the name would go where
+      remote.<name>.push maps it. }
+    Result := RunRemote(['push', '--progress', '-u', Remote, 'refs/heads/' + Name +
+      ':refs/heads/' + Name]);
   end;
   if not Result then
     ARejected := (Pos('[rejected]', FError) > 0) or (Pos('fetch first', FError) > 0) or
@@ -5692,6 +10168,7 @@ var
 begin
   AStale := False;
   AUnseen := False;
+  FPushedBranch := '';
   Result := False;
   if FRoot = '' then
     Exit;
@@ -5701,6 +10178,7 @@ begin
     Exit;
   end;
   Name := Trim(Name);
+  FPushedBranch := Name;
   if not (RunGit(FRoot, ['config', 'branch.' + Name + '.remote'], Remote) and
     RunGit(FRoot, ['config', 'branch.' + Name + '.merge'], Merge) and
     (Trim(Remote) <> '') and (Trim(Merge) <> '')) then
@@ -5708,25 +10186,17 @@ begin
     FError := Format('%s has no upstream to push over.', [Name]);
     Exit;
   end;
-  Remote := Trim(Remote);
-  Merge := Trim(Merge);
   { "." is the repository itself (a branch tracking a local one): the
     force goes to the remote's branch of the same name, never to the
-    local branch tracked. }
-  if Remote = '.' then
-  begin
-    Remote := RemoteFor('');
-    Merge := '';
-  end;
-  if Remote <> '' then
-    Remote := PushTarget(FRoot, Name, Remote, Merge, Dest);
+    local branch tracked (PushDestination). }
+  PushDestination(Name, Remote, Dest);
   if Remote = '' then
   begin
     FError := 'The repository has no remote to push to.';
     Exit;
   end;
   Result := RunRemote(['push', '--progress', '--force-with-lease', '--force-if-includes',
-    Remote, 'HEAD:' + Dest]);
+    Remote, 'refs/heads/' + Name + ':' + Dest]);
   if not Result then
   begin
     AStale := Pos('stale info', FError) > 0;
@@ -6052,6 +10522,16 @@ begin
   if not Commit(AMessage, APaths, False, AId, AParts, AOptions) then
   begin
     Err := FError;
+    { A commit written all the same (one that could not be checked, or
+      that a merge begun meanwhile took) is kept: HEAD stays on the new
+      branch with it, which a switch back and a forced delete would
+      leave reachable from nothing. }
+    if AId <> '' then
+    begin
+      FError := Err + LineEnding + Format('The commit is kept on %s, which you are on now.',
+        [AName]);
+      Exit(False);
+    end;
     if Switch(From, False, Detached) then
       DeleteBranch(AName, True, NotMerged)
     else
@@ -6515,13 +10995,59 @@ end;
   ---------------------------------------------------------------------------
   An update and an add clone and fetch, so they run as a fetch does,
   with RemoteEnvironment; a sync only writes the config. }
-function TGittanRepo.UpdateSubmodules(const APath: string): boolean;
+function TGittanRepo.RecordedGitlinks: string;
+var
+  Known, Hashes: TStringList;
+  i: integer;
 begin
+  Result := '';
+  Known := TStringList.Create;
+  Hashes := TStringList.Create;
+  try
+    if IndexGitlinks(FRoot, Known, Hashes) then
+      for i := 0 to Known.Count - 1 do
+        Result := Result + Known[i] + #0 + Hashes[i] + #0;
+  finally
+    Hashes.Free;
+    Known.Free;
+  end;
+end;
+
+function TGittanRepo.UpdateSubmodules(const APath: string; const ARecorded: string): boolean;
+var
+  Args: TStringArray;
+  Only: TStringList;
+begin
+  FSubmodulesSkipped := '';
+  FSubmodulesStale := '';
+  FSubmodulesNotRedone := '';
+  if (ARecorded <> '') and (RecordedGitlinks <> ARecorded) then
+  begin
+    FError := SubmodulesRestaged;
+    Exit(False);
+  end;
+  { Several paths, with #0 between them, which no path has (a line
+    break it may): the ones left behind, and not the ones never
+    checked out, which every submodule would clone. Taken as they are:
+    "a*" is no pattern. }
+  Args := ['--literal-pathspecs', 'submodule', 'update', '--init', '--recursive', '--progress'];
+  if APath <> '' then
+    Args := Concat(Args, ['--'], APath.Split([#0], TStringSplitOptions.ExcludeEmpty));
+  Result := RunRemote(Args);
+  if not Result then
+    Exit;
   if APath = '' then
-    Result := RunRemote(['submodule', 'update', '--init', '--recursive', '--progress'])
-  else
-    Result := RunRemote(['submodule', 'update', '--init', '--recursive', '--progress', '--',
-      APath]);
+  begin
+    Exit(NoteSkipped('', nil, 0));
+  end;
+  Only := TStringList.Create;
+  try
+    Only.CaseSensitive := True;
+    Only.AddStrings(APath.Split([#0], TStringSplitOptions.ExcludeEmpty));
+    Result := NoteSkipped('', Only, 0);
+  finally
+    Only.Free;
+  end;
 end;
 
 function TGittanRepo.SyncSubmodules(const APath: string): boolean;
@@ -6533,7 +11059,8 @@ begin
   if APath = '' then
     Result := RunGit(FRoot, ['submodule', 'sync', '--recursive'], Output)
   else
-    Result := RunGit(FRoot, ['submodule', 'sync', '--recursive', '--', APath], Output);
+    Result := RunGit(FRoot, ['--literal-pathspecs', 'submodule', 'sync', '--recursive', '--',
+      APath], Output);
 end;
 
 { No --progress: git 2.30 takes it for an update only. }
@@ -7816,6 +12343,20 @@ begin
     SplitNul(Output, AList);
 end;
 
+function TGittanRepo.PathsBetween(const AFrom, ATo: string; AList: TStrings): boolean;
+var
+  Output: string;
+begin
+  AList.Clear;
+  Result := (FRoot <> '') and (AFrom <> '') and (ATo <> '') and
+    { A gitlink that moved is listed whatever .gitmodules' ignore says:
+      that is how it is shown, not whether the commits differ there. }
+    RunGit(FRoot, ['diff-tree', '-r', '-z', '--name-only', '--no-renames',
+      '--ignore-submodules=none', AFrom, ATo], Output);
+  if Result then
+    SplitNul(Output, AList);
+end;
+
 { Against HEAD the list is git status itself. Against another base it is
   `git diff --name-status` turned into the same "XY path" shape, with the
   letter in the work tree column, plus the untracked files from git
@@ -7907,13 +12448,15 @@ begin
     Result := True;
 end;
 
-function TGittanRepo.ChangedFiles(AList: TStrings): boolean;
+function TGittanRepo.ChangedFiles(AList: TStrings; ASources: TStrings): boolean;
 var
   Output, Entry: string;
   Fields, Removed: TStringList;
   i: integer;
 begin
   AList.Clear;
+  if ASources <> nil then
+    ASources.Clear;
   if FRoot = '' then
     Exit(False);
   Fields := TStringList.Create;
@@ -7939,7 +12482,11 @@ begin
         if Length(Entry) < 4 then
           Continue;
         if (Entry[1] in ['R', 'C']) or (Entry[2] in ['R', 'C']) then
+        begin
+          if (ASources <> nil) and (i < Fields.Count) then
+            ASources.Add(Copy(Entry, 4, MaxInt) + #0 + Fields[i]);
           Inc(i);
+        end;
         { A file git rm --cached took out of the index is listed once,
           as the deletion to commit, not also as untracked (those come
           last). }
@@ -7982,11 +12529,11 @@ begin
     Result := Result or flagUnstaged;
 end;
 
-function TGittanRepo.ChangedPaths(AList: TStrings): boolean;
+function TGittanRepo.ChangedPaths(AList: TStrings; ASources: TStrings): boolean;
 var
   i: integer;
 begin
-  Result := ChangedFiles(AList);
+  Result := ChangedFiles(AList, ASources);
   if not Result then
     Exit;
   for i := 0 to AList.Count - 1 do
@@ -8152,7 +12699,7 @@ end;
 function TGittanRepo.Snapshot(out ASnap: TGittanRepoSnapshot): boolean;
 var
   List: TStringList;
-  Pair, DefaultId: string;
+  Pair, DefaultId, Output: string;
 begin
   ASnap := Default(TGittanRepoSnapshot);
   ASnap.Ok := ChangeStats(ASnap.Stats);
@@ -8164,6 +12711,11 @@ begin
   if not MergeBase(ASnap.DefaultBranch, ASnap.MergeBase) then
     ASnap.MergeBase := '';
   ASnap.HasUpstream := AheadBehind(ASnap.Ahead, ASnap.Behind);
+  if ASnap.HasUpstream and not ASnap.Detached then
+  begin
+    ASnap.UpstreamName := Upstream(ASnap.Branch);
+    ASnap.PushName := PushName(ASnap.Branch);
+  end;
   ASnap.DefaultConflicts := -1;
   if not ASnap.Detached then
     ASnap.BehindDefault := BehindDefault(ASnap.Branch, ASnap.DefaultBranch);
@@ -8180,10 +12732,16 @@ begin
     begin
       ASnap.DefaultConflicts := FConflicts;
       ASnap.DefaultConflictPaths := Copy(FConflictPaths);
+      ASnap.DefaultNoChanges := FNoChanges;
     end
     else
     begin
       ASnap.DefaultConflicts := MergeConflicts(DefaultId, ASnap.DefaultConflictPaths, ASnap.Head);
+      { --quiet exits with 1 when there are changes; a failure counts as
+        changes too. }
+      ASnap.DefaultNoChanges := (Pair <> '') and RunGit(FRoot, ['diff', '--quiet',
+        '--no-ext-diff', ASnap.Head + '...' + DefaultId], Output);
+      FNoChanges := ASnap.DefaultNoChanges;
       { A failure (-1) may be git's of the moment, so it is asked again. }
       if ASnap.DefaultConflicts >= 0 then
         FConflictsOf := Pair
@@ -9053,6 +13611,20 @@ begin
   end;
 end;
 
+function TGittanRepo.SwitchedSince: boolean;
+begin
+  Result := (FPullOf <> '') and (CheckedOut <> FPullOf);
+end;
+
+function TGittanRepo.CheckedOut: string;
+var
+  Detached: boolean;
+begin
+  Result := Branch(Detached);
+  if Detached then
+    Result := #1 + Result;
+end;
+
 { X is the index column, Y the work tree. A "U" in either (or both sides
   added or deleted) is an unmerged file; a deletion on either side wins over
   the rest since the file is gone; a rename or copy keeps its new path. "T"
@@ -9231,17 +13803,24 @@ begin
 end;
 
 { AData read in its place when it is a Git LFS pointer whose object the
-  local store has. }
-procedure ResolveLfsPointer(ARepo: TGittanRepo; var AData: RawByteString);
+  local store has. False, with AData empty, when that has more than
+  AMaxBytes, whatever size the pointer gives: it is not read. }
+function ResolveLfsPointer(ARepo: TGittanRepo; var AData: RawByteString;
+  AMaxBytes: int64 = High(int64)): boolean;
 var
   Oid: string;
   Size: int64;
   Name: string;
 begin
+  Result := True;
   if not ParseLfsPointer(AData, Oid, Size) then
     Exit;
   Name := ARepo.LfsObjectFile(Oid);
-  if (Name <> '') and FileExists(Name) then
+  if (Name = '') or not FileExists(Name) then
+    Exit;
+  if AMaxBytes < High(int64) then
+    Result := ReadPlainFileBytes(Name, AMaxBytes, AData)
+  else
     try
       AData := ReadFileBytes(Name);
     except
@@ -9264,6 +13843,45 @@ begin
     IncludeTrailingPathDelimiter(Xdg) + 'git' + PathDelim + 'config'];
 end;
 
+{ Every file git reads config from here, by `config --list
+  --show-origin -z` (an origin, a NUL, the key and value, a NUL), as
+  absolute paths, each once. }
+function TGittanRepo.ConfigFiles: TStringArray;
+var
+  Output, Name: string;
+  Parts: TStringArray;
+  Seen: TStringList;
+  i: integer;
+begin
+  Result := nil;
+  if (FRoot = '') or not RunGit(FRoot, ['config', '--list', '--show-origin', '-z'], Output) then
+    Exit;
+  Parts := Output.Split([#0]);
+  Seen := TStringList.Create;
+  try
+    Seen.Sorted := True;
+    Seen.Duplicates := dupIgnore;
+    i := 0;
+    while i < Length(Parts) do
+    begin
+      if Copy(Parts[i], 1, 5) = 'file:' then
+      begin
+        { The repository's own come relative to the work tree, as
+          .git/config. }
+        Name := SetDirSeparators(Copy(Parts[i], 6, MaxInt));
+        if (Name <> '') and (ExtractFileDrive(Name) = '') and (Name[1] <> PathDelim) then
+          Name := IncludeTrailingPathDelimiter(FRoot) + Name;
+        if Name <> '' then
+          Seen.Add(ExpandFileName(Name));
+      end;
+      Inc(i, 2);
+    end;
+    Result := Seen.ToStringArray;
+  finally
+    Seen.Free;
+  end;
+end;
+
 function TGittanRepo.Fingerprint: string;
 const
   FreshSeconds = 3;
@@ -9272,7 +13890,7 @@ var
   Paths, Keys: TStringList;
   Values: TStringArray;
   Info: TSearchRec;
-  FileName, Id, Left, Right, Stamp, Hash, Cached, Mark, RefText: string;
+  FileName, Id, Left, Right, Stamp, Hash, Cached, Mark, RefText, SubErr: string;
   i, k: integer;
   Settled: boolean;
 
@@ -9384,6 +14002,23 @@ begin
           ' ' + IntToStr(Info.Size) + #10;
         FindClose(Info);
       end;
+    { The files those include (include.path, includeIf, which may go by
+      the branch) and the system's: a pushRemote or a remote set in one
+      changes what the snapshot reads with no file above changed. Which
+      files they are is asked of git only when something above moved,
+      not on every poll. }
+    if Result <> FConfigFilesOf then
+    begin
+      FConfigFilesOf := Result;
+      FConfigFiles := ConfigFiles;
+    end;
+    for FileName in FConfigFiles do
+      if StatExact(FileName, Info) then
+      begin
+        Result := Result + 'config file ' + FileName + ' ' +
+          FormatDateTime('yyyymmddhhnnsszzz', Info.TimeStamp) + ' ' + IntToStr(Info.Size) + #10;
+        FindClose(Info);
+      end;
     for i := 0 to Paths.Count - 1 do
       Result := Result + IntToStr(PtrUInt(Paths.Objects[i])) + ' ' + Paths[i] + #10;
     { What Gittan reads of the repository's own settings, on disk
@@ -9416,6 +14051,14 @@ begin
         Continue;
       Stamp := FormatDateTime('yyyymmddhhnnsszzz', Info.TimeStamp) + #9 + IntToStr(Info.Size);
       Result := Result + Paths[i] + #9 + Stamp;
+      { A changed submodule: a commit in it leaves its folder's time as
+        it was, and makes it left behind or not (CompareSubmodule). }
+      if (Info.Attr and faDirectory <> 0) and
+        (FileExists(IncludeTrailingPathDelimiter(FileName) + '.git') or
+        DirectoryExists(IncludeTrailingPathDelimiter(FileName) + '.git')) and
+        { FError stays the user's: one without a commit yet fails. }
+        RunGitIn(FileName, ['rev-parse', '--verify', '-q', 'HEAD'], Id, SubErr) then
+        Result := Result + #9 + Trim(Id);
       if Info.Attr and faDirectory = 0 then
       begin
         Hash := '';
@@ -9470,14 +14113,61 @@ begin
   end;
 end;
 
+{ The lines of the hunks of AOutput, a diff with the whole file as
+  context, into ALines: see FileChanges. }
+procedure AddHunkLines(const AOutput: string; ALines: TStrings);
+var
+  Raw: TStringList;
+  Line: string;
+  InHunk: boolean;
+begin
+  Raw := TStringList.Create;
+  try
+    { At LF alone: TStrings.Text also breaks at a lone CR, and a line
+      with one in it became two rows, so the lines after it were counted
+      one too far down and Discard put a deleted block back one line
+      low. The CR of a CRLF line goes, as it did. }
+    SplitLf(AOutput, Raw);
+    InHunk := False;
+    for Line in Raw do
+      if not InHunk then
+        InHunk := Copy(Line, 1, 2) = '@@'
+      else if (Line <> '') and (Line[1] in [' ', '+', '-']) then
+      begin
+        { Leave Out puts HEAD's line back with the CR it had (CrMark). }
+        if BareLine(Line) <> Line then
+          ALines.AddObject(BareLine(Line), CrMark)
+        else
+          ALines.Add(Line);
+      end
+      else if (Line <> '') and (Line[1] = '\') and (ALines.Count > 0) then
+        { "\ No newline at end of file": the line before ends its side
+          without one, which Discard and Leave Out keep (NoNewlineMark);
+          a CR it ended in is its own then, no CRLF's, and Leave Out puts
+          it back too (NoNewlineCrMark). }
+        if HasCr(ALines, ALines.Count - 1) then
+          ALines.Objects[ALines.Count - 1] := NoNewlineCrMark
+        else
+          ALines.Objects[ALines.Count - 1] := NoNewlineMark
+      else
+        { Any other line ends the hunk: a file whose type changed (a
+          file made a link) has a second diff after the first, whose
+          header (--- /dev/null, +++ b/x) is no line of either side. }
+        InHunk := False;
+  finally
+    Raw.Free;
+  end;
+end;
+
 { The hunk header "@@" starts the lines; "\ No newline at end of file"
   notes are dropped. Renames are turned off so a renamed file is a plain new
   file under its new path, which is how the file tree lists it. }
 function TGittanRepo.FileChanges(const APath: string; ALines: TStrings): boolean;
 var
-  Output, Line, FileName, Tracked: string;
+  Output, Line, FileName, Tracked, Target: string;
+  Bytes: RawByteString;
   Raw: TStringList;
-  InHunk: boolean;
+  IsLink: boolean;
   Marker: char;
 begin
   ALines.Clear;
@@ -9508,7 +14198,8 @@ begin
         Exit;
       end;
       FileName := FullPath(APath);
-      if FileExists(FileName) then
+      IsLink := LinkTargetAt(FileName, Target);
+      if IsLink or FileExists(FileName) then
       begin
         if RunGit(FRoot, ['--literal-pathspecs', 'ls-files', '--', APath], Tracked,
           CompareIndex) and
@@ -9516,35 +14207,279 @@ begin
           Marker := ' '
         else
           Marker := '+';
-        SplitLf(ReadFileBytes(FileName), Raw);
-        for Line in Raw do
-          ALines.Add(Marker + BareLine(Line));
+        { A symbolic link is where it leads, which is what git keeps of
+          it and diffs, never the text of the file there: that file may
+          lie outside the repository, and these lines are shown, and
+          sent to an agent that plans commits. }
+        { A link's line has no line end, as git shows it; nor has a
+          file's last when its bytes end without one. }
+        if IsLink then
+          ALines.AddObject(Marker + Target, NoNewlineMark)
+        else
+        begin
+          { Not through a link put in the file's place since it was
+            looked at: that is its target's line too, and what cannot
+            be read as either is no diff. }
+          if ReadOwnBytes(FileName, Bytes) then
+          begin
+            SplitLf(Bytes, Raw);
+            for Line in Raw do
+              ALines.Add(Marker + BareLine(Line));
+            if (ALines.Count > 0) and (Bytes <> '') and (Bytes[Length(Bytes)] <> #10) then
+              ALines.Objects[ALines.Count - 1] := NoNewlineMark;
+          end
+          else if LinkTargetAt(FileName, Target) then
+            ALines.AddObject(Marker + Target, NoNewlineMark)
+          else
+          begin
+            FError := 'Cannot read ' + APath + '.';
+            Exit(False);
+          end;
+        end;
       end;
       Exit;
     end;
-    { At LF alone: TStrings.Text also breaks at a lone CR, and a line
-      with one in it became two rows, so the lines after it were counted
-      one too far down and Discard put a deleted block back one line
-      low. The CR of a CRLF line goes, as it did. }
-    SplitLf(Output, Raw);
-    InHunk := False;
-    for Line in Raw do
-      if not InHunk then
-        InHunk := Copy(Line, 1, 2) = '@@'
-      else if (Line <> '') and (Line[1] in [' ', '+', '-']) then
-        ALines.Add(BareLine(Line))
-      else if (Line <> '') and (Line[1] = '\') and (ALines.Count > 0) then
-        { "\ No newline at end of file": the line before ends its side
-          without one, which Discard and Leave Out keep (NoNewlineMark). }
-        ALines.Objects[ALines.Count - 1] := NoNewlineMark
-      else
-        { Any other line ends the hunk: a file whose type changed (a
-          file made a link) has a second diff after the first, whose
-          header (--- /dev/null, +++ b/x) is no line of either side. }
-        InHunk := False;
+    AddHunkLines(Output, ALines);
   finally
     Raw.Free;
   end;
+end;
+
+{ HEAD is a branch with no commit yet: its name read and no ref of
+  that name there (git lists those under it too, feature/a for feature). A HEAD that could not be read is not, or a
+  rev-parse that failed for a moment would commit every other file
+  as deleted. }
+function TGittanRepo.HeadUnborn: boolean;
+var
+  Ref, Listed: string;
+begin
+  Result := RunGit(FRoot, ['symbolic-ref', '-q', 'HEAD'], Ref);
+  Ref := Trim(Ref);
+  Result := Result and (Ref <> '') and
+    RunGit(FRoot, ['for-each-ref', '--format=%(refname)', Ref], Listed) and
+    (Pos(#10 + Ref + #10, #10 + Listed + #10) = 0);
+end;
+
+{ The mode git has for APath in the tree of ARef, '' for none there.
+  False when it cannot tell. }
+function TGittanRepo.TreeMode(const APath, ARef: string; out AMode: string): boolean;
+begin
+  AMode := '';
+  Result := (ARef <> '') and (ARef[1] <> '-') and RunGit(FRoot, ['--literal-pathspecs',
+    'ls-tree', '-z', ARef, '--', APath], AMode);
+  { "<mode> <type> <id>\t<path>" }
+  AMode := Copy(AMode, 1, Pos(' ', AMode) - 1);
+end;
+
+{ Whether the folder APath is in says there is no APath in the work tree:
+  False also when that cannot be told. }
+function TGittanRepo.IsAbsent(const APath: string): boolean;
+var
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  Info: Stat;
+  {$ELSE}
+  Info: TSearchRec;
+  Code: longint;
+  {$ENDIF}
+begin
+  {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+  Result := (FpLStat(FullPath(APath), Info) <> 0) and
+    ((fpgeterrno = ESysENOENT) or (fpgeterrno = ESysENOTDIR));
+  {$ELSE}
+  Code := FindFirst(FullPath(APath), faAnyFile, Info);
+  if Code = 0 then
+    FindClose(Info);
+  { ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND }
+  Result := (Code = 2) or (Code = 3);
+  {$ENDIF}
+end;
+
+function TGittanRepo.DecodedChanges(const APath: string; APlain: boolean;
+  ALines: TStrings; out AEncoding: string): boolean;
+var
+  Sides: array[0..1] of string;
+  Texts: array[0..1] of RawByteString;
+  Names: array[0..1] of string;
+  Encodings: array[0..1] of string;
+  Data: RawByteString;
+  Output, Err, Target, Mode, Line, Oid: string;
+  Size: int64;
+  Missing, Wide, HadLeft: boolean;
+  Raw: TStringList;
+  Args: array of string;
+  Status, i: integer;
+
+  { Once the lines are told apart: a control character made its picture
+    and that picture itself are not the same line. }
+  procedure ShowControls;
+  var
+    j: integer;
+    Shown: string;
+  begin
+    for j := 0 to ALines.Count - 1 do
+    begin
+      Shown := ControlPictures(ALines[j]);
+      if Shown <> ALines[j] then
+        ALines[j] := Shown;
+    end;
+  end;
+
+begin
+  ALines.Clear;
+  AEncoding := '';
+  if FRoot = '' then
+    Exit(False);
+  DiffSides(Sides[0], Sides[1]);
+  { Each side's tree, once: a HEAD that moves between the look at the
+    size and the read would give another file than the one measured. One
+    that cannot be read (an unborn HEAD) is asked by its name below. }
+  for i := 0 to 1 do
+    if (Sides[i] <> '') and (Sides[i][1] <> '-') and
+      RunGit(FRoot, ['rev-parse', '--verify', '-q', Sides[i] + '^{tree}'], Output) and
+      (Trim(Output) <> '') then
+      Sides[i] := Trim(Output);
+  Wide := False;
+  HadLeft := False;
+  for i := 0 to 1 do
+  begin
+    Texts[i] := '';
+    Encodings[i] := '';
+    { Not on this side, added or deleted, is empty; a side that could not
+      be read is not. A link is where it leads, never the text of a file
+      there. }
+    if Sides[i] <> '' then
+    begin
+      if not TreeMode(APath, Sides[i], Mode) then
+        { Before the first commit there is no HEAD, and nothing in it. }
+        if (Sides[i] = 'HEAD') and HeadUnborn then
+          Continue
+        else
+          Exit(False);
+      if Mode = '' then
+        Continue;
+      if Mode = '120000' then
+        Exit(False);
+      HadLeft := i = 0;
+    end
+    else if IsAbsent(APath) then
+      Continue
+    { Taken out of the index and left on the disk: git has it deleted. One
+      the left side does not have either is untracked, and new. }
+    else if HadLeft and not RunGit(FRoot, ['--literal-pathspecs', 'ls-files', '-z', '--',
+      APath], Output, CompareIndex) then
+      Exit(False)
+    else if HadLeft and (Output = '') then
+      Continue
+    else if LinkTargetAt(FullPath(APath), Target) then
+      Exit(False);
+    if not FileSize(APath, Sides[i], Size, Missing) or Missing or (Size > MaxDecodedBytes) then
+      Exit(False);
+    if Sides[i] <> '' then
+    begin
+      if not FileBlob(APath, Sides[i], Data, MaxDecodedBytes) then
+        Exit(False);
+    end
+    { No more than that of it, though it grew since it was asked, nor of
+      what a link put there since leads to. }
+    else if not ReadOwnBytes(FullPath(APath), Data, MaxDecodedBytes) or
+      not ResolveLfsPointer(Self, Data, MaxDecodedBytes) then
+      Exit(False);
+    { Still the pointer: the object has gone since its size was asked. }
+    if ParseLfsPointer(Data, Oid, Size) then
+      Exit(False);
+    if Length(Data) > MaxDecodedBytes then
+      Exit(False);
+    if Data = '' then
+      Continue;
+    if APlain then
+    begin
+      Texts[i] := Utf8Clean(Data);
+      Encodings[i] := 'UTF-8';
+    end
+    else if DecodeWideText(Data, Texts[i], Encodings[i]) then
+      Wide := True
+    { UTF-8 it has to be: another encoding made to fit could look the same
+      as the other side where it is not. }
+    else if (Pos(#0, Data) = 0) and (Utf8Clean(Data) = Data) then
+    begin
+      Texts[i] := Utf8Clean(Data);
+      Encodings[i] := 'UTF-8';
+    end
+    else
+      Exit(False);
+  end;
+  { Two UTF-8 sides were binary to git for a reason of its own (an
+    attribute, -diff), which stands. }
+  if not APlain and not Wide then
+    Exit(False);
+  if (Encodings[0] <> '') and (Encodings[1] <> '') and (Encodings[0] <> Encodings[1]) then
+    AEncoding := Encodings[0] + ' → ' + Encodings[1]
+  else if Encodings[1] <> '' then
+    AEncoding := Encodings[1]
+  else
+    AEncoding := Encodings[0];
+  if AEncoding = '' then
+    AEncoding := 'UTF-8';
+  Names[0] := TempFileName('gittan-old-');
+  Names[1] := TempFileName('gittan-new-');
+  try
+    for i := 0 to 1 do
+      if not WriteFileReplacing(Names[i], Texts[i], &600) then
+      begin
+        FError := 'Cannot write ' + Names[i] + '.';
+        Exit(False);
+      end;
+    { Outside the repository, so none of its attributes or diff drivers
+      apply to the two files; the user's own (core.attributesFile) still
+      do, and may call them binary (*.tmp -diff), hence --text. The exit
+      code is 1 when they differ. }
+    Args := ['diff', '--no-index', '--no-color', '--no-ext-diff', '--no-textconv',
+      '--text', '-U99999999'];
+    if FIgnoreWhitespace then
+      Args := Concat(Args, ['-w']);
+    Args := Concat(Args, ['--', Names[0], Names[1]]);
+    if not RunGitStatus(GetTempDir, Args, [], Output, Err, '', nil, nil, '', Status) or
+      (LogStatus(True, Status) < 0) or (LogStatus(True, Status) > 1) then
+    begin
+      FError := Trim(Err);
+      Exit(False);
+    end;
+    { 1 is also what it gives for a file it cannot open, with no diff;
+      and, before git 2.42, for a difference -w leaves out. }
+    if (Output = '') and (LogStatus(True, Status) = 1) and
+      ((Trim(Err) <> '') or not FIgnoreWhitespace) then
+    begin
+      FError := Trim(Err);
+      Exit(False);
+    end;
+  finally
+    DeleteFile(Names[0]);
+    DeleteFile(Names[1]);
+  end;
+  Result := True;
+  if Output <> '' then
+  begin
+    AddHunkLines(Output, ALines);
+    ShowControls;
+    Exit;
+  end;
+  { The same text on both sides (or the same but for whitespace while
+    it is ignored): the right one, every line unchanged. }
+  if Texts[1] <> '' then
+    Data := Texts[1]
+  else
+    Data := Texts[0];
+  Raw := TStringList.Create;
+  try
+    SplitLf(Data, Raw);
+    for Line in Raw do
+      ALines.Add(' ' + BareLine(Line));
+    if (ALines.Count > 0) and (Data[Length(Data)] <> #10) then
+      ALines.Objects[ALines.Count - 1] := NoNewlineMark;
+  finally
+    Raw.Free;
+  end;
+  ShowControls;
 end;
 
 { cat-file -s, or the work tree file's size: what is stored, a Git LFS
@@ -9569,7 +14504,8 @@ begin
 end;
 
 { Only a file under 1024 bytes can be a Git LFS pointer, so the others,
-  of AStoredSize bytes, are not read. }
+  of AStoredSize bytes, are not read; nor past that is a file grown since
+  its size was asked, nor is one that is no plain file of its own. }
 function TGittanRepo.LfsPointerAt(const APath, ARef: string; AStoredSize: int64;
   out AOid: string; out ASize: int64): boolean;
 var
@@ -9585,12 +14521,8 @@ begin
     Result := RunGit(FRoot, ['cat-file', 'blob', ARef + ':' + APath], Output) and
       ParseLfsPointer(Output, AOid, ASize)
   else
-    try
-      Data := ReadFileBytes(FullPath(APath));
-      Result := ParseLfsPointer(Data, AOid, ASize);
-    except
-      Result := False;
-    end;
+    Result := ReadOwnBytes(FullPath(APath), Data, LfsPointerMax - 1) and
+      ParseLfsPointer(Data, AOid, ASize);
 end;
 
 function TGittanRepo.FileSize(const APath, ARef: string; out ASize: int64): boolean;
@@ -9818,7 +14750,8 @@ begin
   end;
 end;
 
-function TGittanRepo.FileBlob(const APath, ARef: string; out AData: RawByteString): boolean;
+function TGittanRepo.FileBlob(const APath, ARef: string; out AData: RawByteString;
+  AMaxBytes: int64): boolean;
 var
   Output: string;
 begin
@@ -9833,7 +14766,7 @@ begin
     if Result then
     begin
       AData := Output;
-      ResolveLfsPointer(Self, AData);
+      Result := ResolveLfsPointer(Self, AData, AMaxBytes);
     end;
     Exit;
   end;
@@ -9842,7 +14775,7 @@ begin
     Exit;
   try
     AData := ReadFileBytes(FullPath(APath));
-    ResolveLfsPointer(Self, AData);
+    Result := ResolveLfsPointer(Self, AData, AMaxBytes);
   except
     AData := '';
     Result := False;

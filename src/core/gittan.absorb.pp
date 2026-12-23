@@ -51,8 +51,15 @@ resourcestring
   rsAbsorbNothingChosen = 'No change was chosen.';
   rsAbsorbNoBase = 'Could not find where the branch leaves %s.';
   rsAbsorbMoved = 'The branch has moved since the changes were read; try again.';
-  rsAbsorbNotUndone = 'The fixup commits made could not be taken back: %s';
+  rsAbsorbIndexLeft = 'The fixup commits made were taken off %s again, but the index ' +
+    'could not be put back, so their changes are still staged. Look at what is staged ' +
+    '(git diff --cached) before unstaging the files they changed: a plain git reset ' +
+    'would unstage every other staged change too. %s';
+  rsAbsorbLeft = 'Fixup commit %s was made all the same; it is left on the branch with ' +
+    'any made before it, since Gittan could not make sure nothing else is among them.';
   rsAbsorbSpecFile = 'Could not write %s.';
+  rsAbsorbBusy = 'The repository is %s now.';
+  rsAbsorbInConflict = 'The index has files in conflict now.';
   rsAbsorbStashConflicts = 'The changes went into their commits, but putting back what ' +
     'was left in the work tree gave conflicts; git keeps it in the stash too.';
 
@@ -151,9 +158,13 @@ function AbsorbTarget(ABlame: TGittanBlame; AFrom, ATo, ABefore, AAfter: integer
   the plan was built, a file changed since or cannot be read, a commit
   failed, the branch holds a merge commit, the rebase did not start, or
   nothing was chosen, with the fixup commits made before taken back
-  (ACommits 0), so the branch and the work tree are as they were, or
-  ACommits as it was and rsAbsorbNotUndone after AError when taking them
-  back failed; AConflicts and AStopped as
+  (ACommits 0), so the branch and the work tree are as they were (an
+  index.lock that could not be removed afterwards is said after AError
+  and leaves them taken back all the same), or
+  ACommits as it was and rsAbsorbLeft after AError when they could not
+  be taken back and are still on the branch, or ACommits 0 and
+  rsAbsorbIndexLeft after AError when the branch went back and the index
+  could not be put in place, their changes still staged; AConflicts and AStopped as
   RebaseInteractive gives them when the rebase stopped, which the Commit
   section carries on, the fixup commits still on the branch; AConflicts
   with rsAbsorbStashConflicts when the rebase went through but the rest
@@ -532,7 +543,7 @@ var
   Steps: TGittanRebaseSteps;
   Hunks: TGittanAbsorbHunks;
   Taken: array of boolean;
-  Merges, Whole, Rebasing: boolean;
+  Merges, Whole, Rebasing, Moved: boolean;
   t, h, Found: integer;
   Id, Err, Output, LastFixup: string;
   Text: RawByteString;
@@ -599,36 +610,130 @@ var
     the work tree again, as before, and no stray fixup! commit is left
     on the branch. The paths go to git in a file, as a commit's do, so
     many of them do not grow the command line past what the system
-    takes. False, with git's error after AError, when a reset failed. }
-  function UndoCommits: boolean;
+    takes. The branch goes back only when it is still checked out and
+    its tip still the run's last fixup, the tip checked and moved in one
+    step (update-ref with the old value), so a commit another process
+    made on top meanwhile is not taken off the branch, and only while
+    no merge or other operation is in progress and no file is in
+    conflict, which git reset --soft refuses too and update-ref would
+    not: their state and the fixups are left as they are then. All of
+    it is done holding index.lock (TGittanRepo.LockIndex), the index
+    reset in its copy and put in place at the end, so no operation or
+    checkout can begin between the looks and the writes. The copy is
+    reset before the branch is moved (the reset is to the plan's HEAD by
+    its id, and needs the branch nowhere): a reset that fails leaves
+    the branch where it is, and after the branch has moved the one
+    thing left to fail is putting the copy in place. When anything is
+    in the way nothing is taken back and rsAbsorbLeft says so, after
+    git's error when the reset failed. Taken back they are once the
+    branch is moved and the new index in its place (True): an
+    index.lock that then cannot be removed is said after AError, with
+    its path, and is no fixup left on the branch. With the branch moved
+    and the index not put in place the fixups are off the branch and
+    their changes still staged: False, ABranchMoved set, and
+    rsAbsorbIndexLeft after AError says so and what to do. }
+  function UndoCommits(out ABranchMoved: boolean): boolean;
   var
-    SpecFile, Spec: string;
+    SpecFile, Spec, Ref, Op, Why, Left: string;
     i: integer;
   begin
-    Result := RunGitIn(ARepo.Root, ['reset', '-q', '--soft', APlan.Head], Output, Err);
-    if Result and (Committed.Count > 0) then
-    begin
-      Spec := '';
-      for i := 0 to Committed.Count - 1 do
-        Spec := Spec + Committed[i] + #0;
-      SpecFile := TempFileName('gittan-absorb-');
-      try
-        Result := WriteFileReplacing(SpecFile, Spec);
-        if not Result then
-          Err := Format(rsAbsorbSpecFile, [SpecFile])
+    Result := False;
+    ABranchMoved := False;
+    Why := '';
+    Op := '';
+    Left := '';
+    SpecFile := '';
+    try
+      if not ARepo.LockIndex then
+        Why := ARepo.Error
+      else
+      begin
+        Op := ARepo.Operation;
+        if Op <> '' then
+          Why := Format(rsAbsorbBusy, [Op])
+        else if not ARepo.RunLocked(['ls-files', '-u'], Output) then
+          Why := ARepo.Error
+        else if Trim(Output) <> '' then
+          Why := rsAbsorbInConflict;
+      end;
+      { The index as it is to be, in the copy, before anything moves. }
+      if (Why = '') and (Committed.Count > 0) then
+      begin
+        Spec := '';
+        for i := 0 to Committed.Count - 1 do
+          Spec := Spec + Committed[i] + #0;
+        SpecFile := TempFileName('gittan-absorb-');
+        if not WriteFileReplacing(SpecFile, Spec) then
+          Why := Format(rsAbsorbSpecFile, [SpecFile])
+        else if not ARepo.RunLocked(['--literal-pathspecs', 'reset', '-q', APlan.Head,
+          '--pathspec-from-file=' + SpecFile, '--pathspec-file-nul'], Output) then
+          Why := Trim(ARepo.Error);
+      end;
+      if (Why <> '') or
+        not RunGitIn(ARepo.Root, ['symbolic-ref', '-q', 'HEAD'], Ref, Err) or
+        (Trim(Ref) <> 'refs/heads/' + APlan.Branch) or
+        not RunGitIn(ARepo.Root, ['update-ref', '-m', 'reset: moving to ' + APlan.Head,
+        'refs/heads/' + APlan.Branch, APlan.Head, LastFixup], Output, Err) then
+      begin
+        if (AError <> '') and (Why <> '') then
+          AError := AError + LineEnding;
+        AError := AError + Why;
+        if AError <> '' then
+          AError := AError + LineEnding;
+        AError := AError + Format(rsAbsorbLeft, [Copy(LastFixup, 1, 7)]);
+        Exit(False);
+      end;
+      ABranchMoved := True;
+      Result := True;
+      if (Committed.Count > 0) and not ARepo.UnlockIndex(True) then
+      begin
+        { The index is in place and the lock alone is left: taken
+          back all the same, and the lock said by itself. }
+        Result := ARepo.IndexWritten;
+        if Result then
+          Left := ARepo.Error
         else
-          Result := RunGitIn(ARepo.Root, ['--literal-pathspecs', 'reset', '-q', APlan.Head,
-            '--pathspec-from-file=' + SpecFile, '--pathspec-file-nul'], Output, Err);
-      finally
+          Err := ARepo.Error;
+      end;
+    finally
+      if SpecFile <> '' then
         DeleteFile(SpecFile);
+      { An index.lock that could not be removed is said with its path
+        (after an index that could not be put in place with it, Err has
+        it already). }
+      if not ARepo.UnlockIndex(False) then
+        Left := ARepo.Error;
+      if Left <> '' then
+      begin
+        if AError <> '' then
+          AError := AError + LineEnding;
+        AError := AError + Left;
       end;
     end;
     if not Result then
     begin
       if AError <> '' then
         AError := AError + LineEnding;
-      AError := AError + Format(rsAbsorbNotUndone, [Trim(Err)]);
+      AError := AError + Format(rsAbsorbIndexLeft, [APlan.Branch, Trim(Err)]);
     end;
+  end;
+
+  { Whether HEAD is AId, a commit with one parent, the fixup made last
+    by this run or the plan's HEAD before the first one. }
+  function OwnFixup(const AId: string): boolean;
+  var
+    Line: string;
+    Ids: TStringArray;
+  begin
+    Result := False;
+    if not RunGitIn(ARepo.Root, ['rev-list', '--parents', '-n', '1', 'HEAD'], Line, Err) then
+      Exit;
+    Ids := Trim(Line).Split([' ']);
+    if ACommits > 0 then
+      Line := LastFixup
+    else
+      Line := APlan.Head;
+    Result := (Length(Ids) = 2) and (Ids[0] = AId) and (Ids[1] = Line);
   end;
 
 begin
@@ -681,6 +786,22 @@ begin
         if not ARepo.Commit(FixupSubject(Steps, t), Paths, False, Id, Parts, AOptions) then
         begin
           AError := ARepo.Error;
+          { Written all the same (Id set: it could not be checked, or
+            another commit or a merge got in): taken back with the
+            others when HEAD is this fixup on the one before it, else
+            all of them are left, as a reset would take what got in
+            with them. }
+          if (Id <> '') and OwnFixup(Id) then
+          begin
+            Committed.AddStrings(Paths);
+            LastFixup := Id;
+            Inc(ACommits);
+          end
+          else if Id <> '' then
+          begin
+            Rebasing := True;
+            AError := AError + LineEnding + Format(rsAbsorbLeft, [Copy(Id, 1, 7)]);
+          end;
           Exit;
         end;
         Committed.AddStrings(Paths);
@@ -729,7 +850,9 @@ begin
       Exit;
     end;
   finally
-    if not Rebasing and (ACommits > 0) and UndoCommits then
+    { Off the branch is no fixup commit made, with the index put back
+      or not. }
+    if not Rebasing and (ACommits > 0) and (UndoCommits(Moved) or Moved) then
       ACommits := 0;
     Committed.Free;
   end;

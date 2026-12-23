@@ -14,14 +14,14 @@ uses
   {$ENDIF}
   Classes, SysUtils, consoletestrunner, fpcunit, fpcunitreport, plaintestreport,
   testworddiff, testgit, testsettings, testsymbols, testlexerpick,
-  testsymbolindex, testsnapshots, testblame, testhistory, testsyntaxthemes,
+  testsymbolindex, testsnapshots, testblame, testhistory, testsyntaxthemes, testvscodethemes,
   testgithub, testconflicts, testcli, testsymbolchanges,
-  testcallers, testrepofiles, testdiscard, testkeep, testleaveout, testsubmodules, testupdate,
-  testreviews, testgraph, testaskpass, testpofile, testcommitjob, testrepoinfo, testrebase, testcommitstats, testwatch, testjob, testterminal, testhttp,
+  testcallers, testrepofiles, testdiscard, testkeep, testleaveout, testcompose, testsubmodules, testupdate,
+  testreviews, testgraph, testaskpass, testpofile, testcommitjob, testrepoinfo, testrebase, testcommitstats, testwatch, testjob, testterminal, {$IFNDEF HAIKU}testpty,{$ENDIF} testtermscreen, testtermlinks, testcmdlog, testreposearch, testhttp,
   testtextfile, testrepocommands, testproject, testmanifest, testprojlazarus, testprojnode,
   testprojrust, testprojgo, testprojpython, testsha256, testai, testagentcli, testopenai, testforge,
-  testlfslocks, testworktrees, testgitflow, testrepolist, testpickaxe, testnavhistory, testtimelapse, testundo, testmerge, testtabnames,
-  testextperm, testextmodules, testextquickjs, testextengine, testextloader, testextapi, testextviews,
+  testlfslocks, testworktrees, testgitflow, testrepolist, testpickaxe, testlastcommits, testnavhistory, testtimelapse, testundo, testmerge, testtabnames,
+  testextperm, testextfs, testextmodules, testextquickjs, testextengine, testextloader, testextapi, testextviews,
   testissuelinks, testabsorb, testbatch, testrepoconfig, testsigning, testtrustkeys, testauthorpictures;
 
 { Every git the tests start reads this file as the user's config and no

@@ -68,7 +68,9 @@ function TRepoFrame.CanOpenMerge: boolean;
 begin
   Result := (FRepo <> nil) and (FRepo.Root <> '') and (FCurrentPath <> '') and
     (FEditPath = '') and not FRepo.IsRange and (Length(FConflictStarts) > 0) and
-    IsConflictPath(FCurrentPath) and not IsImagePath(FCurrentPath);
+    IsConflictPath(FCurrentPath) and not IsImagePath(FCurrentPath) and
+    { The merge editor reads the file's bytes, not the decoded text shown. }
+    (FDecoded = '');
 end;
 
 procedure TRepoFrame.OpenMergeEditor;

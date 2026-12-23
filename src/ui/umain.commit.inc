@@ -3,13 +3,15 @@
   ---------------------------------------------------------------------------
   Every changed file in the tree has a check box (its state image), and
   at the bottom of the tree panel sits a section with the message,
-  Amend and a Commit button. What is committed is what the views show against HEAD: the
+  whose box grows with it, Amend and the Commit button, which fills its
+  row in the accent and says how many files it takes. What is committed is what the views show against HEAD: the
   chosen files as they are in the work tree (TGittanRepo.Commit), so
   the index needs no thought. A file is chosen from the start unless
   git does not track it yet; a click on a box (TTreeView.OnStateClick,
   which leaves the selection alone) or Space on the selected row flips
   it, and a folder's box flips every file under it. Only the flips are
-  kept (FCommitOn, FCommitOff), by path, so they outlive the watcher's
+  kept (and for a submodule, whose default changes with what is checked
+  out in it, what the user last set) (FCommitOn, FCommitOff), by path, so they outlive the watcher's
   refreshes, and are dropped after a commit. The boxes show only while
   the work tree is compared with HEAD: against another base the tree
   is not what would be committed. The commit runs in a thread
@@ -89,21 +91,33 @@ begin
   FCommitRow.Top := 1000;
   FCommitRow.BorderSpacing.Top := 6;
   FCommitRow.Parent := FCommitBox;
+  { A row of its own over the Commit button's, what the commit is
+    made with: Amend at the left, More and its menu at the right, the
+    subject's length before it. The button has its row to itself, so
+    "Commit 12 Files" fits. }
+  FCommitTopRow := TPanel.Create(Self);
+  FCommitTopRow.BevelOuter := bvNone;
+  FCommitTopRow.Caption := '';
+  FCommitTopRow.Align := alTop;
+  FCommitTopRow.AutoSize := True;
+  FCommitTopRow.Top := 900;
+  FCommitTopRow.BorderSpacing.Top := 6;
+  FCommitTopRow.Parent := FCommitBox;
   FCommitAmend := TCheckBox.Create(Self);
   FCommitAmend.Caption := rsCommitAmend;
   FCommitAmend.Align := alLeft;
   FCommitAmend.OnClick := @CommitAmendClick;
-  FCommitAmend.Parent := FCommitRow;
+  FCommitAmend.Parent := FCommitTopRow;
+  { A label in the dim color: Commit is the section's one button. }
   FCommitOptions := TLabel.Create(Self);
-  FCommitOptions.Align := alLeft;
-  FCommitOptions.Left := 500;
+  FCommitOptions.Align := alRight;
+  FCommitOptions.Left := 3000;
   FCommitOptions.Layout := tlCenter;
-  FCommitOptions.BorderSpacing.Left := 2;
   FCommitOptions.Cursor := crHandPoint;
   FCommitOptions.ShowHint := True;
   FCommitOptions.Hint := rsCommitOptionsHint;
   FCommitOptions.OnClick := @CommitOptionsClick;
-  FCommitOptions.Parent := FCommitRow;
+  FCommitOptions.Parent := FCommitTopRow;
   FCommitOptionsMenu := TPopupMenu.Create(Self);
   FSignOffItem := TMenuItem.Create(FCommitOptionsMenu);
   FSignOffItem.Caption := rsSignOffItem;
@@ -134,21 +148,46 @@ begin
   FSkipButton.Visible := False;
   FSkipButton.OnClick := @SkipOperationClick;
   FSkipButton.Parent := FCommitRow;
-  FCommitButton := TButton.Create(Self);
+  { The section's main button (gittan.mainbutton) takes what the row
+    has left of Compose, or of Abort and Skip. It is clicked while no commit can
+    be made too, and its hint says why not (UpdateCommitState). }
+  { Compose at the row's right end, a quiet button of the same kind
+    in a tint of the accent: the Compose Commits dialog (umain.ai.inc),
+    which is Gittan's own and would not be found in a menu. Created
+    before Commit, which takes what is left. Not Ready while there is
+    nothing to compose (UpdateCommitState). }
+  FComposeButton := TGittanMainButton.Create(Self);
+  FComposeButton.Caption := rsComposeButton;
+  FComposeButton.Quiet := True;
+  FComposeButton.Align := alRight;
+  FComposeButton.Left := 5000;
+  FComposeButton.AutoSize := True;
+  FComposeButton.BorderSpacing.Left := 6;
+  FComposeButton.ShowHint := True;
+  FComposeButton.Hint := rsComposeButtonHint;
+  FComposeButton.Ready := False;
+  FComposeButton.OnClick := @MenuComposeClick;
+  FComposeButton.Parent := FCommitRow;
+  FCommitButton := TGittanMainButton.Create(Self);
   FCommitButton.Caption := rsCommitButton;
-  FCommitButton.Align := alRight;
-  FCommitButton.AutoSize := True;
+  FCommitButton.Align := alClient;
+  FCommitButton.ShowHint := True;
   FCommitButton.OnClick := @CommitButtonClick;
   FCommitButton.Parent := FCommitRow;
+  { The subject's length where the field cannot show it itself, which
+    is everywhere but Cocoa (UpdateSubjectCount): in Amend's row, before
+    More. Of two alRight controls the one with
+    the smaller Left is the left one, and this one is shown later, when
+    More has its place, so it starts from 0. }
   FSubjectCount := TLabel.Create(Self);
   FSubjectCount.Align := alRight;
   FSubjectCount.Left := 0;
   FSubjectCount.Layout := tlCenter;
-  FSubjectCount.BorderSpacing.Right := 8;
+  FSubjectCount.BorderSpacing.Right := 10;
   FSubjectCount.ShowHint := True;
   FSubjectCount.Hint := Format(rsSubjectCountHint, [DefaultSubjectHard]);
   FSubjectCount.Visible := False;
-  FSubjectCount.Parent := FCommitRow;
+  FSubjectCount.Parent := FCommitTopRow;
   FCommitNote := TGittanHintBox.Create(Self);
   FCommitNote.Align := alTop;
   FCommitNote.Top := 2000;
@@ -191,35 +230,127 @@ end;
 procedure TRepoFrame.UpdateSubjectCount;
 var
   Len: integer;
+  Shown: boolean;
+  Over, Ink: TColor;
 begin
   if FSubjectCount = nil then
     Exit;
   Len := 0;
   if FCommitMemo.Lines.Count > 0 then
     Len := UTF8Length(TrimRight(FCommitMemo.Lines[0]));
-  FSubjectCount.Visible := Len > FRepoConfig.SubjectSoft;
-  if not FSubjectCount.Visible then
+  Shown := Len > FRepoConfig.SubjectSoft;
+  if FDark then
+    Over := RGBToColor(232, 170, 70)
+  else
+    Over := RGBToColor(178, 106, 0);
+  if Len > FRepoConfig.SubjectHard then
+    Ink := Over
+  else if FDark then
+    Ink := RGBToColor(150, 150, 150)
+  else
+    Ink := RGBToColor(110, 110, 110);
+  {$IFDEF LCLCocoa}
+  { On Cocoa the field itself shows the message's form
+    (gittan.memohint): the subject in bold, what is past the hard limit
+    in the warning color, and the length in the box's corner, where the
+    message is, in place of the label in Amend's row. }
+  FSubjectCount.Visible := False;
+  if not FCommitMemo.HandleAllocated then
+    Exit;
+  StyleMemoSubject(FCommitMemo.Handle, FRepoConfig.SubjectHard, Red(Over), Green(Over),
+    Blue(Over));
+  if Shown then
+    SetMemoCorner(FCommitMemo.Handle, Format(rsSubjectCount, [Len,
+      FRepoConfig.SubjectHard]), Red(Ink), Green(Ink), Blue(Ink), FSubjectCount.Hint)
+  else
+    SetMemoCorner(FCommitMemo.Handle, '', 0, 0, 0);
+  {$ELSE}
+  {$IFDEF LCLGtk3}
+  { On GTK 3 the field shows the subject in bold and what is past the
+    hard limit in the warning color too (gittan.gtkmemo); the length
+    stays in Amend's row. }
+  StyleMemoSubject(FCommitMemo, FRepoConfig.SubjectHard, Over);
+  {$ENDIF}
+  FSubjectCount.Visible := Shown;
+  if not Shown then
     Exit;
   FSubjectCount.Caption := Format(rsSubjectCount, [Len, FRepoConfig.SubjectHard]);
-  if Len > FRepoConfig.SubjectHard then
+  FSubjectCount.Font.Color := Ink;
+  {$ENDIF}
+end;
+
+{ After the commit AId with the subject ASubject (not an amend), a branch
+  that can be pushed as it is (it has an upstream and is not behind it,
+  so an amended pushed commit is left to Force Push) is offered the push
+  in a banner, one behind it the pull; False when neither is offered. }
+function TRepoFrame.OfferCommitRemote(const AId, ASubject: string): boolean;
+var
+  Subject: string;
+begin
+  Result := False;
+  if FHasUpstream and (FAhead > 0) and (FBehind = 0) and FPushItem.Enabled then
   begin
-    if FDark then
-      FSubjectCount.Font.Color := RGBToColor(232, 170, 70)
-    else
-      FSubjectCount.Font.Color := RGBToColor(178, 106, 0);
+    FStatus.ShowMessage('', stNormal, 0);
+    OfferRemote(Format(rsCommittedTitle, [Copy(AId, 1, 7)]), ASubject, rsPushAction,
+      @CommitPushClick);
+    Result := True;
   end
-  else if FDark then
-    FSubjectCount.Font.Color := RGBToColor(150, 150, 150)
-  else
-    FSubjectCount.Font.Color := RGBToColor(110, 110, 110);
+  { Behind the upstream a push would be refused: the banner offers the
+    pull first, through Repository > Pull, which asks how to bring the
+    commits in (and about a rewritten branch). }
+  else if FHasUpstream and (FBehind > 0) and FPullItem.Enabled then
+  begin
+    FStatus.ShowMessage('', stNormal, 0);
+    if FBehind = 1 then
+      Subject := Format(rsCommittedBehindOne, [ASubject, FRepo.Upstream(FBranch)])
+    else
+      Subject := Format(rsCommittedBehind, [ASubject, FBehind, FRepo.Upstream(FBranch)]);
+    OfferRemote(Format(rsCommittedTitle, [Copy(AId, 1, 7)]), Subject, rsPullAction,
+      @CommitPullClick);
+    Result := True;
+  end;
+end;
+
+{ The banner that offers a push or pull (AHandler, CommitPushClick or
+  CommitPullClick) for what is checked out now, which FOfferHead keeps
+  for OfferHeld. The banner keeps its older messages under the newest,
+  and FOfferHead is one: an offer made before, for another checkout
+  perhaps, would be judged by this one's once this one is closed, so
+  the older offers are closed first. }
+procedure TRepoFrame.OfferRemote(const ATitle, ADetail, AAction: string;
+  AHandler: TNotifyEvent);
+begin
+  FBanner.CloseAction(@CommitPushClick);
+  FBanner.CloseAction(@CommitPullClick);
+  FOfferHead := CheckoutId;
+  FBanner.AddAction(ATitle, ADetail, bkSuccess, BannerActionSeconds, AAction, AHandler);
+end;
+
+{ Whether what is checked out is still what the banner's push or pull
+  was offered for (FOfferHead): Push and Pull take the branch checked
+  out when they run, and one checked out since the banner came would
+  be published or moved in its place. Said when not. }
+function TRepoFrame.OfferHeld: boolean;
+begin
+  Result := CheckoutId = FOfferHead;
+  if not Result then
+    StatusNote(rsOfferBranchChanged, True);
 end;
 
 { The Push the banner after a commit offers: as Repository > Push, while
-  nothing else runs. }
+  nothing else runs, on the checkout it was offered for. }
 procedure TRepoFrame.CommitPushClick(Sender: TObject);
 begin
-  if FPushItem.Enabled then
+  if FPushItem.Enabled and OfferHeld then
     StartRemote(rkPush);
+end;
+
+{ The Pull the banner after a commit offers: as Repository > Pull, on
+  the checkout it was offered for. }
+procedure TRepoFrame.CommitPullClick(Sender: TObject);
+begin
+  if OfferHeld then
+    MenuPullClick(Sender);
 end;
 
 { The header in the other sections' palette, the note in a box tinted
@@ -234,6 +365,8 @@ begin
   P := Palette;
   FCommitHeader.SetColors(P.Shade, P.Text, P.Dim, P.Raised, P.Line);
   FCommitHeader.ActionColor := P.Accent;
+  FCommitHeader.ConfirmColor := P.Added;
+  FCommitButton.SetColors(P.Shade, P.Accent, P.Text, P.Dim);
   if FDark then
     FCommitNote.Font.Color := RGBToColor(200, 200, 200)
   else
@@ -241,6 +374,7 @@ begin
   FCommitNote.LinkColor := P.Accent;
   FCommitNote.SetColors(P.NoteInfo, P.NoteInfoLine, P.NoteError, P.NoteErrorLine);
   FCommitNote.GlyphColor := P.Dim;
+  FComposeButton.SetColors(P.Shade, P.Accent, P.Text, P.Dim);
   UpdateCommitOptions;
   FBisectNote.Font.Color := FCommitNote.Font.Color;
   FBisectNote.SetColors(P.NoteInfo, P.NoteInfoLine, P.NoteError, P.NoteErrorLine);
@@ -304,8 +438,16 @@ begin
   Result := (FRepo.Root <> '') and (FRepo.Base = '') and not ContinueMode;
 end;
 
-{ Whether FStats[AIndex] is chosen: as flipped, else unless git does
-  not track it yet. }
+{ Whether FStats[AIndex] is chosen when the user has not flipped it:
+  unless git does not track it yet, or it is a submodule a pull left
+  behind, whose commit would move it back to the commit before. }
+function TRepoFrame.CommitChosenByDefault(AIndex: integer): boolean;
+begin
+  Result := (FStats[AIndex].Kind <> ckUntracked) and
+    not SubmoduleLeftBehind(FStats[AIndex].Path);
+end;
+
+{ Whether FStats[AIndex] is chosen: as flipped, else by default. }
 function TRepoFrame.CommitChosen(AIndex: integer): boolean;
 var
   Path: string;
@@ -315,7 +457,7 @@ begin
     Exit(True);
   if FCommitOff.IndexOf(Path) >= 0 then
     Exit(False);
-  Result := FStats[AIndex].Kind <> ckUntracked;
+  Result := CommitChosenByDefault(AIndex);
 end;
 
 procedure TRepoFrame.SetCommitChosen(AIndex: integer; AValue: boolean);
@@ -330,7 +472,10 @@ begin
   i := FCommitOff.IndexOf(Path);
   if i >= 0 then
     FCommitOff.Delete(i);
-  if AValue = (FStats[AIndex].Kind <> ckUntracked) then
+  { A submodule's default changes as it is left behind or the user commits
+    in it: what the user set, alone or with all the others, is kept also
+    when it is the default now. }
+  if (AValue = CommitChosenByDefault(AIndex)) and (SubmoduleAt(Path) < 0) then
     Exit;
   if AValue then
     FCommitOn.Add(Path)
@@ -494,7 +639,7 @@ procedure TRepoFrame.UpdateCommitState;
 var
   Chosen, Total, i: integer;
   Whole, Continuing, Busy, Can, Idle, NoWork: boolean;
-  Note: string;
+  Note, Why: string;
 begin
   if FCommitPanel = nil then
     Exit;
@@ -533,10 +678,17 @@ begin
     FMergeMessage := '';
   end;
   Note := '';
+  { Why no commit can be made, for the button's hint. }
+  Why := '';
   Can := not Busy;
+  if FCommitJob <> nil then
+    Why := rsCommitRuns
+  else if Busy then
+    Why := rsCommitWaits;
   if FRepo.Base <> '' then
   begin
     Note := rsCommitNotHead;
+    Why := Note;
     Can := False;
   end
   else if FConflictFiles > 0 then
@@ -545,6 +697,7 @@ begin
       Note := rsCommitConflictOne
     else
       Note := Format(rsCommitConflicts, [FConflictFiles]);
+    Why := Note;
     Can := False;
   end
   else if Continuing then
@@ -564,6 +717,10 @@ begin
   begin
     if Total > 0 then
       Note := rsCommitNothing;
+    if Total > 0 then
+      Why := rsCommitNothing
+    else
+      Why := rsCommitNothingToDo;
     Can := False;
   end;
   { A rebase left behind by a checkout: a commit on this branch is fine,
@@ -581,7 +738,11 @@ begin
     not App.Settings.TickHintHidden then
     Note := rsCommitTickHint;
   if not Continuing and MessageBlank then
+  begin
     Can := False;
+    if Why = '' then
+      Why := rsCommitNeedsMessage;
+  end;
   { Nothing to commit and nothing under way: the section folds to its
     header, "Commit · no changes", and unfolds again as changes come,
     unless the user folded or unfolded it meanwhile (CommitHeaderToggle).
@@ -636,9 +797,24 @@ begin
     FCommitButton.Caption := rsCommitMergeButton
   else if FCommitAmend.Checked then
     FCommitButton.Caption := rsCommitAmendButton
+  else if CommitChoosing and not Whole and (Chosen = 1) then
+    FCommitButton.Caption := rsCommitOneFile
+  else if CommitChoosing and not Whole and (Chosen > 1) then
+    FCommitButton.Caption := Format(rsCommitFiles, [Chosen])
   else
     FCommitButton.Caption := rsCommitButton;
-  FCommitButton.Enabled := Can;
+  { "Commit" alone where "Commit 12 Files" has no room. }
+  if (FCommitButton.Caption = rsCommitOneFile) or
+    (FCommitButton.Caption = Format(rsCommitFiles, [Chosen])) then
+    FCommitButton.ShortCaption := rsCommitButton
+  else
+    FCommitButton.ShortCaption := '';
+  FCanCommit := Can;
+  FCommitButton.Ready := Can;
+  if Can then
+    FCommitButton.Hint := ''
+  else
+    FCommitButton.Hint := Why;
   { git keeps the message of a commit it carries on with. A fetch, pull
     or push leaves the message alone, so it can be written meanwhile;
     Amend waits, since a pull may move HEAD, whose message it reads. }
@@ -646,11 +822,17 @@ begin
   FCommitMemo.Enabled := not Continuing;
   FCommitAmend.Visible := FOperation = '';
   FCommitAmend.Enabled := not Busy;
+  FComposeButton.Visible := FOperation = '';
+  FComposeButton.Ready := CanCompose and (FChoosableCount > 0) and not FComposing and
+    ((FSplitJob = nil) or FComposeOpen);
   { A merge's commit takes them too, but there the chevron shows only
     with an option on; carrying on with a rebase or a cherry-pick does
     not commit through Commit. }
   FCommitOptions.Visible := not Continuing and ((FOperation = '') or FHasCommitOption);
   FCommitOptions.Enabled := not Busy;
+  { Amend's row goes with all that is in it. }
+  FCommitTopRow.Visible := FCommitAmend.Visible or FCommitOptions.Visible or
+    FSubjectCount.Visible;
   { A squash merge is no operation of git's, and is given up all the
     same: its conflicts leave no other way back. }
   FAbortButton.Visible := ((FOperation <> '') and (FOperation <> 'bisecting')) or
@@ -658,6 +840,11 @@ begin
   FAbortButton.Enabled := not Busy;
   FSkipButton.Visible := Continuing;
   FSkipButton.Enabled := not Busy;
+  { A gap before the button only with something at its left. }
+  if FAbortButton.Visible or FSkipButton.Visible then
+    FCommitButton.BorderSpacing.Left := 8
+  else
+    FCommitButton.BorderSpacing.Left := 0;
   UpdateMessageAction;
   FCommitNote.Text := Note;
   { The conflicts lead on to the first of them. }
@@ -728,8 +915,8 @@ begin
     BannerError(rsRepoConfigNotRead, FRepoConfig.Error);
 end;
 
-{ Reads .gittan/repo.toml again, from ApplySnapshot, and passes on what
-  changed: the subject's limits, sign-off's default and the template,
+{ Reads .gittan/repo.toml and the picture again, from ApplySnapshot, and
+  passes on what changed: the subject's limits, sign-off's default and the template,
   which an untouched field takes. The issue tracker and the protected
   branches are read where they are used. }
 procedure TRepoFrame.LoadRepoConfig;
@@ -742,6 +929,9 @@ begin
     FRepoConfig := EmptyRepoConfig
   else
     FRepoConfig := ReadRepoConfig(FRepo.Root);
+  { The picture in the status bar's tile, .gittan/icon.png: the same
+    bytes decode nothing again. }
+  FStatus.SetTileIcon(ReadRepoIcon(FRepo.Root));
   if FRepo.Root = '' then
     Exit;
   NoteRepoConfigError(Old.Error);
@@ -779,12 +969,15 @@ end;
 
 procedure TRepoFrame.CommitMemoChange(Sender: TObject);
 begin
-  UpdateCommitState;
   UpdateSubjectCount;
+  UpdateCommitState;
   {$IFDEF LCLCocoa}
   if FCommitMemo.HandleAllocated then
     ShowMemoPlaceholder(FCommitMemo.Handle, FCommitMemo.Lines.Text = '');
   {$ENDIF}
+  { The box follows the message's height (FitCommitPanel). }
+  if FCommitPanel.Visible and (CommitMemoWanted <> FMemoWanted) then
+    LayoutRepoFiles;
 end;
 
 procedure TRepoFrame.CommitMemoKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
@@ -792,16 +985,16 @@ begin
   if (Key = VK_RETURN) and (ssModifier in Shift) then
   begin
     Key := 0;
-    if FCommitButton.Enabled then
+    if FCanCommit then
       CommitButtonClick(Sender);
   end;
 end;
 
 { "⌄" alone, or the option that is on ("2 options" for both) before it
   in the accent, so a commit that would be signed off or skip the hooks
-  says so beside Amend. Without Amend beside it (a merge) a bare chevron
-  would say nothing, and a caption would not fit beside Abort and Commit
-  Merge: it shows only while an option is on (UpdateCommitState). }
+  says so in Amend's row. Without Amend in the row (a merge) a bare
+  chevron would have a row to itself and say nothing: it shows only
+  while an option is on (UpdateCommitState). }
 procedure TRepoFrame.UpdateCommitOptions;
 var
   Shown: string;
@@ -821,8 +1014,8 @@ begin
     Shown := rsSkipHooksShort;
     Inc(Count);
   end;
-  { One co-author by first name, "+Ada", while that fits beside Amend
-    and Commit; more, or a long name, as their count, "+2". }
+  { One co-author by first name, "+Ada", while that fits beside
+    Amend; more, or a long name, as their count, "+2". }
   if Length(FCoAuthors) = 1 then
   begin
     Shown := Trim(Copy(FCoAuthors[0], 1, Pos(' ', FCoAuthors[0] + ' ') - 1));
@@ -837,12 +1030,12 @@ begin
     Shown := Format(rsCoAuthorsShort, [Length(FCoAuthors)]);
     Inc(Count);
   end;
-  { Two would not fit beside Amend and Commit; the menu says which. }
+  { Two would not fit beside Amend; the menu says which. }
   if Count > 1 then
     Shown := Format(rsCommitOptionsCount, [Count]);
   FHasCommitOption := Shown <> '';
   if Shown = '' then
-    FCommitOptions.Caption := '⌄'
+    FCommitOptions.Caption := rsCommitMore + ' ⌄'
   else
     FCommitOptions.Caption := Shown + ' ⌄';
   if Shown = '' then
@@ -902,6 +1095,7 @@ end;
 procedure TRepoFrame.SkipHooksItemClick(Sender: TObject);
 begin
   FSkipHooks := not FSkipHooks;
+  FSkipHooksSet := True;
   UpdateCommitOptions;
 end;
 
@@ -933,6 +1127,7 @@ begin
     end;
   if not ChooseCoAuthors(FCoAuthors, Known) then
     Exit;
+  FCoAuthorsSet := True;
   for i := High(FCoAuthors) downto 0 do
     App.Settings.AddCoAuthor(FCoAuthors[i]);
   UpdateCommitOptions;
@@ -959,8 +1154,16 @@ begin
   UpdateCommitState;
 end;
 
+{ The button is clicked while no commit can be made too: its hint says
+  why, and without a message the click goes to the message field. }
 procedure TRepoFrame.CommitButtonClick(Sender: TObject);
 begin
+  if not FCanCommit then
+  begin
+    if MessageBlank and FCommitMemo.CanFocus then
+      FCommitMemo.SetFocus;
+    Exit;
+  end;
   if ContinueMode then
     ContinueOperationClick
   else
@@ -1071,42 +1274,187 @@ begin
   end;
 end;
 
+function TRepoFrame.CommitterLine: string;
+var
+  Where: string;
+  Committer: TGittanCommitter;
+begin
+  Committer := ReadCommitterSetup(FRepo.Root);
+  if (Committer.Name = '') or (Committer.Email = '') then
+    Exit(rsCommitterNone);
+  Where := '';
+  if Committer.Local then
+    Where := rsIdentityHintLocal;
+  if Committer.Sign then
+    Where := Where + Format(rsIdentityHintSigns, [SignFormatName(Committer.Format)]);
+  Result := Format(rsCommitterLine, [Committer.Name, Committer.Email, Where]);
+end;
+
+function TRepoFrame.ComposeWho: string;
+begin
+  EditIdentity;
+  Result := CommitterLine;
+end;
+
 procedure TRepoFrame.StartCommit;
 var
   Paths: TStringList;
   Parts: TGittanCommitParts;
   Options: TGittanCommitOptions;
-  Err: string;
+  Err, Msg, Stale: string;
+  Planned, Skip, Sign, Retried: boolean;
+  Co: TStringArray;
+  Held: TStringList;
 begin
-  if (FCommitJob <> nil) or (FRemoteJob <> nil) or not FCommitButton.Enabled or
+  { Commit Again of a planned commit that failed is held to the plan
+    as the commit was: Commit All itself is over by then. It is made
+    with the Skip Hooks and co-authors it was made with, which the end
+    of Commit All took off the More menu; those there are left as they
+    are, also when it does not start. }
+  Planned := FComposing or FRetryPlanned;
+  if FRetryPlanned and not FComposing then
+  begin
+    Skip := FRetrySkipHooks;
+    Co := Copy(FRetryCoAuthors);
+  end
+  else if FComposing then
+  begin
+    { One of Commit All's: as they were when it was pressed. }
+    Skip := FComposeSkipHooks;
+    Co := Copy(FComposeCoAuthors);
+  end
+  else
+  begin
+    Skip := FSkipHooks;
+    Co := Copy(FCoAuthors);
+  end;
+  { Sign Off as the plan was approved with, for its commits and for
+    Commit Again of one that failed; the menu's for any other. }
+  Sign := FSignOff;
+  if FComposing then
+    Sign := FComposeSignOff
+  else if FRetryPlanned then
+    Sign := FRetrySignOff;
+  Retried := FRetryPlanned and not FComposing;
+  FRetryPlanned := False;
+  if (FCommitJob <> nil) or (FRemoteJob <> nil) or not FCanCommit or
     not EnsureIdentity then
     Exit;
+  { The message is read once, before the questions below: a Write Commit
+    Message that ends while one is open would put another in the memo,
+    and the commit would go with a text the user did not see. }
+  Msg := FCommitMemo.Text;
+  Held := nil;
   Paths := TStringList.Create;
   try
+    { A.txt is not a.txt to what looks a path up in the list. }
+    Paths.UseLocale := False;
+    Paths.CaseSensitive := True;
     ChosenCommitPaths(Paths);
     if not LockedCommitAsk(Paths, FCommitAmend.Checked) then
       Exit;
-    { The files with changes left out go in as their text without them
-      (see umain.leaveout.inc). }
-    if not CommitParts(Paths, Parts, Err) then
+    { One of Commit All's: not if its files changed since it was laid
+      out, or another branch was checked out, while the question above
+      was open. ComposeNext stops then. }
+    if Planned and not ComposeAsSeen(Paths) then
     begin
-      BannerError(rsCommitFailed, Err);
+      if not FComposing then
+        StatusNote(rsRetryStale, True);
+      Exit;
+    end;
+    { The files with changes left out go in as their text without them
+      (see umain.leaveout.inc). Those Show in Commit Section left out
+      are all still there, or the commit is not made: one edited since
+      would go in with its file under the plan's message. Said once, so
+      Commit again takes the file as the change view now shows it. A
+      refresh that dropped one from FLeftOut stops it the same way. }
+    Stale := '';
+    if not Planned then
+      Held := ShownHeld(Paths, Stale);
+    if Stale <> '' then
+    begin
+      DropShown(Stale);
+      Exit;
+    end;
+    if not CommitParts(Paths, Parts, Err, False, Held, @Stale) then
+    begin
+      if Stale <> '' then
+        DropShown(Stale)
+      else
+        BannerError(rsCommitFailed, Err);
       Exit;
     end;
     { An extension may stop the commit (commit.before). }
-    if ExtListens('commit.before') and not ExtFire('commit.before',
-      TJSONObject.Create(['message', WithCoAuthors(FCommitMemo.Text, FCoAuthors),
-      'paths', ListJson(Paths), 'amend', FCommitAmend.Checked])) then
-      Exit;
+    if ExtListens('commit.before') then
+    begin
+      if not ExtFire('commit.before',
+        TJSONObject.Create(['message', WithCoAuthors(Msg, Co),
+        'paths', ListJson(Paths), 'amend', FCommitAmend.Checked])) then
+        Exit;
+      { A listener may have shown an alert, which leaves the same time
+        for an edit as the question did: a file without changes left
+        out goes in as it is on disk. }
+      if Planned and not ComposeAsSeen(Paths) then
+      begin
+        if not FComposing then
+          StatusNote(rsRetryStale, True);
+        Exit;
+      end;
+      { So does one with changes left out: its text is read again, as
+        the check above found it, not as it was before the alert, and
+        what a refresh meanwhile dropped from FLeftOut is looked at
+        again. }
+      if not Planned then
+      begin
+        Held.Free;
+        Held := ShownHeld(Paths, Stale);
+        if Stale <> '' then
+        begin
+          DropShown(Stale);
+          Exit;
+        end;
+      end;
+      if not CommitParts(Paths, Parts, Err, False, Held, @Stale) then
+      begin
+        if Stale <> '' then
+          DropShown(Stale)
+        else
+          BannerError(rsCommitFailed, Err);
+        Exit;
+      end;
+    end;
     Options := [];
-    if FSignOff then
+    if Sign then
       Include(Options, coSignOff);
-    if FSkipHooks then
+    if Skip then
       Include(Options, coNoVerify);
-    FCommitJob := TGittanCommitJob.Create(FRepo.Root, WithCoAuthors(FCommitMemo.Text,
-      FCoAuthors), Paths, FCommitAmend.Checked, Parts, Options);
-    FCommitJob.Draft := FCommitMemo.Text;
+    { One of Commit All's takes its files alone: a merge begun since
+      it was laid out would make it a commit of the whole index. }
+    if Planned then
+      Include(Options, coNoOperation);
+    FCommitWhole := FRepo.Operation <> '';
+    FCommitJob := TGittanCommitJob.Create(FRepo.Root, WithCoAuthors(Msg, Co),
+      Paths, FCommitAmend.Checked, Parts, Options);
+    FCommitJob.Draft := Msg;
+    { Set with the job it is for, so a commit that did not start leaves
+      no Commit Again behind for the next job's end. }
+    FCommitRetried := Retried;
+    if Planned then
+      FPlannedCoAuthors := Copy(Co)
+    else
+      FPlannedCoAuthors := nil;
+    { And on the branch the plan was agreed to for, which the job asks
+      about itself as it starts. }
+    if Planned then
+    begin
+      FCommitJob.OnBranch := FComposeBranch;
+      FCommitJob.OnHead := FComposeHead;
+      { And with its files as ComposeAsSeen just found them, which the
+        job looks at again once it has read them. }
+      FCommitJob.Seen := Copy(FComposeChecked);
+    end;
   finally
+    Held.Free;
     Paths.Free;
   end;
   FCommitJob.OnDone := @CommitJobDone;
@@ -1198,7 +1546,7 @@ procedure TRepoFrame.CommitJobDone(Sender: TObject);
 var
   Job: TGittanCommitJob;
   Subject: string;
-  Amended, Fixup, Moved, Merges, HistoryChanged: boolean;
+  Amended, Fixup, Moved, Merges, HistoryChanged, Retried: boolean;
   Steps: TGittanRebaseSteps;
   i, k: integer;
 begin
@@ -1206,6 +1554,10 @@ begin
   if Job <> FCommitJob then
     Exit;
   FCommitJob := nil;
+  { For this job alone: a fixup or a move to a branch that ends later
+    is no Commit Again. }
+  Retried := FCommitRetried;
+  FCommitRetried := False;
   Fixup := Job = FFixupJob;
   FFixupJob := nil;
   MarkNews;
@@ -1216,6 +1568,21 @@ begin
     files. }
   Moved := Job.Branch <> '';
   Amended := FCommitAmend.Checked and not Moved;
+  { Not after a merge's commit, which wrote every file of the index:
+    one not chosen may be another in the new HEAD. }
+  if Job.Ok and not Moved and not Amended and not FCommitWhole then
+    CarryComposeMemos(Job.Id, Job.Parent);
+  { A failure's notice still open tells of a commit before this one:
+    its Commit Again would be made as that one was, planned or not.
+    So does one written but not as asked (Job.Id set, Job.Ok false, as
+    when the check after it fails): only a refusal that made no commit
+    keeps the notice. }
+  if (Job.Ok or (Job.Id <> '')) and FNoticeCommit then
+  begin
+    if FNotice.Visible and not FNotice.Busy then
+      FNotice.Close;
+    FNoticeCommit := False;
+  end;
   if Job.Ok then
   begin
     { The job's: the field may have been changed since. }
@@ -1226,12 +1593,30 @@ begin
     begin
       { commit.template may have changed since the repository opened. }
       FCommitTemplate := FRepo.CommitTemplate(FRepoConfig.Template);
-      FCommitMemo.Text := FCommitTemplate;
+      { Not a message Write Commit Message put in while a question of
+        StartCommit was open, after the commit had read its own. }
+      if (Job.Draft = '') or (FCommitMemo.Text = Job.Draft) then
+        FCommitMemo.Text := FCommitTemplate;
       FCommitAmend.Checked := False;
       FAmendMessage := '';
       FMergeMessage := '';
-      FSkipHooks := False;
-      FCoAuthors := nil;
+      { Skip Hooks and the co-authors are for one commit, or for every
+        commit of the plan that Commit All makes. Commit Again of a
+        planned commit was made with its own (FRetrySkipHooks,
+        FRetryCoAuthors): those of the More menu are left, but for the
+        plan's, which the failure of its first commit left on. }
+      if FComposing then
+      begin
+        if FComposeLeft = 0 then
+          ComposeOptionsBack;
+      end
+      else if Retried then
+        ComposeOptionsBack
+      else
+      begin
+        FSkipHooks := False;
+        FCoAuthors := nil;
+      end;
       UpdateCommitOptions;
     end;
     if Moved then
@@ -1244,12 +1629,15 @@ begin
         if k >= 0 then
           FCommitOff.Delete(k);
         FLeftOut.Clear(Job.Paths[i]);
+        ShownTouched(Job.Paths[i]);
       end
     else
     begin
       FCommitOn.Clear;
       FCommitOff.Clear;
       FLeftOut.ClearAll;
+      FShownPaths := nil;
+      FShownKept := nil;
     end;
   end
   else
@@ -1258,6 +1646,11 @@ begin
   begin
     if Job.Ok then
       ExtEmit('commit.after', TJSONObject.Create(['ok', True, 'error', '',
+        'id', Job.Id, 'amend', Amended]))
+    { One written but not as asked keeps its id; '?' is one git could
+      not name, said as none. }
+    else if Job.Id <> '?' then
+      ExtEmit('commit.after', TJSONObject.Create(['ok', False, 'error', Job.Error,
         'id', Job.Id, 'amend', Amended]))
     else
       ExtEmit('commit.after', TJSONObject.Create(['ok', False, 'error', Job.Error, 'id', '',
@@ -1271,12 +1664,24 @@ begin
   if Job.Ok and HistoryChanged and (FView = gvHistory) and not IsChangedPath(FHistoryPath) then
     ShowSummary;
   UpdateCommitState;
+  { A commit of the user's that left nothing to commit gets a check
+    mark after "no changes" for a moment; a tree made clean another way
+    (a refresh, a checkout, a stash) gets none, and neither does one
+    whose status could not be read after it (FStatsOk), whose "no
+    changes" only says that nothing was read. }
+  if Job.Ok and not Moved and not Fixup and FStatsOk and
+    (FCommitHeader.Detail = rsCommitNoChanges) then
+    FCommitHeader.Confirm;
   UpdateRemoteItems;
   { Commit Again in the notice would commit here, not move. }
   if not Job.Ok and Moved then
     BannerError(rsToBranchMoveFailed, Job.Error)
+  { A commit made but not as asked (a merge begun meanwhile went into
+    it): nothing to commit again. }
+  else if not Job.Ok and (Job.Id <> '') then
+    BannerError(rsCommitFailed, Job.Error)
   else if not Job.Ok then
-    ShowCommitFailure(Job.Error)
+    ShowCommitFailure(Job.Error, coNoOperation in Job.Options)
   else if Moved then
     MoveToBranchDone(Job)
   else if Fixup then
@@ -1293,31 +1698,14 @@ begin
     else
       StatusNote(Format(rsCommitted, [Copy(Job.Id, 1, 7), Job.Message]));
   end
-  { A branch that can be pushed as it is (it has an upstream and is not
-    behind it, so an amended pushed commit is left to Force Push) is
-    offered the push in a banner, one behind it the pull; otherwise the
-    status bar says it. }
-  else if not Amended and FHasUpstream and (FAhead > 0) and (FBehind = 0) and
-    FPushItem.Enabled then
-  begin
-    FStatus.ShowMessage('', stNormal, 0);
-    FBanner.AddAction(Format(rsCommittedTitle, [Copy(Job.Id, 1, 7)]), Subject,
-      bkSuccess, BannerActionSeconds, rsPushAction, @CommitPushClick);
-  end
-  { Behind the upstream a push would be refused: the banner offers the
-    pull first, through Repository > Pull, which asks how to bring the
-    commits in (and about a rewritten branch). }
-  else if not Amended and FHasUpstream and (FBehind > 0) and FPullItem.Enabled then
-  begin
-    FStatus.ShowMessage('', stNormal, 0);
-    if FBehind = 1 then
-      Subject := Format(rsCommittedBehindOne, [Subject, FRepo.Upstream(FBranch)])
-    else
-      Subject := Format(rsCommittedBehind, [Subject, FBehind, FRepo.Upstream(FBranch)]);
-    FBanner.AddAction(Format(rsCommittedTitle, [Copy(Job.Id, 1, 7)]), Subject,
-      bkSuccess, BannerActionSeconds, rsPullAction, @MenuPullClick);
-  end
-  else
+  { One of those Commit All makes: the status bar says it, and once
+    the plan is made ComposeEnd offers the push or pull for the last
+    one, as Push and Pull are dimmed while Commit All runs. }
+  else if FComposing then
+    StatusNote(Format(rsCommitted, [Copy(Job.Id, 1, 7), Subject]))
+  { Otherwise the banner offers the push or pull (OfferCommitRemote), or
+    the status bar says it. }
+  else if Amended or not OfferCommitRemote(Job.Id, Subject) then
     StatusNote(Format(rsCommitted, [Copy(Job.Id, 1, 7), Subject]));
   if Job.Ok and (Job.Note <> '') then
     BannerError(rsCommitIndexStale, Job.Note);
@@ -1325,19 +1713,64 @@ begin
     for this commit; last, so its busy note is not written over. One
     that waits goes with a commit that failed, also when the background
     fetch still runs: a push would go without the commit, and its end
-    close the notice that says why. }
+    close the notice that says why. One of Commit All's, the last one
+    too, leaves it waiting for ComposeEnd: that runs it once the plan is
+    made, or drops it when the plan stops short, which it may still do
+    after its last commit (a status not read). }
   if FPendingRemote and not Job.Ok then
   begin
-    FPendingRemote := False;
+    DropPendingRemote;
     StatusNote(rsWaitingDropped, True);
   end
-  else if FPendingRemote and (FAutoFetchJob = nil) then
+  else if FPendingRemote and (FAutoFetchJob = nil) and not FComposing then
     RunPendingRemote;
+  { Commit All goes on with the plan's next commit, once this one's
+    events are done with. }
+  if FComposing then
+    if Job.Ok and not Moved and not Fixup then
+    begin
+      Inc(FComposeMade);
+      { HEAD moved with the plan's own commit, not from outside. }
+      FComposeHead := Job.Id;
+      FComposeSubject := Subject;
+      Application.QueueAsyncCall(@ComposeNextAsync, 0);
+    end
+    else
+    begin
+      { A commit that failed ends Commit All, with the options that were
+        kept for the commits after it. Commit Again makes it with those
+        it was made with (FRetrySkipHooks, FRetryCoAuthors): those
+        StartCommit gave it, not the More menu's, which stays enabled
+        while it runs. }
+      FComposing := False;
+      FComposeAgreed := nil;
+      { No ComposeEnd follows to run it: the plan stopped short. }
+      if FPendingRemote then
+      begin
+        DropPendingRemote;
+        StatusNote(rsComposeWaitingDropped, True);
+      end;
+      FRetrySkipHooks := coNoVerify in Job.Options;
+      FRetrySignOff := coSignOff in Job.Options;
+      FRetryCoAuthors := Copy(FPlannedCoAuthors);
+      if FComposeMade > 0 then
+      begin
+        ComposeOptionsBack;
+        UpdateCommitOptions;
+      end;
+      { Compose... and the menu items were dimmed for Commit All, and
+        UpdateCommitState ran above while FComposing still held; so
+        were Fetch, Pull and Push. }
+      UpdateSplitItem;
+      UpdateRemoteItems;
+    end;
 end;
 
-procedure TRepoFrame.ShowCommitFailure(const AError: string);
+procedure TRepoFrame.ShowCommitFailure(const AError: string; APlanned: boolean);
 begin
   FNoticeCommit := True;
+  FRetryNone := False;
+  FNoticePlanned := APlanned;
   FStatus.ShowMessage(rsCommitFailed, stBad, StatusErrorSeconds);
   FNotice.DetailFont.Assign(Edit.Font);
   FNotice.Popup(rsCommitFailed, AError, False, nkBad);
@@ -1384,9 +1817,11 @@ begin
     FCommitJob.OnDone := @DroppedCommitDone;
     FDroppedCommits.Add(FCommitJob);
   end;
-  { Freed now or later: a job made at its address is no fixup. }
+  { Freed now or later: a job made at its address is no fixup, and the
+    next job is no Commit Again. }
   if FFixupJob = FCommitJob then
     FFixupJob := nil;
+  FCommitRetried := False;
   FCommitJob := nil;
 end;
 

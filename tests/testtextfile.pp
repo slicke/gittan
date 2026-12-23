@@ -15,6 +15,8 @@ type
   TTextFileTest = class(TTestCase)
   published
     procedure TestReadFileBytes;
+    procedure TestIsRegularFile;
+    procedure TestReadPlainFileBytes;
     procedure TestSplitLf;
     procedure TestBareLine;
     procedure TestNextLine;
@@ -22,6 +24,8 @@ type
     procedure TestJsonTooDeep;
     procedure TestGetJSONLimited;
     procedure TestUtf8Clean;
+    procedure TestDecodeWideText;
+    procedure TestControlPictures;
     procedure TestTomlTooDeep;
     procedure TestXmlTooDeep;
     procedure TestWriteThroughLink;
@@ -32,6 +36,7 @@ implementation
 
 procedure TTextFileTest.TestReadFileBytes;
 var
+  i: integer;
   Path: string;
   F: TFileStream;
   Data: RawByteString;
@@ -46,11 +51,97 @@ begin
   end;
   try
     AssertEquals(Data, ReadFileBytes(Path));
+    { Larger than one read of the stream: every byte back, in order. }
+    SetLength(Data, 3 * 1024 * 1024 + 7);
+    for i := 1 to Length(Data) do
+      Data[i] := Chr((i * 7 + i div 251) and $FF);
+    F := TFileStream.Create(Path, fmCreate);
+    try
+      F.WriteBuffer(Data[1], Length(Data));
+    finally
+      F.Free;
+    end;
+    AssertTrue('large file read back exactly', Data = ReadFileBytes(Path));
     F := TFileStream.Create(Path, fmCreate);
     F.Free;
     AssertEquals('', ReadFileBytes(Path));
   finally
     DeleteFile(Path);
+  end;
+end;
+
+{ A plain file up to the limit, through a link too; nothing larger,
+  no folder, nothing missing, and on Unix a FIFO with no writer passed
+  over without waiting. }
+procedure TTextFileTest.TestReadPlainFileBytes;
+var
+  Dir, Path: string;
+  Bytes: RawByteString;
+begin
+  Dir := IncludeTrailingPathDelimiter(GetTempDir) + 'gittan-plainread-' +
+    IntToStr(GetProcessID) + PathDelim;
+  RemoveTree(Dir);
+  ForceDirectories(Dir);
+  try
+    Path := Dir + 'a.txt';
+    AssertFalse('missing', ReadPlainFileBytes(Path, 100, Bytes));
+    AssertEquals('', Bytes);
+    AssertFalse('a folder', ReadPlainFileBytes(Dir, 100, Bytes));
+    WriteFileReplacing(Path, 'a'#0'b'#13#10);
+    AssertTrue(ReadPlainFileBytes(Path, 100, Bytes));
+    AssertEquals('a'#0'b'#13#10, Bytes);
+    AssertTrue('at the limit', ReadPlainFileBytes(Path, 5, Bytes));
+    AssertFalse('over the limit', ReadPlainFileBytes(Path, 4, Bytes));
+    AssertEquals('', Bytes);
+    WriteFileReplacing(Path, '');
+    AssertTrue('empty', ReadPlainFileBytes(Path, 0, Bytes));
+    AssertEquals('', Bytes);
+    {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}
+    WriteFileReplacing(Path, 'linked');
+    AssertEquals(0, FpSymlink(PChar(Path), PChar(Dir + 'link')));
+    AssertTrue('through a link', ReadPlainFileBytes(Dir + 'link', 100, Bytes));
+    AssertEquals('linked', Bytes);
+    AssertEquals(0, FpMkFifo(Dir + 'fifo', &600));
+    AssertFalse('a FIFO', ReadPlainFileBytes(Dir + 'fifo', 100, Bytes));
+    AssertEquals(0, FpSymlink(PChar(Dir + 'fifo'), PChar(Dir + 'tofifo')));
+    AssertFalse('a link to a FIFO', ReadPlainFileBytes(Dir + 'tofifo', 100, Bytes));
+    {$IFDEF LINUX}
+    { Its size is 0. }
+    AssertTrue('of /proc', ReadPlainFileBytes('/proc/version', 4096, Bytes));
+    AssertEquals('Linux', Copy(Bytes, 1, 5));
+    AssertFalse('over the limit', ReadPlainFileBytes('/proc/version', 4, Bytes));
+    AssertEquals('', Bytes);
+    {$ENDIF}
+    {$ENDIF}
+  finally
+    RemoveTree(Dir);
+  end;
+end;
+
+{ A plain file, through a link too; no folder, nothing missing, and on
+  Unix no FIFO. }
+procedure TTextFileTest.TestIsRegularFile;
+var
+  Path: string;
+begin
+  Path := GetTempFileName;
+  AssertFalse('missing', IsRegularFile(Path));
+  AssertFalse('a folder', IsRegularFile(GetTempDir));
+  WriteFileReplacing(Path, 'x');
+  try
+    AssertTrue(IsRegularFile(Path));
+    {$IFDEF UNIX}
+    AssertEquals(0, fpSymlink(PChar(Path), PChar(Path + '.link')));
+    AssertTrue('through a link', IsRegularFile(Path + '.link'));
+    AssertEquals(0, FpMkFifo(Path + '.fifo', &600));
+    AssertFalse('a FIFO', IsRegularFile(Path + '.fifo'));
+    {$ENDIF}
+  finally
+    DeleteFile(Path);
+    {$IFDEF UNIX}
+    DeleteFile(Path + '.link');
+    DeleteFile(Path + '.fifo');
+    {$ENDIF}
   end;
 end;
 
@@ -151,6 +242,96 @@ begin
   AssertEquals(Bad + 'a', Utf8Clean(#$FF'a'));
 end;
 
+{ ASCII as UTF-16LE, without a mark. }
+function Le16(const S: string): RawByteString;
+var
+  i: integer;
+begin
+  Result := '';
+  for i := 1 to Length(S) do
+    Result := Result + S[i] + #0;
+end;
+
+procedure TTextFileTest.TestDecodeWideText;
+var
+  Text: RawByteString;
+  Enc: string;
+  Ints: RawByteString;
+  i: integer;
+begin
+  AssertFalse('empty', DecodeWideText('', Text, Enc));
+  AssertEquals('', Enc);
+  AssertTrue(DecodeWideText(#$FF#$FE + Le16('ab'#13#10), Text, Enc));
+  AssertEquals('UTF-16LE', Enc);
+  AssertEquals('the mark is left out', 'ab'#13#10, Text);
+  AssertTrue(DecodeWideText(#$FE#$FF#0'a'#$00#$E4, Text, Enc));
+  AssertEquals('UTF-16BE', Enc);
+  AssertEquals('a'#$C3#$A4, Text);
+  AssertTrue(DecodeWideText(#$FF#$FE#0#0'a'#0#0#0#0#$F6#1#0, Text, Enc));
+  AssertEquals('UTF-32LE', Enc);
+  AssertEquals('past the BMP', 'a'#$F0#$9F#$98#$80, Text);
+  AssertTrue(DecodeWideText(#0#0#$FE#$FF#0#0#0'z', Text, Enc));
+  AssertEquals('UTF-32BE', Enc);
+  AssertEquals('z', Text);
+  { A pair: U+1F600 as D83D DE00. }
+  AssertTrue(DecodeWideText(#$FF#$FE#$3D#$D8#$00#$DE, Text, Enc));
+  AssertEquals(#$F0#$9F#$98#$80, Text);
+  AssertTrue(DecodeWideText(#$FF#$FE#$3D#$D8'a'#0, Text, Enc));
+  AssertEquals('a lone surrogate', #$EF#$BF#$BD'a', Text);
+  AssertTrue(DecodeWideText(#$FF#$FE'a'#0'b', Text, Enc));
+  AssertEquals('a byte left over', 'a'#$EF#$BF#$BD, Text);
+  { Without a mark. }
+  AssertTrue(DecodeWideText(Le16('hello, world'#10), Text, Enc));
+  AssertEquals('UTF-16LE', Enc);
+  AssertEquals('hello, world'#10, Text);
+  { The DE00 of a pair has its zero in the other half. }
+  AssertTrue(DecodeWideText(Le16('hello ') + #$3D#$D8#$00#$DE + Le16(#10), Text, Enc));
+  AssertEquals('UTF-16LE', Enc);
+  AssertEquals('hello '#$F0#$9F#$98#$80#10, Text);
+  AssertTrue(DecodeWideText(#0'h'#0'i'#0'!'#$D8#$3D#$DE#$00, Text, Enc));
+  AssertEquals('UTF-16BE', Enc);
+  AssertEquals('hi!'#$F0#$9F#$98#$80, Text);
+  AssertTrue(DecodeWideText(#0'h'#0'i', Text, Enc));
+  AssertEquals('UTF-16BE', Enc);
+  AssertEquals('hi', Text);
+  AssertTrue(DecodeWideText('h'#0#0#0'i'#0#0#0, Text, Enc));
+  AssertEquals('UTF-32LE', Enc);
+  AssertEquals('hi', Text);
+  { As UTF-32 both would be U+A0061, where no character is. }
+  AssertTrue(DecodeWideText(Le16('a'#10), Text, Enc));
+  AssertEquals('UTF-16LE', Enc);
+  AssertEquals('a'#10, Text);
+  AssertTrue(DecodeWideText(#0#10#0'a', Text, Enc));
+  AssertEquals('UTF-16BE', Enc);
+  AssertEquals(#10'a', Text);
+  AssertTrue(DecodeWideText(#0#1#4#0, Text, Enc));
+  AssertEquals('of both orders the one with a character', 'UTF-32BE', Enc);
+  AssertEquals('U+10400', #$F0#$90#$90#$80, Text);
+  AssertFalse('a NUL character', DecodeWideText(Le16('ab') + #0#0 + Le16('cd'), Text, Enc));
+  AssertFalse('odd length', DecodeWideText(Le16('ab') + 'c', Text, Enc));
+  AssertFalse('plain ASCII', DecodeWideText('hello', Text, Enc));
+  AssertFalse('a PNG', DecodeWideText(#$89'PNG'#13#10#$1A#10#0#0#0#13'IHDR', Text, Enc));
+  { Small numbers as 32-bit integers have the zeros of UTF-32, but are
+    control characters. }
+  Ints := '';
+  for i := 1 to 50 do
+    Ints := Ints + Chr(i mod 7) + #0#0#0;
+  AssertFalse('small numbers', DecodeWideText(Ints, Text, Enc));
+  { As UTF-32 each is U+0080, a control character. }
+  AssertFalse('numbers of 128', DecodeWideText(DupeString(#$80#0#0#0, 64), Text, Enc));
+  AssertEquals('', Text);
+  AssertEquals('', Enc);
+end;
+
+procedure TTextFileTest.TestControlPictures;
+begin
+  AssertEquals('', ControlPictures(''));
+  AssertEquals('a'#9'b'#13#10, ControlPictures('a'#9'b'#13#10));
+  AssertEquals('x'#$E2#$90#$80'y', ControlPictures('x'#0'y'));
+  AssertEquals(#$E2#$90#$9B#$E2#$90#$A1, ControlPictures(#27#127));
+  AssertEquals('ä', ControlPictures('ä'));
+end;
+
 procedure TTextFileTest.TestJsonTooDeep;
 begin
   AssertFalse(JsonTooDeep('{"a": [1, {"b": [2]}]}'));
@@ -170,6 +351,20 @@ begin
     JsonTooDeep('[''' + StringOfChar('[', 500) + ''']'));
   AssertTrue('a single quote in a string',
     JsonTooDeep('["''", ' + StringOfChar('[', 500)));
+  { For a parser that reads comments, a bracket in one is none: a
+    closer there does not take a level back, and openers there are no
+    levels. }
+  AssertFalse('comments are text to a strict parser',
+    JsonTooDeep('{"a":' + DupeString('/*]*/[', 500) + '0', False));
+  AssertTrue('a closer in a comment',
+    JsonTooDeep('{"a":' + DupeString('/*]*/[', 500) + '0', True));
+  AssertTrue('a closer in a line comment',
+    JsonTooDeep('{"a":' + DupeString('//]'#10'[', 500) + '0', True));
+  AssertFalse('openers in comments', JsonTooDeep('[1 /* ' + StringOfChar('[', 500) +
+    ' */, 2 // ' + StringOfChar('{', 500) + #10']', True));
+  AssertTrue('a comment left open hides nothing before it',
+    JsonTooDeep(StringOfChar('[', 500) + '/*', True));
+  AssertFalse('a slash in a string', JsonTooDeep('["//", "/*", [1]]', True));
 end;
 
 procedure TTextFileTest.TestTomlTooDeep;

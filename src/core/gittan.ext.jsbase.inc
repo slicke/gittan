@@ -322,7 +322,8 @@ begin
       if error_msg = '' then
         error_msg := '[a reason that cannot be shown]';
     end;
-    eng.NoteRejection(JSValueId(promise^), string(error_msg));
+    eng.NoteRejection(JSValueId(promise^), eng.WithUnaskedHint(ctx, string(error_msg)),
+      eng.ExtensionNameForContext(ctx));
   except
     // Swallowing is the only option here: the tracker returns void, so there is
     // no way to hand the failure back to JavaScript.
@@ -334,12 +335,12 @@ end;
 {** Whether ctx may still set things up: the engine's own context, or an
   extension's that is loaded. A dropped one (its script threw as it
   loaded) can still run a promise reaction it queued, since a queued job
-  keeps its context alive; what that reaction registers would outlive
+  keeps its context alive, and so can one whose drop waits for what it
+  began on the disk; what that reaction registers would outlive
   the drop, and a failed load must run nothing. }
 function ContextAccepts(Engine: TGittanExtEngine; ctx: JSContext): boolean;
 begin
-  Result := (Engine <> nil) and ((ctx = Engine.FContext) or
-    (Engine.GenerationForContext(ctx) > 0));
+  Result := (Engine <> nil) and ((ctx = Engine.FContext) or Engine.ContextLive(ctx));
 end;
 
 {**

@@ -55,6 +55,9 @@ type
   {** The files and lines of a repository, or of a change, per category. }
   TGittanComposition = array[TGittanFileCategory] of TGittanCategoryCount;
 
+  {** Commits per week, the oldest week first. }
+  TGittanWeekCounts = array of integer;
+
   {** The facts of a repository. Ok is false when git failed, with the
     message in Error; what was read before the failure is kept. The
     dates are universal time. }
@@ -64,6 +67,20 @@ type
     Branch, Upstream: string;
     Commits, LocalBranches, RemoteBranches, Tags, Files, Submodules, Authors: integer;
     FirstCommit, LastCommit: TDateTime;
+    {** The commits of HEAD made in the last seven days. }
+    WeekCommits: integer;
+    {** HEAD's commits per week, from Monday in local time, up to and
+      with the week the facts were read in: the last MaxActivityWeeks,
+      fewer (at least MinActivityWeeks) for a younger repository; empty
+      without a commit. FirstWeek is the Monday of the first one. }
+    Weeks: TGittanWeekCounts;
+    FirstWeek: TDateTime;
+    {** The local branches whose commits are all in MergedInto (the
+      remote's default branch, else a local main or master), without the
+      one checked out and the default branch's own; MergedInto is ''
+      when there is no such branch. A squashed branch does not count. }
+    MergedBranches: integer;
+    MergedInto: string;
     {** The size of the objects, loose and packed, in KiB. }
     SizeKiB: int64;
     Remotes: TGittanRemotes;
@@ -75,6 +92,20 @@ type
       counts as a file with no lines. }
     Composition: TGittanComposition;
   end;
+
+const
+  MaxActivityWeeks = 26;
+  MinActivityWeeks = 12;
+
+{** The commits per week from AOutput, a unix time a line (`git log
+  --format=%ct`), in the ACount weeks from the Monday AFirstWeek, local
+  time; those outside them are left out. }
+function CountWeeks(const AOutput: string; AFirstWeek: TDateTime;
+  ACount: integer): TGittanWeekCounts;
+
+{** The commits in AOutput, as CountWeeks reads it, made at the unix time
+  ASince or later. }
+function CountSince(const AOutput: string; ASince: int64): integer;
 
 {** The remotes from `git remote -v`: one per name, with its fetch URL
   and its push URL, the first of each when there are more. }
@@ -883,14 +914,59 @@ begin
     Result := FormatFloat('0.00', Value, Settings) + ' ' + Units[i];
 end;
 
+function CountWeeks(const AOutput: string; AFirstWeek: TDateTime;
+  ACount: integer): TGittanWeekCounts;
+var
+  Lines: TStringList;
+  Seconds: int64;
+  i, Day: integer;
+begin
+  Result := nil;
+  SetLength(Result, ACount);
+  Lines := TStringList.Create;
+  try
+    Lines.Text := AOutput;
+    for i := 0 to Lines.Count - 1 do
+      if TryStrToInt64(Trim(Lines[i]), Seconds) then
+      begin
+        Day := Trunc(UniversalTimeToLocal(UnixToDateTime(Seconds))) - Trunc(AFirstWeek);
+        if (Day >= 0) and (Day div 7 < ACount) then
+          Inc(Result[Day div 7]);
+      end;
+  finally
+    Lines.Free;
+  end;
+end;
+
+function CountSince(const AOutput: string; ASince: int64): integer;
+var
+  Lines: TStringList;
+  Seconds: int64;
+  i: integer;
+begin
+  Result := 0;
+  Lines := TStringList.Create;
+  try
+    Lines.Text := AOutput;
+    for i := 0 to Lines.Count - 1 do
+      if TryStrToInt64(Trim(Lines[i]), Seconds) and (Seconds >= ASince) then
+        Inc(Result);
+  finally
+    Lines.Free;
+  end;
+end;
+
 function GatherRepoInfo(const ARoot: string; AMaxContributors, AMaxTags: integer): TGittanRepoInfo;
 var
+  ThisWeek: TDateTime;
+  WeekCount: integer;
   Info: TGittanRepoInfo;
   Repo: TGittanRepo;
   Output, Err, Line, Counts, Head, HeadCounts, Numstat, Flags: string;
   Cat: TGittanFileCategory;
   Seconds: int64;
   Lines, Recount: TStringList;
+  MergedRef, Remote, DefaultName: string;
 
   { Runs git at the root; a failure is kept as the error, the first one. }
   function Run(const AArgs: array of string): boolean;
@@ -917,6 +993,27 @@ begin
     Info.Branch := Repo.Branch;
     if Info.Branch <> '' then
       Info.Upstream := Repo.Upstream(Info.Branch);
+    { What a branch is merged into: the full ref, as a tag may have the
+      same short name. }
+    MergedRef := '';
+    DefaultName := '';
+    Info.MergedInto := Repo.DefaultBranch;
+    if Info.MergedInto <> '' then
+    begin
+      MergedRef := 'refs/remotes/' + Info.MergedInto;
+      if not Repo.SplitRemoteRef(Info.MergedInto, Remote, DefaultName) then
+        DefaultName := '';
+    end
+    else
+    begin
+      if Repo.HasCommit('refs/heads/main') then
+        DefaultName := 'main'
+      else if Repo.HasCommit('refs/heads/master') then
+        DefaultName := 'master';
+      Info.MergedInto := DefaultName;
+      if DefaultName <> '' then
+        MergedRef := 'refs/heads/' + DefaultName;
+    end;
   finally
     Repo.Free;
   end;
@@ -943,11 +1040,40 @@ begin
     if Run(['log', '-1', '--format=%ct', 'HEAD']) then
       if TryStrToInt64(Trim(Output), Seconds) then
         Info.LastCommit := UnixToDateTime(Seconds);
+    ThisWeek := StartOfTheWeek(Now);
+    WeekCount := MaxActivityWeeks;
+    if Info.FirstCommit > 0 then
+      WeekCount := EnsureRange((Trunc(ThisWeek) -
+        Trunc(StartOfTheWeek(UniversalTimeToLocal(Info.FirstCommit)))) div 7 + 1,
+        MinActivityWeeks, MaxActivityWeeks);
+    Info.FirstWeek := ThisWeek - 7 * (WeekCount - 1);
+    { Every commit's time, filtered here: --since does not go past a
+      commit with an older date to the newer ones under it, and
+      --since-as-filter came in git 2.37. }
+    if Run(['log', '--format=%ct', 'HEAD']) then
+    begin
+      Info.WeekCommits := CountSince(Output, DateTimeToUnix(Now, False) - 7 * SecsPerDay);
+      Info.Weeks := CountWeeks(Output, Info.FirstWeek, WeekCount);
+    end;
     if Run(['shortlog', '-sn', 'HEAD']) then
       Info.Contributors := ParseShortlog(Output, AMaxContributors, Info.Authors);
   end;
   if Run(['for-each-ref', '--format=%(refname)', 'refs/heads']) then
     Info.LocalBranches := CountLines(Output);
+  if (MergedRef <> '') and RunGitIn(ARoot, ['for-each-ref', '--format=%(refname)',
+    '--merged=' + MergedRef, 'refs/heads'], Output, Err) then
+  begin
+    Lines := TStringList.Create;
+    try
+      Lines.Text := Output;
+      for Line in Lines do
+        if (Line <> '') and (Line <> 'refs/heads/' + Info.Branch) and
+          (Line <> 'refs/heads/' + DefaultName) then
+          Inc(Info.MergedBranches);
+    finally
+      Lines.Free;
+    end;
+  end;
   if Run(['for-each-ref', '--format=%(refname)', 'refs/remotes']) then
   begin
     { origin/HEAD is a pointer, not a branch. }

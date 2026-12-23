@@ -42,7 +42,10 @@ begin
   FBlameOld := nil;
   FBlameNew := nil;
   NoteNewFile;
-  if FBlameOn and (FView = gvChanges) and (FCurrentPath <> '') and not NewFileUncommitted then
+  { A binary file shown as text has lines git's blame does not split
+    it into. }
+  if FBlameOn and (FView = gvChanges) and (FCurrentPath <> '') and (FDecoded = '') and
+    not NewFileUncommitted then
   begin
     FRepo.DiffSides(OldRef, NewRef);
     i := FBlameCache.IndexOf(BlameKey(OldRef, FCurrentPath));
@@ -179,7 +182,9 @@ begin
   AbandonHistoryJob;
   AbandonTimelapseJob;
   AbandonChangeJob;
+  AbandonLastCommits;
   AbandonSignJob;
+  AbandonSearchJob;
   if FTrustJob <> nil then
   begin
     FTrustJob.Stop(False);
@@ -253,7 +258,8 @@ end;
 { The band's width is in pixels of the editor's font at its zoom, and
   the editor keeps it as set (its own bands are resized from their
   options at every paint). A change of width moves the text, so the
-  wrap info is rebuilt. }
+  wrap info is rebuilt. A decoded file is not blamed (StartBlame), and
+  has no band. }
 procedure TRepoFrame.SetBlameBand(AEd: TATSynEdit);
 var
   Band, W: integer;
@@ -262,7 +268,7 @@ begin
   Band := AEd.Gutter.FindIndexByTag(gutterTagBlame);
   if Band < 0 then
     Exit;
-  Shown := FBlameOn and (FView in [gvChanges, gvHistory]);
+  Shown := FBlameOn and ((FView = gvHistory) or ((FView = gvChanges) and (FDecoded = '')));
   W := (FBlameCols + BlameAgeCols + 4) * EditorCharWidth(AEd);
   if (AEd.Gutter[Band].Visible <> Shown) or (AEd.Gutter[Band].Size <> W) then
   begin
@@ -512,11 +518,3 @@ begin
   SetBase(Range);
 end;
 
-{ The hand over a cell that can be clicked, set from the message loop so
-  it lands after the editor's own cursor update (see EditMouseMove). }
-procedure TRepoFrame.HandCursorAsync(Data: PtrInt);
-begin
-  if ((FHoverBlame <> '') and (TATSynEdit(Data) = FHoverEd)) or
-    ((FHotGapRow >= 0) and (FHotGapChip <> gapPartHeading) and (TATSynEdit(Data) = FHotGapEd)) then
-    TATSynEdit(Data).Cursor := crHandPoint;
-end;

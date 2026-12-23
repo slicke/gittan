@@ -26,10 +26,16 @@ type
     procedure TestMapLineChanged;
     procedure TestMapLineRemoved;
     procedure TestReviewAge;
+    procedure TestAuthorTile;
     procedure TestRelativeAge;
     procedure TestCommentMarkdown;
     procedure TestCommentMarkdownCode;
     procedure TestCommentParts;
+    procedure TestCommentBadge;
+    procedure TestSplitQuotes;
+    procedure TestQuotedCode;
+    procedure TestQuoteInList;
+    procedure TestLinkDefinitions;
     procedure TestLinkFilePaths;
     procedure TestLinkFilePathsLeftAlone;
     procedure TestTameMarkdown;
@@ -170,6 +176,9 @@ end;
 procedure TReviewsTest.TestMapLineWithoutDiff;
 begin
   AssertEquals(7, MapLine('', 7));
+  AssertEquals('a binary one has no lines', 0, MapLine('diff --git a/f b/f'#10'index 1..2 100644'#10 +
+    'Binary files a/f and b/f differ'#10, 7));
+  AssertEquals('a line that says so', 7, MapLine('@@ -9 +9 @@'#10'-Binary files a and b differ'#10'+x'#10, 7));
 end;
 
 const
@@ -201,6 +210,28 @@ begin
   AssertEquals('a removed line goes to the line before the removal', 23, MapLine(Diff, 20));
   AssertEquals(23, MapLine(Diff, 21));
   AssertEquals(1, MapLine('@@ -1 +0,0 @@'#10'-x'#10, 1));
+end;
+
+procedure TReviewsTest.TestAuthorTile;
+var
+  Bot: boolean;
+begin
+  AssertEquals('ada', AuthorName('ada', Bot));
+  AssertFalse(Bot);
+  AssertEquals('coderabbitai', AuthorName('coderabbitai[bot]', Bot));
+  AssertTrue(Bot);
+  AssertEquals('[bot]', AuthorName('[bot]', Bot));
+  AssertFalse(Bot);
+  AssertEquals('A', AuthorInitial('ada'));
+  AssertEquals('S', AuthorInitial('-sam'));
+  AssertEquals('7', AuthorInitial('7up'));
+  AssertEquals('ö', AuthorInitial('örjan'));
+  AssertEquals('?', AuthorInitial(''));
+  AssertEquals('?', AuthorInitial('--'));
+  AssertEquals(AuthorColorIndex('Ada', 8), AuthorColorIndex('ada', 8));
+  AssertTrue(AuthorColorIndex('ada', 8) in [0..7]);
+  AssertTrue(AuthorColorIndex('ada', 8) <> AuthorColorIndex('adb', 8));
+  AssertEquals(0, AuthorColorIndex('ada', 0));
 end;
 
 procedure TReviewsTest.TestReviewAge;
@@ -274,6 +305,289 @@ begin
     CommentMarkdown('```suggestion'#10'x := 1;'#10'```'));
 end;
 
+{ A badge is text of the size around it, without the blanks before it; a
+  <sub> of its own stays. }
+procedure TReviewsTest.TestCommentBadge;
+var
+  P: TGittanCommentParts;
+begin
+  P := CommentParts('<details>'#10'<summary>&nbsp;&nbsp;<sub><picture><source media="x" srcset="y">' +
+    '<img alt="Major" src="z"></picture></sub> · Why</summary>'#10#10'H<sub>2</sub>O'#10'</details>');
+  AssertEquals(2, Length(P));
+  AssertEquals('Major  · Why', P[0].Text);
+  AssertEquals('H<sub>2</sub>O', P[1].Text);
+  AssertEquals('blanks before the first word', 'Go',
+    CommentMarkdown('<picture><img alt="Go"></picture>'));
+  AssertEquals('in a <sup>', 'Checks: Passed  3',
+    CommentMarkdown('Checks: <sup><picture><img alt="Passed"></picture></sup> 3'));
+  AssertEquals('a picture without a text in bold', '**Minor** · **Quick** win',
+    CommentMarkdown('**<picture><img src="x" alt=""></picture> Minor** · **Quick** win'));
+  AssertEquals('nor in a link', '[Go ](https://x.y)',
+    CommentMarkdown('<a href="https://x.y"><picture><img alt="Go"></picture></a>'));
+  AssertEquals('a heading in a quote', '> **Paused**' + LineEnding + '> text',
+    CommentMarkdown('> ## Paused'#10'> text'));
+end;
+
+procedure TReviewsTest.TestSplitQuotes;
+var
+  P: TGittanCommentParts;
+begin
+  P := SplitQuotes(CommentParts('Before'#10'> [!WARNING]'#10'> ## Paused'#10'>'#10'> It is'#10'lazy'#10#10 +
+    'Between'#10#10'> said'#10'> > nested'#10'- after'#10#10'```'#10'> code'#10'```'));
+  AssertEquals(5, Length(P));
+  AssertEquals('Before', P[0].Text);
+  AssertTrue(P[0].Quote = qkNone);
+  AssertTrue(P[1].Quote = qkWarning);
+  AssertEquals('**Paused**' + LineEnding + LineEnding + 'It is' + LineEnding + 'lazy', P[1].Text);
+  AssertEquals('Between', P[2].Text);
+  AssertTrue(P[3].Quote = qkPlain);
+  AssertEquals('said' + LineEnding + '> nested', P[3].Text);
+  AssertTrue(P[4].Quote = qkNone);
+  AssertEquals('- after' + LineEnding + LineEnding + '```' + LineEnding + '> code' + LineEnding +
+    '```', P[4].Text);
+  P := SplitQuotes(CommentParts('> a'#10'<details><summary>S</summary>'#10'> b'#10'</details>'));
+  AssertEquals(3, Length(P));
+  AssertTrue(P[1].Kind = cpDetails);
+  AssertTrue(P[2].Quote = qkPlain);
+  AssertEquals(1, P[2].Depth);
+  P := SplitQuotes(CommentParts('> Returned'#10'-'#9'x'));
+  AssertEquals('an item set in by a tab ends it', 2, Length(P));
+  AssertEquals('Returned', P[0].Text);
+  AssertTrue(P[1].Quote = qkNone);
+  P := SplitQuotes(CommentParts('> Returned'#10'- '));
+  AssertEquals('one without text does not', 1, Length(P));
+end;
+
+{ Code in a quote is left as it is, and a fence closes only with nothing
+  after it. }
+procedure TReviewsTest.TestQuotedCode;
+var
+  S: string;
+  P: TGittanCommentParts;
+begin
+  AssertEquals('> ```' + LineEnding + '> # literal <div>' + LineEnding + '> ```' + LineEnding +
+    '> **Heading**',
+    CommentMarkdown('> ```'#10'> # literal <div>'#10'> ```'#10'> # Heading'));
+  AssertEquals('ends with the quote', '> ```' + LineEnding + '> # a' + LineEnding + '**b**',
+    CommentMarkdown('> ```'#10'> # a'#10'# b'));
+  P := SplitQuotes(CommentParts('> # Heading'#10'Outside'));
+  AssertEquals('a heading ends the quote', 2, Length(P));
+  AssertEquals('**Heading**', P[0].Text);
+  AssertTrue(P[1].Quote = qkNone);
+  AssertEquals('Outside', P[1].Text);
+  AssertEquals('C# keeps its hash', '> **C#**', CommentMarkdown('> # C#'));
+  AssertEquals('in an item of the quote', '> - item'#10'>'#10'>   **Heading**'#10'>'#10'>   goes on',
+    StringReplace(CommentMarkdown('> - item'#10'>'#10'>   ## Heading'#10'>'#10'>   goes on'),
+    LineEnding, #10, [rfReplaceAll]));
+  AssertEquals('and in one of no quote', '- item'#10#10'  **Heading**'#10#10'  goes on',
+    StringReplace(CommentMarkdown('- item'#10#10'  ## Heading'#10#10'  goes on'),
+    LineEnding, #10, [rfReplaceAll]));
+  AssertEquals('code in a quote in an item', '- > ```'#10'  > # literal'#10'  > ```'#10'  > **H**',
+    StringReplace(CommentMarkdown('- > ```'#10'  > # literal'#10'  > ```'#10'  > # H'),
+    LineEnding, #10, [rfReplaceAll]));
+  AssertEquals('which ends with the quote', '- > ```'#10'  > # literal'#10#10'**H**',
+    StringReplace(CommentMarkdown('- > ```'#10'  > # literal'#10#10'# H'),
+    LineEnding, #10, [rfReplaceAll]));
+  AssertEquals('in an item in a quote in one', '1. > - ~~~'#10'   >   # literal'#10'   >   ~~~',
+    StringReplace(CommentMarkdown('1. > - ~~~'#10'   >   # literal'#10'   >   ~~~'),
+    LineEnding, #10, [rfReplaceAll]));
+  AssertEquals('code set in by a tab', #9'```'#10#9'<details>literal</details>'#10#9'```',
+    StringReplace(CommentMarkdown(#9'```'#10#9'<details>literal</details>'#10#9'```'),
+    LineEnding, #10, [rfReplaceAll]));
+  AssertEquals('and in an item', '- a'#10#10'      <br/><b>',
+    StringReplace(CommentMarkdown('- a'#10#10'      <br/><b>'), LineEnding, #10, [rfReplaceAll]));
+  AssertEquals('a paragraph goes on', 'text'#10'    [a](u)',
+    StringReplace(CommentMarkdown('text'#10'    <a href="u">a</a>'), LineEnding, #10, [rfReplaceAll]));
+  AssertEquals('a span of three', '```a`<details>literal</details>```',
+    CommentMarkdown('```a`<details>literal</details>```'));
+  AssertEquals('two that end nowhere', '``a [b](u)', CommentMarkdown('``a <a href="u">b</a>'));
+  AssertEquals('closing ones go', '**Heading**', CommentMarkdown('# Heading ###'));
+  AssertEquals('a tab is code', #9'print(1)', CommentMarkdown(#9'print(1)'));
+  P := SplitQuotes(CommentParts('>     literal'#10'Outside'));
+  AssertEquals('code goes on no paragraph', 2, Length(P));
+  AssertEquals('Outside', P[1].Text);
+  P := SplitQuotes(CommentParts('> paragraph'#10#10'>     literal'#10'Outside'));
+  AssertEquals('nor on the paragraph of a quote before', 'Outside', P[High(P)].Text);
+  AssertTrue(P[High(P)].Quote = qkNone);
+  P := SplitQuotes(CommentParts('> Returned'#10'404 Not Found'#10'1. a list'));
+  AssertEquals('a number goes on', 2, Length(P));
+  AssertEquals('Returned' + LineEnding + '404 Not Found', P[0].Text);
+  AssertEquals('1. a list', P[1].Text);
+  P := SplitQuotes(CommentParts('> Returned'#10'    # retry'));
+  AssertEquals('a marker set in by four goes on', 1, Length(P));
+  AssertTrue(P[0].Quote = qkPlain);
+  P := SplitQuotes(CommentParts('> Returned'#10'>     # retry'#10'404 Not Found'));
+  AssertEquals('one in the quote set in by four does too', 1, Length(P));
+  P := SplitQuotes(CommentParts('> Returned'#10'> # retry'#10'404 Not Found'));
+  AssertEquals('a heading in the quote does not', 2, Length(P));
+  P := SplitQuotes(CommentParts('> Returned'#10'# retry'));
+  AssertEquals('one not set in is a heading', 2, Length(P));
+  P := SplitQuotes(CommentParts('> Returned'#10'| pending'));
+  AssertEquals('a | without a table goes on', 1, Length(P));
+  AssertTrue(P[0].Quote = qkPlain);
+  P := SplitQuotes(CommentParts('> Returned'#10'| a | b |'#10'| - | - |'));
+  AssertEquals('a table ends it', 2, Length(P));
+  AssertTrue(P[1].Quote = qkNone);
+  P := SplitQuotes(CommentParts('> [!WARNING]'#10'> > # Heading'#10'> Warning text'));
+  AssertEquals('a quote in an alert ends in it', 1, Length(P));
+  AssertTrue(P[0].Quote = qkWarning);
+  AssertEquals('> **Heading**' + LineEnding + LineEnding + 'Warning text', P[0].Text);
+  P := SplitQuotes(CommentParts('> [!WARNING]'#10'> > quoted'#10'> # Heading'));
+  AssertEquals('a heading after one too', 1, Length(P));
+  AssertTrue(P[0].Quote = qkWarning);
+  AssertEquals('> quoted' + LineEnding + LineEnding + '**Heading**', P[0].Text);
+  P := SplitQuotes(CommentParts('> ```'#10'> a'#10'after'));
+  AssertEquals(2, Length(P));
+  AssertEquals('```' + LineEnding + 'a', P[0].Text);
+  AssertEquals('after', P[1].Text);
+  P := SplitQuotes(CommentParts('```text'#10'```not-a-close'#10'> literal'#10'```'#10'> quoted'));
+  AssertEquals(2, Length(P));
+  AssertTrue(P[0].Quote = qkNone);
+  AssertEquals('```text' + LineEnding + '```not-a-close' + LineEnding + '> literal' + LineEnding +
+    '```', P[0].Text);
+  AssertTrue(P[1].Quote = qkPlain);
+  { A tab indents as four blanks: code, not a quote nor a fence. }
+  P := SplitQuotes(CommentParts(#9'> literal'));
+  AssertEquals(1, Length(P));
+  AssertTrue(P[0].Quote = qkNone);
+  { A fence after an item's marker: the one that closes it opens none,
+    and what the next has in it is code. }
+  S := '- ```'#10'  x'#10'  ```'#10'```'#10'> # literal'#10'```';
+  AssertEquals('a fence in an item', StringReplace(S, #10, LineEnding, [rfReplaceAll]),
+    CommentMarkdown(S));
+  AssertEquals(1, Length(SplitQuotes(CommentParts(S))));
+  S := '10. a'#10#10'    ```'#10'    # literal'#10'    ```'#10'# Heading';
+  AssertEquals('set in as its text', StringReplace(StringReplace(S, '# Heading', '**Heading**', []),
+    #10, LineEnding, [rfReplaceAll]), CommentMarkdown(S));
+  AssertEquals('in a quote and two lists', '> - 1. ~~~' + LineEnding + '>      # literal' + LineEnding +
+    '>      ~~~' + LineEnding + '> **Heading**',
+    CommentMarkdown('> - 1. ~~~'#10'>      # literal'#10'>      ~~~'#10'> # Heading'));
+  AssertEquals('ends with the item', '- ```' + LineEnding + '  x' + LineEnding + '**Heading**',
+    CommentMarkdown('- ```'#10'  x'#10'# Heading'));
+  AssertEquals('a code span opens none', '- ```x``` y' + LineEnding + LineEnding + '**Heading**',
+    CommentMarkdown('- ```x``` y'#10#10'# Heading'));
+  P := SplitQuotes(CommentParts('- ```'#10'  x'#10'  ```'#10'  > of the item'#10#10'> quoted'));
+  AssertEquals('a quote after the code in an item', 2, Length(P));
+  AssertEquals('quoted', P[1].Text);
+  P := SplitQuotes(CommentParts(#9'```'#10'> quoted'));
+  AssertEquals('no fence', 2, Length(P));
+  AssertTrue(P[1].Quote = qkPlain);
+  P := SplitQuotes(CommentParts('- item'#10'* * *'#10'  > quoted'));
+  AssertEquals('a rule ends the list', 2, Length(P));
+  AssertTrue('the quote is one', P[1].Quote = qkPlain);
+  P := SplitQuotes(CommentParts('* * *'#10'  > quoted'));
+  AssertEquals('a rule is no item', 2, Length(P));
+  AssertTrue(P[1].Quote = qkPlain);
+  P := SplitQuotes(CommentParts('  - item'#10#10'  > quoted'));
+  AssertEquals('the first line set in', 2, Length(P));
+  AssertTrue(P[1].Quote = qkPlain);
+  P := SplitQuotes(CommentParts('- '#9'item'#10#10'  > quoted'));
+  AssertEquals('a tab after the mark', 2, Length(P));
+  AssertTrue(P[1].Quote = qkPlain);
+  P := SplitQuotes(CommentParts('-   item'#10#10'  > quoted'));
+  AssertEquals('as blanks', 2, Length(P));
+  AssertTrue(P[1].Quote = qkPlain);
+  P := SplitQuotes(CommentParts('- item'#10#10'  > in the item'));
+  AssertEquals('still in the item', 1, Length(P));
+  P := SplitQuotes(CommentParts('> ---'#10'Outside'));
+  AssertEquals('a rule ends the paragraph', 2, Length(P));
+  AssertTrue(P[1].Quote = qkNone);
+  P := SplitQuotes(CommentParts('> > ---'#10'Outside'));
+  AssertEquals('one in a quote in it too', 2, Length(P));
+  P := SplitQuotes(CommentParts('> text'#10'> >     code'#10'Outside'));
+  AssertEquals('and code', 2, Length(P));
+  P := SplitQuotes(CommentParts('> - ---'#10'Outside'));
+  AssertEquals('and a rule after an item''s marker', 2, Length(P));
+  P := SplitQuotes(CommentParts('> > text'#10'goes on'));
+  AssertEquals('a paragraph there goes on', 1, Length(P));
+  P := SplitQuotes(CommentParts('> - text'#10'goes on'));
+  AssertEquals('and an item''s', 1, Length(P));
+  { A tab after ">" goes to the next of four columns, of which the ">"
+    and its blank take two: what follows is set in by two, no code. }
+  AssertEquals('a heading', '> **literal**', CommentMarkdown('>  '#9'# literal'));
+  { Code after a heading stays code, after the bold text too. }
+  AssertEquals('code after', '> **Heading**'#10'>'#10'>     literal',
+    StringReplace(CommentMarkdown('> # Heading'#10'>     literal'), LineEnding, #10, [rfReplaceAll]));
+  AssertEquals('text after', '> **Heading**'#10'> text',
+    StringReplace(CommentMarkdown('> # Heading'#10'> text'), LineEnding, #10, [rfReplaceAll]));
+  { The tab grows to more than it was: the ">" stays all the same. }
+  AssertEquals('a tab alone', '> **Heading**', CommentMarkdown('>'#9'# Heading'));
+  P := SplitQuotes(CommentParts('>'#9'# Heading'));
+  AssertEquals(1, Length(P));
+  AssertTrue('still a quote', P[0].Quote = qkPlain);
+  { Set in by four in the quote, the marker is code. }
+  P := SplitQuotes(CommentParts('>     [!WARNING]'#10'>     example'));
+  AssertEquals(1, Length(P));
+  AssertTrue('code is no alert', P[0].Quote = qkPlain);
+  AssertTrue(Pos('[!WARNING]', P[0].Text) > 0);
+  P := SplitQuotes(CommentParts('> [!WARNING]'#10'> example'));
+  AssertTrue('an alert', P[0].Quote = qkWarning);
+  P := SplitQuotes(CommentParts('>'#9'Returned'#10'404 Not Found'));
+  AssertEquals('a tab after the mark', 1, Length(P));
+  AssertTrue(P[0].Quote = qkPlain);
+  AssertEquals('as with blanks', SplitQuotes(CommentParts('>   Returned'#10'404 Not Found'))[0].Text,
+    P[0].Text);
+  AssertEquals('code after a tab and more', 2, Length(SplitQuotes(CommentParts(
+    '>'#9'    code'#10'after'))));
+end;
+
+{ A quote in a list's item stays with the list; one after the list does
+  not. }
+procedure TReviewsTest.TestQuoteInList;
+var
+  P: TGittanCommentParts;
+  List: string;
+begin
+  List := '- item'#10#10'  > quoted'#10#10'  continuation';
+  P := SplitQuotes(CommentParts(List));
+  AssertEquals(1, Length(P));
+  AssertEquals(StringReplace(List, #10, LineEnding, [rfReplaceAll]), P[0].Text);
+  P := SplitQuotes(CommentParts('1. item'#10'   > quoted'#10'> out'));
+  AssertEquals(2, Length(P));
+  AssertEquals('out', P[1].Text);
+  P := SplitQuotes(CommentParts('- item'#10#10'text'#10#10'  > out'));
+  AssertEquals(2, Length(P));
+  AssertTrue(P[1].Quote = qkPlain);
+end;
+
+{ The definitions of the whole text, quoted or not, not those in code. }
+procedure TReviewsTest.TestLinkDefinitions;
+begin
+  AssertEquals('[a]: https://a.example' + LineEnding + '[b]: https://b.example' + LineEnding,
+    LinkDefinitions(SplitQuotes(CommentParts('See [a] and [b].'#10#10'> quoted [a]'#10#10 +
+    '[a]: https://a.example'#10'> [b]: https://b.example'#10#10'```'#10'[c]: https://c.example'#10 +
+    '```'#10'[^1]: a footnote'))));
+  AssertEquals('none in code', '', LinkDefinitions(CommentParts(#9'[a]: https://a.example')));
+  AssertEquals('none in a paragraph', '', LinkDefinitions(SplitQuotes(CommentParts(
+    'Example:'#10'[x]: https://example.com'#10#10'> See [x]'))));
+  AssertEquals('after a rule', '[x]: https://x.example' + LineEnding, LinkDefinitions(
+    CommentParts('Text'#10#10'***'#10'[x]: https://x.example')));
+  AssertEquals('one after another, and at a quote''s start', '[a]: https://a.example' +
+    LineEnding + '[b]: https://b.example' + LineEnding + '[c]: https://c.example' + LineEnding,
+    LinkDefinitions(SplitQuotes(CommentParts('Text'#10#10'[a]: https://a.example'#10 +
+    '[b]: https://b.example'#10'Text'#10'> [c]: https://c.example'))));
+  AssertEquals('not an address', '', LinkDefinitions(SplitQuotes(CommentParts(
+    'Before'#10#10'> Quote'#10#10'[x]: two words'))));
+  AssertEquals('with a title', '[x]: https://x.example "The X"' + LineEnding + '[y]: https://y.example (y)' +
+    LineEnding, LinkDefinitions(CommentParts('[x]: https://x.example "The X"'#10'[y]: https://y.example (y)')));
+  AssertEquals('more after the title', '', LinkDefinitions(CommentParts(
+    '[x]: https://x.example "The X" and more')));
+  AssertEquals('an escaped quote', '[d]: https://d.example "The \"docs\""' + LineEnding,
+    LinkDefinitions(CommentParts('[d]: https://d.example "The \"docs\""')));
+  AssertEquals('an escaped bracket', '[d]: https://d.example (a \) b)' + LineEnding,
+    LinkDefinitions(CommentParts('[d]: https://d.example (a \) b)')));
+  AssertEquals('the last escaped', '', LinkDefinitions(CommentParts(
+    '[d]: https://d.example "open\"')));
+  AssertEquals('one not escaped', '', LinkDefinitions(CommentParts(
+    '[d]: https://d.example "a "b" c"')));
+  AssertEquals('a blank label', '', LinkDefinitions(CommentParts('[ ]: https://example.com')));
+  AssertEquals('an empty address', '', LinkDefinitions(CommentParts('[x]: <>'#10#10'[y]: <> "Y"')));
+  AssertEquals('one in angle brackets', '[x]: <https://x.example>' + LineEnding,
+    LinkDefinitions(CommentParts('[x]: <https://x.example>')));
+  AssertEquals('the address on the next line', '[docs]: https://example.com' + LineEnding,
+    LinkDefinitions(SplitQuotes(CommentParts('> See [docs].'#10#10'[docs]:'#10'  https://example.com'))));
+end;
+
 procedure TReviewsTest.TestCommentParts;
 var
   P: TGittanCommentParts;
@@ -304,6 +618,29 @@ begin
   AssertEquals('Bare', P[7].Text);
   AssertEquals(0, P[8].Depth);
   AssertEquals('Outro', P[8].Text);
+  { As GitHub has them. }
+  P := CommentParts('```a`b'#10'see <details> x'#10'c``` <br> d');
+  AssertEquals('a code span over lines', 1, Length(P));
+  AssertEquals('```a`b' + LineEnding + 'see <details> x' + LineEnding + 'c``` <br> d', P[0].Text);
+  P := CommentParts('one `a'#10'x <td>b` <td>c');
+  AssertEquals('one ` too', 'one `a' + LineEnding + 'x <td>b`  c', P[0].Text);
+  P := CommentParts('```a`b'#10'<details>'#10'x c```');
+  AssertEquals('a block ends its paragraph', 3, Length(P));
+  AssertTrue(P[1].Kind = cpDetails);
+  P := CommentParts('```a`b'#10'    <details>literal'#10'c```');
+  AssertEquals('one set in by four is text', 1, Length(P));
+  P := CommentParts('```a`b'#10'2. <details>literal'#10'c```');
+  AssertEquals('a second item begins in no paragraph', 1, Length(P));
+  P := CommentParts('```a`b'#10'1. <details>'#10'c```');
+  AssertEquals('a first one does', 3, Length(P));
+  P := CommentParts('1. ```a`b'#10'2. <details>'#10'c```');
+  AssertEquals('and a second after a first', 3, Length(P));
+  P := CommentParts('10. item'#10'lazy'#10#9'~~~html'#10#9'<details>literal</details>'#10#9'~~~');
+  AssertEquals('an item goes on after a line not set in', 1, Length(P));
+  P := CommentParts('10. item'#10#10'text'#10#9'~~~html'#10#9'<details>x</details>'#10#9'~~~');
+  AssertTrue('not after a blank one', Length(P) > 1);
+  P := CommentParts('one ``a'#10#10'x <details>b`` two');
+  AssertEquals('and so does a blank line', 3, Length(P));
 end;
 
 { The files of a pretend repository. }
@@ -314,6 +651,17 @@ end;
 
 procedure TReviewsTest.TestLinkFilePaths;
 begin
+  AssertEquals('a span over lines', '```a`b' + LineEnding + 'README.md' + LineEnding +
+    'c``` [README.md](gittan-file:README.md)',
+    LinkFilePaths('```a`b'#10'README.md'#10'c``` README.md', @IsFile));
+  AssertEquals('code set in by a tab', #9'~~~' + LineEnding + #9'README.md' + LineEnding + #9'~~~',
+    LinkFilePaths(#9'~~~'#10#9'README.md'#10#9'~~~', @IsFile));
+  AssertEquals('a paragraph goes on', 'See' + LineEnding + #9'[README.md](gittan-file:README.md)',
+    LinkFilePaths('See'#10#9'README.md', @IsFile));
+  AssertEquals('one nothing ends', '`a' + LineEnding + '[README.md](gittan-file:README.md)',
+    LinkFilePaths('`a'#10'README.md', @IsFile));
+  AssertEquals('a span ends at as many ` as it began with', '```README.md```` suffix```',
+    LinkFilePaths('```README.md```` suffix```', @IsFile));
   AssertEquals('See [src/ui/umain.pp](gittan-file:src/ui/umain.pp) here.',
     LinkFilePaths('See src/ui/umain.pp here.', @IsFile));
   AssertEquals('the line', '[src/ui/umain.pp:42](gittan-file:src/ui/umain.pp#L42), then',

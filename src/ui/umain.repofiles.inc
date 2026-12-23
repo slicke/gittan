@@ -133,18 +133,53 @@ end;
   and the rows in view, within half the tree panel, or a third of it
   each while both the Repository and the Submodules sections show. The
   tree of changed files gives way last: it keeps room for its rows as
-  long as the open sections keep MinSectionRows each. }
+  long as the open sections keep MinSectionRows each, or the rows they
+  have when fewer (SectionKeep). }
 { The Commit section gives up room before it runs over the headers and
   the tree of changed files above it, which a high DPI in a low window
   did (the page rows, the filter field and a tall tip left the tree
   nothing and hid the Changes and Commit headings): first the tick tip
   goes, it can be read again with more room, then the message box
-  shrinks down to CommitMemoMin. A note that says something of this
-  commit stays. }
+  shrinks down to CommitMemoMin, also so that the open sections keep
+  their rows (SectionKeep). The tip goes sooner than that: as soon
+  as it would hide a row of the tree, since nine changed files in a
+  window 900 high had the last one out of sight under it. A note that
+  says something of this commit stays. The message box asks for the
+  height of its text
+  (CommitMemoWanted), so a message of many lines is read without
+  scrolling while there is room. }
+const
+  { The rows an open section keeps before the tree of changed files
+    gives up any of its own (LayoutRepoFiles, FitCommitPanel). }
+  MinSectionRows = 2;
+
+{ What an open section keeps before the tree of changed files gives up
+  any of its own: MinSectionRows of its rows, or the rows it has when
+  fewer, so a section of one submodule leaves the tree the room of the
+  row it does not have. Nothing for one folded or not shown. }
+function SectionKeep(APanel: TPanel; AHeader: TGittanSectionHeader; ATree: TTreeView): integer;
+var
+  Rows: integer;
+  Node: TTreeNode;
+begin
+  Result := 0;
+  if (APanel = nil) or (ATree = nil) or not APanel.Visible or not AHeader.Expanded then
+    Exit;
+  Rows := 0;
+  Node := ATree.Items.GetFirstVisibleNode;
+  while (Node <> nil) and (Rows < MinSectionRows) do
+  begin
+    Inc(Rows);
+    Node := Node.GetNextVisible;
+  end;
+  Result := Rows * Max(ATree.DefaultItemHeight, 8) + 4;
+end;
+
 procedure TRepoFrame.FitCommitPanel;
 var
-  Avail, Full, Over, MemoFull, MemoLeast: integer;
+  Avail, Full, Over, MemoFull, MemoLeast, TreeRows, Keep, TreeFloor: integer;
   TipWanted, TipShown, NoRoom: boolean;
+  Node: TTreeNode;
 begin
   if FFittingCommit or (FCommitPanel = nil) or not FCommitPanel.Visible then
     Exit;
@@ -165,7 +200,8 @@ begin
     FTipHeight := FCommitNote.HeightFor(FCommitNote.Parent.ClientWidth -
       FCommitNote.BorderSpacing.Left - FCommitNote.BorderSpacing.Right -
       2 * FCommitNote.BorderSpacing.Around) + FCommitNote.BorderSpacing.Top;
-  MemoFull := Px(CommitMemoHeight);
+  MemoFull := CommitMemoWanted;
+  FMemoWanted := MemoFull;
   MemoLeast := Px(CommitMemoMin);
   { The panel's height with the whole message box and the tip. }
   Full := FCommitPanel.Height;
@@ -174,7 +210,33 @@ begin
   if TipWanted and not TipShown then
     Inc(Full, FTipHeight);
   Over := Full - Avail;
+  TreeRows := 0;
+  Node := FileTree.Items.GetFirstVisibleNode;
+  while Node <> nil do
+  begin
+    Inc(TreeRows);
+    Node := Node.GetNextVisible;
+  end;
+  { What the open sections keep below the tree (LayoutRepoFiles), and
+    the least the tree keeps there: MinFileTree, or its rows when they
+    take less. }
+  Keep := SectionKeep(FRepoPanel, FRepoHeader, FRepoTree) +
+    SectionKeep(FSubPanel, FSubHeader, FSubTree);
+  TreeFloor := Px(MinFileTree);
+  if TreeRows > 0 then
+    TreeFloor := Min(TreeFloor, TreeRows * Max(FileTree.DefaultItemHeight, 8) + 4);
   NoRoom := TipWanted and (Over > 0);
+  { What the tree's rows take past MinFileTree, which Avail left it, and
+    the sections' rows. }
+  if TipWanted and not NoRoom then
+    NoRoom := Over + TreeRows * Max(FileTree.DefaultItemHeight, 8) + 4 - Px(MinFileTree) +
+      Keep > 0;
+  { The message box gives way to the sections' rows too, once the tip
+    has: the tree would else keep its own and leave them none. It keeps
+    TreeFloor and no more, as LayoutRepoFiles has it, so the box may
+    have what a short tree leaves of MinFileTree; an empty tree keeps
+    MinFileTree for its placeholder. }
+  Over := Over + Keep - (Px(MinFileTree) - TreeFloor);
   if NoRoom then
     Dec(Over, FTipHeight);
   FFittingCommit := True;
@@ -188,13 +250,46 @@ begin
   end;
 end;
 
-procedure TRepoFrame.LayoutRepoFiles;
-const
-  { The rows an open section keeps before the tree of changed files
-    gives up any of its own. }
-  MinSectionRows = 2;
+{ The height the message box would take: CommitMemoHeight, or what its
+  text needs once that is more, up to CommitMemoMax and a third of the
+  tree panel. The widgetset says what the text needs where it can
+  (Cocoa's layout, the lines of a Windows edit control); elsewhere the
+  text is measured as wrapped at the box's width, which may be a line
+  off. }
+function TRepoFrame.CommitMemoWanted: integer;
 var
-  Limit, Room, Open, TreeKeep, TreeRows: integer;
+  Need, Most: integer;
+  {$IF not (defined(LCLCocoa) or defined(LCLWin32))}
+  C: TCanvas;
+  R: TRect;
+  S: string;
+  {$ENDIF}
+begin
+  Result := Px(CommitMemoHeight);
+  if not FCommitMemo.HandleAllocated then
+    Exit;
+  {$IF defined(LCLCocoa)}
+  Need := MemoFullHeight(FCommitMemo.Handle);
+  {$ELSEIF defined(LCLWin32)}
+  Need := MemoFullHeight(FCommitMemo);
+  {$ELSE}
+  S := FCommitMemo.Text;
+  { A line break at the end is a line to write on. }
+  if (S = '') or (S[Length(S)] in [#10, #13]) then
+    S := S + 'X';
+  C := MeasureCanvas(FCommitMemo.Font);
+  R := Rect(0, 0, Max(FCommitMemo.ClientWidth - Px(12), Px(40)), 0);
+  DrawText(C.Handle, PChar(S), Length(S), R,
+    DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX or DT_EDITCONTROL);
+  Need := R.Bottom + FCommitMemo.Height - FCommitMemo.ClientHeight + Px(10);
+  {$ENDIF}
+  Most := Max(Result, Min(Px(CommitMemoMax), FTreePanel.ClientHeight div 3));
+  Result := EnsureRange(Need, Result, Most);
+end;
+
+procedure TRepoFrame.LayoutRepoFiles;
+var
+  Limit, Room, Open, TreeKeep, TreeFloor, TreeRows: integer;
   Node: TTreeNode;
 
   { A panel at the bottom grows or shrinks at its top edge: alBottom
@@ -210,21 +305,19 @@ var
     Result := (APanel <> nil) and APanel.Visible and AHeader.Expanded;
   end;
 
-  function SectionHeight(AHeader: TGittanSectionHeader; ATree: TTreeView): integer;
+  function RowHeightOf(ATree: TTreeView): integer;
+  begin
+    Result := ATree.DefaultItemHeight;
+    if Result < 8 then
+      Result := 20;
+  end;
+
+  { What a list's rows take, all of them shown. }
+  function RowsHeight(ATree: TTreeView): integer;
   var
-    Rows, RowHeight: integer;
+    Rows: integer;
     Node: TTreeNode;
   begin
-    Result := AHeader.Height;
-    RowHeight := ATree.DefaultItemHeight;
-    if RowHeight < 8 then
-      RowHeight := 20;
-    { A list with no room for a row is not shown at all: a tree view
-      laid out 0 px high never draws its rows on Cocoa, even once it
-      has room. }
-    ATree.Visible := AHeader.Expanded and (Limit >= RowHeight);
-    if not ATree.Visible then
-      Exit;
     Rows := 0;
     Node := ATree.Items.GetFirstVisibleNode;
     while Node <> nil do
@@ -232,7 +325,35 @@ var
       Inc(Rows);
       Node := Node.GetNextVisible;
     end;
-    Result := Result + Min(Rows * RowHeight + 4, Limit);
+    Result := Rows * RowHeightOf(ATree) + 4;
+  end;
+
+  function SectionHeight(AHeader: TGittanSectionHeader; ATree: TTreeView): integer;
+  begin
+    Result := AHeader.Height;
+    { A list with no room for a row is not shown at all: a tree view
+      laid out 0 px high never draws its rows on Cocoa, even once it
+      has room. }
+    ATree.Visible := AHeader.Expanded and (Limit >= RowHeightOf(ATree));
+    if not ATree.Visible then
+      Exit;
+    Result := Result + Min(RowsHeight(ATree), Limit);
+  end;
+
+  { Both sections open: the one whose rows take less is laid out first
+    with half the room, and the other gets what it left, so a short
+    list does not cut a long one to half. }
+  procedure SplitSections(AFirstPanel, ASecondPanel: TPanel;
+    AFirstHeader, ASecondHeader: TGittanSectionHeader; AFirstTree, ASecondTree: TTreeView;
+    ABase: integer);
+  var
+    H: integer;
+  begin
+    Limit := Min(ABase, Room div 2);
+    H := SectionHeight(AFirstHeader, AFirstTree);
+    SetHeight(AFirstPanel, H);
+    Limit := Min(ABase, Room - (H - AFirstHeader.Height));
+    SetHeight(ASecondPanel, SectionHeight(ASecondHeader, ASecondTree));
   end;
 
 begin
@@ -254,9 +375,12 @@ begin
   if (FSubPanel <> nil) and FSubPanel.Visible then
     Dec(Room, FSubHeader.Height);
   Open := Ord(Opened(FRepoPanel, FRepoHeader)) + Ord(Opened(FSubPanel, FSubHeader));
-  { What the tree of changed files keeps: its rows (the changes' header
-    row and the placeholder fit in MinFileTree), less what the open
-    sections need to keep their least. }
+  { What the tree of changed files keeps: its rows, less what the open
+    sections need to keep their least, but never less than its floor.
+    The floor is MinFileTree while it has no rows, which the placeholder
+    fits in, and the height of its rows when they take less: a floor
+    above them left the space under two changed files empty while an
+    open section in a low window got no row and hid its list. }
   TreeRows := 0;
   Node := FileTree.Items.GetFirstVisibleNode;
   while Node <> nil do
@@ -264,12 +388,25 @@ begin
     Inc(TreeRows);
     Node := Node.GetNextVisible;
   end;
-  TreeKeep := Max(Px(MinFileTree), TreeRows * Max(FileTree.DefaultItemHeight, 8) + 4);
-  TreeKeep := Max(Px(MinFileTree), Min(TreeKeep,
-    Room - Open * (MinSectionRows * Max(FRepoTree.DefaultItemHeight, 8) + 4)));
+  TreeKeep := TreeRows * Max(FileTree.DefaultItemHeight, 8) + 4;
+  TreeFloor := Px(MinFileTree);
+  if TreeRows > 0 then
+    TreeFloor := Min(TreeFloor, TreeKeep);
+  TreeKeep := Max(TreeFloor, Min(Max(TreeFloor, TreeKeep),
+    Room - SectionKeep(FRepoPanel, FRepoHeader, FRepoTree) -
+    SectionKeep(FSubPanel, FSubHeader, FSubTree)));
   Dec(Room, TreeKeep);
+  Room := Max(0, Room);
+  if Open = 2 then
+  begin
+    if RowsHeight(FRepoTree) <= RowsHeight(FSubTree) then
+      SplitSections(FRepoPanel, FSubPanel, FRepoHeader, FSubHeader, FRepoTree, FSubTree, Limit)
+    else
+      SplitSections(FSubPanel, FRepoPanel, FSubHeader, FRepoHeader, FSubTree, FRepoTree, Limit);
+    Exit;
+  end;
   if Open > 0 then
-    Limit := Min(Limit, Max(0, Room) div Open);
+    Limit := Min(Limit, Room div Open);
   SetHeight(FRepoPanel, SectionHeight(FRepoHeader, FRepoTree));
   if FSubPanel <> nil then
     SetHeight(FSubPanel, SectionHeight(FSubHeader, FSubTree));
@@ -625,7 +762,11 @@ end;
   status bar says. }
 function TRepoFrame.SaveEdit(ARefresh: boolean): boolean;
 var
-  Shown: string;
+  Shown, Stamp: string;
+  Age: LongInt;
+  Written: TMemoryStream;
+  OnDisk: RawByteString;
+  Ours: boolean;
 begin
   Result := False;
   if FEditPath = '' then
@@ -647,7 +788,40 @@ begin
       Exit;
     end;
   end;
-  FEditStamp := FileAge(FEditPath);
+  { The stamps are of what the editor wrote only when the file holds
+    just that, read between two looks that tell the same: another tool
+    may have written the file right after the save, and its stamp kept
+    as the editor's would have the editor show the old text as the
+    disk's, and save over the other's later. Then no stamp is kept, and
+    the next look reads the file again. }
+  Stamp := ShownFileStamp(FEditPath);
+  Age := FileAge(FEditPath);
+  Ours := False;
+  Written := TMemoryStream.Create;
+  try
+    try
+      OnDisk := ReadFileBytes(FEditPath);
+      Edit.Strings.SaveToStream(Written, Edit.Strings.Encoding,
+        Edit.Strings.IsSavingWithSignature);
+      Ours := (Written.Size = Length(OnDisk)) and
+        ((Written.Size = 0) or CompareMem(Written.Memory, Pointer(OnDisk), Written.Size)) and
+        (ShownFileStamp(FEditPath) = Stamp);
+    except
+      Ours := False;
+    end;
+  finally
+    Written.Free;
+  end;
+  if Ours then
+  begin
+    FEditStamp := Age;
+    FFileStamp := Stamp;
+  end
+  else
+  begin
+    FEditStamp := Low(LongInt);
+    FFileStamp := '';
+  end;
   FHeader.SetNote('');
   { A .gitattributes may make files lockable or put them in Git LFS,
     which the check reads again, as after Track with Git LFS. }
@@ -672,7 +846,8 @@ begin
     Exit;
   TopLine := Edit.LineTop;
   Edit.Modified := False;
-  OpenFile(FEditPath);
+  { The file view is the file's text: a .po file stays raw. }
+  OpenFile(FEditPath, True);
   Edit.LineTop := Min(TopLine, Max(Edit.Strings.Count - 1, 0));
 end;
 
@@ -715,6 +890,29 @@ begin
     StartLfsDownload(FCurrentPath, FLfsSides);
     Exit;
   end;
+  { Show as Text of a binary file, and Show as Binary of one shown so. }
+  if ((FView = gvBinary) or (FView = gvChanges) and (FDecoded <> '')) and
+    (FCurrentPath <> '') and (FAsTextPill >= 0) and (AIndex = FAsTextPill) then
+  begin
+    Path := FCurrentPath;
+    if FView = gvBinary then
+    begin
+      FPlainPath := Path;
+      FBinaryPath := '';
+    end
+    else
+    begin
+      FPlainPath := '';
+      FBinaryPath := Path;
+    end;
+    ShowChanges(Path);
+    if (FPlainPath = Path) and (FView = gvBinary) then
+    begin
+      FPlainPath := '';
+      StatusNote(rsCannotShowAsText, True);
+    end;
+    Exit;
+  end;
   if ConflictHeaderAction(AIndex) then
     Exit;
   if FView = gvSubmodule then
@@ -725,7 +923,8 @@ begin
       OpenShownSubmodule;
     Exit;
   end;
-  if (FView <> gvChanges) or (FCurrentPath = '') or (FRepo.Root = '') then
+  if (FView <> gvChanges) or (FCurrentPath = '') or (FRepo.Root = '') or
+    (FDecoded <> '') then
     Exit;
   { Unkeep shows the file's kept changes again (see umain.discard.inc). }
   if (FHeaderUnkeep >= 0) and (AIndex = FHeaderUnkeep) then

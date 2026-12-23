@@ -63,6 +63,7 @@ type
     FIcons: array of TGittanNavIcon;
     FSmall: array of boolean;
     FHidden: array of boolean;
+    FCounts: array of integer;
     FHeading: string;
     FLarge: boolean;
     FRowHeight, FIconSize, FIconGap: integer;
@@ -109,6 +110,9 @@ type
     procedure SetRowVisible(AIndex: integer; AVisible: boolean);
     {** Names a row anew, for a row named after a forge. }
     procedure SetRowCaption(AIndex: integer; const ACaption: string);
+    {** Shows ACount dimmed at the right end of a row, for a row whose page
+      lists that many things; 0 shows none. }
+    procedure SetRowCount(AIndex, ACount: integer);
     {** The palette: the background, the text, the dim icons and
       heading, the tint under the mouse, the fill of the selected row
       and the line under the heading. }
@@ -147,11 +151,13 @@ procedure ThemeSideNav(ANav: TGittanSideNav; ADark: boolean; AText: TColor);
 implementation
 
 uses
-  gittan.textfit, gittan.theme;
+  gittan.textfit, gittan.theme, gittan.smooth;
 
 const
   RowHeight = 26;
   PadX = 8;
+  { Beside the digits in the pill of a row's count. }
+  CountPadX = 6;
   PadY = 6;
   IconSize = 14;
   IconGap = 7;
@@ -341,6 +347,8 @@ begin
   FSmall[Result] := ASmall;
   SetLength(FHidden, Result + 1);
   FHidden[Result] := False;
+  SetLength(FCounts, Result + 1);
+  FCounts[Result] := 0;
   FitHeight;
   Invalidate;
 end;
@@ -362,6 +370,14 @@ begin
   if (AIndex < 0) or (AIndex > High(FCaptions)) or (FCaptions[AIndex] = ACaption) then
     Exit;
   FCaptions[AIndex] := ACaption;
+  Invalidate;
+end;
+
+procedure TGittanSideNav.SetRowCount(AIndex, ACount: integer);
+begin
+  if (AIndex < 0) or (AIndex > High(FCounts)) or (FCounts[AIndex] = ACount) then
+    Exit;
+  FCounts[AIndex] := ACount;
   Invalidate;
 end;
 
@@ -670,8 +686,10 @@ end;
 
 procedure TGittanSideNav.Paint;
 var
-  i, TextH, TextY, Y, Icon, Gap, PenW: integer;
-  R: TRect;
+  i, TextH, TextY, TextX, TextRight, Y, Icon, Gap, PenW: integer;
+  R, Pill: TRect;
+  Count: string;
+  RowBack: TColor;
 begin
   Canvas.Brush.Style := bsSolid;
   Canvas.Brush.Color := FBack;
@@ -715,14 +733,16 @@ begin
       Gap := FIconGap;
     end;
     TextH := Canvas.TextHeight('Xg');
+    RowBack := FBack;
+    if i = FSelected then
+      RowBack := FSelectedBack
+    else if i = FHot then
+      RowBack := FHover;
     if (i = FSelected) or (i = FHot) then
     begin
       Canvas.Pen.Style := psClear;
       Canvas.Brush.Style := bsSolid;
-      if i = FSelected then
-        Canvas.Brush.Color := FSelectedBack
-      else
-        Canvas.Brush.Color := FHover;
+      Canvas.Brush.Color := RowBack;
       Canvas.RoundRect(R, Px(Radius), Px(Radius));
       Canvas.Pen.Style := psSolid;
     end;
@@ -737,12 +757,32 @@ begin
     else
       DrawIcon(FIcons[i], R.Left + Px(PadX), R.Top + (R.Height - Icon) div 2, Icon, FDim, PenW);
     Canvas.Pen.Width := 1;
+    TextX := R.Left + Px(PadX) + Icon + Gap;
+    TextRight := R.Right - Px(PadX);
+    if FCounts[i] > 0 then
+    begin
+      { In a gray pill, as it is a count and nothing that waits; a round
+        one for a single digit. }
+      Count := IntToStr(FCounts[i]);
+      Canvas.Font.Style := [];
+      Pill := Rect(0, TextY - 1, TextRight, TextY + TextH + 1);
+      Pill.Left := TextRight - Max(Pill.Height, Canvas.TextWidth(Count) + 2 * Px(CountPadX));
+      SmoothRoundRect(Canvas, Pill, Pill.Height, MixColor(RowBack, FText, 0.14),
+        GetCanvasScaleFactor);
+      Canvas.Brush.Style := bsClear;
+      Canvas.Font.Color := MixColor(FDim, FText, 0.5);
+      Canvas.TextOut(Pill.Left + (Pill.Width - Canvas.TextWidth(Count)) div 2, TextY, Count);
+      TextRight := Pill.Left - Gap;
+    end;
     Canvas.Font.Color := FText;
     if i = FSelected then
       Canvas.Font.Style := [fsBold]
     else
       Canvas.Font.Style := [];
-    Canvas.TextOut(R.Left + Px(PadX) + Icon + Gap, TextY, FCaptions[i]);
+    if FCounts[i] > 0 then
+      Canvas.TextOut(TextX, TextY, FitTextRight(Canvas, FCaptions[i], TextRight - TextX))
+    else
+      Canvas.TextOut(TextX, TextY, FCaptions[i]);
   end;
   if FToggle then
   begin

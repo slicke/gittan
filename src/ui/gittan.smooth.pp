@@ -14,6 +14,8 @@ unit gittan.smooth;
 interface
 
 uses
+  { First, as it has names of Types and Graphics too. }
+  {$IFDEF LCLCocoa}MacOSAll,{$ENDIF}
   Types, Graphics;
 
 {** Fills R in AColor with corners rounded as RoundRect's with
@@ -25,6 +27,18 @@ procedure SmoothRoundRect(ACanvas: TCanvas; const R: TRect; ADiameter: integer;
 procedure SmoothEllipse(ACanvas: TCanvas; const R: TRect; AColor: TColor;
   AScale: double);
 
+const
+  {** The colors of the authors' tiles (AuthorColorIndex), which a white
+    letter reads on in either theme: blue, green, violet, orange, pink,
+    teal, red, slate. }
+  AuthorTileColors: array[0..7] of TColor = ($D67735, $528C2D, $DF5082, $1668C9,
+    $8939BF, $8C8716, $3E45CF, $7B6E63);
+
+{** The tile of an author, ASize across at X, Y: a disc in AColor with
+  AGlyph in white, bold in the canvas's font. }
+procedure SmoothTile(ACanvas: TCanvas; X, Y, ASize: integer; const AGlyph: string;
+  AColor: TColor; AScale: double);
+
 {** A disc ASize across at X, Y in AFill with a check in AInk, its line
   APenWidth wide, as a clean tree shows it. }
 procedure SmoothCheckDisc(ACanvas: TCanvas; X, Y, ASize: integer;
@@ -35,14 +49,37 @@ procedure SmoothCheckDisc(ACanvas: TCanvas; X, Y, ASize: integer;
 procedure SmoothBend(ACanvas: TCanvas; AX, AY, BX, BY, ARadius, AWidth: integer;
   AColor: TColor; AScale: double);
 
+{** Two dots in R that slide together along a line between them, AJoin
+  of the way (0 apart at R's ends, 1 met in its middle), then a check
+  that takes the place of the met dots, ACheck of it drawn; all in AColor
+  (the line in ALine) and faded to AAlpha. }
+procedure SmoothMeet(ACanvas: TCanvas; const R: TRect; AJoin, ACheck, AAlpha: single;
+  AColor, ALine: TColor; AScale: double);
+
 {** A ring of dashes around X, Y. }
 procedure SmoothDashRing(ACanvas: TCanvas; X, Y, ARadius: integer; AWidth: single;
   AColor: TColor; AScale: double);
 
+{** Lays AColor over R, from none of it at the top to all of it at the
+  bottom: the end of a text that goes on. }
+procedure SmoothFade(ACanvas: TCanvas; const R: TRect; AColor: TColor; AScale: double);
+
 implementation
 
 uses
+  {$IFDEF LCLCocoa}CocoaGDIObjects,{$ENDIF}
   Math, BGRABitmap, BGRABitmapTypes;
+
+procedure SmoothTile(ACanvas: TCanvas; X, Y, ASize: integer; const AGlyph: string;
+  AColor: TColor; AScale: double);
+begin
+  SmoothEllipse(ACanvas, Rect(X, Y, X + ASize, Y + ASize), AColor, AScale);
+  ACanvas.Font.Style := [fsBold];
+  ACanvas.Font.Color := clWhite;
+  ACanvas.Brush.Style := bsClear;
+  ACanvas.TextOut(X + (ASize - ACanvas.TextWidth(AGlyph)) div 2,
+    Y + (ASize - ACanvas.TextHeight(AGlyph)) div 2, AGlyph);
+end;
 
 function NewLayer(const R: TRect; AScale: double; out S: single): TBGRABitmap;
 begin
@@ -55,6 +92,55 @@ function Pixel(AColor: TColor): TBGRAPixel;
 begin
   Result := ColorToBGRA(ColorToRGB(AColor));
 end;
+
+procedure SmoothFade(ACanvas: TCanvas; const R: TRect; AColor: TColor; AScale: double);
+{$IFDEF LCLCocoa}
+{ Filled by the canvas, a row at a time: a bitmap's colors are taken to
+  the screen in another color space, and its end would show on what the
+  canvas filled in the same color. }
+var
+  Context: CGContextRef;
+  y: integer;
+begin
+  if (R.Right <= R.Left) or (R.Bottom <= R.Top) then
+    Exit;
+  Context := TCocoaContext(ACanvas.Handle).CGContext;
+  ACanvas.Brush.Style := bsSolid;
+  ACanvas.Brush.Color := AColor;
+  CGContextSaveGState(Context);
+  try
+    for y := R.Top to R.Bottom - 1 do
+    begin
+      CGContextSetAlpha(Context, (y + 1 - R.Top) / (R.Bottom - R.Top));
+      ACanvas.FillRect(R.Left, y, R.Right, y + 1);
+    end;
+  finally
+    CGContextRestoreGState(Context);
+  end;
+end;
+{$ELSE}
+var
+  Bmp: TBGRABitmap;
+  S: single;
+  P: TBGRAPixel;
+  y: integer;
+begin
+  if (R.Right <= R.Left) or (R.Bottom <= R.Top) then
+    Exit;
+  Bmp := NewLayer(R, AScale, S);
+  try
+    P := Pixel(AColor);
+    for y := 0 to Bmp.Height - 1 do
+    begin
+      P.alpha := Round(255 * (y + 1) / Bmp.Height);
+      Bmp.SetHorizLine(0, y, Bmp.Width - 1, P);
+    end;
+    Bmp.Draw(ACanvas, R, False);
+  finally
+    Bmp.Free;
+  end;
+end;
+{$ENDIF}
 
 procedure SmoothRoundRect(ACanvas: TCanvas; const R: TRect; ADiameter: integer;
   AColor: TColor; AScale: double);
@@ -156,6 +242,67 @@ begin
     Bmp.LineCap := pecFlat;
     Bmp.JoinStyle := pjsRound;
     Bmp.DrawPolyLineAntialias(Points, Pixel(AColor), AWidth * S);
+    Bmp.Draw(ACanvas, R, False);
+  finally
+    Bmp.Free;
+  end;
+end;
+
+procedure SmoothMeet(ACanvas: TCanvas; const R: TRect; AJoin, ACheck, AAlpha: single;
+  AColor, ALine: TColor; AScale: double);
+var
+  Bmp: TBGRABitmap;
+  S, W, H, Dot, Half, CX, CY, Z, L1, L2, D, F: single;
+  Ink, Track: TBGRAPixel;
+  A, B, C: TPointF;
+begin
+  if R.IsEmpty then
+    Exit;
+  Bmp := NewLayer(R, AScale, S);
+  try
+    W := Bmp.Width;
+    H := Bmp.Height;
+    CX := (W - 1) / 2;
+    CY := (H - 1) / 2;
+    Ink := Pixel(AColor);
+    Track := Pixel(ALine);
+    Ink.alpha := Round(255 * EnsureRange(AAlpha, 0, 1));
+    Track.alpha := Ink.alpha;
+    Bmp.LineCap := pecRound;
+    Bmp.JoinStyle := pjsRound;
+    if ACheck <= 0 then
+    begin
+      Dot := H * 0.2;
+      Half := (CX - Dot) * (1 - EnsureRange(AJoin, 0, 1));
+      if Half > Dot then
+        Bmp.DrawLineAntialias(CX - Half, CY, CX + Half, CY, Track, 1.5 * S);
+      Bmp.FillEllipseAntialias(CX - Half, CY, Dot, Dot, Ink);
+      Bmp.FillEllipseAntialias(CX + Half, CY, Dot, Dot, Ink);
+    end
+    else
+    begin
+      { The check in a square three quarters of the height, its first
+        ACheck of the way from the short stroke's top. }
+      Z := H * 0.75;
+      A := PointF(CX - Z * 0.38, CY + Z * 0.04);
+      B := PointF(CX - Z * 0.10, CY + Z * 0.32);
+      C := PointF(CX + Z * 0.40, CY - Z * 0.28);
+      L1 := Sqrt(Sqr(B.x - A.x) + Sqr(B.y - A.y));
+      L2 := Sqrt(Sqr(C.x - B.x) + Sqr(C.y - B.y));
+      D := (L1 + L2) * EnsureRange(ACheck, 0, 1);
+      if D <= L1 then
+      begin
+        F := D / L1;
+        Bmp.DrawLineAntialias(A.x, A.y, A.x + (B.x - A.x) * F, A.y + (B.y - A.y) * F,
+          Ink, 2 * S);
+      end
+      else
+      begin
+        F := (D - L1) / L2;
+        Bmp.DrawPolyLineAntialias([A, B, PointF(B.x + (C.x - B.x) * F,
+          B.y + (C.y - B.y) * F)], Ink, 2 * S);
+      end;
+    end;
     Bmp.Draw(ACanvas, R, False);
   finally
     Bmp.Free;

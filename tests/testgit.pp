@@ -12,7 +12,7 @@ uses
   { gittan.repoinfo first: its ParseTags is not the one tested here. }
   Classes, SysUtils, fpcunit, testregistry, gittan.repoinfo, gittan.git, gittan.history,
   gittan.graph, gittan.rebase, gittan.blame, gittan.conflicts, gittan.discard, gittan.issuelinks,
-  testhelpers;
+  gittan.keep, gittan.leaveout, testhelpers;
 
 type
   TGitRepoTest = class(TTestCase)
@@ -97,9 +97,36 @@ type
     procedure TestCommitAmendAndHook;
     procedure TestHeadPaths;
     procedure TestCommitUnborn;
+    procedure TestCommitUnbornRaced;
     procedure TestCommitParts;
+    procedure TestCommitPartsKeepCr;
+    procedure TestCommitPartsKeepBareCr;
+    procedure TestPathsBetweenGitlink;
     procedure TestCommitPartOfDeletedScript;
+    procedure TestCommitDeletedNowFolder;
+    procedure TestCommitThroughIndexRaced;
+    procedure TestCommitHeadMovedPrepared;
+    procedure TestCommitCherryPickRaced;
+    procedure TestCommitCheckoutRaced;
+    procedure TestCommitTipAdvanced;
+    procedure TestCommitSeen;
+    procedure TestCommitSeenRename;
+    procedure TestCommitBranchSwitched;
+    procedure TestCommitPlannedWhole;
+    procedure TestCommitBranchRenamed;
+    procedure TestCommitWrittenElsewhere;
+    procedure TestCommitWrittenById;
+    procedure TestCommitWrittenNotByName;
+    procedure TestLockIndexLinked;
+    procedure TestUnlockIndexLockLeft;
+    procedure TestCommitAgreedHead;
+    procedure TestChangedPathsSources;
+    procedure TestCommitUnchecked;
     procedure TestCommitMerge;
+    procedure TestCommitRenameBack;
+    procedure TestCommitRenameBackLink;
+    procedure TestCommitRenameEmptyFolder;
+    procedure TestCommitRenameCase;
     procedure TestToolSearchPath;
     procedure TestNodeManagerBins;
     procedure TestPushFetchPull;
@@ -129,6 +156,13 @@ type
     procedure TestRevertFiles;
     procedure TestRevertLinks;
     procedure TestFileChangesLoneCR;
+    procedure TestDecodedChanges;
+    procedure TestDecodedUnborn;
+    procedure TestDecodedLfsGone;
+    procedure TestFileFingerprint;
+    procedure TestFileStatStamp;
+    procedure TestKernelLinkTarget;
+    procedure TestReadOwnBytes;
     procedure TestFileChangesLiteral;
     procedure TestBranchBesideTag;
     procedure TestGraphOnOrphanBranch;
@@ -136,6 +170,7 @@ type
     procedure TestMoveAndRemove;
     procedure TestRebaseOnto;
     procedure TestBehindDefault;
+    procedure TestBehindNoChanges;
     procedure TestMergeConflicts;
     procedure TestUpstreamInReflog;
     procedure TestRebaseOntoConflicts;
@@ -178,6 +213,7 @@ type
 {** Sets a variable in the test's own environment, where every git the
   tests start finds it. }
 procedure SetTestVariable(const AName, AValue: string);
+procedure UnsetTestVariable(const AName: string);
 
 implementation
 
@@ -486,6 +522,11 @@ begin
     AssertEquals(' one|-two|+zwei| three|', Joined(Lines));
     AssertTrue(FRepo.FileChanges('new.txt', Lines));
     AssertEquals('an untracked file is all new', '+n1|+n2|', Joined(Lines));
+    AssertTrue('its last line has no line end', Lines.Objects[1] = NoNewlineMark);
+    AssertTrue(Lines.Objects[0] = nil);
+    WriteFile('new.txt', 'n1'#10'n2'#10);
+    AssertTrue(FRepo.FileChanges('new.txt', Lines));
+    AssertTrue('nor when it has', Lines.Objects[1] = nil);
     AssertTrue(FRepo.FileChanges('del.txt', Lines));
     AssertEquals('a deleted file is all gone', '-gone|', Joined(Lines));
     AssertTrue(FRepo.FileChanges('staged.txt', Lines));
@@ -759,6 +800,15 @@ begin
   Git(['remote', 'add', 'origin', 'https://github.com/o/r.git']);
   B := FRepo.Fingerprint;
   AssertTrue('a remote added seen', A <> B);
+  { A file the config includes, changed alone: the push goes elsewhere
+    with no file of the repository's changed. }
+  WriteFile('.git/include.cfg', '[branch "main"]'#10#9'pushRemote = origin'#10);
+  Git(['config', 'include.path', 'include.cfg']);
+  A := FRepo.Fingerprint;
+  AssertEquals('stable with an include', A, FRepo.Fingerprint);
+  WriteFile('.git/include.cfg', '[branch "main"]'#10#9'pushRemote = backup-remote'#10);
+  B := FRepo.Fingerprint;
+  AssertTrue('an included file changed seen', A <> B);
   { Between two commits the files on disk count not, the repository's
     own settings do, and the personal commands file in .git, which no
     status lists. }
@@ -1268,6 +1318,8 @@ end;
   store by hand. }
 procedure TGitRepoTest.TestLfsFiles;
 var
+  Lines: TStringList;
+  Enc: string;
   OldOid, NewOid: string;
   Data: RawByteString;
   Size: int64;
@@ -1356,6 +1408,27 @@ begin
   AssertEquals('old'#0'image', Data);
   AssertTrue(FRepo.FileBlob('art.psd', '', Data));
   AssertEquals('new'#0'img', Data);
+  { By the object's own size, whatever the pointer gives. }
+  Store(OldOid, 'larger than the 9 of its pointer');
+  Store(NewOid, 'larger than the 7 of its pointer');
+  AssertFalse('a commit''s', FRepo.FileBlob('art.psd', 'HEAD', Data, 9));
+  AssertEquals('', Data);
+  AssertFalse('the work tree''s', FRepo.FileBlob('art.psd', '', Data, 9));
+  AssertEquals('', Data);
+  AssertTrue('as large as may be', FRepo.FileBlob('art.psd', 'HEAD', Data, 32));
+  AssertEquals(32, Length(Data));
+  { Text on both sides, read through the pointers. }
+  Store(OldOid, #$FF#$FE'a'#0#10#0);
+  Store(NewOid, #$FF#$FE'b'#0#10#0);
+  Lines := TStringList.Create;
+  try
+    AssertTrue(FRepo.Error, FRepo.DecodedChanges('art.psd', False, Lines, Enc));
+    AssertEquals('-a|+b|', Joined(Lines));
+  finally
+    Lines.Free;
+  end;
+  Store(OldOid, 'old'#0'image');
+  Store(NewOid, 'new'#0'img');
   AssertTrue(FRepo.FileSize('art.psd', 'HEAD', Size, Missing));
   AssertFalse(Missing);
   AssertTrue(FRepo.FileSize('art.psd', 'HEAD', Size));
@@ -1569,16 +1642,23 @@ begin
   AssertEquals(2, FRepo.CountCommits(First, 'HEAD'));
   AssertEquals(0, FRepo.CountCommits('HEAD', First));
   AssertEquals(-1, FRepo.CountCommits('no-such-ref', 'HEAD'));
+  AssertEquals('besides none', 2, FRepo.CountCommitsBesides(First, 'HEAD', ''));
+  AssertEquals('besides one', 1, FRepo.CountCommitsBesides(First, 'HEAD', 'HEAD~1'));
+  AssertEquals('all there', 0, FRepo.CountCommitsBesides(First, 'HEAD', 'HEAD'));
+  AssertEquals('unknown', -1, FRepo.CountCommitsBesides('no-such-ref', 'HEAD', ''));
 end;
 
 procedure TGitRepoTest.TestAheadBehind;
 var
   Remote, Branch, Output: string;
   Code, Ahead, Behind: integer;
+  Snap: TGittanRepoSnapshot;
 begin
   MakeHistory;
   AssertTrue(FRepo.Open(FDir));
   AssertFalse(FRepo.AheadBehind(Ahead, Behind));
+  FRepo.Snapshot(Snap);
+  AssertEquals('', Snap.UpstreamName);
   Remote := FDir + '-remote';
   if RunCommandIndir(FDir, 'git', ['init', '-q', '--bare', Remote], Output, Code,
     [poStderrToOutPut]) <> 0 then
@@ -1590,6 +1670,23 @@ begin
     AssertTrue(FRepo.AheadBehind(Ahead, Behind));
     AssertEquals(0, Ahead);
     AssertEquals(0, Behind);
+    { The hints name the upstream a push goes to. }
+    FRepo.Snapshot(Snap);
+    AssertTrue(Snap.HasUpstream);
+    AssertEquals('origin/' + Branch, Snap.UpstreamName);
+    AssertEquals('the push goes to the upstream', 'origin/' + Branch, Snap.PushName);
+    { A branch made from the upstream is pushed under its own name, and
+      the push hints name that, not the upstream. }
+    Git(['checkout', '-q', '-b', 'topic', '--track', 'origin/' + Branch]);
+    FRepo.Snapshot(Snap);
+    AssertEquals('origin/' + Branch, Snap.UpstreamName);
+    AssertEquals('own name', 'origin/topic', Snap.PushName);
+    Git(['config', 'push.default', 'upstream']);
+    FRepo.Snapshot(Snap);
+    AssertEquals('push.default upstream', 'origin/' + Branch, Snap.PushName);
+    Git(['config', '--unset', 'push.default']);
+    Git(['checkout', '-q', Branch]);
+    Git(['branch', '-q', '-D', 'topic']);
     WriteFile('a.txt', 'one'#10'two'#10'three'#10'four'#10);
     Commit('ahead one');
     WriteFile('a.txt', 'one'#10'two'#10'three'#10'four'#10'five'#10);
@@ -2440,6 +2537,77 @@ begin
   AssertEquals('?? later.txt'#0, Git(['status', '--porcelain', '-z']));
 end;
 
+{ The first commit made on an unborn branch by another while the
+  temporary index, begun empty, is made, and the look at HEAD right
+  before git commit failing (git runs through a script, SetGitExe, that
+  makes that commit at the second look and fails it): a look that
+  fails is not taken for a branch still unborn, the branch is asked
+  about again, and nothing is written, as the commit would have the
+  other one as its parent and none of its files. }
+procedure TGitRepoTest.TestCommitUnbornRaced;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Id, Text, Wrapper, Outside: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  Git(['init', '-q']);
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Wrapper := IncludeTrailingPathDelimiter(FDir) + '.git/git-first-outside';
+  WriteFile('.git/git-first-outside',
+    '#!/bin/sh'#10 +
+    'git="' + GitExe + '"'#10 +
+    'case " $* " in'#10 +
+    '*" rev-parse --verify -q HEAD^{commit} "*)'#10 +
+    '  if [ ! -e .git/looked-once ]; then'#10 +
+    '    touch .git/looked-once'#10 +
+    '  elif [ ! -e .git/outside-done ]; then'#10 +
+    '    (unset GIT_INDEX_FILE'#10 +
+    '    blob=$(echo outside | "$git" hash-object -w --stdin) &&'#10 +
+    '    tree=$(printf "100644 blob %s\tother.txt\n" $blob | "$git" mktree) &&'#10 +
+    '    "$git" update-ref HEAD $("$git" commit-tree -m outside $tree) &&'#10 +
+    '    touch .git/outside-done) >/dev/null 2>&1'#10 +
+    '    exit 1'#10 +
+    '  fi;;'#10 +
+    'esac'#10 +
+    'exec "$git" "$@"'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/git-first-outside'], Text, Code, []);
+  AssertTrue(FRepo.Open(FDir));
+  WriteFile('first.txt', 'first'#10);
+  Paths := TStringList.Create;
+  try
+    Paths.Add('first.txt');
+    SetGitExe(Wrapper);
+    try
+      AssertFalse('nothing written', FRepo.Commit('first', Paths, False, Id, nil,
+        [coNoOperation], #0));
+    finally
+      SetGitExe('');
+    end;
+    AssertTrue('the other commit was made', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/outside-done'));
+    AssertTrue(FRepo.Error, Pos('Not committed: HEAD could not be read', FRepo.Error) > 0);
+    AssertEquals('no id', '', Id);
+    Outside := Trim(Git(['rev-parse', 'HEAD']));
+    AssertEquals('the other commit alone', 'outside', Trim(Git(['log', '--format=%s'])));
+    AssertEquals('outside'#10, Git(['show', 'HEAD:other.txt']));
+    AssertFalse('no index.lock left', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/index.lock'));
+    { On that commit the same file is committed, and keeps the other. }
+    Git(['reset', '-q', '--mixed', 'HEAD']);
+    AssertTrue(FRepo.Error, FRepo.Commit('first', Paths, False, Id, nil, [coNoOperation],
+      Outside));
+    AssertEquals('first'#10, HeadFile(FDir, 'first.txt'));
+    AssertEquals('outside'#10, Git(['show', 'HEAD:other.txt']));
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
+end;
+
 { A part goes in with its own text, the work tree's mode and the rest
   of the chosen files; the real index then holds the committed text, so
   what was left out shows as not staged, and a staged file not chosen
@@ -2447,6 +2615,133 @@ end;
   takes parts too. }
 { A deleted file with lines left out of the commit is gone from the
   temporary index after add -A; its part keeps the mode HEAD has. }
+{ A block left out of a commit goes in as HEAD has it, a CRLF line in
+  an LF file with its CR (FileChanges' CrMark, LeaveOutText). }
+procedure TGitRepoTest.TestCommitPartsKeepCr;
+var
+  Paths, Lines: TStringList;
+  Parts: TGittanCommitParts;
+  Left: array of TGittanKeep;
+  Res: RawByteString;
+  Id, Err: string;
+  Found: integer;
+begin
+  Git(['init', '-q']);
+  Git(['config', 'core.autocrlf', 'false']);
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  WriteFile('m.txt', 'one'#10'two'#13#10'three'#10'four'#10);
+  Commit('files');
+  WriteFile('m.txt', 'one'#10'TWO'#10'three'#10'FOUR'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Lines := TStringList.Create;
+  Paths := TStringList.Create;
+  try
+    AssertTrue(FRepo.Error, FRepo.FileChanges('m.txt', Lines));
+    Left := nil;
+    SetLength(Left, 1);
+    Left[0].HasOld := True;
+    Left[0].HasNew := True;
+    Left[0].Old := 'two';
+    Left[0].New := 'TWO';
+    Left[0].Line := 2;
+    AssertTrue(Err, LeaveOutText(ReadFileBytes(IncludeTrailingPathDelimiter(FDir) + 'm.txt'),
+      Lines, Left, Res, Found, Err));
+    AssertEquals(1, Found);
+    Parts := nil;
+    SetLength(Parts, 1);
+    Parts[0].Path := 'm.txt';
+    Parts[0].Text := Res;
+    Paths.Add('m.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts));
+    AssertEquals('the blob as HEAD had the line', 'one'#10'two'#13#10'three'#10'FOUR'#10,
+      HeadFile(FDir, 'm.txt'));
+  finally
+    Paths.Free;
+    Lines.Free;
+  end;
+end;
+
+{ A last line that ends in a CR of its own and no newline is put back
+  with its CR (NoNewlineCrMark). }
+procedure TGitRepoTest.TestCommitPartsKeepBareCr;
+var
+  Paths, Lines: TStringList;
+  Parts: TGittanCommitParts;
+  Left: array of TGittanKeep;
+  Res: RawByteString;
+  Id, Err: string;
+  Found: integer;
+begin
+  Git(['init', '-q']);
+  Git(['config', 'core.autocrlf', 'false']);
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  WriteFile('m.txt', 'one'#10'two'#10'three'#13);
+  Commit('files');
+  WriteFile('m.txt', 'ONE'#10'two'#10'THREE');
+  AssertTrue(FRepo.Open(FDir));
+  Lines := TStringList.Create;
+  Paths := TStringList.Create;
+  try
+    AssertTrue(FRepo.Error, FRepo.FileChanges('m.txt', Lines));
+    AssertEquals('-one|+ONE| two|-three|+THREE|', Joined(Lines));
+    AssertTrue('the old last line', Lines.Objects[3] = NoNewlineCrMark);
+    AssertTrue('the new last line', Lines.Objects[4] = NoNewlineMark);
+    Left := nil;
+    SetLength(Left, 1);
+    Left[0].HasOld := True;
+    Left[0].HasNew := True;
+    Left[0].Old := 'three';
+    Left[0].New := 'THREE';
+    Left[0].Line := 3;
+    AssertTrue(Err, LeaveOutText(ReadFileBytes(IncludeTrailingPathDelimiter(FDir) + 'm.txt'),
+      Lines, Left, Res, Found, Err));
+    AssertEquals(1, Found);
+    AssertEquals('ONE'#10'two'#10'three'#13, Res);
+    Parts := nil;
+    SetLength(Parts, 1);
+    Parts[0].Path := 'm.txt';
+    Parts[0].Text := Res;
+    Paths.Add('m.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts));
+    AssertEquals('the blob as HEAD had its end', 'ONE'#10'two'#10'three'#13,
+      HeadFile(FDir, 'm.txt'));
+  finally
+    Paths.Free;
+    Lines.Free;
+  end;
+end;
+
+{ A gitlink that moved is a path between the commits, also with
+  .gitmodules' ignore = all, which hides it from what is shown. }
+procedure TGitRepoTest.TestPathsBetweenGitlink;
+var
+  List: TStringList;
+  First: string;
+begin
+  Git(['init', '-q']);
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  WriteFile('.gitmodules', '[submodule "sub"]'#10#9'path = sub'#10#9'url = ./sub'#10 +
+    #9'ignore = all'#10);
+  Git(['add', '.gitmodules']);
+  Git(['update-index', '--add', '--cacheinfo',
+    '160000,1111111111111111111111111111111111111111,sub']);
+  Git(['commit', '-q', '-m', 'one']);
+  First := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['update-index', '--cacheinfo', '160000,2222222222222222222222222222222222222222,sub']);
+  Git(['commit', '-q', '-m', 'two']);
+  AssertTrue(FRepo.Open(FDir));
+  List := TStringList.Create;
+  try
+    AssertTrue(FRepo.Error, FRepo.PathsBetween(First, 'HEAD', List));
+    AssertEquals('sub|', Joined(List));
+  finally
+    List.Free;
+  end;
+end;
+
 procedure TGitRepoTest.TestCommitPartOfDeletedScript;
 var
   Paths: TStringList;
@@ -2473,6 +2768,1201 @@ begin
   finally
     Paths.Free;
   end;
+end;
+
+{ A chosen deletion with a folder in its place takes the deletion
+  alone, with a part of another file and without: the file in the
+  folder is not chosen, and stays untracked. }
+procedure TGitRepoTest.TestCommitDeletedNowFolder;
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id: string;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'del.txt');
+  AssertTrue(ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'del.txt'));
+  WriteFile('del.txt' + PathDelim + 'child', 'child'#10);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    Paths.Add('del.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts, [coNoOperation]));
+    AssertEquals('M'#9'a.txt'#10'D'#9'del.txt'#10,
+      Git(['diff', '--name-status', 'HEAD~1', 'HEAD']));
+    AssertEquals(' M a.txt'#0'?? del.txt/child'#0,
+      Git(['status', '--porcelain', '-z', '--untracked-files=all']));
+    { Without a part: git commit --only refuses the path. }
+    Git(['reset', '-q', '--hard', 'HEAD~1']);
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'del.txt');
+    AssertTrue(ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'del.txt'));
+    WriteFile('del.txt' + PathDelim + 'child', 'child'#10);
+    Paths.Clear;
+    Paths.Add('del.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('gone', Paths, False, Id));
+    AssertEquals('D'#9'del.txt'#10, Git(['diff', '--name-status', 'HEAD~1', 'HEAD']));
+    AssertEquals('?? del.txt/child'#0,
+      Git(['status', '--porcelain', '-z', '--untracked-files=all']));
+    { One of its lines deleted alone: the commit has the file with the
+      other, and so has the real index, not a deletion staged. }
+    Git(['reset', '-q', '--hard', 'HEAD~1']);
+    WriteFile('del.txt', 'one'#10'two'#10);
+    Git(['commit', '-q', '-am', 'two lines']);
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'del.txt');
+    AssertTrue(ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'del.txt'));
+    WriteFile('del.txt' + PathDelim + 'child', 'child'#10);
+    Parts := nil;
+    SetLength(Parts, 1);
+    Parts[0].Path := 'del.txt';
+    Parts[0].Text := 'two'#10;
+    AssertTrue(FRepo.Error, FRepo.Commit('one line', Paths, False, Id, Parts, [coNoOperation]));
+    AssertEquals('two'#10, Git(['show', 'HEAD:del.txt']));
+    AssertEquals(' D del.txt'#0'?? del.txt/child'#0,
+      Git(['status', '--porcelain', '-z', '--untracked-files=all']));
+  finally
+    Paths.Free;
+  end;
+end;
+
+{ A commit made on the branch between the last look at HEAD and git's
+  own (git runs through a script, SetGitExe, that makes one right
+  before git commit runs): the commit is made on top of it, with its
+  id, and said; the real index takes the committed file as the new
+  HEAD has it. }
+procedure TGitRepoTest.TestCommitThroughIndexRaced;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, Text, Wrapper: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Wrapper := IncludeTrailingPathDelimiter(FDir) + '.git/git-outside-first';
+  WriteFile('.git/git-outside-first',
+    '#!/bin/sh'#10 +
+    'git="' + GitExe + '"'#10 +
+    'case " $* " in'#10 +
+    '*" commit -F "*)'#10 +
+    '  if [ ! -e .git/outside-done ]; then'#10 +
+    '    touch .git/outside-done'#10 +
+    '    (unset GIT_INDEX_FILE'#10 +
+    '    echo outside > staged.txt'#10 +
+    '    "$git" add staged.txt'#10 +
+    '    "$git" commit -q --no-verify -m outside) >/dev/null 2>&1'#10 +
+    '  fi;;'#10 +
+    'esac'#10 +
+    'exec "$git" "$@"'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/git-outside-first'], Text, Code, []);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    SetGitExe(Wrapper);
+    try
+      AssertFalse(FRepo.Commit('part', Paths, False, Id, Parts));
+    finally
+      SetGitExe('');
+    end;
+    AssertTrue('the other commit was made', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/outside-done'));
+    AssertTrue(FRepo.Error, Pos('Another commit', FRepo.Error) > 0);
+    AssertEquals(Trim(Git(['rev-parse', 'HEAD'])), Id);
+    AssertEquals('outside', Trim(Git(['log', '-1', '--format=%s', 'HEAD~1'])));
+    AssertEquals(' M a.txt'#0'M  staged.txt'#0, Git(['status', '--porcelain', '-z']));
+    { Without one, the same commit goes through. }
+    Git(['reset', '-q', '--mixed', 'HEAD']);
+    Parts[0].Text := 'one'#10'two'#10'THREE'#10;
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts));
+    AssertEquals('part', Trim(Git(['log', '-1', '--format=%s', 'HEAD'])));
+    AssertEquals('part', Trim(Git(['log', '-1', '--format=%s', 'HEAD~1'])));
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
+end;
+
+{ A commit made on the branch while the temporary index is made (by an
+  fsmonitor hook, which git add runs in that index), after HEAD was
+  read and found to be the commit agreed to: HEAD is read again before
+  git commit, under index.lock for a planned commit, and nothing is
+  written, as the commit would have the other one as its parent and
+  undo its change with the old tree's files. The same for a commit
+  held to nothing. }
+procedure TGitRepoTest.TestCommitHeadMovedPrepared;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, Text, Branch, Head, Outside: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Branch := Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD']));
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  WriteFile('.git/outside.sh',
+    '#!/bin/sh'#10 +
+    '[ -n "$GIT_INDEX_FILE" ] || exit 1'#10 +
+    '[ -e .git/outside-done ] && exit 1'#10 +
+    'touch .git/outside-done'#10 +
+    'unset GIT_INDEX_FILE'#10 +
+    'echo outside >> staged.txt'#10 +
+    'git -c core.fsmonitor= add staged.txt'#10 +
+    'git -c core.fsmonitor= commit -q --no-verify -m outside'#10 +
+    'exit 1'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/outside.sh'], Text, Code, []);
+  Git(['config', 'core.fsmonitor', '.git/outside.sh']);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    AssertFalse('planned', FRepo.Commit('part', Paths, False, Id, Parts, [coNoOperation], Head,
+      Branch));
+    AssertTrue('the hook ran', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/outside-done'));
+    AssertTrue(FRepo.Error, Pos('HEAD moved to another commit while the commit was prepared',
+      FRepo.Error) > 0);
+    AssertEquals('no commit to say', '', Id);
+    Outside := Trim(Git(['-c', 'core.fsmonitor=', 'rev-parse', 'HEAD']));
+    AssertEquals('outside', Trim(Git(['-c', 'core.fsmonitor=', 'log', '-1', '--format=%s',
+      'HEAD'])));
+    AssertEquals('on the commit agreed to', Head, Trim(Git(['-c', 'core.fsmonitor=',
+      'rev-parse', 'HEAD~1'])));
+    AssertEquals('the index and the file as they were', ' M a.txt'#0,
+      Git(['-c', 'core.fsmonitor=', 'status', '--porcelain', '-z']));
+    AssertFalse('no index.lock left', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/index.lock'));
+    { Held to nothing, and no lock: the same look. }
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + '.git/outside-done');
+    AssertFalse('held to nothing: ' + FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts));
+    AssertTrue(FRepo.Error, Pos('HEAD moved to another commit while the commit was prepared',
+      FRepo.Error) > 0);
+    AssertEquals('', Id);
+    AssertEquals('outside', Trim(Git(['-c', 'core.fsmonitor=', 'log', '-1', '--format=%s',
+      'HEAD'])));
+    AssertEquals(Outside, Trim(Git(['-c', 'core.fsmonitor=', 'rev-parse', 'HEAD~1'])));
+    { With nothing in between, on the commit agreed to: made. }
+    Git(['config', '--unset', 'core.fsmonitor']);
+    Outside := Trim(Git(['rev-parse', 'HEAD']));
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts, [coNoOperation],
+      Outside, Branch));
+    AssertEquals(Trim(Git(['rev-parse', 'HEAD'])), Id);
+    AssertEquals(Outside, Trim(Git(['rev-parse', Id + '^'])));
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
+end;
+
+{ A cherry-pick begun while a commit laid out as its files alone is
+  made (by the pre-commit hook, inside git commit, after the last look),
+  which git commit would end as its own: it cannot write the index,
+  whose lock the commit holds, so it does not begin, and the commit is
+  an ordinary one with its files alone. }
+procedure TGitRepoTest.TestCommitCherryPickRaced;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, Text, Branch: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Branch := Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD']));
+  Git(['checkout', '-q', '-b', 'topic']);
+  WriteFile('staged.txt', 'topic'#10);
+  Commit('topic');
+  Git(['checkout', '-q', Branch]);
+  WriteFile('staged.txt', 'main'#10);
+  Commit('main');
+  WriteFile('.git/hooks/pre-commit',
+    '#!/bin/sh'#10 +
+    '[ -e .git/pick-tried ] && exit 0'#10 +
+    'touch .git/pick-tried'#10 +
+    'unset GIT_INDEX_FILE'#10 +
+    'git cherry-pick topic >.git/pick-said 2>&1'#10 +
+    'exit 0'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/hooks/pre-commit'], Text, Code, []);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts, [coNoOperation]));
+  finally
+    Paths.Free;
+  end;
+  AssertTrue('the hook ran', FileExists(IncludeTrailingPathDelimiter(FDir) +
+    '.git/pick-tried'));
+  { Refused at the lock, not by the changed file or anything else. }
+  Text := ReadFileBytes(IncludeTrailingPathDelimiter(FDir) + '.git/pick-said');
+  AssertTrue('refused at index.lock: ' + Text, Pos('index.lock', Text) > 0);
+  AssertEquals('', FRepo.Operation);
+  AssertEquals(Trim(Git(['rev-parse', 'HEAD'])), Id);
+  AssertEquals('part', Trim(Git(['log', '-1', '--format=%s', 'HEAD'])));
+  AssertEquals('main', Trim(Git(['log', '-1', '--format=%s', 'HEAD~1'])));
+  AssertEquals('a.txt'#10, Git(['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD']));
+  { The cherry-pick did not begin: no conflict in its file. }
+  AssertEquals(' M a.txt'#0, Git(['status', '--porcelain', '-z']));
+  AssertEquals('main'#10, ReadFileBytes(IncludeTrailingPathDelimiter(FDir) + 'staged.txt'));
+  AssertEquals('no index.lock left', False, FileExists(IncludeTrailingPathDelimiter(FDir) +
+    '.git/index.lock'));
+  {$ENDIF}
+end;
+
+{ Another branch checked out right after a commit through the temporary
+  index (by the post-commit hook): the index is that branch's now, and
+  the commit's files are not staged into it; CommitNote says it was
+  left. }
+procedure TGitRepoTest.TestCommitCheckoutRaced;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, Text, Branch: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Branch := Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD']));
+  Git(['branch', 'topic']);
+  WriteFile('.git/hooks/post-commit',
+    '#!/bin/sh'#10 +
+    'unset GIT_INDEX_FILE'#10 +
+    'git checkout -q topic'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/hooks/post-commit'], Text, Code, []);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts));
+  finally
+    Paths.Free;
+  end;
+  AssertEquals('topic', Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD'])));
+  AssertEquals(Trim(Git(['rev-parse', Branch])), Id);
+  AssertTrue('said', FRepo.CommitNote <> '');
+  AssertEquals('nothing staged on topic', '', Git(['diff', '--cached', '--name-only']));
+  AssertEquals(' M a.txt'#0, Git(['status', '--porcelain', '-z']));
+  {$ENDIF}
+end;
+
+{ A tag named like the short id git prints for the commit it wrote,
+  on the commit before, and HEAD pointed at another branch there (both
+  by the post-commit hook, which runs before git prints): the short id
+  is read as an object's id, not as the tag, so the commit is found on
+  the branch it was meant for and the commit is made as agreed to. Read
+  as a name it would be the commit before, found at HEAD, and the
+  commit said as made on the other branch with that id. }
+procedure TGitRepoTest.TestCommitWrittenNotByName;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, Text, Branch, Head: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Branch := Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD']));
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['branch', 'topic']);
+  WriteFile('.git/hooks/post-commit',
+    '#!/bin/sh'#10 +
+    'git tag $(git rev-parse --short HEAD) ' + Head + ' &&'#10 +
+    'git symbolic-ref HEAD refs/heads/topic'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/hooks/post-commit'], Text, Code, []);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    FRepo.Commit('part', Paths, False, Id, Parts, [coNoOperation], Head, Branch);
+    AssertEquals('HEAD was pointed elsewhere', 'topic',
+      Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD'])));
+    AssertEquals('the tag is the commit before', Head,
+      Trim(Git(['rev-parse', 'refs/tags/' + Trim(Git(['rev-parse', '--short', Branch]))])));
+    AssertTrue('a new commit', Id <> Head);
+    AssertEquals('the commit written', Trim(Git(['rev-parse', 'refs/heads/' + Branch])), Id);
+    AssertEquals(FRepo.Error, 0, Pos('made on the branch topic', FRepo.Error));
+    AssertEquals(FRepo.Error, 0, Pos('could not be checked', FRepo.Error));
+    AssertFalse('no index.lock left', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/index.lock'));
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
+end;
+
+{ An index that is a symbolic link is locked where git locks it, beside
+  the file the link leads to: a git add meanwhile is refused at that
+  lock, the new index goes into the file and the link stays a link. A
+  link through more others than git follows is not locked at all. }
+procedure TGitRepoTest.TestLockIndexLinked;
+{$IFDEF UNIX}
+var
+  GitDir, Text: string;
+  Code, i: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  GitDir := IncludeTrailingPathDelimiter(FDir) + '.git/';
+  AssertTrue(ForceDirectories(GitDir + 'elsewhere'));
+  AssertTrue(RenameFile(GitDir + 'index', GitDir + 'elsewhere/index'));
+  AssertEquals(0, FpSymlink(PChar('elsewhere/index'), PChar(GitDir + 'index')));
+  WriteFile('new.txt', 'new'#10);
+  WriteFile('other.txt', 'other'#10);
+  AssertTrue(FRepo.Open(FDir));
+  AssertTrue(FRepo.Error, FRepo.LockIndex);
+  try
+    AssertTrue('locked beside the file', FileExists(GitDir + 'elsewhere/index.lock'));
+    AssertFalse('not beside the link', FileExists(GitDir + 'index.lock'));
+    AssertEquals(0, RunCommandIndir(FDir, 'git', ['add', 'other.txt'], Text, Code,
+      [poStderrToOutPut]));
+    AssertTrue('git add is refused', Code <> 0);
+    AssertTrue(Text, Pos('index.lock', Text) > 0);
+    AssertTrue(FRepo.Error, FRepo.RunLocked(['add', 'new.txt'], Text));
+    AssertTrue(FRepo.Error, FRepo.UnlockIndex(True));
+  finally
+    FRepo.UnlockIndex(False);
+  end;
+  AssertEquals('', FRepo.LockLeft);
+  AssertFalse(FileExists(GitDir + 'elsewhere/index.lock'));
+  AssertEquals('still a link', 'elsewhere/index', fpReadLink(GitDir + 'index'));
+  AssertEquals('A  new.txt'#0'?? other.txt'#0, Git(['status', '--porcelain', '-z']));
+  { Five links git follows, and locks beside the sixth name: l1 to l5
+    after the index's own make six. }
+  DeleteFile(GitDir + 'index');
+  AssertEquals(0, FpSymlink(PChar('l1'), PChar(GitDir + 'index')));
+  for i := 1 to 4 do
+    AssertEquals(0, FpSymlink(PChar('l' + IntToStr(i + 1)), PChar(GitDir + 'l' + IntToStr(i))));
+  AssertEquals(0, FpSymlink(PChar('elsewhere/index'), PChar(GitDir + 'l5')));
+  AssertFalse(FRepo.LockIndex);
+  AssertTrue(FRepo.Error, Pos('symbolic link', FRepo.Error) > 0);
+  AssertFalse(FileExists(GitDir + 'elsewhere/index.lock'));
+  { One fewer is followed to its end, as git does. }
+  DeleteFile(GitDir + 'l4');
+  AssertEquals(0, FpSymlink(PChar('elsewhere/index'), PChar(GitDir + 'l4')));
+  AssertTrue(FRepo.Error, FRepo.LockIndex);
+  AssertTrue(FileExists(GitDir + 'elsewhere/index.lock'));
+  AssertTrue(FRepo.Error, FRepo.UnlockIndex(False));
+  { A colon or a backslash in a target is a character of a name here,
+    not a drive or a separator: the target is beside its link, the
+    link 'b\l' too, whose own target is put in its folder, not after
+    the backslash. }
+  for i := 1 to 5 do
+    DeleteFile(GitDir + 'l' + IntToStr(i));
+  DeleteFile(GitDir + 'index');
+  AssertTrue(RenameFile(GitDir + 'elsewhere/index', GitDir + 'a:index'));
+  AssertEquals(0, FpSymlink(PChar('b\l'), PChar(GitDir + 'index')));
+  AssertEquals(0, FpSymlink(PChar('a:index'), PChar(GitDir + 'b\l')));
+  AssertTrue(FRepo.Error, FRepo.LockIndex);
+  try
+    AssertTrue('locked beside the file', FileExists(GitDir + 'a:index.lock'));
+    AssertEquals(0, RunCommandIndir(FDir, 'git', ['add', 'other.txt'], Text, Code,
+      [poStderrToOutPut]));
+    AssertTrue('git add is refused', Code <> 0);
+    AssertTrue(Text, Pos('index.lock', Text) > 0);
+    AssertFalse('not beside the link', FileExists(GitDir + 'index.lock'));
+    AssertFalse('nor after the backslash', FileExists(GitDir + 'b\a:index.lock'));
+    AssertTrue(FRepo.Error, FRepo.RunLocked(['add', 'other.txt'], Text));
+    AssertTrue(FRepo.Error, FRepo.UnlockIndex(True));
+  finally
+    FRepo.UnlockIndex(False);
+  end;
+  AssertFalse(FileExists(GitDir + 'a:index.lock'));
+  AssertEquals('still a link', 'b\l', fpReadLink(GitDir + 'index'));
+  AssertEquals('A  new.txt'#0'A  other.txt'#0, Git(['status', '--porcelain', '-z']));
+  {$ENDIF}
+end;
+
+{ An index.lock that cannot be removed (the git directory read-only by
+  then) is said with its path and kept in LockLeft; a commit made says
+  it in its note, beside the index that could not be written. }
+procedure TGitRepoTest.TestUnlockIndexLockLeft;
+{$IFDEF UNIX}
+var
+  GitDir, Lock, Id, Text: string;
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  { Root removes a file from any folder. }
+  if FpGetEUid = 0 then
+    Exit;
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  GitDir := IncludeTrailingPathDelimiter(FDir) + '.git';
+  AssertTrue(FRepo.Open(FDir));
+  { As the repository names it: the temporary folder is a link here. }
+  Lock := IncludeTrailingPathDelimiter(FRepo.GitDir) + 'index.lock';
+  AssertTrue(FRepo.Error, FRepo.LockIndex);
+  try
+    AssertEquals(0, FpChmod(GitDir, &555));
+    AssertFalse('not removed', FRepo.UnlockIndex(False));
+  finally
+    FpChmod(GitDir, &755);
+  end;
+  AssertEquals(Lock, FRepo.LockLeft);
+  AssertTrue(FRepo.Error, Pos(Lock, FRepo.Error) > 0);
+  AssertTrue('still there', FileExists(Lock));
+  AssertTrue(DeleteFile(Lock));
+  { The folder closed to searching too: the lock cannot be removed nor
+    looked for, which is not the lock gone. }
+  AssertTrue(FRepo.Error, FRepo.LockIndex);
+  try
+    AssertEquals(0, FpChmod(GitDir, &444));
+    AssertFalse('not removed, nor seen', FRepo.UnlockIndex(False));
+  finally
+    FpChmod(GitDir, &755);
+  end;
+  AssertEquals(Lock, FRepo.LockLeft);
+  AssertTrue(FRepo.Error, Pos(Lock, FRepo.Error) > 0);
+  AssertFalse('nothing written', FRepo.IndexWritten);
+  AssertTrue('still there', FileExists(Lock));
+  AssertTrue(DeleteFile(Lock));
+  { Taken and given back again, nothing is left. }
+  AssertTrue(FRepo.Error, FRepo.LockIndex);
+  AssertTrue(FRepo.Error, FRepo.UnlockIndex(False));
+  AssertEquals('', FRepo.LockLeft);
+  AssertFalse(FileExists(Lock));
+  { A commit holding the lock, whose post-commit hook takes the
+    writing away from the git directory. }
+  WriteFile('.git/hooks/post-commit', '#!/bin/sh'#10'chmod 555 .git'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/hooks/post-commit'], Text, Code, []);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    try
+      AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts, [coNoOperation]));
+    finally
+      FpChmod(GitDir, &755);
+    end;
+    AssertEquals(Trim(Git(['rev-parse', 'HEAD'])), Id);
+    AssertEquals(Lock, FRepo.LockLeft);
+    AssertTrue(FRepo.CommitNote, Pos(Lock, FRepo.CommitNote) > 0);
+    AssertTrue(FRepo.CommitNote, Pos('could not be written', FRepo.CommitNote) > 0);
+    AssertFalse(FRepo.IndexWritten);
+    AssertTrue(DeleteFile(Lock));
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
+end;
+
+{ A commit made on the branch from outside after a commit through the
+  temporary index, before its files are reset in the real index: the
+  index has that later commit's entries, which a reset to the earlier
+  one would stage the reversal of, so it is left as it is, with a
+  note. The other commit is made at a known moment: git runs through a
+  script here, which makes it, and sets the index to it, right after
+  the rev-list that reads the id of the commit just made, before it
+  gives that answer back. }
+procedure TGitRepoTest.TestCommitTipAdvanced;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, Text, Real, Wrapper: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Real := GitExe;
+  Wrapper := IncludeTrailingPathDelimiter(FDir) + '.git/git-then-later';
+  WriteFile('.git/git-then-later',
+    '#!/bin/sh'#10 +
+    'git="' + Real + '"'#10 +
+    '"$git" "$@"'#10 +
+    'code=$?'#10 +
+    'case " $* " in'#10 +
+    '*" rev-list --parents -n 1 "*)'#10 +
+    '  if [ ! -e .git/later-done ]; then'#10 +
+    '    unset GIT_INDEX_FILE'#10 +
+    '    blob=$(echo descendant | "$git" hash-object -w --stdin) &&'#10 +
+    '    "$git" read-tree HEAD &&'#10 +
+    '    "$git" update-index --cacheinfo 100644,$blob,a.txt &&'#10 +
+    '    tree=$("$git" write-tree) &&'#10 +
+    '    "$git" update-ref HEAD $("$git" commit-tree -p HEAD -m later $tree) &&'#10 +
+    '    touch .git/later-done'#10 +
+    '  fi >/dev/null 2>&1;;'#10 +
+    'esac'#10 +
+    'exit $code'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/git-then-later'], Text, Code, []);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    SetGitExe(Wrapper);
+    try
+      AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts));
+    finally
+      SetGitExe('');
+    end;
+  finally
+    Paths.Free;
+  end;
+  AssertTrue('the other commit was made', FileExists(IncludeTrailingPathDelimiter(FDir) +
+    '.git/later-done'));
+  AssertEquals('later', Trim(Git(['log', '-1', '--format=%s', 'HEAD'])));
+  AssertEquals(Trim(Git(['rev-parse', 'HEAD~1'])), Id);
+  AssertTrue(FRepo.CommitNote, Pos('another commit made, while the commit was made',
+    FRepo.CommitNote) > 0);
+  AssertTrue(FRepo.CommitNote, Pos('the index was left as it was', FRepo.CommitNote) > 0);
+  AssertEquals('the index keeps the later commit''s file', '',
+    Git(['diff', '--cached', '--name-only']));
+  AssertEquals('descendant'#10, Git(['show', ':a.txt']));
+  AssertFalse('no index.lock left', FileExists(IncludeTrailingPathDelimiter(FDir) +
+    '.git/index.lock'));
+  {$ENDIF}
+end;
+
+{ Another branch at the same commit checked out while the temporary
+  index is made (by an fsmonitor hook, which git add runs in it): the
+  commit would go to that branch, so it is not made, asked once
+  index.lock is held, against the branch agreed to and without one
+  against the branch the index was made on. A branch agreed to that is
+  not the one checked out commits nothing either. }
+{ A commit held to its files as they were looked at (ASeen): one edited
+  since is not committed, and neither is another file of the commit
+  with it; as it was looked at, it is. }
+procedure TGitRepoTest.TestCommitSeen;
+var
+  Paths: TStringList;
+  Seen: TGittanSeenFiles;
+  Id, Head: string;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  WriteFile('seen.txt', 'reviewed'#10);
+  WriteFile('other.txt', 'other'#10);
+  Seen := nil;
+  SetLength(Seen, 2);
+  Seen[0].Path := 'seen.txt';
+  Seen[0].Stamp := FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'seen.txt');
+  Seen[1].Path := 'other.txt';
+  Seen[1].Stamp := FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'other.txt');
+  Paths := TStringList.Create;
+  try
+    Paths.Add('seen.txt');
+    Paths.Add('other.txt');
+    WriteFile('seen.txt', 'edited since'#10);
+    AssertFalse('an edited file is not committed', FRepo.Commit('seen', Paths, False, Id, nil,
+      [], '', '', Seen));
+    AssertTrue(FRepo.Error, Pos('Not committed: seen.txt was edited', FRepo.Error) > 0);
+    AssertEquals('no commit made', Head, Trim(Git(['rev-parse', 'HEAD'])));
+    AssertEquals('nothing staged', '', Trim(Git(['diff', '--cached', '--name-only'])));
+    AssertFalse('no index.lock left', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/index.lock'));
+    WriteFile('seen.txt', 'reviewed'#10);
+    AssertTrue(FRepo.Error, FRepo.Commit('seen', Paths, False, Id, nil, [], '', '', Seen));
+    AssertEquals('reviewed'#10, HeadFile(FDir, 'seen.txt'));
+    AssertEquals('other'#10, HeadFile(FDir, 'other.txt'));
+    { Looked at as an edit, and taken out of the index since with its
+      bytes kept: the commit would delete it. As a deletion looked at,
+      it does. }
+    WriteFile('seen.txt', 'edited'#10);
+    Head := Trim(Git(['rev-parse', 'HEAD']));
+    Paths.Clear;
+    Paths.Add('seen.txt');
+    SetLength(Seen, 1);
+    Seen[0].Stamp := FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'seen.txt');
+    Seen[0].Kinds := 1 shl Ord(ckModified);
+    Git(['rm', '--cached', '-q', 'seen.txt']);
+    AssertFalse('an edit that is a deletion now', FRepo.Commit('edit', Paths, False, Id, nil,
+      [coNoOperation], '', '', Seen));
+    AssertTrue(FRepo.Error, Pos('another kind of change', FRepo.Error) > 0);
+    AssertEquals('no commit made', Head, Trim(Git(['rev-parse', 'HEAD'])));
+    Seen[0].Kinds := 1 shl Ord(ckDeleted);
+    AssertTrue(FRepo.Error, FRepo.Commit('drop', Paths, False, Id, nil, [coNoOperation], '',
+      '', Seen));
+    AssertEquals('gone from the commit', '',
+      Trim(Git(['ls-tree', '--name-only', Id, '--', 'seen.txt'])));
+    { An edit staged since is the same kind, and goes in. }
+    WriteFile('other.txt', 'other, edited'#10);
+    Paths.Clear;
+    Paths.Add('other.txt');
+    Seen[0].Path := 'other.txt';
+    Seen[0].Stamp := FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'other.txt');
+    Seen[0].Kinds := 1 shl Ord(ckModified);
+    Git(['add', 'other.txt']);
+    AssertTrue(FRepo.Error, FRepo.Commit('staged', Paths, False, Id, nil, [coNoOperation], '',
+      '', Seen));
+    AssertEquals('other, edited'#10, HeadFile(FDir, 'other.txt'));
+    { A merge to conclude takes the whole index, which no file is read
+      for: not with files held. }
+    Git(['checkout', '-q', '-b', 'side', 'HEAD~1']);
+    WriteFile('side.txt', 'side'#10);
+    Git(['add', 'side.txt']);
+    Git(['commit', '-q', '-m', 'side']);
+    Git(['checkout', '-q', '-']);
+    Git(['merge', '-q', '--no-ff', '--no-commit', 'side']);
+    Head := Trim(Git(['rev-parse', 'HEAD']));
+    AssertFalse('the whole index with files held', FRepo.Commit('merge', Paths, False, Id,
+      nil, [], '', '', Seen));
+    AssertTrue(FRepo.Error, Pos('would take the whole index', FRepo.Error) > 0);
+    AssertEquals('no commit made', Head, Trim(Git(['rev-parse', 'HEAD'])));
+  finally
+    Paths.Free;
+  end;
+end;
+
+{ A commit held to its renames as they were looked at (ASeen's Source):
+  two files of the same bytes, one staged as deleted and the new path
+  added, which git pairs; with the other deleted in its place git takes
+  that one for the source, and nothing is committed, nor when the file
+  was no rename then, or is none now. As it was looked at, it is. }
+procedure TGitRepoTest.TestCommitSeenRename;
+var
+  Paths: TStringList;
+  Seen: TGittanSeenFiles;
+  Id, Head, Text: string;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Text := 'the same lines'#10'in both of them'#10'for git to pair'#10;
+  WriteFile('one.txt', Text);
+  WriteFile('two.txt', Text);
+  Git(['add', 'one.txt', 'two.txt']);
+  Git(['commit', '-q', '-m', 'twins']);
+  AssertTrue(FRepo.Open(FDir));
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['mv', 'one.txt', 'new.txt']);
+  Seen := nil;
+  SetLength(Seen, 1);
+  Seen[0].Path := 'new.txt';
+  Seen[0].Stamp := FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'new.txt');
+  Paths := TStringList.Create;
+  try
+    Paths.Add('new.txt');
+    { Looked at as no rename. }
+    AssertFalse('a rename not looked at', FRepo.Commit('moved', Paths, False, Id, nil, [],
+      '', '', Seen));
+    AssertTrue(FRepo.Error, Pos('renamed from one.txt', FRepo.Error) > 0);
+    { Looked at as a rename of the other twin. }
+    Seen[0].Source := 'two.txt';
+    AssertFalse('another source', FRepo.Commit('moved', Paths, False, Id, nil, [], '', '',
+      Seen));
+    AssertTrue(FRepo.Error, Pos('renamed from one.txt', FRepo.Error) > 0);
+    AssertEquals('no commit made', Head, Trim(Git(['rev-parse', 'HEAD'])));
+    { As it is. }
+    Seen[0].Source := 'one.txt';
+    AssertTrue(FRepo.Error, FRepo.Commit('moved', Paths, False, Id, nil, [], '', '', Seen));
+    AssertEquals(Text, HeadFile(FDir, 'new.txt'));
+    AssertEquals('the old path is not in the commit', '',
+      Trim(Git(['ls-tree', '--name-only', Id, '--', 'one.txt'])));
+    AssertEquals('nor in the index', '', Trim(Git(['ls-files', 'one.txt'])));
+    { A planned commit takes the old path out by its name. }
+    Git(['mv', 'new.txt', 'newer.txt']);
+    Paths.Clear;
+    Paths.Add('newer.txt');
+    Seen[0].Path := 'newer.txt';
+    Seen[0].Stamp := FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'newer.txt');
+    Seen[0].Source := 'new.txt';
+    Seen[0].Kinds := 1 shl Ord(ckRenamed);
+    AssertTrue(FRepo.Error, FRepo.Commit('moved on', Paths, False, Id, nil, [coNoOperation],
+      '', '', Seen));
+    AssertEquals('the old path is not in the planned commit', '',
+      Trim(Git(['ls-tree', '--name-only', Id, '--', 'new.txt'])));
+    AssertEquals('newer.txt', Trim(Git(['ls-tree', '--name-only', Id, '--', 'newer.txt'])));
+    AssertEquals('nothing left staged', '', Trim(Git(['status', '--porcelain'])));
+    Seen[0].Kinds := 0;
+    { A plain edit looked at as a rename is none now. }
+    WriteFile('two.txt', Text + 'more'#10);
+    Paths.Clear;
+    Paths.Add('two.txt');
+    Seen[0].Path := 'two.txt';
+    Seen[0].Stamp := '';
+    Seen[0].Source := 'gone.txt';
+    Head := Trim(Git(['rev-parse', 'HEAD']));
+    AssertFalse('no rename any more', FRepo.Commit('edit', Paths, False, Id, nil, [], '', '',
+      Seen));
+    AssertTrue(FRepo.Error, Pos('no longer has two.txt as renamed from gone.txt',
+      FRepo.Error) > 0);
+    AssertEquals('no commit made', Head, Trim(Git(['rev-parse', 'HEAD'])));
+  finally
+    Paths.Free;
+  end;
+end;
+
+procedure TGitRepoTest.TestCommitBranchSwitched;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, Text, Branch, Head: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Branch := Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD']));
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['branch', 'topic']);
+  WriteFile('.git/outside.sh',
+    '#!/bin/sh'#10 +
+    '[ -n "$GIT_INDEX_FILE" ] || exit 1'#10 +
+    '[ -e .git/outside-done ] && exit 1'#10 +
+    'touch .git/outside-done'#10 +
+    'unset GIT_INDEX_FILE'#10 +
+    'git -c core.fsmonitor= checkout -q topic'#10 +
+    'exit 1'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/outside.sh'], Text, Code, []);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    { Not the branch agreed to, before anything is made. }
+    AssertFalse(FRepo.Commit('part', Paths, False, Id, Parts, [coNoOperation], '', 'topic'));
+    AssertTrue(FRepo.Error, Pos('another branch', FRepo.Error) > 0);
+    AssertFalse(FRepo.Commit('part', Paths, False, Id, Parts, [coNoOperation], '', #0));
+    AssertTrue(FRepo.Error, Pos('another branch', FRepo.Error) > 0);
+    { Checked out while the index is made. }
+    Git(['config', 'core.fsmonitor', '.git/outside.sh']);
+    AssertFalse(FRepo.Commit('part', Paths, False, Id, Parts, [coNoOperation], Head, Branch));
+    AssertTrue('the hook ran', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/outside-done'));
+    AssertTrue(FRepo.Error, Pos('another branch is checked out', FRepo.Error) > 0);
+    AssertEquals('topic', Trim(Git(['-c', 'core.fsmonitor=', 'rev-parse', '--abbrev-ref',
+      'HEAD'])));
+    AssertEquals('nothing on topic', Head, Trim(Git(['rev-parse', 'topic'])));
+    AssertEquals('nothing on the branch', Head, Trim(Git(['rev-parse', Branch])));
+    AssertFalse('no index.lock left', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/index.lock'));
+    { With no branch agreed to: the one the index was made on. }
+    Git(['-c', 'core.fsmonitor=', 'checkout', '-q', Branch]);
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + '.git/outside-done');
+    AssertFalse(FRepo.Commit('part', Paths, False, Id, Parts));
+    AssertTrue(FRepo.Error, Pos('while the commit was prepared', FRepo.Error) > 0);
+    AssertEquals('nothing on topic', Head, Trim(Git(['rev-parse', 'topic'])));
+    AssertEquals('nothing on the branch', Head, Trim(Git(['rev-parse', Branch])));
+    { On the branch agreed to, and no checkout: made. }
+    Git(['config', '--unset', 'core.fsmonitor']);
+    Git(['checkout', '-q', Branch]);
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts, [coNoOperation],
+      Head, Branch));
+    AssertEquals(Trim(Git(['rev-parse', Branch])), Id);
+    AssertEquals(Head, Trim(Git(['rev-parse', 'topic'])));
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
+end;
+
+{ A commit held to a branch or to no operation, of whole files alone
+  (no parts, nothing git commit --only could not take): made through
+  the index of its own all the same, so the branch is asked about once
+  index.lock is held. Another branch at the same commit checked out
+  while the index is made (the fsmonitor hook of TestCommitBranchSwitched)
+  gets no commit, an untracked file among the paths is not left added,
+  and the commit that is made leaves the real index with its files. }
+procedure TGitRepoTest.TestCommitPlannedWhole;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Id, Text, Branch, Head, Before: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Branch := Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD']));
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['branch', 'topic']);
+  WriteFile('.git/outside.sh',
+    '#!/bin/sh'#10 +
+    '[ -n "$GIT_INDEX_FILE" ] || exit 1'#10 +
+    '[ -e .git/outside-done ] && exit 1'#10 +
+    'touch .git/outside-done'#10 +
+    'unset GIT_INDEX_FILE'#10 +
+    'git -c core.fsmonitor= checkout -q topic'#10 +
+    'exit 1'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/outside.sh'], Text, Code, []);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  WriteFile('new.txt', 'new'#10);
+  Before := Git(['status', '--porcelain', '-z']);
+  AssertTrue(FRepo.Open(FDir));
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    Paths.Add('new.txt');
+    { Not the branch agreed to, with the option and without. }
+    AssertFalse(FRepo.Commit('whole', Paths, False, Id, nil, [coNoOperation], Head, 'topic'));
+    AssertTrue(FRepo.Error, Pos('another branch', FRepo.Error) > 0);
+    AssertFalse(FRepo.Commit('whole', Paths, False, Id, nil, [], '', 'topic'));
+    AssertTrue(FRepo.Error, Pos('another branch', FRepo.Error) > 0);
+    AssertEquals('', Id);
+    AssertEquals('nothing added', Before, Git(['status', '--porcelain', '-z']));
+    { Nor on another commit than the one agreed to. }
+    AssertFalse(FRepo.Commit('whole', Paths, False, Id, nil, [], #0));
+    AssertTrue(FRepo.Error, Pos('HEAD has moved', FRepo.Error) > 0);
+    { Checked out while the index is made. }
+    Git(['config', 'core.fsmonitor', '.git/outside.sh']);
+    AssertFalse(FRepo.Commit('whole', Paths, False, Id, nil, [coNoOperation], Head, Branch));
+    AssertTrue('the hook ran', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/outside-done'));
+    AssertTrue(FRepo.Error, Pos('another branch is checked out', FRepo.Error) > 0);
+    Git(['config', '--unset', 'core.fsmonitor']);
+    AssertEquals('topic', Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD'])));
+    AssertEquals('nothing on topic', Head, Trim(Git(['rev-parse', 'topic'])));
+    AssertEquals('nothing on the branch', Head, Trim(Git(['rev-parse', Branch])));
+    AssertEquals('nothing added', Before, Git(['status', '--porcelain', '-z']));
+    AssertFalse('no index.lock left', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/index.lock'));
+    { On the branch agreed to, and no checkout: made, both files. }
+    Git(['checkout', '-q', Branch]);
+    AssertTrue(FRepo.Error, FRepo.Commit('whole', Paths, False, Id, nil, [coNoOperation],
+      Head, Branch));
+    AssertEquals(Trim(Git(['rev-parse', Branch])), Id);
+    AssertEquals(Head, Trim(Git(['rev-parse', Id + '^'])));
+    AssertEquals(Head, Trim(Git(['rev-parse', 'topic'])));
+    AssertEquals('', FRepo.CommitNote);
+    AssertEquals('a.txt'#10'new.txt'#10, Git(['show', '--format=', '--name-only', Id]));
+    AssertEquals('the index has them as committed', '', Git(['status', '--porcelain', '-z']));
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
+end;
+
+{ The branch renamed after the last look at it, index.lock held (by
+  the pre-commit hook; a rename takes no index lock): git writes the
+  commit to the branch under its new name. Said as not made as agreed
+  to, with that name and the id of the commit written, and the real
+  index left as it was. }
+procedure TGitRepoTest.TestCommitBranchRenamed;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, Text, Branch, Head: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Branch := Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD']));
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  WriteFile('.git/hooks/pre-commit',
+    '#!/bin/sh'#10 +
+    '[ -e .git/index.lock ] || exit 1'#10 +
+    'git branch -m renamed'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/hooks/pre-commit'], Text, Code, []);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    AssertFalse(FRepo.Commit('part', Paths, False, Id, Parts, [coNoOperation], Head, Branch));
+    AssertEquals('the commit written', Trim(Git(['rev-parse', 'refs/heads/renamed'])), Id);
+    AssertEquals('on the commit agreed to', Head, Trim(Git(['rev-parse', Id + '^'])));
+    AssertEquals('ONE'#10'two'#10'three'#10, Git(['show', Id + ':a.txt']));
+    AssertTrue(FRepo.Error, Pos('made on the branch renamed, not on the branch ' + Branch,
+      FRepo.Error) > 0);
+    AssertTrue(FRepo.Error, Pos('The index was left as it was', FRepo.Error) > 0);
+    AssertTrue(FRepo.Error, Pos('could not be checked', FRepo.Error) = 0);
+    AssertEquals('the index as it was', 'one'#10'two'#10'three'#10, Git(['show', ':a.txt']));
+    AssertFalse('no index.lock left', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/index.lock'));
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
+end;
+
+{ A commit that holds no index.lock while git makes it (no
+  coNoOperation), and another branch at the same commit checked out
+  just before git writes (by the pre-commit hook): the commit goes to
+  that branch. The id given is that commit's, not the old tip of the
+  branch the index was made on, and the error names both branches. }
+procedure TGitRepoTest.TestCommitWrittenElsewhere;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, Text, Branch, Head: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Branch := Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD']));
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['branch', 'topic']);
+  WriteFile('.git/hooks/pre-commit',
+    '#!/bin/sh'#10 +
+    'unset GIT_INDEX_FILE'#10 +
+    'git checkout -q topic'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/hooks/pre-commit'], Text, Code, []);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    AssertFalse(FRepo.Commit('part', Paths, False, Id, Parts));
+    AssertEquals('the branch it was meant for stays', Head, Trim(Git(['rev-parse', Branch])));
+    AssertEquals('the commit written', Trim(Git(['rev-parse', 'topic'])), Id);
+    AssertTrue('a new commit', Id <> Head);
+    AssertEquals(Head, Trim(Git(['rev-parse', Id + '^'])));
+    AssertTrue(FRepo.Error, Pos('made on the branch topic, not on the branch ' + Branch,
+      FRepo.Error) > 0);
+    AssertEquals('the index as it was', 'one'#10'two'#10'three'#10, Git(['show', ':a.txt']));
+    AssertFalse('no index.lock left', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/index.lock'));
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
+end;
+
+{ The commit written to another branch (the pre-commit hook points HEAD
+  at topic, which takes no index lock) while the branch it was meant
+  for gets another commit with the same tree on the same parent (from
+  the post-commit hook): that one is not taken for the commit made.
+  The id given is the one git said it wrote, the commit on topic, and
+  the error names both branches. }
+procedure TGitRepoTest.TestCommitWrittenById;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, Text, Branch, Head, Other: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Branch := Trim(Git(['rev-parse', '--abbrev-ref', 'HEAD']));
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['branch', 'topic']);
+  WriteFile('.git/hooks/pre-commit',
+    '#!/bin/sh'#10 +
+    'git symbolic-ref HEAD refs/heads/topic'#10);
+  WriteFile('.git/hooks/post-commit',
+    '#!/bin/sh'#10 +
+    'git update-ref refs/heads/' + Branch + ' $(git commit-tree -p ' + Head +
+    ' -m other "HEAD^{tree}")'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/hooks/pre-commit', '.git/hooks/post-commit'],
+    Text, Code, []);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    AssertFalse(FRepo.Commit('part [x 0123abc] said', Paths, False, Id, Parts,
+      [coNoOperation], Head, Branch));
+    Other := Trim(Git(['rev-parse', Branch]));
+    AssertEquals('other', Trim(Git(['log', '-1', '--format=%s', Other])));
+    AssertEquals('the same tree', Trim(Git(['rev-parse', 'topic^{tree}'])),
+      Trim(Git(['rev-parse', Other + '^{tree}'])));
+    AssertTrue('not the branch''s other commit', Id <> Other);
+    AssertEquals('the commit written', Trim(Git(['rev-parse', 'topic'])), Id);
+    AssertEquals('part [x 0123abc] said', Trim(Git(['log', '-1', '--format=%s', Id])));
+    AssertTrue(FRepo.Error, Pos('made on the branch topic, not on the branch ' + Branch,
+      FRepo.Error) > 0);
+    AssertTrue(FRepo.Error, Pos('The index was left as it was', FRepo.Error) > 0);
+    AssertFalse('no index.lock left', FileExists(IncludeTrailingPathDelimiter(FDir) +
+      '.git/index.lock'));
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
+end;
+
+{ A commit through the temporary index given the commit HEAD was
+  agreed to be at (AHead) reads its tree there and is made on it: with
+  HEAD at another commit, or at a commit where an unborn branch was
+  agreed to (#0), nothing is committed. }
+procedure TGitRepoTest.TestCommitAgreedHead;
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, First, Second: string;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  First := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['commit', '-q', '--allow-empty', '-m', 'outside']);
+  Second := Trim(Git(['rev-parse', 'HEAD']));
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    AssertFalse('HEAD moved since', FRepo.Commit('part', Paths, False, Id, Parts, [],
+      First));
+    AssertTrue(FRepo.Error, Pos('HEAD has moved', FRepo.Error) > 0);
+    AssertEquals('', Id);
+    AssertFalse('unborn agreed to', FRepo.Commit('part', Paths, False, Id, Parts, [], #0));
+    AssertTrue(FRepo.Error, Pos('HEAD has moved', FRepo.Error) > 0);
+    AssertEquals('nothing committed', Second, Trim(Git(['rev-parse', 'HEAD'])));
+    AssertTrue(FRepo.Error, FRepo.Commit('part', Paths, False, Id, Parts, [], Second));
+    AssertEquals(Second, Trim(Git(['rev-parse', Id + '^'])));
+  finally
+    Paths.Free;
+  end;
+end;
+
+{ ChangedPaths gives the old path of a staged rename beside its new
+  one when asked. }
+procedure TGitRepoTest.TestChangedPathsSources;
+var
+  List, Sources: TStringList;
+begin
+  MakeHistory;
+  Git(['mv', 'a.txt', 'b.txt']);
+  AssertTrue(FRepo.Open(FDir));
+  List := TStringList.Create;
+  Sources := TStringList.Create;
+  try
+    AssertTrue(FRepo.Error, FRepo.ChangedPaths(List, Sources));
+    AssertTrue(List.IndexOf('b.txt') >= 0);
+    AssertEquals(1, Sources.Count);
+    AssertEquals('b.txt'#0'a.txt', Sources[0]);
+  finally
+    Sources.Free;
+    List.Free;
+  end;
+end;
+
+{ A commit made whose branch cannot be read after it (a post-commit
+  hook deletes it): said as made but not checked, with the index left
+  as it was, which the error says too. }
+procedure TGitRepoTest.TestCommitUnchecked;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Id, Text: string;
+  Code: integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  WriteFile('.git/hooks/post-commit',
+    '#!/bin/sh'#10'git update-ref -d "$(git symbolic-ref HEAD)"'#10);
+  RunCommandIndir(FDir, 'chmod', ['+x', '.git/hooks/post-commit'], Text, Code, []);
+  WriteFile('a.txt', 'ONE'#10'two'#10'THREE'#10);
+  AssertTrue(FRepo.Open(FDir));
+  Parts := nil;
+  SetLength(Parts, 1);
+  Parts[0].Path := 'a.txt';
+  Parts[0].Text := 'ONE'#10'two'#10'three'#10;
+  Paths := TStringList.Create;
+  try
+    Paths.Add('a.txt');
+    AssertFalse(FRepo.Commit('part', Paths, False, Id, Parts));
+    AssertEquals('?', Id);
+    AssertTrue(FRepo.Error, Pos('could not be checked', FRepo.Error) > 0);
+    AssertTrue(FRepo.Error, Pos('The index was left as it was', FRepo.Error) > 0);
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
 end;
 
 procedure TGitRepoTest.TestCommitParts;
@@ -2556,7 +4046,7 @@ procedure TGitRepoTest.TestCommitMerge;
 var
   Paths: TStringList;
   Parts: TGittanCommitParts;
-  Branch, Output, Id: string;
+  Branch, Output, Id, Head, Staged: string;
   Code: integer;
 begin
   MakeHistory;
@@ -2578,9 +4068,21 @@ begin
   try
     Paths.Add('a.txt');
     Paths.Add('extra.txt');
+    { A commit laid out as its files alone is not made of a merge. }
+    AssertFalse(FRepo.Commit('planned', Paths, False, Id, nil, [coNoOperation]));
+    AssertTrue(FRepo.Error, Pos('merging', FRepo.Error) > 0);
+    AssertEquals('merging', FRepo.Operation);
     AssertFalse(FRepo.Commit('merged', Paths, False, Id));
     AssertTrue(FRepo.Error, Pos('a.txt', FRepo.Error) > 0);
     Git(['add', 'a.txt']);
+    { Resolved too, it is not made: the merge is still going on. }
+    Head := Trim(Git(['rev-parse', 'HEAD']));
+    Staged := Git(['status', '--porcelain', '-z']);
+    AssertFalse(FRepo.Commit('planned', Paths, False, Id, nil, [coNoOperation]));
+    AssertTrue(FRepo.Error, Pos('merging', FRepo.Error) > 0);
+    AssertEquals('HEAD stays', Head, Trim(Git(['rev-parse', 'HEAD'])));
+    AssertEquals('the index stays', Staged, Git(['status', '--porcelain', '-z']));
+    AssertEquals('merging', FRepo.Operation);
     { A part goes into the index the merge commits. }
     WriteFile('extra.txt', 'extra'#10'left out'#10);
     SetLength(Parts, 1);
@@ -2595,6 +4097,186 @@ begin
   AssertEquals('both'#10, HeadFile(FDir, 'a.txt'));
   AssertEquals('extra'#10, HeadFile(FDir, 'extra.txt'));
   AssertEquals(' M extra.txt'#0, Git(['status', '--porcelain', '-z']));
+end;
+
+{ A planned commit of a rename whose source is on disk again is not
+  made: the source's path would commit that file back beside the new
+  one. }
+procedure TGitRepoTest.TestCommitRenameBack;
+var
+  Paths: TStringList;
+  Head, Id: string;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Git(['mv', 'a.txt', 'b.txt']);
+  WriteFile('a.txt', 'back'#10);
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Paths := TStringList.Create;
+  try
+    Paths.Add('b.txt');
+    AssertFalse(FRepo.Commit('renamed', Paths, False, Id, nil, [coNoOperation]));
+    AssertTrue(FRepo.Error, Pos('on disk again', FRepo.Error) > 0);
+    AssertTrue(FRepo.Error, Pos('a.txt', FRepo.Error) > 0);
+    AssertEquals('HEAD stays', Head, Trim(Git(['rev-parse', 'HEAD'])));
+    { Without it gone, the rename is made. }
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'a.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('renamed', Paths, False, Id, nil, [coNoOperation]));
+    AssertTrue(Head <> Trim(Git(['rev-parse', 'HEAD'])));
+    AssertEquals('one'#10'two'#10'three'#10, HeadFile(FDir, 'b.txt'));
+  finally
+    Paths.Free;
+  end;
+end;
+
+{ An empty folder at a rename's old path is no file back: the planned
+  commit takes the rename, with a part of another file too; a folder
+  with a file in it is refused, as that file would go in. }
+procedure TGitRepoTest.TestCommitRenameEmptyFolder;
+var
+  Paths: TStringList;
+  Parts: TGittanCommitParts;
+  Head, Id: string;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Git(['mv', 'a.txt', 'b.txt']);
+  AssertTrue(ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'a.txt'));
+  WriteFile('a.txt' + PathDelim + 'f', 'f'#10);
+  WriteFile('staged.txt', 'new'#10'more'#10);
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Paths := TStringList.Create;
+  try
+    Paths.Add('b.txt');
+    Paths.Add('staged.txt');
+    Parts := nil;
+    SetLength(Parts, 1);
+    Parts[0].Path := 'staged.txt';
+    Parts[0].Text := 'new'#10;
+    AssertFalse('a file in the folder',
+      FRepo.Commit('renamed', Paths, False, Id, Parts, [coNoOperation]));
+    AssertTrue(FRepo.Error, Pos('on disk again', FRepo.Error) > 0);
+    AssertEquals('HEAD stays', Head, Trim(Git(['rev-parse', 'HEAD'])));
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'a.txt' + PathDelim + 'f');
+    AssertTrue(FRepo.Error, FRepo.Commit('renamed', Paths, False, Id, Parts, [coNoOperation]));
+    AssertEquals('', HeadFile(FDir, 'a.txt'));
+    AssertEquals('one'#10'two'#10'three'#10, HeadFile(FDir, 'b.txt'));
+    AssertEquals('new'#10, HeadFile(FDir, 'staged.txt'));
+    AssertEquals('old path out of the index', '', Trim(Git(['ls-files', '--', 'a.txt'])));
+    { Without a part, too. }
+    Git(['mv', 'b.txt', 'c.txt']);
+    AssertTrue(ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'b.txt'));
+    Paths.Clear;
+    Paths.Add('c.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('again', Paths, False, Id, nil, [coNoOperation]));
+    AssertEquals('', HeadFile(FDir, 'b.txt'));
+    AssertEquals('one'#10'two'#10'three'#10, HeadFile(FDir, 'c.txt'));
+  finally
+    Paths.Free;
+  end;
+end;
+
+{ A source on disk again as a hard link to the new file is the same
+  inode, but a name of its own: on disk again, as a copy would be. }
+procedure TGitRepoTest.TestCommitRenameBackLink;
+{$IFDEF UNIX}
+var
+  Paths: TStringList;
+  Head, Id: string;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Git(['mv', 'a.txt', 'b.txt']);
+  // Haiku's BFS has no hard links.
+  if FpLink(IncludeTrailingPathDelimiter(FDir) + 'b.txt',
+    IncludeTrailingPathDelimiter(FDir) + 'a.txt') <> 0 then
+  begin
+    Ignore('the file system has no hard links');
+    Exit;
+  end;
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Paths := TStringList.Create;
+  try
+    Paths.Add('b.txt');
+    AssertFalse(FRepo.Commit('renamed', Paths, False, Id, nil, [coNoOperation]));
+    AssertTrue(FRepo.Error, Pos('on disk again', FRepo.Error) > 0);
+    AssertTrue(FRepo.Error, Pos('a.txt', FRepo.Error) > 0);
+    AssertEquals('HEAD stays', Head, Trim(Git(['rev-parse', 'HEAD'])));
+  finally
+    Paths.Free;
+  end;
+  {$ENDIF}
+  {$IFNDEF UNIX}
+  Ignore('hard links made on Unix alone');
+  {$ENDIF}
+end;
+
+{ A rename in case alone on a volume that ignores case finds the new
+  file under the old name too: the same file, no source back. }
+procedure TGitRepoTest.TestCommitRenameCase;
+var
+  Paths: TStringList;
+  Head, Id, Tree: string;
+begin
+  MakeHistory;
+  WriteFile('x.txt', 'x');
+  if not FileExists(IncludeTrailingPathDelimiter(FDir) + 'X.TXT') then
+    Exit;
+  DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'x.txt');
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Git(['mv', 'a.txt', 'A.txt']);
+  Head := Trim(Git(['rev-parse', 'HEAD']));
+  Paths := TStringList.Create;
+  try
+    Paths.Add('A.txt');
+    AssertTrue(FRepo.Error, FRepo.Commit('renamed', Paths, False, Id, nil, [coNoOperation]));
+    AssertTrue(Head <> Trim(Git(['rev-parse', 'HEAD'])));
+    Tree := Git(['ls-tree', '-z', '--name-only', 'HEAD']);
+    AssertTrue(Tree, Pos('A.txt'#0, Tree) > 0);
+    AssertFalse(Tree, Pos('a.txt'#0, Tree) > 0);
+    AssertEquals('nothing left over', '', Git(['status', '--porcelain', '-z']));
+    { A script keeps its executable bit through the commit's own index,
+      where git add would give it 100644 with core.filemode false. }
+    WriteFile('Tool.sh', '#!/bin/sh'#10);
+    Git(['add', 'Tool.sh']);
+    Git(['update-index', '--chmod=+x', 'Tool.sh']);
+    Git(['commit', '-q', '-m', 'script']);
+    Git(['config', 'core.filemode', 'false']);
+    Git(['mv', 'Tool.sh', 'tool.sh']);
+    Paths.Clear;
+    Paths.Add('tool.sh');
+    AssertTrue(FRepo.Error, FRepo.Commit('renamed script', Paths, False, Id, nil,
+      [coNoOperation]));
+    AssertEquals('the mode it had', '100755', Copy(Git(['ls-tree', 'HEAD', 'tool.sh']), 1, 6));
+    {$IFDEF UNIX}
+    { A hard link elsewhere gives the file two links: the old spelling
+      is still no name of its own. }
+    if FpLink(IncludeTrailingPathDelimiter(FDir) + 'tool.sh',
+      IncludeTrailingPathDelimiter(FDir) + 'backup.sh') = 0 then
+    begin
+      Git(['mv', 'tool.sh', 'TOOL.sh']);
+      Paths.Clear;
+      Paths.Add('TOOL.sh');
+      AssertTrue(FRepo.Error, FRepo.Commit('renamed linked script', Paths, False, Id, nil,
+        [coNoOperation]));
+      Tree := Git(['ls-tree', '-z', '--name-only', 'HEAD']);
+      AssertTrue(Tree, Pos('TOOL.sh'#0, Tree) > 0);
+      AssertFalse(Tree, Pos('tool.sh'#0, Tree) > 0);
+    end;
+    {$ENDIF}
+  finally
+    Paths.Free;
+  end;
 end;
 
 { Gittan's PATH comes first and no folder twice; git is found on it,
@@ -2786,6 +4468,7 @@ begin
   try
     Git(['remote', 'add', 'origin', Remote]);
     AssertTrue(FRepo.Error, FRepo.Push(Rejected));
+    AssertEquals('what was pushed', FRepo.Branch, FRepo.PushedBranch);
     AssertTrue('upstream set', FRepo.AheadBehind(Ahead, Behind));
     AssertEquals(0, Ahead);
     WriteFile('a.txt', 'pushed'#10);
@@ -2916,6 +4599,15 @@ begin
       Trim(Git(['--git-dir=' + Fork, 'rev-parse', 'refs/heads/fresh'])));
     AssertEquals('fresh not on origin', '',
       Trim(Git(['--git-dir=' + Remote, 'branch', '--list', 'fresh'])));
+    { Nor where remote.<name>.push maps it. }
+    Git(['checkout', '-q', '-b', 'topic']);
+    Git(['config', 'remote.origin.push', 'refs/heads/topic:refs/heads/mapped']);
+    AssertTrue(FRepo.Error, FRepo.Push(Rejected));
+    AssertEquals('by its own name', Trim(Git(['rev-parse', 'HEAD'])),
+      Trim(Git(['--git-dir=' + Remote, 'rev-parse', 'refs/heads/topic'])));
+    AssertEquals('not as mapped', '',
+      Trim(Git(['--git-dir=' + Remote, 'branch', '--list', 'mapped'])));
+    Git(['config', '--unset', 'remote.origin.push']);
     Git(['checkout', '-q', 'fix']);
 
     Git(['config', 'push.default', 'upstream']);
@@ -3644,6 +5336,7 @@ begin
     AssertEquals('merges cleanly', 0, Snap.DefaultConflicts)
   else
     AssertEquals('git older than 2.38', -1, Snap.DefaultConflicts);
+  AssertFalse('two files are new', Snap.DefaultNoChanges);
   AssertEquals('side is on no remote', 1, Snap.NotOnRemote);
   AssertEquals(1, FRepo.NotOnRemotes);
   AssertTrue('its commit is not pushed', Snap.Recent[0].Unpushed);
@@ -3659,6 +5352,44 @@ begin
   AssertTrue(FRepo.Snapshot(Snap));
   AssertEquals('detached', 0, Snap.BehindDefault);
   AssertEquals('detached', -1, Snap.NotOnRemote);
+end;
+
+{ The branch was merged into the default branch with a merge commit and
+  went on: it lacks that commit, which changes nothing. }
+procedure TGitRepoTest.TestBehindNoChanges;
+var
+  Main: string;
+  Snap: TGittanRepoSnapshot;
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Main := FRepo.Branch;
+  Git(['remote', 'add', 'origin', 'https://example.invalid/repo.git']);
+  Git(['checkout', '-q', '-b', 'side']);
+  WriteFile('b.txt', 'b'#10);
+  Commit('side');
+  Git(['checkout', '-q', Main]);
+  Git(['merge', '-q', '--no-ff', '-m', 'merge side', 'side']);
+  Git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+  Git(['checkout', '-q', 'side']);
+  WriteFile('c.txt', 'c'#10);
+  Commit('side goes on');
+  AssertTrue(FRepo.Snapshot(Snap));
+  AssertEquals(1, Snap.BehindDefault);
+  AssertTrue('only the merge', Snap.DefaultNoChanges);
+  AssertTrue(FRepo.Snapshot(Snap));
+  AssertTrue('kept for the next snapshot', Snap.DefaultNoChanges);
+
+  Git(['checkout', '-q', Main]);
+  WriteFile('d.txt', 'd'#10);
+  Commit('main goes on');
+  Git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+  Git(['checkout', '-q', 'side']);
+  AssertTrue(FRepo.Snapshot(Snap));
+  AssertEquals(2, Snap.BehindDefault);
+  AssertFalse('a file is new', Snap.DefaultNoChanges);
 end;
 
 { A merge in memory finds the files both sides changed, and touches
@@ -4464,6 +6195,30 @@ begin
       Git(['status', '--porcelain', '-z']));
     DeleteFile(Hook);
 
+    {$ifdef UNIX}
+    { A commit written but not as asked (another made on top of it by a
+      post-commit hook): kept, with HEAD on the new branch. }
+    WriteFile('.git/hooks/post-commit',
+      '#!/bin/sh'#10'[ -f .git/once ] && exit 0'#10'touch .git/once'#10 +
+      'git commit -q --allow-empty -m other'#10);
+    Hook := IncludeTrailingPathDelimiter(FDir) + SetDirSeparators('.git/hooks/post-commit');
+    RunCommandIndir(FDir, 'chmod', ['+x', Hook], Text, Code, []);
+    Git(['stash', '-u']);
+    WriteFile('a.txt', 'kept'#10);
+    { Through the temporary index, which a part takes. }
+    Parts[0].Path := 'a.txt';
+    Parts[0].Text := 'kept'#10;
+    AssertFalse('kept fails', FRepo.MoveToBranch('kept', 'kept', Paths, Id, Back, Parts));
+    AssertTrue(FRepo.Error, Pos('The commit is kept on kept', FRepo.Error) > 0);
+    AssertFalse('not back', Back);
+    AssertEquals('kept', Trim(Git(['branch', '--show-current'])));
+    AssertEquals('kept'#10, Git(['show', 'kept~1:a.txt']));
+    AssertEquals('kept', Trim(Git(['log', '-1', '--format=%s', 'kept~1'])));
+    DeleteFile(Hook);
+    Git(['switch', '-q', 'work']);
+    Git(['stash', 'pop', '-q']);
+    {$endif}
+
     { From a detached HEAD it goes back to the commit. }
     Git(['stash', '-u']);
     Git(['switch', '--detach', 'HEAD']);
@@ -4807,6 +6562,176 @@ begin
   end;
 end;
 
+{ UTF-16 is diffed as the text it is; a side made UTF-8 stays text, and
+  text with a NUL in it only as plain text when asked. }
+procedure TGitRepoTest.TestDecodedChanges;
+
+  function Le16(const S: string): string;
+  var
+    i: integer;
+  begin
+    Result := #$FF#$FE;
+    for i := 1 to Length(S) do
+      Result := Result + S[i] + #0;
+  end;
+
+var
+  Lines: TStringList;
+  Enc, Id: string;
+begin
+  MakeHistory;
+  WriteFile('w.txt', Le16('one'#13#10'two'#13#10));
+  WriteFile('n.txt', 'x'#0'y'#10);
+  WriteFile('u.txt', 'same'#10);
+  Commit('wide');
+  WriteFile('w.txt', Le16('one'#13#10'three'#13#10));
+  WriteFile('n.txt', 'x'#0'z'#10);
+  WriteFile('new.txt', Le16('fresh'));
+  AssertTrue(FRepo.Open(FDir));
+  Lines := TStringList.Create;
+  try
+    AssertTrue('wide: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    AssertEquals('UTF-16LE', Enc);
+    AssertEquals(' one|-two|+three|', Joined(Lines));
+    AssertTrue('the CR is kept as for any CRLF file', HasCr(Lines, 0));
+    AssertTrue('new: ' + FRepo.Error, FRepo.DecodedChanges('new.txt', False, Lines, Enc));
+    AssertEquals('+fresh|', Joined(Lines));
+    AssertTrue('no newline at the end', HasNoNewline(Lines, 0));
+    AssertFalse('a NUL in UTF-8', FRepo.DecodedChanges('n.txt', False, Lines, Enc));
+    AssertFalse('no wide side', FRepo.DecodedChanges('u.txt', False, Lines, Enc));
+    AssertTrue('plain: ' + FRepo.Error, FRepo.DecodedChanges('n.txt', True, Lines, Enc));
+    AssertEquals('UTF-8', Enc);
+    AssertEquals('-x'#$E2#$90#$80'y|+x'#$E2#$90#$80'z|', Joined(Lines));
+    { The user's own attributes apply to the temporary files too. }
+    WriteFile('attributes', '* -diff'#10);
+    SetTestVariable('GIT_CONFIG_COUNT', '1');
+    SetTestVariable('GIT_CONFIG_KEY_0', 'core.attributesFile');
+    SetTestVariable('GIT_CONFIG_VALUE_0', IncludeTrailingPathDelimiter(FDir) + 'attributes');
+    try
+      AssertTrue('attributes: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    finally
+      SetTestVariable('GIT_CONFIG_COUNT', '0');
+    end;
+    AssertEquals(' one|-two|+three|', Joined(Lines));
+    AssertTrue('unchanged', FRepo.DecodedChanges('u.txt', True, Lines, Enc));
+    AssertEquals(' same|', Joined(Lines));
+    WriteFile('w.txt', 'one'#13#10'two'#13#10);
+    AssertTrue('converted: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    AssertEquals('converted', 'UTF-16LE → UTF-8', Enc);
+    AssertEquals('the same text', ' one| two|', Joined(Lines));
+    { Bytes that are no UTF-8 are not made into it. }
+    WriteFile('w.txt', #$FF#10);
+    AssertFalse('no encoding known', FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    { A control character and the picture it is shown as are two texts. }
+    WriteFile('w.txt', #$FF#$FE + 'a'#0#1#0#10#0);
+    Commit('control');
+    WriteFile('w.txt', #$FF#$FE + 'a'#0#1#$24#10#0);
+    AssertTrue('control: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    AssertEquals('-a'#$E2#$90#$81'|+a'#$E2#$90#$81'|', Joined(Lines));
+    { Out of the index and still on the disk: deleted, to git. }
+    Git(['rm', '-q', '--cached', 'w.txt']);
+    AssertTrue('out of the index: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False,
+      Lines, Enc));
+    AssertEquals('-a'#$E2#$90#$81'|', Joined(Lines));
+    Git(['reset', '-q']);
+    { A link committed, and a file of text in its place. }
+    WriteFile('target', 'w.txt');
+    Id := Trim(Git(['hash-object', '-w', 'target']));
+    Git(['update-index', '--add', '--cacheinfo', '120000,' + Id + ',link']);
+    Git(['commit', '-q', '-m', 'link']);
+    WriteFile('link', Le16('text'));
+    AssertFalse('a link', FRepo.DecodedChanges('link', False, Lines, Enc));
+    { A side git cannot read is no empty one. }
+    Id := Trim(Git(['rev-parse', 'HEAD:w.txt']));
+    Id := FDir + '/.git/objects/' + Copy(Id, 1, 2) + '/' + Copy(Id, 3, MaxInt);
+    FileSetAttr(Id, 0);
+    AssertTrue('the object gone', DeleteFile(Id));
+    AssertFalse('a side not read', FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+  finally
+    Lines.Free;
+  end;
+end;
+
+{ A Git LFS object that goes between the look at its size and the read
+  leaves the pointer, which is no text of the file. }
+procedure TGitRepoTest.TestDecodedLfsGone;
+{$ifdef unix}
+const
+  Oid = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+var
+  Lines: TStringList;
+  Enc, Real, Old, Obj, Wrap: string;
+begin
+  MakeHistory;
+  WriteFile('w.txt', 'version https://git-lfs.github.com/spec/v1'#10'oid sha256:' + Oid +
+    #10'size 6'#10);
+  Commit('pointer');
+  WriteFile('w.txt', #$FF#$FE'a'#0'b'#0#10#0);
+  AssertTrue(FRepo.Open(FDir));
+  Obj := FRepo.LfsObjectFile(Oid);
+  ForceDirectories(ExtractFileDir(Obj));
+  Lines := TStringList.Create;
+  try
+    Lines.LineBreak := #10;
+    Lines.Text := 'hello';
+    Lines.SaveToFile(Obj);
+    AssertTrue('there: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    AssertEquals('-hello|+ab|', Joined(Lines));
+    Real := FileSearch('git', GetEnvironmentVariable('PATH'));
+    Wrap := IncludeTrailingPathDelimiter(FDir) + 'gitwrap';
+    Lines.Clear;
+    Lines.Add('#!/bin/sh');
+    { The first reads the pointer for the size. }
+    Lines.Add('case " $* " in *" cat-file blob "*)');
+    Lines.Add('  if [ -e "' + Wrap + '-asked" ]; then rm -f "' + Obj + '"; fi');
+    Lines.Add('  touch "' + Wrap + '-asked" ;;');
+    Lines.Add('esac');
+    Lines.Add('exec "' + Real + '" "$@"');
+    Lines.SaveToFile(Wrap);
+    AssertEquals(0, FpChmod(Wrap, &755));
+    Old := GitExe;
+    SetGitExe(Wrap);
+    try
+      AssertFalse('gone', FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    finally
+      SetGitExe(Old);
+    end;
+    AssertFalse('the object', FileExists(Obj));
+  finally
+    Lines.Free;
+  end;
+end;
+{$else}
+begin
+  Ignore('the git run between is a shell script');
+end;
+{$endif}
+
+{ Before the first commit every file is new. }
+procedure TGitRepoTest.TestDecodedUnborn;
+var
+  Lines: TStringList;
+  Enc: string;
+begin
+  Git(['init', '-q']);
+  WriteFile('w.txt', #$FF#$FE'a'#0'b'#0);
+  Git(['add', 'w.txt']);
+  AssertTrue(FRepo.Open(FDir));
+  Lines := TStringList.Create;
+  try
+    AssertTrue(FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    AssertEquals('+ab|', Joined(Lines));
+    { One under the name of the branch is not the branch. }
+    Git(['commit', '-q', '-m', 'first']);
+    Git(['branch', 'feature/foo']);
+    Git(['checkout', '-q', '--orphan', 'feature']);
+    AssertTrue('beside another: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    AssertEquals('+ab|', Joined(Lines));
+  finally
+    Lines.Free;
+  end;
+end;
+
 { A branch with a tag of the same name is listed by its name, which git
   switch takes, not as heads/foo. }
 procedure TGitRepoTest.TestBranchBesideTag;
@@ -4880,6 +6805,10 @@ var
   Lines: TStringList;
   Block: TGittanDiscard;
   Err: string;
+  {$ifdef windows}
+  Made: string;
+  Code: integer;
+  {$endif}
 begin
   MakeHistory;
   WriteFile('cr.txt', 'a'#13' b'#10'c'#10'd'#10'e'#10);
@@ -4904,14 +6833,204 @@ begin
     { A tracked file made a link: git gives two diffs, and the second's
       header is no line of the first. }
     {$ifdef unix}
+    { A backslash is part of a file's name, no separator. }
+    WriteFile('back\slash.txt', 'text'#10);
+    AssertTrue(FileExists(IncludeTrailingPathDelimiter(FDir) + SetDirSeparators('back\slash.txt')));
+    AssertEquals('back\slash.txt', ExtractFileName(ExpandFileName(IncludeTrailingPathDelimiter(FDir) + SetDirSeparators('back\slash.txt'))));
+    AssertTrue(FRepo.FileChanges('back\slash.txt', Lines));
+    AssertEquals('+text|', Joined(Lines));
     DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'cr.txt');
     AssertEquals(0, fpSymlink('target', PChar(IncludeTrailingPathDelimiter(FDir) + 'cr.txt')));
     AssertTrue(FRepo.FileChanges('cr.txt', Lines));
     AssertEquals('-a'#13' b|-c|-d|-e|+target|', Joined(Lines));
     {$endif}
+    { On Windows a link new to git is where it was written to lead,
+      not that made whole from its folder, and so is one to nothing.
+      Without the right to make links there is nothing to check. }
+    {$ifdef windows}
+    ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'sub');
+    WriteFile('real.txt', 'not shown'#10);
+    if (RunCommandIndir(FDir, 'cmd', ['/c', 'mklink', 'sub\rel.txt', '..\real.txt'], Made, Code,
+      [poStderrToOutPut]) = 0) and (Code = 0) and
+      (RunCommandIndir(FDir, 'cmd', ['/c', 'mklink', 'gone.txt', 'no\where'], Made, Code,
+      [poStderrToOutPut]) = 0) and (Code = 0) then
+    begin
+      AssertTrue(FRepo.FileChanges('sub/rel.txt', Lines));
+      AssertEquals('+../real.txt|', Joined(Lines));
+      AssertTrue(FRepo.FileChanges('gone.txt', Lines));
+      AssertEquals('+no/where|', Joined(Lines));
+    end;
+    {$endif}
   finally
     Lines.Free;
   end;
+end;
+
+{ A file taken whole is told by what it holds and its mode, not by its
+  size and time. }
+procedure TGitRepoTest.TestFileFingerprint;
+var
+  Name, Was, Out1, Out2: string;
+  Ok: boolean;
+begin
+  Name := IncludeTrailingPathDelimiter(FDir) + 'whole.bin';
+  AssertEquals('-', FileFingerprint(Name));
+  WriteFile('whole.bin', 'abc');
+  Was := FileFingerprint(Name);
+  AssertEquals(Was, FileFingerprint(Name));
+  { The same size, within the same second. }
+  WriteFile('whole.bin', 'abd');
+  AssertTrue(Was <> FileFingerprint(Name));
+  { The last byte past the hash's buffer and its words, and a zero
+    where the end is filled with zeros. }
+  WriteFile('whole.bin', StringOfChar('x', 1 shl 20) + 'a');
+  Was := FileFingerprint(Name);
+  WriteFile('whole.bin', StringOfChar('x', 1 shl 20) + 'b');
+  AssertTrue('the last byte', Was <> FileFingerprint(Name));
+  WriteFile('whole.bin', StringOfChar('x', 33));
+  Was := FileFingerprint(Name);
+  WriteFile('whole.bin', StringOfChar('x', 32) + #0);
+  AssertTrue('a zero at the end', Was <> FileFingerprint(Name));
+  WriteFile('whole.bin', 'abd');
+  FileFingerprint(Name, Ok);
+  AssertTrue('read', Ok);
+  FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'none', Ok);
+  AssertTrue('no file is a fingerprint too', Ok);
+  {$ifdef unix}
+  { A file that cannot be read is no fingerprint to compare, nor one in
+    a folder that cannot be searched, which is not gone. Root reads and
+    searches them all the same. }
+  if FpGeteuid <> 0 then
+  begin
+    AssertEquals(0, FpChmod(Name, &000));
+    try
+      Was := FileFingerprint(Name, Ok);
+      AssertFalse(Was, Ok);
+    finally
+      FpChmod(Name, &644);
+    end;
+    ForceDirectories(IncludeTrailingPathDelimiter(FDir) + 'shut');
+    WriteFile('shut' + PathDelim + 'f.txt', 'f');
+    AssertEquals(0, FpChmod(IncludeTrailingPathDelimiter(FDir) + 'shut', &000));
+    try
+      Was := FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'shut' + PathDelim +
+        'f.txt', Ok);
+      AssertFalse('in a folder that cannot be searched: ' + Was, Ok);
+      AssertEquals('not gone', '-?', Was);
+    finally
+      FpChmod(IncludeTrailingPathDelimiter(FDir) + 'shut', &755);
+    end;
+    FileFingerprint(IncludeTrailingPathDelimiter(FDir) + 'none', Ok);
+    AssertTrue('no file is still a fingerprint', Ok);
+  end;
+  Was := FileFingerprint(Name);
+  AssertEquals(0, FpChmod(Name, &755));
+  AssertTrue('the mode alone', Was <> FileFingerprint(Name));
+  Was := FileFingerprint(Name);
+  DeleteFile(Name);
+  AssertEquals(0, fpSymlink('abd', PChar(Name)));
+  AssertEquals('labd', FileFingerprint(Name));
+  { A FIFO is told by its mode, never opened: opening it to hash it
+    waited for a writer, and this test hung. }
+  Name := IncludeTrailingPathDelimiter(FDir) + 'pipe';
+  AssertEquals(0, FpMkFifo(Name, &644));
+  Was := FileFingerprint(Name);
+  AssertEquals(Was, 's', Copy(Was, 1, 1));
+  {$endif}
+  { A submodule's folder: the commit checked out in it, which a checkout
+    there moves while the folder stays as it was; one with no .git of
+    its own is not asked, or git would answer for this repository. }
+  Name := IncludeTrailingPathDelimiter(FDir) + 'sub';
+  ForceDirectories(Name);
+  AssertEquals('d-', FileFingerprint(Name));
+  AssertTrue(RunGitIn(Name, ['init', '-q'], Out1, Out2));
+  WriteFile('sub' + PathDelim + 'f', 'one');
+  AssertTrue(RunGitIn(Name, ['add', 'f'], Out1, Out2));
+  AssertTrue(RunGitIn(Name, ['-c', 'user.name=T', '-c', 'user.email=t@x', 'commit', '-q',
+    '-m', 'a'], Out1, Out2));
+  AssertTrue(RunGitIn(Name, ['-c', 'user.name=T', '-c', 'user.email=t@x', 'commit', '-q',
+    '--allow-empty', '-m', 'b'], Out1, Out2));
+  Was := FileFingerprint(Name);
+  AssertEquals('d', Copy(Was, 1, 1));
+  AssertTrue(Length(Was) > 30);
+  AssertTrue(RunGitIn(Name, ['checkout', '-q', 'HEAD^'], Out1, Out2));
+  AssertTrue('another commit checked out', Was <> FileFingerprint(Name));
+end;
+
+{ What stat tells of a file: the same while it is left alone, another
+  after a write of the same size or a change of the mode. }
+procedure TGitRepoTest.TestFileStatStamp;
+var
+  Name, Was: string;
+begin
+  Name := IncludeTrailingPathDelimiter(FDir) + 'stamped.bin';
+  AssertEquals('no file', '', FileStatStamp(Name));
+  WriteFile('stamped.bin', 'abc');
+  Was := FileStatStamp(Name);
+  AssertTrue(Was <> '');
+  AssertEquals('the size first', '3@', Copy(Was, 1, 2));
+  AssertEquals(Was, FileStatStamp(Name));
+  { The clock the file times come from moves in steps (a jiffy on Linux,
+    about 16 ms on Windows): a write in the same step keeps the times. }
+  Sleep(50);
+  WriteFile('stamped.bin', 'abd');
+  AssertTrue('written again', Was <> FileStatStamp(Name));
+  {$ifdef unix}
+  Was := FileStatStamp(Name);
+  AssertEquals(0, FpChmod(Name, &755));
+  AssertTrue('the mode alone', Was <> FileStatStamp(Name));
+  { A link itself, not where it leads. }
+  AssertEquals(0, fpSymlink('stamped.bin', PChar(Name + '.link')));
+  AssertEquals('11@', Copy(FileStatStamp(Name + '.link'), 1, 3));
+  {$endif}
+end;
+
+{ A link's target as Windows keeps it, with git's slashes. }
+procedure TGitRepoTest.TestKernelLinkTarget;
+begin
+  AssertEquals('//srv/sh/f.txt', KernelLinkTarget('\??\UNC\srv\sh\f.txt'));
+  AssertEquals('C:/x/y', KernelLinkTarget('\??\C:\x\y'));
+  AssertEquals('../a.txt', KernelLinkTarget('..\a.txt'));
+  AssertEquals('a.txt', KernelLinkTarget('a.txt'));
+end;
+
+{$ifdef windows}
+function CreateSymbolicLinkW(ALink, ATarget: PWideChar; AFlags: cardinal): boolean; stdcall;
+  external 'kernel32' name 'CreateSymbolicLinkW';
+{$endif}
+
+{ A file's own bytes, never those of what a link in its place leads to:
+  on Windows too, where the name is opened without following it. }
+procedure TGitRepoTest.TestReadOwnBytes;
+const
+  { SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE, with Developer Mode. }
+  Unprivileged = 2;
+var
+  Root: string;
+  Bytes: RawByteString;
+begin
+  Root := IncludeTrailingPathDelimiter(FDir);
+  WriteFile('own.txt', 'mine'#10);
+  AssertTrue(ReadOwnBytes(Root + 'own.txt', Bytes));
+  AssertEquals('mine'#10, string(Bytes));
+  AssertFalse('no file', ReadOwnBytes(Root + 'none.txt', Bytes));
+  {$ifdef unix}
+  { A FIFO is no file to read: refused, without waiting for a writer. }
+  AssertEquals(0, FpMkFifo(Root + 'fifo.txt', &600));
+  AssertFalse('a FIFO', ReadOwnBytes(Root + 'fifo.txt', Bytes));
+  AssertEquals(0, FpUnlink(Root + 'fifo.txt'));
+  AssertEquals(0, fpSymlink('own.txt', PChar(Root + 'link.txt')));
+  {$else}
+  {$ifdef windows}
+  if not CreateSymbolicLinkW(PWideChar(UnicodeString(Root + 'link.txt')), 'own.txt',
+    Unprivileged) then
+    Ignore('no symbolic links without Developer Mode');
+  {$else}
+  Exit;
+  {$endif}
+  {$endif}
+  AssertFalse('a link', ReadOwnBytes(Root + 'link.txt', Bytes));
+  AssertEquals('', string(Bytes));
 end;
 
 procedure TGitRepoTest.TestRevertFiles;

@@ -37,7 +37,8 @@ type
     procedure ShowLog(const AName, ATitle, AText: string); override;
     procedure ReportError(const ATitle, ADetail: string); override;
     function AskPermission(const AName, AFile, AAuthor: string;
-      const ARequested: TExtPermSet): boolean; override;
+      const ARequested: TExtPermSet; const APaths, ALedTo: TStringArray;
+      ARuns: boolean): boolean; override;
     procedure Pump; override;
     function Terminated: boolean; override;
     function ActiveRoot: string; override;
@@ -56,10 +57,11 @@ type
 implementation
 
 uses
-  gittan.askdlg, gittan.app;
+  StrUtils, gittan.askdlg, gittan.app, gittan.ext.fs;
 
 resourcestring
   rsExtMessage = 'Extension';
+  rsExtNamedTitle = '%s: %s';
   rsExtQuestion = 'Extension question';
   rsExtOK = 'OK';
   rsExtFrom = 'From the extension %s';
@@ -69,6 +71,10 @@ resourcestring
   rsExtPermText = '%s' + LineEnding + LineEnding + 'File: %s' + LineEnding;
   rsExtPermAuthor = 'Author: %s' + LineEnding;
   rsExtPermRequested = LineEnding + 'It asks for:' + LineEnding;
+  rsExtPermReadOnly = ' (read only)';
+  rsExtPermLedTo = '    Links in them lead to these network folders:';
+  rsExtPermPrograms = '    It may change files that make other programs run, such as git hooks or a ' +
+    'shell''s startup files.';
   rsExtPermBaseline = LineEnding + 'Every extension may %s.' + LineEnding +
     LineEnding + 'Load it with these permissions? Gittan asks again when the file changes.';
   rsExtPermAllow = 'Load';
@@ -258,10 +264,18 @@ begin
     TellDlg(rsExtError, ATitle + LineEnding + ADetail, mtError);
 end;
 
+{ APath indented under its permission, on more lines when it is long,
+  broken after a separator: the dialog's label breaks at blanks alone and
+  would cut off a path that has none, which is what the user approves. }
+function WrapPath(const APath: string): string;
+begin
+  Result := BreakPath(APath, '      ', 44);
+end;
+
 function TGittanExtUIHost.AskPermission(const AName, AFile, AAuthor: string;
-  const ARequested: TExtPermSet): boolean;
+  const ARequested: TExtPermSet; const APaths, ALedTo: TStringArray; ARuns: boolean): boolean;
 var
-  Text: string;
+  Text, Path, Pattern, Share: string;
   g: TExtPermGroup;
 begin
   Text := Format(rsExtPermText, [AName, ExtractFileName(AFile)]);
@@ -270,7 +284,23 @@ begin
   Text := Text + rsExtPermRequested;
   for g := Low(TExtPermGroup) to High(TExtPermGroup) do
     if g in ARequested then
+    begin
       Text := Text + '  • ' + PermGroupName[g] + ': ' + PermGroupDesc[g] + LineEnding;
+      if g = epFs then
+        for Path in APaths do
+          if ExtSplitPathEntry(Path, Pattern) then
+            Text := Text + WrapPath(Pattern) + rsExtPermReadOnly + LineEnding
+          else
+            Text := Text + WrapPath(Pattern) + LineEnding;
+      if (g = epFs) and (ALedTo <> nil) then
+      begin
+        Text := Text + rsExtPermLedTo + LineEnding;
+        for Share in ALedTo do
+          Text := Text + WrapPath(Share) + LineEnding;
+      end;
+      if (g = epFs) and ARuns then
+        Text := Text + rsExtPermPrograms + LineEnding;
+    end;
   Text := Text + Format(rsExtPermBaseline, [LowerCase(PermGroupDesc[epUI]) + ' and ' +
     LowerCase(PermGroupDesc[epTimers])]);
   Result := AskDlg(rsExtPermTitle, Text, mtConfirmation,
@@ -381,9 +411,13 @@ begin
     AskDlgFrom(rsExtMessage, Text, Kind, [mrOK, 'IsDefault', 'IsCancel'], FromLine(AName));
     Exit;
   end;
+  { The banner names whose message it is, unless the title does. }
+  Text := ATitle;
+  if (AName <> '') and not AnsiStartsText(AName, Text) then
+    Text := Format(rsExtNamedTitle, [AName, Text]);
   Frame := FrameOf(ARoot);
   if Frame <> nil then
-    Frame.ExtNotify(ATitle, ADetail, AError);
+    Frame.ExtNotify(Text, ADetail, AError);
 end;
 
 procedure TGittanExtUIHost.OpenFile(const ARoot, APath: string; ALine: integer);

@@ -33,7 +33,8 @@ type
     FEngine: TGittanExtEngine;
     FRepo: TGittanRepo;
     procedure Git(const AArgs: array of string);
-    function Load(const AName, AScript: string; AGranted: TExtPermSet): PExtContextInfo;
+    function Load(const AName, AScript: string; AGranted: TExtPermSet;
+      const APaths: TStringArray = nil): PExtContextInfo;
     function EvalIn(ctx: JSContext; const ASrc: string): string;
     { Runs the engine's queue and the thread's Synchronize until AExpr
       is true in ctx, or a few seconds pass. }
@@ -46,6 +47,7 @@ type
     procedure TestRecentAndCommit;
     procedure TestBranchesTagsRemotes;
     procedure TestFileTextAndDiff;
+    procedure TestFsLeadsElsewhere;
     procedure TestAsyncReads;
     procedure TestGitRun;
     procedure TestExecRun;
@@ -60,12 +62,13 @@ type
     procedure TestUiNatives;
     procedure TestUiMessage;
     procedure TestForge;
+    procedure TestFs;
   end;
 
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF} fpjson, testhelpers;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} fpjson, gittan.textfile, gittan.ext.folder, gittan.ext.fs, testhelpers;
 
 const
   AllPerms: TExtPermSet = [epData, epUI, epTimers, epNet, epExec, epSettings, epForge];
@@ -143,7 +146,8 @@ begin
   RemoveTree(FDir);
 end;
 
-function TExtApiTest.Load(const AName, AScript: string; AGranted: TExtPermSet): PExtContextInfo;
+function TExtApiTest.Load(const AName, AScript: string; AGranted: TExtPermSet;
+  const APaths: TStringArray): PExtContextInfo;
 var
   FileName, Res: string;
   Lines: TStringList;
@@ -159,6 +163,8 @@ begin
   Result := FEngine.NewExtensionContext(ExtIdFromPath(FileName), FileName,
     HashScript(AScript), AName, 'tests', AGranted);
   AssertNotNull('context', Result);
+  Result^.Paths := APaths;
+  Result^.PathsLead := ExtPathsAsk(APaths, nil).Lead;
   FEngine.BeginRegistration(Result);
   try
     RegisterGittanApi(FEngine, Result, FSettings);
@@ -698,8 +704,10 @@ begin
   AssertEquals('on GitHub now', 'GitHub:gh:true',
     EvalIn(Info^.Ctx, 'var i = Gittan.forge.info(); i.name + ":" + i.cli + ":" + i.ready'));
   { git stands in for gh: "status" is a command of both, and git's
-    names the branch only in a repository. }
-  EvalIn(Info^.Ctx, 'Gittan.forges.gh.run(["status"]).then(function (r) {' +
+    names the branch only in a repository. In the form for scripts,
+    whose "# branch.head" is the same in every language: the forge's
+    command runs in the user's, and git said "På grenen main". }
+  EvalIn(Info^.Ctx, 'Gittan.forges.gh.run(["status", "--porcelain=v2", "--branch"]).then(function (r) {' +
     'globalThis.inRepo = String(r.stdout.indexOf("branch") >= 0); }, function (e) { globalThis.inRepo = "rejected:" + e; });' +
     'Gittan.forge.cli(["--version"]).then(function (r) { globalThis.ver = "ran"; },' +
     'function (e) { globalThis.ver = String((e && e.message) || e); });' +
@@ -732,6 +740,96 @@ begin
     EvalIn(Info^.Ctx, 'globalThis.nogh'));
   FSettings.HostingEnabled := False;
   AssertEquals('off in the settings', 'false', EvalIn(Info^.Ctx, 'String(Gittan.forge.info().ready)'));
+end;
+
+{ Gittan.fs does nothing once a link of @paths leads elsewhere than when
+  the extension was loaded. }
+procedure TExtApiTest.TestFsLeadsElsewhere;
+{$IFDEF UNIX}
+var
+  Ext: PExtContextInfo;
+  Link: string;
+begin
+  if not ExtFolderHeld then
+    Ignore('Gittan.fs works only where a folder is held');
+  Link := FDir + '/lead';
+  ForceDirectories(FDir + '/one');
+  ForceDirectories(FDir + '/two');
+  AssertEquals(0, fpSymlink(PChar(FDir + '/one'), PChar(Link)));
+  Ext := Load('lead', 'var said = "";', AllPerms + [epFs], TStringArray.Create(Link));
+  EvalIn(Ext^.Ctx, 'Gittan.fs.writeText("' + string(StringToJSONString(Link + '/a')) +
+    '", "x").then(function () { said = "ok"; }, ' +
+    'function (e) { said = e.message; })');
+  WaitFor(Ext^.Ctx, 'said');
+  AssertEquals('ok', EvalIn(Ext^.Ctx, 'said'));
+  AssertEquals(0, fpUnlink(PChar(Link)));
+  AssertEquals(0, fpSymlink(PChar(FDir + '/two'), PChar(Link)));
+  EvalIn(Ext^.Ctx, 'said = ""; Gittan.fs.writeText("' + string(StringToJSONString(Link + '/a')) +
+    '", "x").then(function () { said = "ok"; }, function (e) { said = e.message; })');
+  WaitFor(Ext^.Ctx, 'said');
+  AssertTrue(EvalIn(Ext^.Ctx, 'said'), Pos('leads elsewhere', EvalIn(Ext^.Ctx, 'said')) > 0);
+  AssertFalse('not written', FileExists(FDir + '/two/a'));
+end;
+{$ELSE}
+begin
+  Ignore('symbolic links are made on Unix only');
+end;
+{$ENDIF}
+
+{ Gittan.fs in the folder of @paths, refused outside it, and its
+  native out of the script's reach, so it cannot name another scope. }
+{ The bytes of AFileName in hexadecimal, as no code page shows them. }
+function HexOfFile(const AFileName: string): string;
+var
+  Bytes: RawByteString;
+  i: integer;
+begin
+  Result := '';
+  Bytes := ReadFileBytes(AFileName);
+  for i := 1 to Length(Bytes) do
+    Result := Result + IntToHex(Ord(Bytes[i]), 2);
+end;
+
+procedure TExtApiTest.TestFs;
+var
+  Info, Bare: PExtContextInfo;
+  Notes: string;
+begin
+  if not ExtFolderHeld then
+    Ignore('Gittan.fs works only where a folder is held');
+  Notes := IncludeTrailingPathDelimiter(FDir) + 'notes';
+  ForceDirectories(Notes);
+  Info := Load('notes',
+    'var N = ' + '"' + StringToJSONString(Notes) + '";' +
+    'var O = ' + '"' + StringToJSONString(FRepoDir) + '";' +
+    'globalThis.log = [];' +
+    'Gittan.fs.writeText(N + "/a.txt", "hello")' +
+    '.then(function () { return Gittan.fs.appendText(N + "/a.txt", " world"); })' +
+    '.then(function () { return Gittan.fs.readText(N + "/a.txt"); })' +
+    '.then(function (t) { log.push(t); return Gittan.fs.list(N); })' +
+    '.then(function (l) { log.push(l.map(function (e) { return e.name; }).join(",")); return Gittan.fs.exists(N + "/b"); })' +
+    '.then(function (e) { log.push(String(e)); return Gittan.fs.readText(O + "/a.txt"); })' +
+    '.then(function () { log.push("read outside"); }, function (e) { log.push(e instanceof Error ? "refused" : "?"); })' +
+    { A NUL is kept in a text, and refused in a path. }
+    '.then(function () { return Gittan.fs.writeText(N + "/n.txt", "a\0b\\0c\\"); })' +
+    '.then(function () { return Gittan.fs.readText(N + "/n.txt"); })' +
+    '.then(function (t) { log.push(String(t === "a\0b\\0c\\")); return Gittan.fs.remove(N + "/a.txt\0x"); })' +
+    '.then(function () { log.push("cut"); }, function (e) { log.push(e.message.indexOf("NUL") > 0 ? "refused" : "?"); })' +
+    { And one beyond ASCII and the code page of any Windows as UTF-8. }
+    '.then(function () { return Gittan.fs.writeText(N + "/u.txt", "\u65e5\u00e5"); })' +
+    '.then(function () { return Gittan.fs.appendText(N + "/u.txt", "\u65e5"); })' +
+    '.then(function () { globalThis.done = true; });',
+    PermBaseline + [epFs], [Notes]);
+  WaitFor(Info^.Ctx, 'globalThis.done', 'JSON.stringify(log)');
+  AssertEquals('round trip', '["hello world","a.txt","false","refused","true","refused"]',
+    EvalIn(Info^.Ctx, 'JSON.stringify(log)'));
+  AssertEquals('UTF-8', 'E697A5C3A5E697A5', HexOfFile(Notes + PathDelim + 'u.txt'));
+  AssertEquals('the native is taken', 'undefined', EvalIn(Info^.Ctx, 'typeof fsRun'));
+  AssertEquals('its paths', '1', EvalIn(Info^.Ctx, 'String(Gittan.fs.paths.length)'));
+  AssertEquals('listed', 'ui,timers,fs', EvalIn(Info^.Ctx, 'Gittan.api.permissions.join(",")'));
+  AssertEquals('no repo', 'undefined', EvalIn(Info^.Ctx, 'typeof Gittan.repo'));
+  Bare := Load('bare', '', PermBaseline);
+  AssertEquals('no fs', 'undefined', EvalIn(Bare^.Ctx, 'typeof Gittan.fs'));
 end;
 
 initialization

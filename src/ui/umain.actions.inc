@@ -72,6 +72,7 @@ begin
     Edit.OptScaleFont := App.Settings.Zoom;
     FEditOld.OptScaleFont := App.Settings.Zoom;
   end;
+  ShowZoomStatus;
   if App.Settings.TreeWidth > 80 then
     FTreePanel.Width := App.Settings.TreeWidth;
   FSideNav.Collapsed := not App.Settings.NavOpen;
@@ -372,30 +373,53 @@ end;
   editor's own keys do), so the menu's zoom calls the handler itself. }
 procedure TRepoFrame.MenuZoomInClick(Sender: TObject);
 begin
+  if ListZooms then
+  begin
+    SetListZoom(ListZoom + 10);
+    Exit;
+  end;
   Edit.DoScaleFontDelta(True, True);
   EditChangeZoom(Edit);
 end;
 
 procedure TRepoFrame.MenuZoomOutClick(Sender: TObject);
 begin
+  if ListZooms then
+  begin
+    SetListZoom(ListZoom - 10);
+    Exit;
+  end;
   Edit.DoScaleFontDelta(False, True);
   EditChangeZoom(Edit);
 end;
 
 { The zoom follows the pinch from where it began, in the steps of
   Zoom In and Out (a tenth), no smaller than DoScaleFontDelta goes.
-  False when the pinch is over no editor; the window then passes ABegan
+  Over the Files page it sizes the lists in the same way. False when
+  the pinch is over neither; the window then passes ABegan
   on to the next call, so a pinch begun elsewhere starts afresh in the
   editor it reaches. One that moves to the other editor starts afresh
   there too. }
 function TRepoFrame.PinchZoom(AOver: TControl; AMagnification: double; ABegan: boolean): boolean;
-const
-  MinScale = 60;
-  MaxScale = 400;
 var
   Ed: TATSynEdit;
   Scale: integer;
 begin
+  if ListZooms and (AOver = FFilesPage) then
+  begin
+    if ABegan or (FPinchBase = 0) or (FPinchEdit <> nil) then
+    begin
+      FPinchEdit := nil;
+      FPinchBase := ListZoom;
+      FPinchScale := 1;
+    end;
+    FPinchScale := EnsureRange(FPinchScale * (1 + AMagnification),
+      MinListZoom / FPinchBase, MaxListZoom / FPinchBase);
+    Scale := Round(FPinchBase * FPinchScale / 10) * 10;
+    if Scale <> ListZoom then
+      SetListZoom(Scale);
+    Exit(True);
+  end;
   while (AOver <> nil) and not (AOver is TATSynEdit) do
     AOver := AOver.Parent;
   if (AOver = nil) or ((AOver <> Edit) and (AOver <> FEditOld)) then
@@ -415,8 +439,8 @@ begin
   { Held within the limits, so a pinch back from beyond one turns at
     once. }
   FPinchScale := EnsureRange(FPinchScale * (1 + AMagnification),
-    MinScale / FPinchBase, MaxScale / FPinchBase);
-  Scale := EnsureRange(Round(FPinchBase * FPinchScale / 10) * 10, MinScale, MaxScale);
+    MinEditZoom / FPinchBase, MaxEditZoom / FPinchBase);
+  Scale := EnsureRange(Round(FPinchBase * FPinchScale / 10) * 10, MinEditZoom, MaxEditZoom);
   if Scale = Ed.OptScaleFont then
     Exit;
   Ed.OptScaleFont := Scale;
@@ -426,9 +450,73 @@ end;
 
 procedure TRepoFrame.MenuZoomResetClick(Sender: TObject);
 begin
+  if ListZooms then
+  begin
+    SetListZoom(100);
+    Exit;
+  end;
   Edit.OptScaleFont := 0;
-  FEditOld.OptScaleFont := 0;
-  EditorMetricsChanged;
+  EditChangeZoom(Edit);
+end;
+
+{ Whether the zoom is the lists' and not the editors': on the Files
+  page. }
+function TRepoFrame.ListZooms: boolean;
+begin
+  Result := FView = gvFiles;
+end;
+
+{ The lists' size in percent, one for every tab and apart from the
+  editors' zoom. }
+function TRepoFrame.ListZoom: integer;
+begin
+  Result := App.Settings.ListZoom;
+  if Result = 0 then
+    Result := 100;
+  Result := EnsureRange(Result, MinListZoom, MaxListZoom);
+end;
+
+procedure TRepoFrame.SetListZoom(APercent: integer);
+var
+  i: integer;
+begin
+  APercent := EnsureRange(APercent, MinListZoom, MaxListZoom);
+  if APercent = 100 then
+    App.Settings.ListZoom := 0
+  else
+    App.Settings.ListZoom := APercent;
+  for i := 0 to FWindow.FrameCount - 1 do
+    FWindow.FrameAt(i).TakeListZoom;
+end;
+
+procedure TRepoFrame.TakeListZoom;
+begin
+  FFilesPage.Zoom := ListZoom;
+  ShowZoomStatus;
+end;
+
+{ The slider over the status bar's percentage, for what is shown. }
+procedure TRepoFrame.ShowZoomBox(const AAnchor: TRect);
+begin
+  if ListZooms then
+    FZoomBox.Popup(AAnchor, MinListZoom, MaxListZoom, ListZoom)
+  else
+    FZoomBox.Popup(AAnchor, MinEditZoom, MaxEditZoom, EditZoom);
+end;
+
+procedure TRepoFrame.ZoomBoxChange(Sender: TObject; APercent: integer);
+begin
+  if ListZooms then
+  begin
+    SetListZoom(APercent);
+    Exit;
+  end;
+  { 0 is the editor's own scale, as Actual Size sets it. }
+  if APercent = 100 then
+    APercent := 0;
+  Edit.OptScaleFont := APercent;
+  Edit.Update;
+  EditChangeZoom(Edit);
 end;
 
 procedure TRepoFrame.MenuFontClick(Sender: TObject);
@@ -446,11 +534,29 @@ begin
 end;
 
 procedure TRepoFrame.ApplyEditorFont(AFont: TFont);
+var
+  Zoomed: TFont;
 begin
   Edit.Font.Assign(AFont);
   FEditOld.Font.Assign(AFont);
   if FCommandPage <> nil then
     FCommandPage.Console.Font.Assign(AFont);
+  if FTermView <> nil then
+  begin
+    { At the editor's zoom at once, so EditorMetricsChanged changes
+      nothing: the font at 100% first would fit the terminal to it, and
+      a zoom under 100% would lose the rows that do not fit. }
+    Zoomed := TFont.Create;
+    try
+      Zoomed.Assign(AFont);
+      Zoomed.Size := EditorFontSize(Edit);
+      FTermView.Font.Assign(Zoomed);
+      FCmdLogView.Font.Assign(Zoomed);
+      FSearchView.Font.Assign(Zoomed);
+    finally
+      Zoomed.Free;
+    end;
+  end;
   Edit.Update(True);
   FEditOld.Update(True);
   EditorMetricsChanged;
@@ -560,6 +666,7 @@ begin
     V.AutoFetch := App.Settings.AutoFetch;
     V.AutoFetchMinutes := App.Settings.AutoFetchMinutes;
     V.AuthorPictures := App.Settings.AuthorPictures;
+    V.ColorBlind := App.Settings.ColorBlind;
     Forges := RegisteredForges;
     SetLength(V.ForgePaths, Length(Forges));
     for i := 0 to High(Forges) do
@@ -615,6 +722,8 @@ begin
       App.Settings.AutoFetch := V.AutoFetch;
       App.Settings.AutoFetchMinutes := V.AutoFetchMinutes;
       App.Settings.AuthorPictures := V.AuthorPictures;
+      App.Settings.ColorBlind := V.ColorBlind;
+      ColorBlindTones := V.ColorBlind;
       App.Settings.AIEnabled := V.AIEnabled;
       App.Settings.AIAgent := AgentCommands[V.Agent];
       App.Settings.ClaudePath := V.AgentPaths[gaClaude];
@@ -673,6 +782,13 @@ begin
         off or its permissions taken back holds for a Gittan started
         meanwhile, and Save merges with what another one wrote. }
       App.Settings.Save;
+      { The merge may have taken another Gittan's switch for color
+        blindness, which the tabs and the forge view were not drawn with. }
+      if ColorBlindTones <> App.Settings.ColorBlind then
+      begin
+        ColorBlindTones := App.Settings.ColorBlind;
+        FWindow.SettingsChanged(F, V.Theme, V.TabSize, False);
+      end;
       if ExtChanged then
         App.Extensions.Reload;
     end
@@ -695,6 +811,9 @@ procedure TRepoFrame.SettingsChanged(AFont: TFont; ATheme, ATabSize: integer;
   ATools: boolean);
 begin
   PreviewSettings(AFont, ATheme, ATabSize);
+  { Blue and orange for the diff, or green and red again. }
+  if FColorBlind <> ColorBlindTones then
+    ApplyTheme;
   { In every tab, so none asks for a picture once that is turned off. }
   FGraph.AuthorPictures := App.Settings.AuthorPictures;
   FindAI;
@@ -709,7 +828,8 @@ begin
     AbandonWhyJob;
     AbandonSummaryJob;
     FAINotice.Close;
-    FCommitPlan := nil;
+    { The plan stays: Compose Commits makes one by hand without an
+      agent, and an agent's is as good with the agent gone. }
   end;
   UpdateFindAction;
   UpdateCommitState;
@@ -740,7 +860,7 @@ procedure TRepoFrame.PreviewSettings(AFont: TFont; ATheme, ATabSize: integer);
 begin
   if not Edit.Font.IsEqual(AFont) then
     ApplyEditorFont(AFont);
-  if ATheme <> FSyntaxTheme then
+  if (ATheme >= 0) and (ATheme <> FSyntaxTheme) then
     SetSyntaxTheme(ATheme);
   ApplyTabSize(ATabSize);
 end;
@@ -799,6 +919,7 @@ begin
   FPullKey := '';
   FHasPull := False;
   FPulls := nil;
+  UpdatePullCount;
   FPullError := '';
   FReviewPulls := nil;
   FSummary.SetReviewPulls(nil);
@@ -1150,8 +1271,9 @@ end;
   comes in with the pull (see EditDrawEditor), and when the pull is
   complete the next file is shown from its top, or the previous one from
   its bottom. The gesture's momentum runs on after the jump, so the pull
-  is disarmed until the wheel has paused, and the editor's own scrolling
-  is off meanwhile (SetWheelScroll). }
+  is disarmed until the wheel has paused, and meanwhile the handler takes
+  every plain wheel step (Handled), so the editor does not scroll the file just
+  pulled in away from its edge; so does the step that completes a pull. }
 procedure TRepoFrame.EditMouseWheel(Sender: TObject; Shift: TShiftState;
   WheelDelta: integer; MousePos: TPoint; var Handled: boolean);
 var
@@ -1160,13 +1282,17 @@ var
 begin
   Now := GetTickCount64;
   if not FOverscrollArmed then
-  begin
     FOverscrollArmed := Now - FOverscrollTick >= OverscrollPause;
-    if FOverscrollArmed then
-      SetWheelScroll(True);
-  end;
   FOverscrollTick := Now;
-  if not FOverscrollArmed or (FView <> gvChanges) or
+  if not FOverscrollArmed then
+  begin
+    { Only a plain step: Cmd (Ctrl) with the wheel zooms and Shift
+      scrolls sideways. }
+    if Shift - [ssLeft] = [] then
+      Handled := True;
+    Exit;
+  end;
+  if (FView <> gvChanges) or
     (Shift - [ssLeft] <> []) then
     Exit;
   Down := WheelDelta < 0;
@@ -1187,21 +1313,10 @@ begin
   if Abs(FOverscroll) < OverscrollNeeded then
     Exit;
   FOverscrollArmed := False;
-  SetWheelScroll(False);
+  Handled := True;
   SetOverscroll(0);
   if StepFile(Down) and not Down then
     ShowFileEnd;
-end;
-
-{ The editor scrolls on every wheel event after this handler, whatever
-  Handled says: the one that completes a pull would scroll the file just
-  pulled in away from its edge, and so would the momentum after it, so
-  the editors' wheel scrolling is off from the jump until the wheel has
-  paused. }
-procedure TRepoFrame.SetWheelScroll(AOn: boolean);
-begin
-  Edit.OptMouseWheelScrollVert := AOn;
-  FEditOld.OptMouseWheelScrollVert := AOn;
 end;
 
 procedure TRepoFrame.SetOverscroll(AValue: integer);
@@ -1218,11 +1333,9 @@ end;
 
 { Shows the end of the file just pulled in: the caret on its last line
   and the last page in view, so scrolling on upwards reads the file
-  backwards and Previous Change finds its last change. The scroll needs
-  the wrap info of the text just loaded, which the first paint would
-  build, and the line top the editor kept from the resize of showing the
-  file would win at that paint. The editor keeps the line top within the
-  last page, so the last line's puts that page in view. }
+  backwards and Previous Change finds its last change. The editor keeps
+  the line top within the last page, so the last line's puts that page
+  in view. }
 procedure TRepoFrame.ShowFileEnd;
 var
   Last: integer;
@@ -1233,8 +1346,6 @@ begin
     Dec(Last);
   if Last < 0 then
     Exit;
-  Edit.UpdateWrapInfo(True);
-  Edit.LineTopTodo := 0;
   Edit.DoCaretSingle(0, Last);
   Edit.LineTop := Last;
   Edit.Update;
@@ -1261,7 +1372,6 @@ var
   Down: boolean;
   R: TRect;
 begin
-  DrawGapGutter(TATSynEdit(Sender), C);
   DrawBlame(TATSynEdit(Sender), C);
   DrawInitials(TATSynEdit(Sender), C);
   DrawDiscard(TATSynEdit(Sender), C);
@@ -1423,6 +1533,13 @@ begin
   FShowCommitItem := AddItem(FEditPopup, rsShowCommit, @MenuShowCommitClick);
   FCopyHashItem := AddItem(FEditPopup, rsCopyHash, @MenuCopyHashClick);
   FWhyEditItem := AddItem(FEditPopup, rsWhyMenu, @MenuWhyEditClick);
+  { What the Go menu does at the caret, here for the place the menu
+    opened on (EditPopupPopup shows them over a file's code). }
+  FEditCodeSepItem := AddItem(FEditPopup, '-', nil);
+  FEditDefItem := AddItem(FEditPopup, rsGoToDefinition, @MenuEditDefClick);
+  FEditHistoryItem := AddItem(FEditPopup, rsEditHistory, @MenuEditHistoryClick);
+  FEditTimelapseItem := AddItem(FEditPopup, rsTimelapse, @MenuTimelapseClick);
+  FEditFileHistoryItem := AddItem(FEditPopup, rsGoFileHistory, @MenuGoFileHistoryClick);
   AddForgeItem(FEditPopup, '', nil);
   FForgeEditItem := AddForgeItem(FEditPopup, rsOpenOnForge, @MenuOpenLineOnForgeClick);
   AddForgeItem(FEditPopup, rsCopyForgeUrl, @MenuCopyLineForgeUrlClick);
@@ -1559,13 +1676,16 @@ begin
     Added[Cat] := 0;
     Deleted[Cat] := 0;
   end;
+  { As the header counts them: without the submodules a pull left
+    behind, which are no change of the user's. }
   for i := 0 to High(FStats) do
-  begin
-    Cat := FileCategory(FStats[i].Path);
-    Inc(Files[Cat]);
-    Inc(Added[Cat], FStats[i].Added);
-    Inc(Deleted[Cat], FStats[i].Deleted);
-  end;
+    if not SubmoduleLeftBehind(FStats[i].Path) then
+    begin
+      Cat := FileCategory(FStats[i].Path);
+      Inc(Files[Cat]);
+      Inc(Added[Cat], FStats[i].Added);
+      Inc(Deleted[Cat], FStats[i].Deleted);
+    end;
   AllFiles := 0;
   AllAdded := 0;
   AllDeleted := 0;
@@ -1583,7 +1703,20 @@ begin
     if Files[Cat] > 0 then
       FCompositionPopup.Add(CategoryName(Cat), Detail(Added[Cat], Deleted[Cat], Files[Cat]),
         False, Ord(Cat));
+  FCompositionKey := CompositionKey;
   FCompositionPopup.Popup(AScreenRect);
+end;
+
+{ The files SummaryTotalsClick counts, with their lines. }
+function TRepoFrame.CompositionKey: string;
+var
+  i: integer;
+begin
+  Result := '';
+  for i := 0 to High(FStats) do
+    if not SubmoduleLeftBehind(FStats[i].Path) then
+      Result := Result + FStats[i].Path + #0 + IntToStr(FStats[i].Added) + ' ' +
+        IntToStr(FStats[i].Deleted) + #0;
 end;
 
 procedure TRepoFrame.CompositionPopupPick(Sender: TObject; AIndex: integer);
@@ -1595,9 +1728,20 @@ begin
   if Picked < 0 then
     Exit;
   for i := 0 to High(FStats) do
-    if (Picked = CompositionAll) or (Ord(FileCategory(FStats[i].Path)) = Picked) then
+    if ((Picked = CompositionAll) or (Ord(FileCategory(FStats[i].Path)) = Picked)) and
+      not SubmoduleLeftBehind(FStats[i].Path) then
     begin
       SummarySelectFile(Self, FStats[i].Path);
+      { The tree's filter may have left it out, though it is counted. }
+      if (SubmoduleAt(FStats[i].Path) < 0) and ((FileTree.Selected = nil) or
+        (FileTree.Selected.GetTextPath <> FStats[i].Path)) then
+      begin
+        FileTree.Selected := nil;
+        FRepoTree.Selected := nil;
+        FSubTree.Selected := nil;
+        if ShowChanges(FStats[i].Path) then
+          GoToFirstChange;
+      end;
       Exit;
     end;
 end;
@@ -1869,6 +2013,7 @@ begin
   P := FPopupEd.ScreenToClient(FEditPopup.PopupPoint);
   P := FPopupEd.ClientPosToCaretPos(ATPoint(P.X, P.Y), Details);
   FPopupRow := P.Y;
+  FPopupCol := Max(0, P.X);
   if (P.Y < 0) or Details.BelowAllText then
     FPopupRow := -1;
   FPopupHash := '';
@@ -1897,6 +2042,14 @@ begin
     FWhyEditItem.Caption := rsWhyMenu;
   FWhyEditItem.Enabled := (FWhyJob <> nil) or ((FPopupEd = Edit) and (FPopupRow >= 0) and
     (FEditPath = ''));
+  { Over the code of a file of the repository: the definition of the
+    word, the history of the lines, and the file's. }
+  FEditDefItem.Visible := (FView in [gvChanges, gvFile]) and (FPopupRow >= 0);
+  FEditHistoryItem.Visible := FEditDefItem.Visible and (FRepo.Root <> '') and
+    (ShownRelPath <> '');
+  FEditTimelapseItem.Visible := FEditHistoryItem.Visible;
+  FEditFileHistoryItem.Visible := FEditHistoryItem.Visible and (FCurrentPath <> '');
+  FEditCodeSepItem.Visible := FEditDefItem.Visible;
   { The change under the mouse, as DiscardAt finds it for the pills. }
   FPopupBlock := -1;
   FPopupKeep := -1;
@@ -1958,6 +2111,51 @@ begin
   SetHotDiscard(Edit, -1, -1, -1);
   if FPopupBlock >= 0 then
     DiscardBlockAt(FPopupBlock);
+end;
+
+{ Puts the caret of the editor the menu opened over where it opened,
+  since a right click leaves the caret alone and Go to Definition and
+  Code History go by it. With AKeepSelection a selection of several rows
+  that holds the row stays, as the piece Code History follows. The
+  rows are those ChunkRows takes: not the last when the selection ends
+  at its start, so a click there follows the row clicked. }
+procedure TRepoFrame.PopupCaret(AKeepSelection: boolean);
+var
+  X1, Y1, X2, Y2: integer;
+  Sel: boolean;
+begin
+  if (FPopupEd = nil) or (FPopupRow < 0) or (FPopupEd.Carets.Count = 0) then
+    Exit;
+  if AKeepSelection then
+  begin
+    FPopupEd.Carets[0].GetRange(X1, Y1, X2, Y2, Sel);
+    if Sel and (X2 = 0) then
+      Dec(Y2);
+    if Sel and (Y2 > Y1) and (FPopupRow >= Y1) and (FPopupRow <= Y2) then
+      Exit;
+  end;
+  FPopupEd.DoCaretSingle(FPopupCol, FPopupRow);
+  FPopupEd.Update;
+end;
+
+{ Go to Definition for the word the menu opened on. }
+procedure TRepoFrame.MenuEditDefClick(Sender: TObject);
+begin
+  if (FPopupEd = nil) or (FPopupRow < 0) then
+    Exit;
+  PopupCaret(False);
+  GoToDefinition(FPopupEd);
+end;
+
+{ Code History for the selected rows when the menu opened on them, else
+  for the function the menu opened in. The history follows the new
+  side's rows, so over the old side's editor it goes by the caret, as
+  Go > Code History does. }
+procedure TRepoFrame.MenuEditHistoryClick(Sender: TObject);
+begin
+  if FPopupEd = Edit then
+    PopupCaret(True);
+  MenuHistoryClick(Sender);
 end;
 
 { The commit the row's blame or history gives, shown against its
@@ -2839,7 +3037,9 @@ end;
   pull, push, fetch and the commit graph; the transport buttons take
   their step (UpdateStatusTransport); the cross after the base ends the
   comparison; the pull request drops its list;
-  the name and the file count go back to the summary. }
+  the name and the file count go back to the summary; the zoom drops
+  its slider; the terminal's
+  button shows or hides its panel. }
 procedure TRepoFrame.StatusPartClick(Sender: TObject; APart: TGittanStatusPart;
   const AScreenRect: TRect);
 begin
@@ -2856,10 +3056,22 @@ begin
       SyncClick(AScreenRect);
     spStash:
       ShowStashList(AScreenRect);
+    spNewPull:
+      { Not while a push or a commit runs: the old one's list then. }
+      if CanCreatePull(FBranch) then
+        CreatePull(FBranch)
+      else
+        PullChipClick(AScreenRect);
     spPull:
       PullChipClick(AScreenRect);
     spUpdate:
       UpdateDialog;
+    spZoom:
+      ShowZoomBox(AScreenRect);
+    spPanel:
+      PanelButtonClick;
+    spPanelMenu:
+      PanelMenuClick(AScreenRect);
     spLeft, spPrimary, spRight:
       StatusStepClick(FStatusSteps[APart], AScreenRect);
   end;
@@ -3325,7 +3537,7 @@ end;
 procedure TRepoFrame.StartPullFetch(ANumber: integer; const ARemote, ABaseRef: string);
 begin
   if (FRepo.Root = '') or not Assigned(FForge) or (FRemoteJob <> nil) or
-    (FCommitJob <> nil) then
+    (FCommitJob <> nil) or FComposing then
     Exit;
   { It would fight the background fetch over the remote's refs too. }
   if FAutoFetchJob <> nil then

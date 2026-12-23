@@ -7,10 +7,11 @@ unit gittan.projectpage;
   blocks it is given. A section is a heading (the kind's name, a detail,
   a state at the right end) over its blocks: facts (a dim label and a
   value per row, with a button after it when the driver gives one), a
-  table (column headers when it has them, subheading rows, the last
-  column at the right end when it asks), the checks in a card with Add
-  to .gitignore, or a dim note. A cell with a Url is a link, one with a
-  Command a button that runs it, a badge has a rounded fill behind it,
+  line (cells with a dot between them), a table (column headers when it
+  has them, subheading rows, no column that is empty in every row), the
+  checks in a card with Add to .gitignore, or a dim note. A cell with a
+  Url is a link, one with a Submodule shows that submodule, one with a
+  Command is a button that runs it, a badge has a rounded fill behind it,
   and a cell's Hint is the tooltip.
 
   At the right of the title, a chip names the kinds shown, and says
@@ -37,6 +38,10 @@ type
     shell line. }
   TGittanProjectRunEvent = procedure(Sender: TObject;
     const AProject, AName, ACommand: string) of object;
+  {** A submodule's cell clicked: its path, and the commit to show its
+    commits since, '' for none. }
+  TGittanProjectSubmoduleEvent = procedure(Sender: TObject;
+    const APath, ASince: string) of object;
   {** The kinds' chip clicked, with its rectangle on the screen. }
   TGittanProjectAnchorEvent = procedure(Sender: TObject; const AScreenRect: TRect) of object;
 
@@ -44,7 +49,7 @@ type
 
   TGittanProjectPage = class(TCustomControl)
   private type
-    TLinkKind = (lkHint, lkUrl, lkRun, lkIgnore, lkKinds);
+    TLinkKind = (lkHint, lkUrl, lkRun, lkIgnore, lkKinds, lkSubmodule);
     TLink = record
       Rect: TRect;
       Kind: TLinkKind;
@@ -70,6 +75,7 @@ type
     FOnIgnore: TGittanProjectCheckEvent;
     FOnRunCommand: TGittanProjectRunEvent;
     FOnPickKinds: TGittanProjectAnchorEvent;
+    FOnShowSubmodule: TGittanProjectSubmoduleEvent;
     function LinkAt(X, Y: integer): integer;
     procedure SetHot(AValue: integer);
     {** The link under the mouse as the content was laid out anew: its
@@ -85,6 +91,7 @@ type
     function CellWidth(const ACell: TGittanProjectCell): integer;
     procedure PaintCell(const ACell: TGittanProjectCell; X, Y, AWidth, ARowH: integer);
     procedure PaintFacts(var Y: integer; const ABlock: TGittanProjectBlock);
+    procedure PaintLine(var Y: integer; const ABlock: TGittanProjectBlock);
     procedure PaintTable(var Y: integer; const ABlock: TGittanProjectBlock);
     procedure PaintChecks(var Y: integer; const AChecks: TGittanProjectChecks);
     procedure PaintKindsChip(ATop, ATitleH: integer);
@@ -124,6 +131,8 @@ type
     property OnIgnore: TGittanProjectCheckEvent read FOnIgnore write FOnIgnore;
     property OnRunCommand: TGittanProjectRunEvent read FOnRunCommand write FOnRunCommand;
     property OnPickKinds: TGittanProjectAnchorEvent read FOnPickKinds write FOnPickKinds;
+    property OnShowSubmodule: TGittanProjectSubmoduleEvent read FOnShowSubmodule
+      write FOnShowSubmodule;
   end;
 
 implementation
@@ -412,7 +421,7 @@ end;
 procedure TGittanProjectPage.PaintCell(const ACell: TGittanProjectCell; X, Y, AWidth,
   ARowH: integer);
 var
-  Shown: string;
+  Shown, Told: string;
   R: TRect;
   i, TextH: integer;
 begin
@@ -475,19 +484,24 @@ begin
   i := -1;
   if ACell.Url <> '' then
     i := AddLink(R, lkUrl, ACell.Url, '', ACell.Hint)
-  else if (ACell.Hint <> '') or (Shown <> ACell.Text) then
+  else if (ACell.Hint <> '') or (Shown <> ACell.Text) or (ACell.Submodule <> '') then
   begin
     { A cut text has the whole as its hint. }
-    if ACell.Hint = '' then
-      AddLink(R, lkHint, '', '', ACell.Text)
+    Told := ACell.Hint;
+    if Told = '' then
+      Told := ACell.Text
     else if Shown <> ACell.Text then
-      AddLink(R, lkHint, '', '', ACell.Text + LineEnding + ACell.Hint)
+      Told := ACell.Text + LineEnding + Told;
+    if ACell.Submodule <> '' then
+      i := AddLink(R, lkSubmodule, ACell.Submodule, ACell.SinceCommit, Told)
     else
-      AddLink(R, lkHint, '', '', ACell.Hint);
+      AddLink(R, lkHint, '', '', Told);
   end;
   if (i >= 0) and (FHot = i) then
   begin
-    FC.Font.Color := FLink;
+    { A warning stays one under the mouse. }
+    if ACell.Style <> psWarn then
+      FC.Font.Color := FLink;
     FC.Font.Style := FC.Font.Style + [fsUnderline];
   end;
   FC.TextOut(X, Y + Px(RowPadY), Shown);
@@ -538,13 +552,52 @@ begin
   end;
 end;
 
+{ A line: the cells of a row after each other with a dim dot between
+  them, going on in a line of its own when the width is out. }
+procedure TGittanProjectPage.PaintLine(var Y: integer; const ABlock: TGittanProjectBlock);
+const
+  Dot = '  ·  ';
+var
+  RowH, DotW, W, X, i, k: integer;
+begin
+  FC.Font := Font;
+  RowH := FC.TextHeight('Xg') + 2 * Px(RowPadY);
+  DotW := FC.TextWidth(Dot);
+  Inc(Y, Px(Gap) div 2);
+  for i := 0 to High(ABlock.Rows) do
+  begin
+    X := Px(Pad);
+    for k := 0 to High(ABlock.Rows[i].Cells) do
+    begin
+      W := CellWidth(ABlock.Rows[i].Cells[k]);
+      if X > Px(Pad) then
+        if X + DotW + W > Width - Px(Pad) then
+        begin
+          X := Px(Pad);
+          Inc(Y, RowH);
+        end
+        else
+        begin
+          FC.Font := Font;
+          FC.Font.Color := FDim;
+          FC.Brush.Style := bsClear;
+          FC.TextOut(X, Y + Px(RowPadY), Dot);
+          Inc(X, DotW);
+        end;
+      PaintCell(ABlock.Rows[i].Cells[k], X, Y, Min(W, Width - Px(Pad) - X), RowH);
+      Inc(X, W);
+    end;
+    Inc(Y, RowH);
+  end;
+end;
+
 { A table: each column as wide as its widest cell (within MaxColShare
-  of the width), the last at the right end when the block asks, the
-  headers dimmed over the rows when it has them. }
+  of the width), the headers dimmed over the rows when it has them. A
+  column with nothing in any row is left out, its header too. }
 procedure TGittanProjectPage.PaintTable(var Y: integer; const ABlock: TGittanProjectBlock);
 var
   Widths: array of integer;
-  n, i, k, X, RowH, Avail, Total, Last, W: integer;
+  n, i, k, X, RowH, Avail, Total, Last, W, Shown: integer;
   Row: TGittanProjectRow;
 begin
   FC.Font := Font;
@@ -556,14 +609,19 @@ begin
     Exit;
   SetLength(Widths, n);
   for k := 0 to n - 1 do
-  begin
     Widths[k] := 0;
-    if k < Length(ABlock.Columns) then
-      Widths[k] := FC.TextWidth(ABlock.Columns[k]);
-  end;
   for i := 0 to High(ABlock.Rows) do
     for k := 0 to High(ABlock.Rows[i].Cells) do
-      Widths[k] := Max(Widths[k], CellWidth(ABlock.Rows[i].Cells[k]));
+      if ABlock.Rows[i].Cells[k].Text <> '' then
+        Widths[k] := Max(Widths[k], CellWidth(ABlock.Rows[i].Cells[k]));
+  Shown := 0;
+  for k := 0 to n - 1 do
+    if Widths[k] > 0 then
+    begin
+      Inc(Shown);
+      if k < Length(ABlock.Columns) then
+        Widths[k] := Max(Widths[k], FC.TextWidth(ABlock.Columns[k]));
+    end;
   Avail := Width - 2 * Px(Pad);
   for k := 0 to n - 1 do
     Widths[k] := Min(Widths[k], Round(Avail * MaxColShare));
@@ -571,7 +629,7 @@ begin
   Total := 0;
   for k := 0 to n - 1 do
     Inc(Total, Widths[k]);
-  Inc(Total, (n - 1) * Px(ColGap));
+  Inc(Total, Max(0, Shown - 1) * Px(ColGap));
   while Total > Avail do
   begin
     Last := 0;
@@ -594,12 +652,10 @@ begin
     FC.Brush.Style := bsClear;
     for k := 0 to n - 1 do
     begin
+      if Widths[k] = 0 then
+        Continue;
       if (k < Length(ABlock.Columns)) and (ABlock.Columns[k] <> '') then
-        if ABlock.RightLast and (k = n - 1) then
-          FC.TextOut(Width - Px(Pad) - FC.TextWidth(ABlock.Columns[k]), Y + Px(RowPadY),
-            ABlock.Columns[k])
-        else
-          FC.TextOut(X, Y + Px(RowPadY), FitTextRight(FC, ABlock.Columns[k], Widths[k]));
+        FC.TextOut(X, Y + Px(RowPadY), FitTextRight(FC, ABlock.Columns[k], Widths[k]));
       Inc(X, Widths[k] + Px(ColGap));
     end;
     Inc(Y, RowH);
@@ -617,11 +673,9 @@ begin
     X := Px(Pad);
     for k := 0 to High(Row.Cells) do
     begin
-      if ABlock.RightLast and (k = n - 1) then
-        PaintCell(Row.Cells[k], Width - Px(Pad) - Min(Widths[k], CellWidth(Row.Cells[k])), Y,
-          Widths[k], RowH)
-      else
-        PaintCell(Row.Cells[k], X, Y, Widths[k], RowH);
+      if Widths[k] = 0 then
+        Continue;
+      PaintCell(Row.Cells[k], X, Y, Widths[k], RowH);
       Inc(X, Widths[k] + Px(ColGap));
     end;
     Inc(Y, RowH);
@@ -813,6 +867,7 @@ begin
         PaintSubheading(Y, FSections[i].Blocks[b].Title);
       case FSections[i].Blocks[b].Kind of
         pbFacts: PaintFacts(Y, FSections[i].Blocks[b]);
+        pbLine: PaintLine(Y, FSections[i].Blocks[b]);
         pbTable: PaintTable(Y, FSections[i].Blocks[b]);
         pbNote: PaintNote(Y, FSections[i].Blocks[b].Text);
         else ;
@@ -853,6 +908,9 @@ begin
     lkRun:
       if Assigned(FOnRunCommand) then
         FOnRunCommand(Self, FLinks[i].Project, FLinks[i].Text, FLinks[i].Command);
+    lkSubmodule:
+      if Assigned(FOnShowSubmodule) then
+        FOnShowSubmodule(Self, FLinks[i].Text, FLinks[i].Command);
     lkIgnore:
       if Assigned(FOnIgnore) then
         FOnIgnore(Self, FLinks[i].Check);

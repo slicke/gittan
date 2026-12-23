@@ -390,7 +390,9 @@ jobs:
           set -euo pipefail
           # The Makefile builds with gtk3 on Linux and refreshes lexlib/.
           make
-          make test
+          # TEST_JOBS empty: a process per test, one per processor at a
+          # time (tests/parallel.sh), not the one process CI otherwise gets.
+          make test TEST_JOBS=
           mkdir -p dist/Gittan
           cp Gittan dist/Gittan/
           cp -r lexlib dist/Gittan/
@@ -449,31 +451,13 @@ jobs:
           # leg's twenty under Rosetta, one on the arm64 leg, which runs
           # it as Linux and Windows do.
           if [ "$CPU" = x86_64 ]; then export GITTAN_SKIP_GIT_REPO_TESTS=1; fi
-          PATH="$(dirname "$(xcrun --find git)"):$PATH" gmake test CPU="$CPU"
-          # Lazarus's bundle links Contents/MacOS/Gittan to ../../../Gittan;
-          # replace the link with the binary and carry lexlib in Resources,
-          # where gittan.lexers.pp looks for it.
-          # The DMG gets a folder of its own: dist/ holds the Linux and
-          # Windows files, which hdiutil would pack beside the app.
-          mkdir -p dist/macos
-          cp -R Gittan.app dist/macos/
-          rm -f dist/macos/Gittan.app/Contents/MacOS/Gittan
-          cp Gittan dist/macos/Gittan.app/Contents/MacOS/Gittan
-          # FPC's -Xs leaves the symbols in on macOS; strip them (27 MB to
-          # 12 MB with the smart linking of the Release mode).
-          strip dist/macos/Gittan.app/Contents/MacOS/Gittan
-          cp -R lexlib dist/macos/Gittan.app/Contents/Resources/
-          # The extensions' JavaScript engine and its shim beside the binary,
-          # whose rpath is @loader_path; signed ad hoc each, since --deep
-          # below leaves loose dylibs in Contents/MacOS alone.
-          cp externals/quickjs/prebuilt/"${CPU:-aarch64}"-darwin/*.dylib dist/macos/Gittan.app/Contents/MacOS/
-          cp externals/quickjs/LICENSE.quickjs-ng dist/macos/Gittan.app/Contents/Resources/
-          cp LICENSE dist/macos/Gittan.app/Contents/Resources/LICENSE.gittan
-          cp NOTICE dist/macos/Gittan.app/Contents/Resources/
-          codesign --force --sign - dist/macos/Gittan.app/Contents/MacOS/*.dylib
-          # Apple Silicon refuses unsigned code; sign ad hoc.
-          codesign --force --deep --sign - dist/macos/Gittan.app
-          codesign --verify --deep --strict dist/macos/Gittan.app
+          # TEST_JOBS empty: the tests in parallel, as on Linux.
+          PATH="$(dirname "$(xcrun --find git)"):$PATH" gmake test CPU="$CPU" TEST_JOBS=
+          # The app as it ships (the binary in place of Lazarus's link,
+          # lexlib, the extensions' engine, the licenses, signed ad hoc), in
+          # dist/macos: a folder of its own for the DMG, since dist/ holds
+          # the Linux and Windows files, which hdiutil would pack beside it.
+          gmake app CPU="$CPU"
           ln -s /Applications dist/macos/Applications
           # hdiutil mounts a scratch image to fill it, and on the hosted
           # runners something (XProtect, Spotlight) now and then holds that
@@ -770,20 +754,30 @@ jobs:
           # twice on 2026-11-12, the log ending at "[TCompiler.Compile]
           # end"): the wrapper runs it in the background, and once the
           # project's compile has ended it is given a minute to exit, then
-          # killed and let through as 217 is.
+          # killed and let through as 217 is. Or it goes quiet halfway (on
+          # 2026-12-19, after a package, until the job's 90 minutes ran
+          # out): with nothing new for ten minutes, where a build that works
+          # is never quiet for one, it is killed with the compiler it
+          # started and fails, so the build below is tried again.
           cat > lazbuild-haiku <<WRAP
           #!/bin/bash
           log=\$(mktemp)
+          # With job control lazbuild and the compiler it starts are a
+          # process group of their own, which kill ends as one: neither
+          # killall nor pkill is known to be there.
+          set -m
           "$PWD/lazarus-haiku/lazbuild" --lazarusdir="$PWD/lazarus-haiku" --compiler="$PWD/fpc-haiku/bin/fpc" "\$@" > "\$log" 2>&1 &
           pid=\$!
           shown=0
           ended=""
+          heard=\$SECONDS
           while kill -0 \$pid 2> /dev/null; do
             sleep 2
             lines=\$(wc -l < "\$log")
             if [ \$lines -gt \$shown ]; then
               tail -n +\$((shown + 1)) "\$log" | head -n \$((lines - shown))
               shown=\$lines
+              heard=\$SECONDS
             fi
             if [ -z "\$ended" ] && grep -q '\[TCompiler.Compile\] end' "\$log"; then ended=\$SECONDS; fi
             if [ -n "\$ended" ] && [ \$((SECONDS - ended)) -ge 60 ]; then
@@ -792,6 +786,13 @@ jobs:
               wait \$pid 2> /dev/null
               rm -f "\$log"
               exit 0
+            fi
+            if [ -z "\$ended" ] && [ \$((SECONDS - heard)) -ge 600 ]; then
+              echo "lazbuild was quiet for ten minutes; killed" >&2
+              kill -9 -- -\$pid 2> /dev/null || kill -9 \$pid 2> /dev/null
+              wait \$pid 2> /dev/null
+              rm -f "\$log"
+              exit 1
             fi
           done
           wait \$pid
@@ -807,7 +808,9 @@ jobs:
           # Gittan.lpi compiles them as its dependencies. lazbuild crashed
           # (access violation) after compiling a package on its own with
           # make deps.
-          for LPK in $VENDOR_PACKAGES; do "$LAZBUILD" --add-package-link "$LPK"; done
+          for LPK in $VENDOR_PACKAGES; do
+            "$LAZBUILD" --add-package-link "$LPK" || "$LAZBUILD" --add-package-link "$LPK"
+          done
           # FPC's programs on Haiku now and then crash on their way out (an
           # access violation in a system library, exit 217): lazbuild after
           # the link, which the wrapper lets through, and fpc itself after a
@@ -1054,7 +1057,7 @@ jobs:
             # test program's processes are listed with their command lines
             # (a git, gpg or ssh-keygen waiting on input names the test) and
             # its threads' kernel stacks, then it is stopped.
-            gmake test &
+            gmake test TEST_JOBS=1 &
             MAKEPID=$!
             WAITED=0
             while kill -0 "$MAKEPID" 2>/dev/null && [ "$WAITED" -lt 600 ]; do

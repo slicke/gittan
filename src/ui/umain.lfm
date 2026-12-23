@@ -19,7 +19,7 @@ object RepoFrame: TRepoFrame
     ScrollBars = ssAutoBoth
     TabOrder = 2
     OnSelectionChanged = FileTreeSelectionChanged
-    Options = [tvoAutoItemHeight, tvoHideSelection, tvoKeepCollapsedNodes, tvoReadOnly, tvoShowButtons, tvoToolTips, tvoThemedDraw]
+    Options = [tvoAutoItemHeight, tvoHideSelection, tvoKeepCollapsedNodes, tvoReadOnly, tvoShowButtons, tvoShowRoot, tvoToolTips, tvoThemedDraw]
   end
   object TreeSplitter: TSplitter
     Left = 220

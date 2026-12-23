@@ -27,6 +27,7 @@ Math;
 resourcestring
   RS_EXT_FILE = 'File "%s" not found';
   RS_EXT_SCRIPT_ERROR = 'Error in the extension %s';
+  RS_EXT_UNASKED_HINT = ', perhaps as %s, which its @perms leaves out';
 
 type
   {** Alias to the native-callback type used by the QuickJS binding.
@@ -98,6 +99,8 @@ TJSTimerInfoList = specialize TFPGList<PJSTimerInfo>;
 TPendingRejection = record
   Key: UInt64;
   Msg: string;
+  { The extension's name, as its context may be gone by the report. }
+  Name: string;
 end;
 
   {** Per-extension JavaScript context (Path B isolation).
@@ -114,7 +117,11 @@ TExtContextInfo = record
   Granted: TExtPermSet;      // baseline + user-approved promptable perms
   Repos: TStringArray;       // @repos: the repositories it runs for, all when empty
   Forges: TStringArray;      // @forges: the forges it runs for, lower case, all when empty
+  Paths: TStringArray;       // @paths: the files and folders Gittan.fs may use
+  PathsLead: string;         // where those led when they were allowed (TExtPathsAsked)
+  Unasked: string;           // what it uses that @perms leaves out (ExtUnaskedUses)
   Generation: QWord;         // a number of its own, never reused, unlike Ctx's address
+  Dropping: boolean;         // failed to load: what is left queued of it starts nothing
   { A module entry's text as it was read and hashed, until the module
     loader takes it in place of the file: the import() that loads it is
     a job, which a PumpJobs with jobs of others queued before it may not
@@ -500,7 +507,7 @@ public
   procedure OnJSTimer(Sender: TObject);
 
     {** Record a rejection with no handler yet (from PromiseRejectionTracker). }
-  procedure NoteRejection(key: UInt64; const msg: string);
+  procedure NoteRejection(key: UInt64; const msg, AName: string);
     {** Cancel a pending rejection report: a handler was attached after all. }
   procedure NoteRejectionHandled(key: UInt64);
     {** Alert any rejections still unhandled once the job queue has drained. }
@@ -603,10 +610,17 @@ public
         for the admin/template context. Unlike the display name this is
         unique per loaded extension, so it is safe to key registries on. }
   function ExtensionIdForContext(ctx: JSContext): string;
+    {** AMsg, an error of ctx's extension, with what its @perms leaves out
+      at the end of its first line, which the banner shows, when that line
+      is a TypeError about undefined, as a namespace not there gives. }
+  function WithUnaskedHint(ctx: JSContext; const AMsg: string): string;
     {** The number the context owning @code(ctx) was made with, 0 for none.
         A context made after another has a new number even when it got
         the freed one's address, so a caller keeps it to tell a reload. }
   function GenerationForContext(ctx: JSContext): QWord;
+    {** Whether the extension owning @code(ctx) may start something: it is
+        loaded, or loading, and not being dropped. }
+  function ContextLive(ctx: JSContext): boolean;
     {** What the extension owning @code(ctx) was granted; [] for none. }
   function GrantedForContext(ctx: JSContext): TExtPermSet;
   function ContextInScope(ctx: JSContext; const ARoot, ARemoteUrls: string): boolean;
@@ -742,8 +756,20 @@ const
   { The timers one extension may have at once (setTimeout and
     setInterval together). }
   MaxTimersPerContext = 1000;
+  { How long an unload waits for what extensions began on the disk to end,
+    in milliseconds: a write is short, a share that stopped answering is
+    not waited for without end. }
+  ExtUnloadWorkWait = 30000;
+  { How long dropping one extension waits for it, with nothing pumped: a
+    write to a disk of one's own is done by then. }
+  ExtDropWorkWait = 2000;
 
 {$I gittan.ext.jsbase.inc }
+
+procedure PumpHost;
+begin
+  ExtHost.Pump;
+end;
 
 {******************************************************************************
   TJSTimerHandler - Helper class for JS timer events
@@ -1040,7 +1066,7 @@ begin
   if Name = '' then
     ExtError(AMsg)
   else
-    ExtError(Format(RS_EXT_SCRIPT_ERROR, [Name]), AMsg);
+    ExtError(Format(RS_EXT_SCRIPT_ERROR, [Name]), WithUnaskedHint(ctx, AMsg));
 end;
 
 {******************************************************************************
@@ -2419,6 +2445,29 @@ begin
     end;
 end;
 
+function TGittanExtEngine.WithUnaskedHint(ctx: JSContext; const AMsg: string): string;
+var
+  i, Eol: integer;
+  First: string;
+begin
+  Result := AMsg;
+  Eol := Pos(#10, AMsg);
+  if Eol = 0 then
+    Eol := Length(AMsg) + 1;
+  First := TrimRight(Copy(AMsg, 1, Eol - 1));
+  if (ctx = nil) or (not Assigned(FExtContexts)) or (Pos('TypeError', First) = 0) or
+    (Pos('undefined', First) = 0) then
+    Exit;
+  for i := 0 to FExtContexts.Count - 1 do
+    if (FExtContexts[i] <> nil) and (FExtContexts[i]^.Ctx = ctx) then
+    begin
+      if FExtContexts[i]^.Unasked <> '' then
+        Result := First + Format(RS_EXT_UNASKED_HINT, [StringReplace(FExtContexts[i]^.Unasked,
+          LineEnding, ', ', [rfReplaceAll])]) + Copy(AMsg, Eol, MaxInt);
+      Exit;
+    end;
+end;
+
 function TGittanExtEngine.ExtensionIdForContext(ctx: JSContext): string;
 var
   i: integer;
@@ -2441,6 +2490,18 @@ begin
   for i := 0 to FExtContexts.Count - 1 do
     if (FExtContexts[i] <> nil) and (FExtContexts[i]^.Ctx = ctx) then
       Exit(FExtContexts[i]^.Generation);
+end;
+
+function TGittanExtEngine.ContextLive(ctx: JSContext): boolean;
+var
+  i: integer;
+begin
+  Result := False;
+  if (ctx = nil) or (not Assigned(FExtContexts)) then
+    Exit;
+  for i := 0 to FExtContexts.Count - 1 do
+    if (FExtContexts[i] <> nil) and (FExtContexts[i]^.Ctx = ctx) then
+      Exit(not FExtContexts[i]^.Dropping);
 end;
 
 function TGittanExtEngine.ModuleRootForContext(ctx: JSContext): string;
@@ -2572,9 +2633,26 @@ begin
   if i < 0 then
     Exit;
   ctx := Ext^.Ctx;
+  Ext^.Dropping := True;
   FRegistry.RemoveContext(ctx);
   FRegistry.RemoveSettingsOf(Ext^.ExtId);
-  { Its timers hold values of the context, so they go before it. }
+  DropTimersOf(ctx);
+  { What it began on the disk ends first, and nothing more of it begins:
+    the caller says it is not loaded. One held up past the wait (a
+    network folder that stalls) is waited for all the same, as an unload
+    does, with the window answering meanwhile. }
+  if not ExtDropWork(ctx, ExtDropWorkWait) then
+    repeat
+      ExtHost.Pump;
+      { Gittan closed meanwhile: the context goes with the rest. }
+      if IsGlobalShutdown or ExtHost.Terminated or (Existing <> Self) or
+        (FExtContexts.IndexOf(Ext) < 0) then
+        Exit;
+    until ExtDropWork(ctx, 50);
+  { Once more, for what a reaction of it did as the wait pumped. Its
+    timers hold values of the context, so they go before it. }
+  FRegistry.RemoveContext(ctx);
+  FRegistry.RemoveSettingsOf(Ext^.ExtId);
   DropTimersOf(ctx);
   { Out of the list first: a promise task of it then finds no generation
     and leaves its promise alone. }
@@ -2619,6 +2697,17 @@ begin
   // Signal in-flight promise threads to bail before we free their target ctxs.
   SetExtShuttingDown(true);
   try
+    // What an extension began on the disk ends before the reload does, so
+    // nothing it wrote lands after its grant was withdrawn or after what
+    // the next load or the user writes (ExtBeginWork lets none in now).
+    { One held up past the wait (a network folder that stalls) is still
+      waited for: the next load must not have it land after what it or
+      the user writes. Its write, append, mkdir or remove refuses to
+      begin now (ExtWorkAbandoned), so only a call of the system already
+      made is waited on; quitting does not wait. }
+    if not ExtWaitForWork(ExtUnloadWorkWait, @PumpHost) then
+      repeat
+      until ExtWaitForWork(1000, @PumpHost) or IsGlobalShutdown or ExtHost.Terminated;
     // Wait for in-flight promise threads to finish (up to 1s, by the
     // clock, as above); exits immediately when none are running, so
     // reloads stay snappy.
@@ -2725,6 +2814,7 @@ begin
   Info^.Granted := Granted;
   Inc(FContextGeneration);
   Info^.Generation := FContextGeneration;
+  Info^.Dropping := False;
   Info^.ParseFn := JS_UNDEFINED;
   globalObj := JS_GetGlobalObject(ctx);
   jsonObj := JS_GetPropertyStr(ctx, globalObj, 'JSON');
@@ -3645,7 +3735,7 @@ begin
     FlushPendingRejections;
 end;
 
-procedure TGittanExtEngine.NoteRejection(key: UInt64; const msg: string);
+procedure TGittanExtEngine.NoteRejection(key: UInt64; const msg, AName: string);
 var
   i: integer;
 begin
@@ -3653,11 +3743,13 @@ begin
     if FPendingRejections[i].Key = key then
     begin
       FPendingRejections[i].Msg := msg;
+      FPendingRejections[i].Name := AName;
       Exit;
     end;
   SetLength(FPendingRejections, Length(FPendingRejections) + 1);
   FPendingRejections[High(FPendingRejections)].Key := key;
   FPendingRejections[High(FPendingRejections)].Msg := msg;
+  FPendingRejections[High(FPendingRejections)].Name := AName;
 end;
 
 procedure TGittanExtEngine.NoteRejectionHandled(key: UInt64);
@@ -3687,9 +3779,9 @@ begin
   FPendingRejections := nil;
   for i := 0 to High(pending) do
     if pending[i].Msg <> '' then
-      alert('Unhandled Promise rejection: ' + pending[i].Msg)
+      alert('Unhandled Promise rejection: ' + pending[i].Msg, pending[i].Name)
     else
-      alert('Unhandled Promise rejection: [no error message]');
+      alert('Unhandled Promise rejection: [no error message]', pending[i].Name);
 end;
 
 {** Runs the extensions' timers that are due. The ids are taken first: a
@@ -3869,7 +3961,7 @@ end;
   files, the message, the commits, the root). }
 function ContentFreePayload(const AJson: string): string;
 const
-  Kept: array[0..3] of string = ('ok', 'kind', 'mode', 'amend');
+  Kept: array[0..4] of string = ('ok', 'kind', 'mode', 'amend', 'submodulesOk');
 var
   Data: TJSONData;
   Reduced: TJSONObject;

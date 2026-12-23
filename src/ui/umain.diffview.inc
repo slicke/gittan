@@ -691,8 +691,8 @@ begin
 end;
 
 { The gap row and the part of it under the mouse, for the chip's accent
-  and the hand cursor (HandCursorAsync); a change repaints, and leaving
-  the rows puts the arrow back. }
+  and the hand cursor (set in EditMouseMove); a change repaints, and
+  leaving the rows puts the arrow back. }
 procedure TRepoFrame.SetHotGap(AEd: TATSynEdit; ARow, APart: integer);
 var
   Old: TATSynEdit;
@@ -1039,6 +1039,8 @@ end;
   when the panel resizes. }
 procedure TRepoFrame.EditorPanelResize(Sender: TObject);
 begin
+  if FBanner <> nil then
+    FBanner.Refit;
   if FGraph <> nil then
     FGraph.Recenter;
   if FNotice <> nil then

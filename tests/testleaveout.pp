@@ -143,6 +143,12 @@ begin
   AssertEquals('a'#13#10'b'#13#10'c'#13#10,
     Text('a'#13#10'B'#13#10'c'#13#10, [Pair('b', 'B', 2)]));
   AssertEquals('a'#10'b'#10'c', Text('a'#10'B'#10'c', [Pair('b', 'B', 2)]));
+  { An LF file whose first line was made CRLF: git shows that CR on the
+    added line, so HEAD's lines had LF and a line put back keeps it. }
+  Lines(['-top', '+top', ' sep', '-old', '+new']);
+  FLines.Objects[1] := CrMark;
+  AssertEquals('top'#13#10'sep'#10'old'#10,
+    Text('top'#13#10'sep'#10'new'#10, [Pair('old', 'new', 3)]));
 end;
 
 { A change left out that the diff does not hold any more is not found,
@@ -170,6 +176,11 @@ begin
   AssertEquals('A'#13#10'b', Text('A'#13#10'B'#13#10, [Pair('b', 'B', 2)]));
   { Followed by a line that stays, it ends as the file's lines do. }
   Lines(['-end', '\', '+end', '+more']);
+  AssertEquals('end'#13#10'more'#13#10, Text('end'#13#10'more'#13#10, [Pair('end', 'end', 1)]));
+  { With the CRs git shows on the added lines when nothing turns them
+    to LF: still joined with the work tree's CRLF. }
+  FLines.Objects[1] := CrMark;
+  FLines.Objects[2] := CrMark;
   AssertEquals('end'#13#10'more'#13#10, Text('end'#13#10'more'#13#10, [Pair('end', 'end', 1)]));
 end;
 

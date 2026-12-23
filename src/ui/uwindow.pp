@@ -207,6 +207,12 @@ implementation
 
 {$R *.lfm}
 
+{ The terminal's view, which the keys of the tabs and of GTK 3's menu
+  leave alone: off macOS, and on GTK 3 also when it is compiled on macOS
+  to check it. }
+uses
+  {$IF NOT DEFINED(DARWIN) OR DEFINED(LCLGtk3)}gittan.termview, {$ENDIF}WSControls;
+
 const
   { How often CheckAccounts looks besides the window's activation, in ms. }
   AccountPoll = 60000;
@@ -507,6 +513,27 @@ begin
   ActivateFrame(Result);
 end;
 
+{ Hides the native views of the controls in AParent that are not
+  visible, for it was shown just now: since LCL issue #42363 a control
+  hidden while its parent was, as the notice of a pull that ended in a
+  tab in the background, keeps its view, which would come back with the
+  parent as a picture nothing paints. }
+procedure HideLeftViews(AParent: TWinControl);
+var
+  i: integer;
+  Child: TWinControl;
+begin
+  for i := 0 to AParent.ControlCount - 1 do
+  begin
+    if not (AParent.Controls[i] is TWinControl) then
+      Continue;
+    Child := TWinControl(AParent.Controls[i]);
+    if not Child.IsControlVisible and Child.HandleAllocated then
+      TWSWinControlClass(Child.WidgetSetClass).ShowHide(Child);
+    HideLeftViews(Child);
+  end;
+end;
+
 { Also what hides the forge view: the frame then takes the window back
   (Activated), the one under the view too. }
 procedure TGittanWindow.ActivateFrame(AFrame: TRepoFrame);
@@ -524,6 +551,7 @@ begin
     FForgeView.Hidden;
   end;
   AFrame.Visible := True;
+  HideLeftViews(AFrame);
   AFrame.BringToFront;
   if (Old <> nil) and (Old <> AFrame) then
     Old.Visible := False;
@@ -569,6 +597,7 @@ begin
     Exit;
   FForgeShown := True;
   FForgeView.Visible := True;
+  HideLeftViews(FForgeView);
   FForgeView.BringToFront;
   {$IFDEF LCLCocoa}
   CocoaConfigMenu.appMenu.customMenus := FForgeView.AppMenuItem;
@@ -999,9 +1028,12 @@ var
   Index: integer;
 begin
   { Cmd with a digit (Ctrl elsewhere) shows that tab, 9 the last one, as
-    in a web browser; no menu item has those keys. }
+    in a web browser; no menu item has those keys. Not Ctrl in the
+    terminal, where Ctrl+2 and Ctrl+6 are keys of their own (NUL, RS)
+    that the shell's programs read. }
   if (Key >= VK_1) and (Key <= VK_9) and (Shift * [ssShift, ssAlt, ssCtrl, ssMeta] =
-    [{$IFDEF DARWIN}ssMeta{$ELSE}ssCtrl{$ENDIF}]) then
+    [{$IFDEF DARWIN}ssMeta{$ELSE}ssCtrl{$ENDIF}])
+    {$IFNDEF DARWIN} and not (Screen.ActiveControl is TGittanTermView){$ENDIF} then
   begin
     { The forge view's tabs while it is shown, which the strip has. }
     if FForgeShown then
@@ -1017,9 +1049,12 @@ begin
       Index := FFrames.Count - 1
     else
       Index := Key - VK_1;
-    if Index < FFrames.Count then
+    { A digit past the last tab is left to the control with the focus. }
+    if (Index >= 0) and (Index < FFrames.Count) then
+    begin
       ActivateFrame(Frames[Index]);
-    Key := 0;
+      Key := 0;
+    end;
     Exit;
   end;
   if (Key = VK_TAB) and (Shift * [ssCtrl, ssAlt, ssMeta] = [ssCtrl]) then
@@ -1043,14 +1078,19 @@ begin
   end;
   {$IFDEF LCLGtk3}
   FAltAlone := (Key in [VK_MENU, VK_LMENU, VK_RMENU]) and (Shift * [ssCtrl, ssShift, ssMeta] = []);
-  { F10 opens the menu, as GNOME's primary menu and Windows' menu bar. }
-  if (Key = VK_F10) and (Shift = []) then
+  { F10 opens the menu, as GNOME's primary menu and Windows' menu bar;
+    not in the terminal, whose programs read F10. }
+  if (Key = VK_F10) and (Shift = []) and
+    not (Screen.ActiveControl is TGittanTermView) then
   begin
     FOwnBar.OpenMenu;
     Key := 0;
   end;
+  { Alt+letter opens the menu it underlines; not in the terminal either,
+    where it is ESC and the letter (Alt+F a word forward). }
   if (Key <> 0) and (Shift * [ssAlt, ssCtrl, ssShift, ssMeta] = [ssAlt]) and
-    (Key >= VK_A) and (Key <= VK_Z) and FOwnBar.OpenMenuByKey(Chr(Key)) then
+    (Key >= VK_A) and (Key <= VK_Z) and
+    not (Screen.ActiveControl is TGittanTermView) and FOwnBar.OpenMenuByKey(Chr(Key)) then
     Key := 0;
   {$ENDIF}
 end;

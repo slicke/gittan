@@ -9,15 +9,15 @@ unit gittan.statusbar;
   with their count. In the middle the next step towards the remote, as
   the player's transport: a button on each side around the primary one,
   which says what to do next (Pull, Push, Resolve, Continue, or that the
-  branch is up to date), over a track line with the commits behind on
-  its left and ahead on its right; the track also carries a passing
-  message, the progress of a long job, or how far a rebase has come; a
+  branch is up to date), over a track that says how the branch stands
+  against its upstream; the track also carries a passing message, the progress of a long job, or how far a rebase has come; a
   message that says something is under way (ShowBusy) is in the accent
   color, after an icon for what runs, over a line with a short stretch
   sliding to and fro on it; when none of the buttons can be clicked
   meanwhile it takes their row and the line has the track's. On the
   right what is shown: a newer Gittan, the pull request, the caret's
-  position and the changed files.
+  position, the editor's zoom when it is not 100 % and the changed
+  files.
 
   The parts give way from the outside in when the window is narrow. It
   paints itself with the palette of the file header, like the other
@@ -30,15 +30,17 @@ unit gittan.statusbar;
 interface
 
 uses
-  Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, Forms, LCLIntf;
+  Classes, SysUtils, Types, Controls, Graphics, ExtCtrls, Forms, LCLIntf, gittan.avatar;
 
 type
   {** The parts of the bar: the left zone (the tile and name, the
     branch, the base and its cross, the stashes), the transport (the left
-    button, the primary one, the right button) over the track (the sync
-    counts, or a message or a progress), and the right zone. }
+    button, the primary one, the right button) over the track (how the
+    branch stands, or a message or a progress), and the right zone, which ends
+    with the panel's corner: the arrow of its list and its button. }
   TGittanStatusPart = (spNone, spRepo, spBranch, spBase, spBaseClose, spStash, spLeft,
-    spPrimary, spRight, spSync, spMessage, spProgress, spUpdate, spPull, spPosition, spFiles);
+    spPrimary, spRight, spSync, spMessage, spProgress, spUpdate, spNewPull, spPull, spFiles,
+    spPosition, spZoom, spPanelMenu, spPanel);
 
   {** How a message or the pull request reads: in the text color, or
     in green, amber or red. }
@@ -67,13 +69,15 @@ type
   {** The bar's hint window. A line may start with one of the Hint*
     markers below and a space; the marker is drawn as an icon in its
     color instead. With more than one line the first, the title, is
-    bold. }
+    bold; a part marked with HintStrong is bold on any line. }
   TGittanStatusHint = class(THintWindow)
   private
     FBack, FText, FLine: TColor;
     FTones: array[TGittanStatusTone] of TColor;
     procedure SplitLine(const ALine: string; out AIcon, AText: string);
     procedure DrawIcon(const AIcon: string; X, Y, ASize: integer);
+    function RichWidth(const AText: string; ABold: boolean): integer;
+    procedure DrawRich(X, Y: integer; const AText: string; ABold: boolean);
   protected
     procedure Paint; override;
   public
@@ -85,15 +89,18 @@ type
 
   TGittanStatusBar = class(TCustomControl)
   private
-    FTitle, FBranch, FBase, FPull, FPullNote, FFiles, FPosition, FUpdate: string;
-    FOperation, FMessage, FProgressText, FProgressIcon: string;
+    FZoomDim: boolean;
+    FTitle, FBranch, FBase, FPull, FPullTitle, FNewPull, FPullNote, FFiles, FPosition, FZoom, FUpdate: string;
+    FSync, FOperation, FMessage, FProgressText, FProgressIcon: string;
     FPullChecks, FPullOpen, FPullThreads, FStashes: integer;
-    FAhead, FBehind, FProgressPos, FProgressTotal, FOperationPos, FOperationTotal: integer;
-    FSyncShown, FBaseClosable: boolean;
+    FProgressPos, FProgressTotal, FOperationPos, FOperationTotal: integer;
+    FPullDim, FBaseClosable, FPanel: boolean;
     FButtons: array[spLeft..spRight] of TGittanStatusButton;
     FPullTone, FMessageTone: TGittanStatusTone;
     FMessageIcon: string;
     FBusy: boolean;
+    { The repository's picture in the tile, nil until one is set. }
+    FTileIcon: TGittanAvatar;
     { The messages of what runs, the latest last; Owner is nil for the
       one ShowBusy shows. }
     FBusies: array of record
@@ -107,6 +114,10 @@ type
     FClickable: set of TGittanStatusPart;
     FHot, FPressed: TGittanStatusPart;
     FTimer, FHintTimer, FBusyTimer: TTimer;
+    { Celebrate's animation: its timer, nil until the first, and when it
+      began. }
+    FMeetTimer: TTimer;
+    FMeetStart: QWord;
     FHintWindow: TGittanStatusHint;
     FBack, FText, FDim, FLine, FHover, FAccent: TColor;
     FTones: array[TGittanStatusTone] of TColor;
@@ -118,6 +129,8 @@ type
     procedure SetHot(AValue: TGittanStatusPart);
     procedure TimerTimer(Sender: TObject);
     procedure BusyTimerTimer(Sender: TObject);
+    procedure MeetTimerTimer(Sender: TObject);
+    procedure DrawMeet(const ARect: TRect; out ATextAlpha: single);
     procedure AddBusy(AOwner: TObject; const AText, AIcon: string);
     procedure DropBusy(AOwner: TObject);
     function ShowLastBusy: boolean;
@@ -132,6 +145,9 @@ type
     procedure DoAutoAdjustLayout(const AMode: TLayoutAdjustmentPolicy;
       const AXProportion, AYProportion: double); override;
     procedure Paint; override;
+    { A right click on the panel's corner drops its list, elsewhere the
+      bar's own menu. }
+    procedure DoContextPopup(MousePos: TPoint; var Handled: boolean); override;
     procedure MouseMove(Shift: TShiftState; X, Y: integer); override;
     procedure MouseLeave; override;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: integer);
@@ -140,6 +156,7 @@ type
       override;
   public
     constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
     {** The name on the left (the repository, or the path of a file opened
       without one), over the branch; '' hides either. The tile before
       them shows the name's initial. }
@@ -153,33 +170,54 @@ type
     {** How many stashes the repository has, shown as a chip with a box
       and the count after the name and the branch; 0 hides it. }
     procedure SetStashes(ACount: integer);
+    {** The repository's picture (.gittan/icon.png), PNG or JPEG bytes,
+      shown in the tile in place of the initial; '' for none, as are
+      bytes that cannot be read. }
+    procedure SetTileIcon(const ABytes: string);
     {** The three transport buttons; see TGittanStatusButton. }
     procedure SetTransport(const ALeft, APrimary, ARight: TGittanStatusButton);
-    {** The commits behind and ahead of the upstream on the track's two
-      ends, under the transport. With AShown the track is there even
-      with neither, and a click on it (spSync) lists what can be done
-      with the remote; without AShown there is no track. }
-    procedure SetSync(AAhead, ABehind: integer; AShown: boolean);
+    {** How the branch stands against its upstream ("7 ahead of
+      origin/main"), dimmed on the track under the transport with a
+      chevron after it: a click on it (spSync) lists what can be done
+      with the remote. '' for none. }
+    procedure SetSync(const AText: string);
+    {** The branch has just come level with its upstream: on the track two
+      dots slide together and become a green check, then SetSync's text
+      fades in. Nothing when the desktop asks for less motion. }
+    procedure Celebrate;
     {** What git is in the middle of ("Rebasing"), on the track in amber
       with the line filled APos of ATotal when ATotal is above 0; '' for
       nothing. }
     procedure SetOperation(const AText: string; APos, ATotal: integer);
-    {** The pull request: its number ("#12", '' for none), its state
+    {** The pull request: its number ("#12", '' for none) and title over a
+      dimmer row with the rest, its state
       ("Approved", "Draft", '' for none) and its checks: an icon in
       ATone (a check for stGood, a cross for stBad, a clock for stWarn,
       none for stNormal) with AChecks after it when above 0, the failing
-      or pending ones. }
-    procedure SetPull(const ANumber, ANote: string; ATone: TGittanStatusTone;
-      AChecks: integer);
+      or pending ones. ADim dims all of it, on one row without the title
+      and the checks, for one that is merged or closed. }
+    procedure SetPull(const ANumber, ATitle, ANote: string; ATone: TGittanStatusTone;
+      AChecks: integer; ADim: boolean = False);
+    {** AText, a step to take (spNewPull), over the pull request, which is
+      merged or closed, as the branch has gone on since; '' for none. }
+    procedure SetNewPull(const AText: string);
     {** The review threads of the pull request: a speech bubble after the
       checks, in the accent color with AOpen after it while threads are
       open, dimmed when all AAll are resolved or outdated, none without
       threads. }
     procedure SetPullThreads(AOpen, AAll: integer);
-    {** The changed files ("3 changed files"), '' for none. }
+    {** How many changed files there are, after a sheet of paper; '' for
+      none. The hint has the words. }
     procedure SetFiles(const AText: string);
+    {** Whether the panel at the bottom is shown: its button's icon is then
+      in the accent and its arrow points up. }
+    procedure SetPanel(AShown: boolean);
     {** The caret's position ("Ln 12, Col 4"), '' for none. }
     procedure SetPosition(const AText: string);
+    {** The zoom of what is shown ("180 %"), '' for none; ADim for one at
+      100 %, so a zoom left from before is seen. A click (spZoom) is for
+      changing it. }
+    procedure SetZoom(const AText: string; ADim: boolean = False);
     {** A newer Gittan ("0.14 available", the release's title) as a green
       badge, '' for none. }
     procedure SetUpdate(const AText: string);
@@ -205,7 +243,7 @@ type
     procedure EndBusy(AOwner: TObject);
     procedure ClearMessage;
     {** Shows the track line filled APos of ATotal with AText before it,
-      in place of the sync counts, in the accent color after the icon of
+      in place of the branch's standing, in the accent color after the icon of
       the marker AIcon ('' for none); ATotal 0 hides it. The part's hint
       is PartHint[spProgress], or AText while that is empty. }
     procedure SetProgress(const AText: string; APos, ATotal: integer;
@@ -240,7 +278,8 @@ function StatusButton(const ACaption, AIcon: string; ATone: TGittanStatusTone = 
   it is enabled, the base while it has actions. }
 const
   StatusClickable = [spRepo, spBranch, spStash, spLeft, spPrimary, spRight, spSync,
-    spUpdate, spPull, spFiles];
+    spUpdate, spNewPull, spPull, spZoom, spFiles, spPanelMenu,
+    spPanel];
 
   {** Markers at the start of a hint line, drawn as icons: a green check,
     a red cross, an amber clock, a globe for a link, two arrows for a
@@ -252,7 +291,10 @@ const
     warning triangle (conflicts); a sparkle for the agent; a magnifying
     glass for the indexing; an arrow
     bending back to the left (undo) and one bending on to the right
-    (redo). Each is followed by a space. }
+    (redo); a window with its lower part filled for the panel; a magnifying glass
+    with a plus in it for the zoom; a sheet of paper for the changed
+    files. Each is followed by a
+    space. }
   HintPassed = '✓';
   HintFailed = '✕';
   HintPending = '◷';
@@ -272,8 +314,16 @@ const
   HintWarn = '⚠';
   HintSparkle = '✦';
   HintSearch = '🔍';
+  HintZoom = '🔎';
+  HintFile = '📄';
   HintUndo = '↶';
   HintRedo = '↷';
+  HintPanel = '▭';
+
+{** AText marked to be drawn bold inside a line of the bar's hint: a
+  name, as the upstream a click pushes to. The marks are control
+  characters, so no name or message can hold them by chance. }
+function HintStrong(const AText: string): string;
 
 {** Draws the icon of the marker AIcon (HintPassed and the others above)
   in AColor, in a square a little smaller than ASize centered on a line
@@ -286,9 +336,10 @@ procedure DrawStatusIcon(ACanvas: TCanvas; const AIcon: string; X, Y, ASize: int
   summary; the pen is solid and the brush clear again after. }
 procedure FillHover(ACanvas: TCanvas; const ARect: TRect; ARadius: integer; AColor: TColor);
 
-{** The small chevron pointing down, in AColor and centered on CX, CY,
-  that ends a chip dropping a list. }
-procedure DrawChevron(ACanvas: TCanvas; CX, CY: integer; AColor: TColor);
+{** The small chevron pointing down, or up with AUp, in AColor and
+  centered on CX, CY, that ends a chip dropping a list. }
+procedure DrawChevron(ACanvas: TCanvas; CX, CY: integer; AColor: TColor;
+  AUp: boolean = False);
 
 {** The busy line in ARect: the track in ATrack, and a stretch of AFill
   that eases from one end to the other and back, slowest at the ends,
@@ -300,7 +351,7 @@ procedure DrawBusyTrack(ACanvas: TCanvas; const ARect: TRect; APhase: integer;
 implementation
 
 uses
-  Math, gittan.textfit, gittan.theme, gittan.smooth;
+  Math, gittan.textfit, gittan.theme, gittan.smooth, gittan.motion;
 
 const
   BarHeight = 56;
@@ -308,6 +359,8 @@ const
   Gap = 10;
   ChipPadX = 6;
   ChipPadY = 2;
+  { How far the fill under the mouse reaches past a part's sides. }
+  HotPad = 3;
   ChevronWidth = 12;
   { Between an icon and its text. }
   IconGap = 5;
@@ -318,6 +371,13 @@ const
   TileGap = 8;
   { The rows of the left zone. }
   RowGap = 1;
+  { The elbow from the name to the branch under it: where it stands from
+    the left edge of the rows, its height and width, and how far the
+    branch moves in for it. }
+  ElbowLeft = 8;
+  ElbowHeight = 4;
+  ElbowWidth = 6;
+  ElbowIndent = 11;
   { The transport: the side buttons are circles of PrimaryHeight, the
     primary a pill of it. }
   PrimaryHeight = 26;
@@ -332,9 +392,23 @@ const
   { The stretch that slides on the track while something is under way:
     its width as a part of the track. }
   BusyPart = 4;
+  { Celebrate: the room the dots start apart, and the times in ms: the
+    dots sliding together, the check drawn, held and faded out, the text
+    faded in. }
+  MeetWidth = 72;
+  MeetJoin = 520;
+  MeetCheck = 240;
+  MeetHold = 650;
+  MeetFade = 220;
+  MeetText = 260;
+  MeetFrame = 16;
   { The name and the branch are cut to these. }
   NameMax = 220;
+  { How the branch stands is cut to this, or to TrackNarrow. }
+  SyncMax = 320;
   BranchMax = 200;
+  { And the pull request's title to this. }
+  PullTitleMax = 190;
 
 function StatusButton(const ACaption, AIcon: string; ATone: TGittanStatusTone;
   AEnabled: boolean; const AText: string): TGittanStatusButton;
@@ -383,13 +457,79 @@ const
 
 { TGittanStatusHint }
 
+const
+  StrongOn = #2;
+  StrongOff = #3;
+
+function HintStrong(const AText: string): string;
+begin
+  Result := StrongOn + AText + StrongOff;
+end;
+
+{ AText cut where HintStrong's marks are, every other part bold: the
+  first plain (ABold for the title's line), the second marked, and so
+  on. A text without marks is one part. }
+function RichParts(const AText: string): TStringArray;
+var
+  i, Start: integer;
+begin
+  Result := nil;
+  Start := 1;
+  for i := 1 to Length(AText) do
+    if (AText[i] = StrongOn) or (AText[i] = StrongOff) then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := Copy(AText, Start, i - Start);
+      Start := i + 1;
+    end;
+  SetLength(Result, Length(Result) + 1);
+  Result[High(Result)] := Copy(AText, Start, MaxInt);
+end;
+
+function TGittanStatusHint.RichWidth(const AText: string; ABold: boolean): integer;
+var
+  Parts: TStringArray;
+  i: integer;
+begin
+  Result := 0;
+  Parts := RichParts(AText);
+  for i := 0 to High(Parts) do
+  begin
+    if ABold or Odd(i) then
+      Canvas.Font.Style := [fsBold]
+    else
+      Canvas.Font.Style := [];
+    Inc(Result, Canvas.TextWidth(Parts[i]));
+  end;
+  Canvas.Font.Style := [];
+end;
+
+procedure TGittanStatusHint.DrawRich(X, Y: integer; const AText: string; ABold: boolean);
+var
+  Parts: TStringArray;
+  i: integer;
+begin
+  Parts := RichParts(AText);
+  for i := 0 to High(Parts) do
+  begin
+    if ABold or Odd(i) then
+      Canvas.Font.Style := [fsBold]
+    else
+      Canvas.Font.Style := [];
+    Canvas.TextOut(X, Y, Parts[i]);
+    Inc(X, Canvas.TextWidth(Parts[i]));
+  end;
+  Canvas.Font.Style := [];
+end;
+
 procedure TGittanStatusHint.SplitLine(const ALine: string; out AIcon, AText: string);
 const
   { A typed array, not an array constructor: FPC 3.2.2 gets a for-in
     over a constructor of strings wrong. }
-  Markers: array[0..19] of string = (HintPassed, HintFailed, HintPending, HintLink, HintSwitch,
+  Markers: array[0..22] of string = (HintPassed, HintFailed, HintPending, HintLink, HintSwitch,
     HintFolder, HintBranch, HintPull, HintComment, HintSync, HintStash, HintFetch, HintDown,
-    HintUp, HintPlay, HintSkip, HintWarn, HintSearch, HintUndo, HintRedo);
+    HintUp, HintPlay, HintSkip, HintWarn, HintSearch, HintUndo, HintRedo, HintPanel,
+    HintZoom, HintFile);
 var
   M: string;
 begin
@@ -437,17 +577,20 @@ begin
   ACanvas.Brush.Style := bsClear;
 end;
 
-procedure DrawChevron(ACanvas: TCanvas; CX, CY: integer; AColor: TColor);
+procedure DrawChevron(ACanvas: TCanvas; CX, CY: integer; AColor: TColor; AUp: boolean);
 begin
   ACanvas.Pen.Color := AColor;
   ACanvas.Pen.Width := 1;
-  ACanvas.Polyline([Point(CX - 3, CY - 1), Point(CX, CY + 2), Point(CX + 3, CY - 1)]);
+  if AUp then
+    ACanvas.Polyline([Point(CX - 3, CY + 1), Point(CX, CY - 2), Point(CX + 3, CY + 1)])
+  else
+    ACanvas.Polyline([Point(CX - 3, CY - 1), Point(CX, CY + 2), Point(CX + 3, CY - 1)]);
 end;
 
 procedure DrawStatusIcon(ACanvas: TCanvas; const AIcon: string; X, Y, ASize: integer;
   AColor: TColor);
 var
-  S, L, T, CX, CY: integer;
+  S, L, T, M, W, CX, CY: integer;
 begin
   S := ASize - 4;
   L := X;
@@ -644,6 +787,34 @@ begin
     ACanvas.Pen.Width := 2;
     ACanvas.Line(L + S * 2 div 3 - 1, T + S * 2 div 3 - 1, L + S - 1, T + S - 1);
   end
+  else if AIcon = HintFile then
+  begin
+    { A sheet with its upper right corner folded, as the sidebar's
+      Changes has. }
+    M := S div 3;
+    CX := L + S div 2 - S * 2 div 5;
+    W := S * 4 div 5;
+    ACanvas.Pen.Color := AColor;
+    ACanvas.Pen.Width := 1;
+    ACanvas.Polyline([Point(CX + W - M, T), Point(CX, T), Point(CX, T + S - 1),
+      Point(CX + W, T + S - 1), Point(CX + W, T + M), Point(CX + W - M, T),
+      Point(CX + W - M, T + M), Point(CX + W, T + M)]);
+  end
+  else if AIcon = HintZoom then
+  begin
+    { The magnifying glass with a plus in it, so it does not read as a
+      search: the lens larger than that one's and an odd number of points
+      across, which gives the plus a middle. }
+    M := (S * 3 div 4) or 1;
+    ACanvas.Pen.Color := AColor;
+    ACanvas.Pen.Width := 1;
+    ACanvas.Ellipse(L, T, L + M, T + M);
+    ACanvas.Line(L + M div 2 - M div 5, T + M div 2, L + M div 2 + M div 5 + 1, T + M div 2);
+    ACanvas.Line(L + M div 2, T + M div 2 - M div 5, L + M div 2, T + M div 2 + M div 5 + 1);
+    ACanvas.Pen.Width := 2;
+    ACanvas.Line(L + M - 1, T + M - 1, L + S, T + S);
+    ACanvas.Pen.Width := 1;
+  end
   else if (AIcon = HintUndo) or (AIcon = HintRedo) then
   begin
     { The upper half of a circle, with an arrowhead pointing down at its
@@ -656,6 +827,17 @@ begin
     else
       ACanvas.Polyline([Point(L + S - 4, CY - 1), Point(L + S - 1, CY + 3),
         Point(L + S + 2, CY - 1)]);
+  end
+  else if AIcon = HintPanel then
+  begin
+    { A window with its lower part filled: the panel. }
+    ACanvas.Pen.Color := AColor;
+    ACanvas.Pen.Width := 1;
+    ACanvas.RoundRect(L - 1, T, L + S + 2, T + S, 4, 4);
+    ACanvas.Brush.Style := bsSolid;
+    ACanvas.Brush.Color := AColor;
+    ACanvas.FillRect(L + 1, T + S * 3 div 5, L + S, T + S - 2);
+    ACanvas.Brush.Style := bsClear;
   end;
   ACanvas.Pen.Width := 1;
 end;
@@ -691,10 +873,7 @@ begin
     for i := 0 to Lines.Count - 1 do
     begin
       SplitLine(Lines[i], LineIcon, LineText);
-      if (i = 0) and (Lines.Count > 1) then
-        Canvas.Font.Style := [fsBold];
-      H := Canvas.TextWidth(LineText);
-      Canvas.Font.Style := [];
+      H := RichWidth(LineText, (i = 0) and (Lines.Count > 1));
       if LineIcon <> '' then
         Inc(H, LineH + Px(HintIconGap));
       W := Max(W, H);
@@ -733,13 +912,9 @@ begin
         DrawIcon(LineIcon, X, Y, LineH);
         Inc(X, LineH + Px(HintIconGap));
       end;
-      if (i = 0) and (Lines.Count > 1) then
-        Canvas.Font.Style := [fsBold]
-      else
-        Canvas.Font.Style := [];
       Canvas.Font.Color := FText;
       Canvas.Brush.Style := bsClear;
-      Canvas.TextOut(X, Y, LineText);
+      DrawRich(X, Y, LineText, (i = 0) and (Lines.Count > 1));
       Inc(Y, LineH + Px(HintLineGap));
     end;
   finally
@@ -809,11 +984,38 @@ begin
   Change(FBase, ABase);
 end;
 
+destructor TGittanStatusBar.Destroy;
+begin
+  FTileIcon.Free;
+  inherited Destroy;
+end;
+
+procedure TGittanStatusBar.SetTileIcon(const ABytes: string);
+begin
+  if (FTileIcon = nil) and (ABytes = '') then
+    Exit;
+  if FTileIcon = nil then
+  begin
+    FTileIcon := TGittanAvatar.Create;
+    FTileIcon.Radius := Px(TileRadius);
+  end;
+  if FTileIcon.SetData(ABytes) then
+    Invalidate;
+end;
+
 procedure TGittanStatusBar.SetStashes(ACount: integer);
 begin
   if ACount = FStashes then
     Exit;
   FStashes := ACount;
+  Invalidate;
+end;
+
+procedure TGittanStatusBar.SetPanel(AShown: boolean);
+begin
+  if AShown = FPanel then
+    Exit;
+  FPanel := AShown;
   Invalidate;
 end;
 
@@ -828,14 +1030,76 @@ begin
   Invalidate;
 end;
 
-procedure TGittanStatusBar.SetSync(AAhead, ABehind: integer; AShown: boolean);
+procedure TGittanStatusBar.SetSync(const AText: string);
 begin
-  if (FAhead = AAhead) and (FBehind = ABehind) and (FSyncShown = AShown) then
+  Change(FSync, AText);
+end;
+
+procedure TGittanStatusBar.Celebrate;
+begin
+  if ReduceMotion then
     Exit;
-  FAhead := AAhead;
-  FBehind := ABehind;
-  FSyncShown := AShown;
+  if FMeetTimer = nil then
+  begin
+    FMeetTimer := TTimer.Create(Self);
+    FMeetTimer.Interval := MeetFrame;
+    FMeetTimer.OnTimer := @MeetTimerTimer;
+  end;
+  FMeetStart := GetTickCount64;
+  FMeetTimer.Enabled := True;
   Invalidate;
+end;
+
+{ Only the track's row moves; its rectangle is from the last Paint, and
+  empty while something else is on the track. }
+procedure TGittanStatusBar.MeetTimerTimer(Sender: TObject);
+begin
+  if GetTickCount64 - FMeetStart >= MeetJoin + MeetCheck + MeetHold + MeetFade + MeetText then
+  begin
+    FMeetTimer.Enabled := False;
+    Invalidate;
+  end
+  else if IsVisible and HandleAllocated and not IsRectEmpty(FRects[spSync]) then
+    InvalidateRect(Handle, @FRects[spSync], False);
+end;
+
+{ Celebrate's dots and check as they are now, centered in ARect, and how
+  far the text has faded in after them. }
+procedure TGittanStatusBar.DrawMeet(const ARect: TRect; out ATextAlpha: single);
+var
+  T: QWord;
+  Join, Check, Alpha: single;
+  W, H: integer;
+begin
+  T := GetTickCount64 - FMeetStart;
+  Join := 1;
+  Check := 0;
+  Alpha := 1;
+  ATextAlpha := 0;
+  if T < MeetJoin then
+  begin
+    Join := (1 - Cos(Pi * T / MeetJoin)) / 2;
+    Alpha := Min(1, T / 120);
+  end
+  else if T < MeetJoin + MeetCheck then
+    Check := Max(0.01, 1 - Sqr(1 - (T - MeetJoin) / MeetCheck))
+  else if T < MeetJoin + MeetCheck + MeetHold then
+    Check := 1
+  else if T < MeetJoin + MeetCheck + MeetHold + MeetFade then
+  begin
+    Check := 1;
+    Alpha := 1 - (T - MeetJoin - MeetCheck - MeetHold) / MeetFade;
+  end
+  else
+  begin
+    ATextAlpha := Min(1, (T - MeetJoin - MeetCheck - MeetHold - MeetFade) / MeetText);
+    Exit;
+  end;
+  W := Min(Px(MeetWidth), ARect.Width);
+  H := ARect.Height;
+  SmoothMeet(Canvas, Bounds(ARect.Left + (ARect.Width - W) div 2, ARect.Top, W, H), Join,
+    Check, Alpha, FTones[stGood], FDim, GetCanvasScaleFactor);
+  Canvas.Brush.Style := bsClear;
 end;
 
 procedure TGittanStatusBar.SetOperation(const AText: string; APos, ATotal: integer);
@@ -848,17 +1112,29 @@ begin
   Invalidate;
 end;
 
-procedure TGittanStatusBar.SetPull(const ANumber, ANote: string;
-  ATone: TGittanStatusTone; AChecks: integer);
+procedure TGittanStatusBar.SetPull(const ANumber, ATitle, ANote: string;
+  ATone: TGittanStatusTone; AChecks: integer; ADim: boolean);
 begin
-  if (FPullTone <> ATone) or (FPullChecks <> AChecks) then
+  if ADim then
   begin
+    ATone := stNormal;
+    AChecks := 0;
+  end;
+  if (FPullTone <> ATone) or (FPullChecks <> AChecks) or (FPullDim <> ADim) then
+  begin
+    FPullDim := ADim;
     FPullTone := ATone;
     FPullChecks := AChecks;
     Invalidate;
   end;
   Change(FPull, ANumber);
+  Change(FPullTitle, ATitle);
   Change(FPullNote, ANote);
+end;
+
+procedure TGittanStatusBar.SetNewPull(const AText: string);
+begin
+  Change(FNewPull, AText);
 end;
 
 procedure TGittanStatusBar.SetPullThreads(AOpen, AAll: integer);
@@ -878,6 +1154,16 @@ end;
 procedure TGittanStatusBar.SetPosition(const AText: string);
 begin
   Change(FPosition, AText);
+end;
+
+procedure TGittanStatusBar.SetZoom(const AText: string; ADim: boolean);
+begin
+  if ADim <> FZoomDim then
+  begin
+    FZoomDim := ADim;
+    Invalidate;
+  end;
+  Change(FZoom, AText);
 end;
 
 procedure TGittanStatusBar.SetUpdate(const AText: string);
@@ -1143,14 +1429,15 @@ procedure TGittanStatusBar.Paint;
 var
   P: TGittanStatusPart;
   TextH, IconW, X, Y, W, Right, LeftW, MidW, RightW, MidX, MidTop, MidH: integer;
-  Row1Y, Row2Y, TrackW, NumW, Avail, Step, TrackLeft, Fill, BusyW, BusyY: integer;
-  ShowName, ShowBase, ShowStash, ShowPull, ShowPullNote, ShowFiles, ShowPosition,
-    ShowUpdate, ShowTrack, TransportShown, TrackNumbers, TrackLine, TrackBusy,
+  Row1Y, Row2Y, TrackW, SyncW, Avail, Step, TrackLeft, Fill, BusyW, BusyY: integer;
+  ShowName, ShowBase, ShowStash, ShowPull, ShowPullTitle, ShowPullNote, ShowFiles, ShowPosition,
+    ShowZoom, ShowUpdate, ShowPanel, ShowTrack, TransportShown, TrackSync, TrackLine, TrackBusy,
     BusyTop: boolean;
-  Title, Branch, Base, TrackText, TrackIcon, Behind, Ahead, Checks, Threads: string;
+  Title, Branch, Base, TrackText, TrackIcon, Checks, Threads: string;
   TrackTone: TGittanStatusTone;
   TrackPart: TGittanStatusPart;
   TrackPos, TrackTotal: integer;
+  TextAlpha: single;
 
   { The room the icon before a busy message takes. }
   function TrackIconWidth: integer;
@@ -1161,16 +1448,45 @@ var
       Result := IconW;
   end;
 
+  { Darker than the bar: much so on a dark one, a shade on a light one,
+    where the text is dark. }
+  function HotFill: TColor;
+  begin
+    if ColorLuminance(ColorToRGB(FBack)) < 128 then
+      Result := MixColor(FBack, clBlack, 0.6)
+    else
+      Result := MixColor(FBack, clBlack, 0.1);
+  end;
+
   function ChipRect(AX, AY, AWidth, AHeight: integer): TRect;
   begin
     Result := Rect(AX, AY, AX + AWidth, AY + AHeight);
   end;
 
-  { The fill under the mouse, for a part that answers a click. }
+  { The fill under the mouse, for a part that answers a click: a pill as
+    the primary button's, darker than the bar, reaching a little past the
+    part so the round ends leave its text room. A part of two rows has
+    the corners of one. }
   procedure DrawHot(APart: TGittanStatusPart);
+  var
+    R: TRect;
+  begin
+    if (FHot <> APart) or not Clickable(APart) then
+      Exit;
+    R := FRects[APart];
+    InflateRect(R, Px(HotPad), 0);
+    SmoothRoundRect(Canvas, R, Min(R.Height, TextH + 2 * Px(ChipPadY)), HotFill,
+      GetCanvasScaleFactor);
+    Canvas.Brush.Style := bsClear;
+  end;
+
+  { A dimmed part's color: in full on the fill under the mouse. }
+  function DimInk(APart: TGittanStatusPart): TColor;
   begin
     if (FHot = APart) and Clickable(APart) then
-      FillHover(Canvas, FRects[APart], Px(6), FHover);
+      Result := FText
+    else
+      Result := FDim;
   end;
 
   function BadgeWidth(const S: string): integer;
@@ -1206,6 +1522,8 @@ var
     FRects[APart] := ChipRect(AX - Px(ChipPadX), AY - Px(ChipPadY), Canvas.TextWidth(S) +
       2 * Px(ChipPadX), TextH + 2 * Px(ChipPadY));
     DrawHot(APart);
+    if (FHot = APart) and Clickable(APart) then
+      AColor := FText;
     Canvas.Font.Color := AColor;
     Canvas.TextOut(AX, AY, S);
   end;
@@ -1223,7 +1541,7 @@ var
     begin
       Canvas.Pen.Style := psClear;
       Canvas.Brush.Style := bsSolid;
-      Canvas.Brush.Color := FHover;
+      Canvas.Brush.Color := HotFill;
       Canvas.Ellipse(R);
       Canvas.Pen.Style := psSolid;
       Canvas.Brush.Style := bsClear;
@@ -1258,7 +1576,8 @@ var
   end;
 
   { A side button is a circle with the icon in it, or a pill with its
-    text after the icon, filled under the mouse; the primary a pill
+    text after the icon, on a faint fill while it can be clicked and a
+    stronger one under the mouse; the primary a pill
     filled in its tone with the icon and the caption. }
   procedure DrawButton(APart: TGittanStatusPart; AX, AY: integer);
   var
@@ -1288,7 +1607,14 @@ var
         FillColor := MixColor(FBack, FillColor, 0.5);
       case B.Tone of
         stGood: Ink := FDim;
-        stWarn: Ink := RGBToColor(26, 26, 26);
+        { The warning's fill is light amber or yellow, or a dark amber
+          or magenta (light appearance, ColorBlindTones): the ink
+          follows how light it is. }
+        stWarn:
+          if ColorLuminance(FillColor) >= 128 then
+            Ink := RGBToColor(26, 26, 26)
+          else
+            Ink := clWhite;
         else
           Ink := clWhite;
       end;
@@ -1309,15 +1635,22 @@ var
     begin
       if Hot then
       begin
-        if B.Text <> '' then
-          SmoothRoundRect(Canvas, R, Px(PrimaryHeight), FHover, GetCanvasScaleFactor)
-        else
-          SmoothEllipse(Canvas, R, FHover, GetCanvasScaleFactor);
-        Canvas.Brush.Style := bsClear;
+        FillColor := FHover;
         Ink := FText;
       end
       else
+      begin
+        FillColor := MixColor(FBack, FHover, 0.55);
         Ink := FDim;
+      end;
+      if B.Enabled then
+      begin
+        if B.Text <> '' then
+          SmoothRoundRect(Canvas, R, Px(PrimaryHeight), FillColor, GetCanvasScaleFactor)
+        else
+          SmoothEllipse(Canvas, R, FillColor, GetCanvasScaleFactor);
+        Canvas.Brush.Style := bsClear;
+      end;
       if not B.Enabled then
         Ink := MixColor(FBack, FDim, 0.45);
       if B.Text <> '' then
@@ -1333,16 +1666,169 @@ var
     end;
   end;
 
+  { The pull request's title as it is shown, with the space before it. }
+  function PullTitle: string;
+  begin
+    Result := '';
+    if ShowPullTitle and not FPullDim and (FPullTitle <> '') then
+      Result := ' ' + Ellipsize(Canvas, FPullTitle, Px(PullTitleMax));
+  end;
+
+  { Its state, checks and review threads are on a row of their own under
+    the number while it has a state and there is room for them, else the
+    marks end the first row, where a check alone looked lost; one merged
+    or closed has such a row only under the step that follows it. }
+  function PullRows: boolean;
+  begin
+    if FNewPull <> '' then
+      Result := ShowPullNote
+    else
+      Result := ShowPullNote and not FPullDim and (FPullNote <> '');
+  end;
+
+  { The checks, an icon in their tone with the count of the failing or
+    pending ones, and the threads, a speech bubble with the count of the
+    open ones, from AX on row AY, AGap before the first; where they end.
+    Without ADraw they are only measured. }
+  function PullMarks(AX, AY, AGap: integer; ADraw: boolean): integer;
+  begin
+    Result := AX;
+    if FPullTone <> stNormal then
+    begin
+      Inc(Result, AGap);
+      AGap := Px(Gap) div 2;
+      if ADraw then
+        case FPullTone of
+          stGood: DrawStatusIcon(Canvas, HintPassed, Result, AY, TextH, FTones[stGood]);
+          stBad: DrawStatusIcon(Canvas, HintFailed, Result, AY, TextH, FTones[stBad]);
+          stWarn: DrawStatusIcon(Canvas, HintPending, Result, AY, TextH, FTones[stWarn]);
+        end;
+      Inc(Result, IconW - Px(IconGap));
+      if Checks <> '' then
+      begin
+        Inc(Result, Px(2));
+        Canvas.Font.Color := FTones[FPullTone];
+        if ADraw then
+          Canvas.TextOut(Result, AY, Checks);
+        Inc(Result, Canvas.TextWidth(Checks));
+      end;
+    end;
+    if FPullThreads > 0 then
+    begin
+      Inc(Result, AGap);
+      if (FPullOpen > 0) and not FPullDim then
+        Canvas.Font.Color := FAccent
+      else
+        Canvas.Font.Color := FDim;
+      if ADraw then
+        DrawStatusIcon(Canvas, HintComment, Result, AY, TextH, Canvas.Font.Color);
+      Inc(Result, IconW - Px(IconGap));
+      if Threads <> '' then
+      begin
+        Inc(Result, Px(2));
+        if ADraw then
+          Canvas.TextOut(Result, AY, Threads);
+        Inc(Result, Canvas.TextWidth(Threads));
+      end;
+    end;
+  end;
+
+  { The number of one merged or closed, with its state. }
+  function OldPull: string;
+  begin
+    Result := FPull;
+    if ShowPullNote and (FPullNote <> '') then
+      Result := Result + ' ' + FPullNote;
+  end;
+
+  { The second row, after the icon's room. }
+  function PullRow2Width: integer;
+  begin
+    if FNewPull <> '' then
+      Exit(PullMarks(Canvas.TextWidth(OldPull), 0, Px(Gap) div 2, False));
+    Result := PullMarks(Canvas.TextWidth(FPullNote), 0, Px(Gap) div 2, False);
+  end;
+
   function PullWidth: integer;
   begin
-    Result := IconW + Canvas.TextWidth(FPull);
-    if ShowPullNote and (FPullNote <> '') then
-      Inc(Result, Px(Gap) div 2 + Canvas.TextWidth(FPullNote));
-    if FPullTone <> stNormal then
-      Inc(Result, Px(Gap) div 2 + IconW - Px(IconGap) + Canvas.TextWidth(Checks));
-    if FPullThreads > 0 then
-      Inc(Result, Px(Gap) div 2 + IconW - Px(IconGap) + Canvas.TextWidth(Threads));
-    Inc(Result, 2 * Px(ChipPadX));
+    if FNewPull <> '' then
+      Result := Canvas.TextWidth(FNewPull)
+    else if FPullDim then
+      Result := PullMarks(Canvas.TextWidth(OldPull), 0, Px(Gap) div 2, False)
+    else
+    begin
+      Result := Canvas.TextWidth(FPull + PullTitle);
+      if not PullRows then
+        Result := PullMarks(Result, 0, Px(Gap) div 2, False);
+    end;
+    if PullRows then
+      Result := Max(Result, PullRow2Width);
+    Inc(Result, IconW + 2 * Px(ChipPadX));
+  end;
+
+  { The pull request in AWidth from AX: the step that follows one merged
+    or closed, or the number and the title, over the row of the rest. }
+  procedure DrawPull(AX, AWidth: integer);
+  var
+    Y1, X1: integer;
+  begin
+    X1 := AX + Px(ChipPadX) + IconW;
+    if PullRows then
+      Y1 := Row1Y
+    else
+      Y1 := (Height - TextH) div 2;
+    if FNewPull <> '' then
+    begin
+      { Two parts, as the name and the branch are. }
+      FRects[spNewPull] := ChipRect(AX, Y1 - Px(ChipPadY), IconW + Canvas.TextWidth(FNewPull) +
+        2 * Px(ChipPadX), TextH + 2 * Px(ChipPadY));
+      if PullRows then
+      begin
+        { The rows lie closer than their chips are high. }
+        FRects[spNewPull].Bottom := Row2Y - 1;
+        FRects[spPull] := Rect(X1 - Px(ChipPadX), Row2Y, X1 + PullRow2Width + Px(ChipPadX),
+          Row2Y + TextH + Px(ChipPadY));
+        DrawHot(spPull);
+        Canvas.Font.Color := DimInk(spPull);
+        Canvas.TextOut(X1, Row2Y, OldPull);
+        PullMarks(X1 + Canvas.TextWidth(OldPull), Row2Y, Px(Gap) div 2, True);
+      end;
+      DrawHot(spNewPull);
+      DrawStatusIcon(Canvas, HintPull, AX + Px(ChipPadX), Y1, TextH, DimInk(spNewPull));
+      Canvas.Font.Color := FText;
+      Canvas.TextOut(X1, Y1, FNewPull);
+      Exit;
+    end;
+    if PullRows then
+      FRects[spPull] := ChipRect(AX, Row1Y - Px(ChipPadY), AWidth, Row2Y - Row1Y + TextH +
+        2 * Px(ChipPadY))
+    else
+      FRects[spPull] := ChipRect(AX, Y1 - Px(ChipPadY), AWidth, TextH + 2 * Px(ChipPadY));
+    DrawHot(spPull);
+    DrawStatusIcon(Canvas, HintPull, AX + Px(ChipPadX), Y1, TextH, DimInk(spPull));
+    if FPullDim then
+    begin
+      Canvas.Font.Color := DimInk(spPull);
+      Canvas.TextOut(X1, Y1, OldPull);
+      PullMarks(X1 + Canvas.TextWidth(OldPull), Y1, Px(Gap) div 2, True);
+      Exit;
+    end;
+    { The number steps back for the title. }
+    if PullTitle <> '' then
+      Canvas.Font.Color := FDim
+    else
+      Canvas.Font.Color := FText;
+    Canvas.TextOut(X1, Y1, FPull);
+    Canvas.Font.Color := FText;
+    Canvas.TextOut(X1 + Canvas.TextWidth(FPull), Y1, PullTitle);
+    if not PullRows then
+      PullMarks(X1 + Canvas.TextWidth(FPull + PullTitle), Y1, Px(Gap) div 2, True)
+    else
+    begin
+      Canvas.Font.Color := DimInk(spPull);
+      Canvas.TextOut(X1, Row2Y, FPullNote);
+      PullMarks(X1 + Canvas.TextWidth(FPullNote), Row2Y, Px(Gap) div 2, True);
+    end;
   end;
 
   { The width of the left zone with the parts shown now. }
@@ -1360,7 +1846,11 @@ var
     Canvas.Font.Style := [];
     Row2 := 0;
     if Branch <> '' then
+    begin
       Row2 := IconW + Canvas.TextWidth(Branch) + Px(ChevronWidth) + 2 * Px(ChipPadX);
+      if Block > 0 then
+        Inc(Row2, Px(ElbowIndent));
+    end;
     if ShowBase and (Base <> '') then
     begin
       Inc(Row2, Px(Gap) div 2 + Canvas.TextWidth(Base) + 2 * Px(ChipPadX));
@@ -1383,8 +1873,9 @@ var
         2 * Px(ButtonGap);
     if not ShowTrack then
       Exit;
-    if TrackNumbers then
-      T := 2 * NumW + 2 * Px(Gap) + TrackW
+    if TrackSync then
+      T := Canvas.TextWidth(Ellipsize(Canvas, TrackText, SyncW)) + Px(ChevronWidth) +
+        2 * Px(ChipPadX)
     else
     begin
       T := TrackIconWidth + Canvas.TextWidth(TrackText);
@@ -1396,11 +1887,63 @@ var
     Result := Max(Result, T);
   end;
 
+  { The panel's corner: the arrow that drops its list, then its button,
+    which reaches the bar's end. }
+  function PanelMenuWidth: integer;
+  begin
+    Result := Px(ChevronWidth) + Px(ChipPadX) + Px(ChipPadY);
+  end;
+
+  function PanelWidth: integer;
+  begin
+    Result := PanelMenuWidth + Px(ChipPadY) + TextH - 2 + Px(Pad) + Px(2);
+  end;
+
+  { A shade or two darker than the bar, as it always shows: enough to part
+    the corner from it, less than the fill under the mouse. }
+  function PanelFill: TColor;
+  begin
+    if ColorLuminance(ColorToRGB(FBack)) < 128 then
+      Result := MixColor(FBack, clBlack, 0.16)
+    else
+      Result := MixColor(FBack, clBlack, 0.035);
+  end;
+
+  { The corner's fill, the bar's whole height; lighter under the mouse, as
+    a button. }
+  procedure DrawPanelPart(APart: TGittanStatusPart; ALeft, ARight: integer);
+  begin
+    FRects[APart] := Rect(ALeft, 1, ARight, Height);
+    Canvas.Brush.Style := bsSolid;
+    if FHot = APart then
+      Canvas.Brush.Color := MixColor(PanelFill, FText, 0.1)
+    else
+      Canvas.Brush.Color := PanelFill;
+    Canvas.FillRect(FRects[APart]);
+    Canvas.Brush.Style := bsClear;
+  end;
+
+  { A thin line parts the work (the pull request, the changed files) from
+    the view (the position, the zoom) while both show. }
+  function ShowRule: boolean;
+  begin
+    Result := ((ShowFiles and (FFiles <> '')) or (ShowPull and (FPull <> '')) or
+      (ShowUpdate and (FUpdate <> ''))) and ((ShowZoom and (FZoom <> '')) or
+      (ShowPosition and (FPosition <> '')));
+  end;
+
   function RightWidth: integer;
   begin
     Result := 0;
+    if ShowRule then
+      Inc(Result, Px(Gap));
+    if ShowPanel then
+      { It takes the bar's margin too. }
+      Inc(Result, PanelWidth - Px(Pad) + Px(Gap));
     if ShowFiles and (FFiles <> '') then
-      Inc(Result, Canvas.TextWidth(FFiles) + 2 * Px(ChipPadX) + Px(Gap));
+      Inc(Result, IconW + Canvas.TextWidth(FFiles) + 2 * Px(ChipPadX) + Px(Gap));
+    if ShowZoom and (FZoom <> '') then
+      Inc(Result, IconW + Canvas.TextWidth(FZoom) + 2 * Px(ChipPadX) + Px(Gap));
     if ShowPosition and (FPosition <> '') then
       Inc(Result, Canvas.TextWidth(FPosition) + 2 * Px(ChipPadX) + Px(Gap));
     if ShowPull and (FPull <> '') then
@@ -1421,6 +1964,19 @@ var
       Inc(Result, 2 * Px(Gap));
   end;
 
+  { A part the mouse was over that this paint left out (the bar got
+    narrower, or the part went): its hint and hand cursor go with it.
+    Not through SetHot, which would paint again. }
+  procedure DropGoneHot;
+  begin
+    if (FHot <> spNone) and IsRectEmpty(FRects[FHot]) then
+    begin
+      HideHint;
+      FHot := spNone;
+      Cursor := crDefault;
+    end;
+  end;
+
 begin
   for P := Low(P) to High(P) do
     FRects[P] := Rect(0, 0, 0, 0);
@@ -1436,14 +1992,14 @@ begin
   IconW := TextH - 4 + Px(IconGap);
 
   { What the track carries: a message first, then a progress, then the
-    operation, else the sync counts. }
+    operation, else how the branch stands. }
   Checks := '';
   if FPullChecks > 0 then
     Checks := IntToStr(FPullChecks);
   Threads := '';
   if FPullOpen > 0 then
     Threads := IntToStr(FPullOpen);
-  TrackNumbers := False;
+  TrackSync := False;
   TrackLine := False;
   TrackBusy := False;
   TrackText := '';
@@ -1478,12 +2034,13 @@ begin
     TrackTotal := FOperationTotal;
     TrackTone := stWarn;
   end
-  else if FSyncShown then
+  else if FSync <> '' then
   begin
-    TrackNumbers := True;
+    TrackText := FSync;
+    TrackSync := True;
     TrackPart := spSync;
   end;
-  ShowTrack := TrackNumbers or (TrackText <> '');
+  ShowTrack := TrackText <> '';
   TransportShown := FButtons[spPrimary].Icon <> '';
   { Something under way that leaves none of the buttons to click takes
     their row, with its line on its own under it; one that leaves them
@@ -1498,50 +2055,58 @@ begin
     if BusyTop then
       TransportShown := False;
   end;
-  Behind := '↓' + IntToStr(FBehind);
-  Ahead := '↑' + IntToStr(FAhead);
-  NumW := Max(Canvas.TextWidth(Behind), Canvas.TextWidth(Ahead));
   Title := Ellipsize(Canvas, FTitle, Px(NameMax));
   Branch := Ellipsize(Canvas, FBranch, Px(BranchMax));
   Base := FBase;
   TrackW := Px(TrackWidth);
+  SyncW := Px(SyncMax);
   ShowName := True;
   ShowBase := True;
   ShowStash := True;
   ShowPull := True;
+  ShowPullTitle := True;
   ShowPullNote := True;
   ShowFiles := True;
   ShowPosition := True;
+  ShowZoom := True;
   ShowUpdate := True;
+  ShowPanel := True;
 
   { Giving way, from the outside in. }
   Avail := Width - 2 * Px(Pad);
   Step := 0;
-  while (Needed > Avail) and (Step < 9) do
+  while (Needed > Avail) and (Step < 11) do
   begin
     Inc(Step);
     case Step of
       1: ShowPosition := False;
-      2: ShowPullNote := False;
-      3: ShowFiles := False;
-      4:
+      2: ShowPullTitle := False;
+      3: ShowPullNote := False;
+      4: ShowFiles := False;
+      5:
       begin
+        ShowZoom := False;
         ShowStash := False;
         ShowBase := False;
       end;
-      5: ShowName := False;
-      6: TrackW := Px(TrackNarrow);
-      7: ShowPull := False;
+      6: ShowName := False;
+      7:
+      begin
+        TrackW := Px(TrackNarrow);
+        SyncW := Px(TrackNarrow);
+      end;
+      8: ShowPull := False;
       { A busy message keeps its text and its line. }
-      8: if not TrackBusy and (TrackNumbers or TrackLine) then
+      9: if not TrackBusy and (TrackSync or TrackLine) then
           ShowTrack := False;
-      9: ShowUpdate := False;
+      10: ShowUpdate := False;
+      11: ShowPanel := False;
     end;
   end;
   if Needed > Avail then
   begin
     { A message is cut to what is left. }
-    if (TrackText <> '') and not TrackLine then
+    if (TrackText <> '') and not TrackLine and not TrackSync then
     begin
       TrackText := Ellipsize(Canvas, TrackText, Max(40, Avail - LeftW - RightW -
         2 * Px(Gap) - TrackIconWidth));
@@ -1570,25 +2135,37 @@ begin
   if LeftW > 0 then
   begin
     FRects[spRepo] := ChipRect(X, (Height - Px(TileSize)) div 2, Px(TileSize), Px(TileSize));
-    Canvas.Pen.Style := psClear;
-    Canvas.Brush.Style := bsSolid;
-    if (FHot = spRepo) and Clickable(spRepo) then
-      Canvas.Brush.Color := MixColor(FBack, FAccent, 0.3)
+    if (FTileIcon <> nil) and FTileIcon.HasImage then
+    begin
+      { The picture in the tile's place; the name beside it still
+        lights up under the mouse. }
+      FTileIcon.Draw(Canvas, X, (Height - Px(TileSize)) div 2, Px(TileSize),
+        GetCanvasScaleFactor);
+      Canvas.Font := Font;
+      Canvas.Font.Style := [];
+    end
     else
-      Canvas.Brush.Color := MixColor(FBack, FAccent, 0.18);
-    Canvas.RoundRect(FRects[spRepo], Px(TileRadius) * 2, Px(TileRadius) * 2);
-    Canvas.Pen.Style := psSolid;
-    Canvas.Brush.Style := bsClear;
-    Canvas.Font.Size := TileFontSize;
-    Canvas.Font.Style := [fsBold];
-    Canvas.Font.Color := FAccent;
-    Title := Initial(ExtractFileName(FTitle));
-    if Title = '' then
-      Title := Initial(FBranch);
-    Canvas.TextOut(X + (Px(TileSize) - Canvas.TextWidth(Title)) div 2,
-      (Height - Canvas.TextHeight(Title)) div 2, Title);
-    Canvas.Font := Font;
-    Canvas.Font.Style := [];
+    begin
+      Canvas.Pen.Style := psClear;
+      Canvas.Brush.Style := bsSolid;
+      if (FHot = spRepo) and Clickable(spRepo) then
+        Canvas.Brush.Color := MixColor(FBack, FAccent, 0.3)
+      else
+        Canvas.Brush.Color := MixColor(FBack, FAccent, 0.18);
+      Canvas.RoundRect(FRects[spRepo], Px(TileRadius) * 2, Px(TileRadius) * 2);
+      Canvas.Pen.Style := psSolid;
+      Canvas.Brush.Style := bsClear;
+      Canvas.Font.Size := TileFontSize;
+      Canvas.Font.Style := [fsBold];
+      Canvas.Font.Color := FAccent;
+      Title := Initial(ExtractFileName(FTitle));
+      if Title = '' then
+        Title := Initial(FBranch);
+      Canvas.TextOut(X + (Px(TileSize) - Canvas.TextWidth(Title)) div 2,
+        (Height - Canvas.TextHeight(Title)) div 2, Title);
+      Canvas.Font := Font;
+      Canvas.Font.Style := [];
+    end;
     Title := Ellipsize(Canvas, FTitle, Px(NameMax));
     Inc(X, Px(TileSize) + Px(TileGap));
     W := X;
@@ -1612,15 +2189,36 @@ begin
       if not (ShowName and (Title <> '')) then
         Y := (Height - TextH) div 2
       else
+      begin
+        { The branch hangs under the name by a small elbow, its foot level
+          with the middle of the small letters, a little under the row's. }
         Y := Row2Y;
+        W := Y + TextH div 2 + Px(1);
+        { The fill under the mouse takes its place. }
+        if FHot <> spBranch then
+        begin
+          Canvas.Pen.Color := MixColor(FBack, FDim, 0.6);
+          Canvas.Line(X + Px(ElbowLeft), W - Px(ElbowHeight), X + Px(ElbowLeft), W);
+          Canvas.Line(X + Px(ElbowLeft), W, X + Px(ElbowLeft) + Px(ElbowWidth), W);
+        end;
+        W := FRects[spRepo].Right;
+        Inc(X, Px(ElbowIndent));
+      end;
       FRects[spBranch] := ChipRect(X, Y - Px(ChipPadY), IconW + Canvas.TextWidth(Branch) +
         Px(ChevronWidth) + 2 * Px(ChipPadX), TextH + 2 * Px(ChipPadY));
+      { Not over the foot of the name's letters. }
+      if Y = Row2Y then
+        FRects[spBranch].Top := Y;
       DrawHot(spBranch);
-      DrawStatusIcon(Canvas, HintBranch, X + Px(ChipPadX), Y, TextH, FDim);
-      Canvas.Font.Color := FText;
+      DrawStatusIcon(Canvas, HintBranch, X + Px(ChipPadX), Y, TextH, DimInk(spBranch));
+      { A little dimmer than the name over it, in full under the mouse. }
+      if FHot = spBranch then
+        Canvas.Font.Color := FText
+      else
+        Canvas.Font.Color := MixColor(FDim, FText, 0.45);
       Canvas.TextOut(X + Px(ChipPadX) + IconW, Y, Branch);
       DrawChevron(Canvas, X + Px(ChipPadX) + IconW + Canvas.TextWidth(Branch) + Px(ChevronWidth) div 2,
-        Y + TextH div 2, FDim);
+        Y + TextH div 2, DimInk(spBranch));
       W := Max(W, FRects[spBranch].Right);
       if ShowBase and (Base <> '') then
       begin
@@ -1641,23 +2239,52 @@ begin
       FRects[spStash] := ChipRect(X, Y - Px(ChipPadY), IconW +
         Canvas.TextWidth(IntToStr(FStashes)) + 2 * Px(ChipPadX), TextH + 2 * Px(ChipPadY));
       DrawHot(spStash);
-      DrawStatusIcon(Canvas, HintStash, X + Px(ChipPadX), Y, TextH, FDim);
-      Canvas.Font.Color := FDim;
+      DrawStatusIcon(Canvas, HintStash, X + Px(ChipPadX), Y, TextH, DimInk(spStash));
+      Canvas.Font.Color := DimInk(spStash);
       Canvas.TextOut(X + Px(ChipPadX) + IconW, Y, IntToStr(FStashes));
       X := FRects[spStash].Right;
     end;
   end;
   LeftW := X;
 
-  { Right, from the right edge: the files, the position, the pull
-    request, the update. }
+  { Right, from the right edge: the panel's corner, the zoom, the
+    position, a line, the files, the pull request, the update. }
   Right := Width - Px(Pad);
   Y := (Height - TextH) div 2;
-  if ShowFiles and (FFiles <> '') then
+  if ShowPanel then
   begin
-    W := Canvas.TextWidth(FFiles);
-    DrawText(spFiles, Right - W - Px(ChipPadX), Y, FFiles, FDim);
-    Dec(Right, W + 2 * Px(ChipPadX) + Px(Gap));
+    { The corner of the window, a darker button; its icon is in the
+      accent and the arrow points up while the panel is shown. The arrow is
+      on its left, so the
+      corner itself is the button's. }
+    X := Width - PanelWidth;
+    W := X + PanelMenuWidth;
+    DrawPanelPart(spPanelMenu, X, W);
+    DrawPanelPart(spPanel, W, Width);
+    DrawChevron(Canvas, X + Px(ChipPadX) + Px(ChevronWidth) div 2, Y + TextH div 2,
+      DimInk(spPanelMenu), FPanel);
+    if FPanel then
+      DrawStatusIcon(Canvas, HintPanel, W + Px(ChipPadY), Y, TextH, FAccent)
+    else
+      DrawStatusIcon(Canvas, HintPanel, W + Px(ChipPadY), Y, TextH, DimInk(spPanel));
+    Right := X - Px(Gap);
+  end;
+  if ShowZoom and (FZoom <> '') then
+  begin
+    { As the branch: a little dimmer than the text, in full under the
+      mouse. }
+    W := IconW + Canvas.TextWidth(FZoom) + 2 * Px(ChipPadX);
+    FRects[spZoom] := ChipRect(Right - W, Y - Px(ChipPadY), W, TextH + 2 * Px(ChipPadY));
+    DrawHot(spZoom);
+    DrawStatusIcon(Canvas, HintZoom, Right - W + Px(ChipPadX), Y, TextH, DimInk(spZoom));
+    if FHot = spZoom then
+      Canvas.Font.Color := FText
+    else if FZoomDim then
+      Canvas.Font.Color := FDim
+    else
+      Canvas.Font.Color := MixColor(FDim, FText, 0.45);
+    Canvas.TextOut(Right - W + Px(ChipPadX) + IconW, Y, FZoom);
+    Dec(Right, W + Px(Gap));
   end;
   if ShowPosition and (FPosition <> '') then
   begin
@@ -1665,53 +2292,26 @@ begin
     DrawText(spPosition, Right - W - Px(ChipPadX), Y, FPosition, FDim);
     Dec(Right, W + 2 * Px(ChipPadX) + Px(Gap));
   end;
+  if ShowRule then
+  begin
+    Canvas.Pen.Color := MixColor(FBack, FDim, 0.35);
+    Canvas.Line(Right, Y - Px(ChipPadY), Right, Y + TextH + Px(ChipPadY));
+    Dec(Right, Px(Gap));
+  end;
+  if ShowFiles and (FFiles <> '') then
+  begin
+    W := IconW + Canvas.TextWidth(FFiles) + 2 * Px(ChipPadX);
+    FRects[spFiles] := ChipRect(Right - W, Y - Px(ChipPadY), W, TextH + 2 * Px(ChipPadY));
+    DrawHot(spFiles);
+    DrawStatusIcon(Canvas, HintFile, Right - W + Px(ChipPadX), Y, TextH, DimInk(spFiles));
+    Canvas.Font.Color := DimInk(spFiles);
+    Canvas.TextOut(Right - W + Px(ChipPadX) + IconW, Y, FFiles);
+    Dec(Right, W + Px(Gap));
+  end;
   if ShowPull and (FPull <> '') then
   begin
-    { The pull request icon, the number, the state dimmed, then the
-      checks as an icon in their tone with the count of the failing or
-      pending ones, and the review threads as a speech bubble with the
-      count of the open ones. }
     W := PullWidth;
-    X := Right - W;
-    FRects[spPull] := ChipRect(X, Y - Px(ChipPadY), W, TextH + 2 * Px(ChipPadY));
-    DrawHot(spPull);
-    Inc(X, Px(ChipPadX));
-    DrawStatusIcon(Canvas, HintPull, X, Y, TextH, FDim);
-    Inc(X, IconW);
-    Canvas.Font.Color := FText;
-    Canvas.TextOut(X, Y, FPull);
-    Inc(X, Canvas.TextWidth(FPull));
-    if ShowPullNote and (FPullNote <> '') then
-    begin
-      Inc(X, Px(Gap) div 2);
-      Canvas.Font.Color := FDim;
-      Canvas.TextOut(X, Y, FPullNote);
-      Inc(X, Canvas.TextWidth(FPullNote));
-    end;
-    if FPullTone <> stNormal then
-    begin
-      Inc(X, Px(Gap) div 2);
-      case FPullTone of
-        stGood: DrawStatusIcon(Canvas, HintPassed, X, Y, TextH, FTones[stGood]);
-        stBad: DrawStatusIcon(Canvas, HintFailed, X, Y, TextH, FTones[stBad]);
-        stWarn: DrawStatusIcon(Canvas, HintPending, X, Y, TextH, FTones[stWarn]);
-      end;
-      Inc(X, IconW - Px(IconGap));
-      Canvas.Font.Color := FTones[FPullTone];
-      Canvas.TextOut(X, Y, Checks);
-      Inc(X, Canvas.TextWidth(Checks));
-    end;
-    if FPullThreads > 0 then
-    begin
-      Inc(X, Px(Gap) div 2);
-      if FPullOpen > 0 then
-        Canvas.Font.Color := FAccent
-      else
-        Canvas.Font.Color := FDim;
-      DrawStatusIcon(Canvas, HintComment, X, Y, TextH, Canvas.Font.Color);
-      Inc(X, IconW - Px(IconGap));
-      Canvas.TextOut(X, Y, Threads);
-    end;
+    DrawPull(Right - W, W);
     Dec(Right, W + Px(Gap));
   end;
   if ShowUpdate and (FUpdate <> '') then
@@ -1725,7 +2325,10 @@ begin
   { Middle: the transport over the track, centered in the window while
     the zones leave room for that, else between them. }
   if MidW = 0 then
+  begin
+    DropGoneHot;
     Exit;
+  end;
   MidX := (Width - MidW) div 2;
   if MidX < LeftW + Px(Gap) then
     MidX := LeftW + Px(Gap);
@@ -1744,27 +2347,27 @@ begin
     Inc(Y, Px(PrimaryHeight) + Px(TrackGap));
   end;
   if not ShowTrack then
-    Exit;
-  if TrackNumbers then
   begin
-    W := 2 * NumW + 2 * Px(Gap) + TrackW;
+    DropGoneHot;
+    Exit;
+  end;
+  if TrackSync then
+  begin
+    TrackText := Ellipsize(Canvas, TrackText, SyncW);
+    W := Canvas.TextWidth(TrackText) + Px(ChevronWidth) + 2 * Px(ChipPadX);
     X := MidX + (MidW - W) div 2;
-    FRects[spSync] := ChipRect(X - Px(ChipPadX), Y - Px(ChipPadY), W + 2 * Px(ChipPadX),
-      TextH + 2 * Px(ChipPadY));
+    FRects[spSync] := ChipRect(X, Y - Px(ChipPadY), W, TextH + 2 * Px(ChipPadY));
     DrawHot(spSync);
-    if FBehind > 0 then
-      Canvas.Font.Color := FText
-    else
-      Canvas.Font.Color := FDim;
-    Canvas.TextOut(X + NumW - Canvas.TextWidth(Behind), Y, Behind);
-    TrackLeft := X + NumW + Px(Gap);
-    if FAhead > 0 then
-      Canvas.Font.Color := FText
-    else
-      Canvas.Font.Color := FDim;
-    Canvas.TextOut(TrackLeft + TrackW + Px(Gap), Y, Ahead);
-    TrackLine := True;
-    TrackTotal := 0;
+    TextAlpha := 1;
+    if (FMeetTimer <> nil) and FMeetTimer.Enabled then
+      DrawMeet(FRects[spSync], TextAlpha);
+    if TextAlpha > 0 then
+    begin
+      Canvas.Font.Color := MixColor(FBack, DimInk(spSync), TextAlpha);
+      Canvas.TextOut(X + Px(ChipPadX), Y, TrackText);
+      DrawChevron(Canvas, FRects[spSync].Right - Px(ChipPadX) - Px(ChevronWidth) div 2,
+        Y + TextH div 2, Canvas.Font.Color);
+    end;
   end
   else if TrackBusy then
   begin
@@ -1837,6 +2440,7 @@ begin
     Canvas.Pen.Style := psSolid;
     Canvas.Brush.Style := bsClear;
   end;
+  DropGoneHot;
 end;
 
 { The repository's rectangle grows over its name, which spans both rows
@@ -1894,6 +2498,19 @@ begin
   HideHint;
   if Button = mbLeft then
     FPressed := PartAt(X, Y);
+end;
+
+procedure TGittanStatusBar.DoContextPopup(MousePos: TPoint; var Handled: boolean);
+begin
+  if (PartAt(MousePos.X, MousePos.Y) in [spPanel, spPanelMenu]) and
+    Assigned(FOnPartClick) then
+  begin
+    Handled := True;
+    HideHint;
+    FOnPartClick(Self, spPanelMenu, PartScreenRect(spPanelMenu));
+    Exit;
+  end;
+  inherited DoContextPopup(MousePos, Handled);
 end;
 
 function TGittanStatusBar.PartScreenRect(APart: TGittanStatusPart): TRect;

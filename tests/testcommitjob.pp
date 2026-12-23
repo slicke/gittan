@@ -30,12 +30,16 @@ type
     procedure TestCommits;
     procedure TestFails;
     procedure TestStopped;
+    procedure TestOnHead;
     procedure TestFreeRunning;
     procedure TestRemoteJob;
     procedure TestAbortFetch;
     procedure TestStopPush;
     procedure TestRemoteJobProgress;
+    procedure TestPullJobChecksCheckout;
+    procedure TestSubmoduleJobKeepsPlan;
     procedure TestTerminalText;
+    procedure TestTransferProgress;
   end;
 
 implementation
@@ -184,6 +188,115 @@ begin
   end;
 end;
 
+{ A job given the commit HEAD was agreed to be at (OnHead) commits
+  there, #0 standing for a branch without commits, and nowhere else:
+  a detached HEAD moved to another commit with the same files, which
+  OnBranch cannot tell apart, is refused. }
+procedure TCommitJobTest.TestOnHead;
+var
+  Paths: TStringList;
+  Job: TGittanCommitJob;
+  First, Second: string;
+
+  function Commit(const AFile, AHead: string; ADetached: boolean): TGittanCommitJob;
+  begin
+    WriteFile(AFile, AFile);
+    Paths.Clear;
+    Paths.Add(AFile);
+    Result := TGittanCommitJob.Create(FDir, AFile, Paths, False);
+    if ADetached then
+      Result.OnBranch := #0;
+    Result.OnHead := AHead;
+    RunJob(Result);
+  end;
+
+begin
+  Paths := TStringList.Create;
+  try
+    { Unborn: #0 is HEAD, and a commit id is not. }
+    Job := Commit('a.txt', StringOfChar('0', 40), False);
+    try
+      AssertFalse('an unborn HEAD is not a commit', Job.Ok);
+    finally
+      Job.Free;
+    end;
+    { A HEAD git cannot read, here one on a tag of a blob, is not taken
+      for an unborn branch. }
+    WriteFile('blob.txt', 'blob');
+    Git(['add', 'blob.txt']);
+    Git(['tag', 'blob', ':blob.txt']);
+    Git(['rm', '-q', '--cached', 'blob.txt']);
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'blob.txt');
+    Git(['symbolic-ref', 'HEAD', 'refs/tags/blob']);
+    Job := Commit('a.txt', #0, False);
+    try
+      AssertFalse('an unreadable HEAD is not unborn', Job.Ok);
+      AssertTrue(Job.Error, Pos('could not tell', Job.Error) > 0);
+    finally
+      Job.Free;
+    end;
+    Git(['symbolic-ref', 'HEAD', 'refs/heads/unborn']);
+    Job := Commit('a.txt', #0, False);
+    try
+      AssertTrue(Job.Error, Job.Ok);
+      First := Job.Id;
+    finally
+      Job.Free;
+    end;
+    Git(['commit', '-q', '--allow-empty', '-m', 'second']);
+    Git(['checkout', '-q', '--detach', 'HEAD']);
+    Job := Commit('b.txt', First, True);
+    try
+      AssertFalse('HEAD moved from outside', Job.Ok);
+      AssertEquals('', Job.Id);
+      AssertTrue(Pos('HEAD has moved', Job.Error) > 0);
+    finally
+      Job.Free;
+    end;
+    Git(['checkout', '-q', '--detach', First]);
+    Job := Commit('b.txt', First, True);
+    try
+      AssertTrue(Job.Error, Job.Ok);
+      Second := Job.Id;
+    finally
+      Job.Free;
+    end;
+    { Its own commit moved HEAD: the next goes on from there. }
+    Job := Commit('c.txt', Second, True);
+    try
+      AssertTrue(Job.Error, Job.Ok);
+      Second := Job.Id;
+    finally
+      Job.Free;
+    end;
+    { Written, but HEAD unreadable after it (a post-commit hook moves
+      it to a branch without commits): made but unchecked, which is no
+      commit to go on from, nor a refusal (Id set, to the commit git
+      said it wrote, which is on no branch now). }
+    {$ifdef unix}
+    ForceDirectories(IncludeTrailingPathDelimiter(FDir) + '.git' + PathDelim + 'hooks');
+    WriteFile('.git/hooks/post-commit', '#!/bin/sh' + LineEnding +
+      'git symbolic-ref HEAD refs/heads/nowhere');
+    FpChmod(IncludeTrailingPathDelimiter(FDir) + '.git/hooks/post-commit', &755);
+    Job := Commit('d.txt', Second, True);
+    try
+      AssertFalse('written but unchecked', Job.Ok);
+      AssertTrue('the commit written: ' + Job.Id, (Job.Id <> '?') and (Job.Id <> Second) and
+        (Length(Job.Id) >= 40));
+      { On the one before it: each the other's ancestor, or git fails. }
+      Git(['merge-base', '--is-ancestor', Job.Id + '^', Second]);
+      Git(['merge-base', '--is-ancestor', Second, Job.Id + '^']);
+      AssertTrue(Job.Error, Pos('could not be checked', Job.Error) > 0);
+    finally
+      Job.Free;
+    end;
+    DeleteFile(IncludeTrailingPathDelimiter(FDir) + '.git/hooks/post-commit');
+    {$endif}
+  finally
+    Paths.Free;
+  end;
+end;
+
 { A push to a bare repository beside the test's, then one with no
   remote left, which fails with git's reason. }
 { A job freed while it runs waits for its thread before it frees what
@@ -285,6 +398,57 @@ begin
   RemoveTree(Remote);
 end;
 
+{ A pull asked for on one branch pulls nothing once another is checked
+  out: its Checkout is what it was of. }
+procedure TCommitJobTest.TestPullJobChecksCheckout;
+var
+  Job: TGittanRemoteJob;
+  Branch: string;
+begin
+  WriteFile('a.txt', 'a');
+  Git(['add', '-A']);
+  Git(['commit', '-q', '-m', 'first']);
+  Branch := 'start';
+  Git(['switch', '-q', '-c', Branch]);
+  Git(['switch', '-q', '-c', 'other']);
+  Job := TGittanRemoteJob.Create(FDir, rkPull);
+  try
+    Job.OnDone := @JobDone;
+    Job.Checkout := Branch;
+    RunJob(Job);
+    AssertFalse('not pulled', Job.Ok);
+    AssertTrue(Job.Error, Pos('another branch is checked out', Job.Error) > 0);
+    AssertEquals('what it was of', Branch, Job.Checkout);
+  finally
+    Job.Free;
+  end;
+end;
+
+{ An update of submodules in a repository that does not open leaves all
+  a pull left to do, by either of the two it is given. }
+procedure TCommitJobTest.TestSubmoduleJobKeepsPlan;
+var
+  Job: TGittanRemoteJob;
+  Again: boolean;
+begin
+  for Again in boolean do
+  begin
+    Job := TGittanRemoteJob.Create(FDir + PathDelim + 'gone', rkSubmoduleUpdate);
+    try
+      Job.OnDone := @JobDone;
+      if Again then
+        Job.Pending := 'left'
+      else
+        Job.Planned := 'left';
+      RunJob(Job);
+      AssertFalse('not updated', Job.Ok);
+      AssertEquals('all of it left', 'left', Job.SubmodulePending);
+    finally
+      Job.Free;
+    end;
+  end;
+end;
+
 { A carriage return starts the line over, also across chunks; one before
   a newline is that newline; the transfer marks are known at a line's
   start only. }
@@ -313,6 +477,32 @@ begin
     PushTransferStarted('error: unable to delete ''nope'': remote ref does not exist'));
   AssertFalse('the hook said no', PushTransferStarted('hook says no'#10 +
     'error: failed to push some refs to ''/git/o.git'''));
+end;
+
+{ The furthest step with a percentage counts, at a line's start only;
+  a count without one, or a line cut short, says nothing. }
+procedure TCommitJobTest.TestTransferProgress;
+begin
+  AssertEquals('nothing yet', -1, TransferProgress(''), 0.001);
+  AssertEquals('a count', -1, TransferProgress('Enumerating objects: 5, done.'#10 +
+    'Counting objects: 5, done.'), 0.001);
+  AssertEquals('cut short', -1, TransferProgress('Writing obj'), 0.001);
+  AssertEquals('no sign yet', -1, TransferProgress('Writing objects:  50'), 0.001);
+  AssertEquals('a hook', -1, TransferProgress('lint: Writing objects:  50% (1/2)'), 0.001);
+  AssertEquals('no percentage', -1, TransferProgress('Writing objects: 999%'), 0.001);
+  AssertEquals('counted', 0.05, TransferProgress('Counting objects: 100% (5/5), done.'), 0.001);
+  AssertEquals('half written', 0.525, TransferProgress(
+    'Counting objects: 100% (5/5), done.'#10'Compressing objects: 100% (3/3), done.'#10 +
+    'Writing objects:  50% (2/4), 1.20 MiB | 600.00 KiB/s'), 0.001);
+  AssertEquals('pushed', 1, TransferProgress('Writing objects: 100% (4/4), done.'#10 +
+    'remote: Resolving deltas: 100% (2/2), done.        '#10'To origin'#10), 0.001);
+  AssertEquals('half received', 0.475, TransferProgress(
+    'remote: Counting objects: 100% (5/5), done.'#10'Receiving objects:  50% (2/4)'), 0.001);
+  AssertEquals('cloned', 1, TransferProgress('Resolving deltas: 100% (2/2), done.'#10 +
+    'Updating files: 100% (9/9), done.'), 0.001);
+  { A second remote starts over: the first one's end still counts. }
+  AssertEquals('the furthest', 0.9, TransferProgress('Resolving deltas: 100% (2/2), done.'#10 +
+    'Receiving objects:  10% (1/10)'), 0.001);
 end;
 
 procedure TCommitJobTest.TestRemoteJob;

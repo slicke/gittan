@@ -24,7 +24,7 @@ uses
 const
   {** The fields asked of gh pr view and gh pr list, the ones
     TGittanPullRequest holds. }
-  PullRequestFields = 'number,title,state,reviewDecision,url,headRefName,baseRefName,' +
+  PullRequestFields = 'number,title,state,reviewDecision,url,headRefName,headRefOid,baseRefName,' +
     'author,isDraft,statusCheckRollup,createdAt,updatedAt,additions,deletions,changedFiles,' +
     'labels,latestReviews,reviewRequests';
 
@@ -568,6 +568,7 @@ begin
   APull.Url := StrOf(AObject, 'url');
   APull.Repo := RepoPathOfUrl(APull.Url);
   APull.HeadRef := StrOf(AObject, 'headRefName');
+  APull.HeadOid := StrOf(AObject, 'headRefOid');
   APull.BaseRef := StrOf(AObject, 'baseRefName');
   APull.IsDraft := AObject.Get('isDraft', False);
   APull.Author := NestedString(AObject, 'author', 'login');

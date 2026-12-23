@@ -136,6 +136,9 @@ type
     FontSize: integer;
     {** The editor's font scale in percent, 0 for the default. }
     Zoom: integer;
+    {** The size of the lists that zoom (the Files page) in percent, 0 for
+      the default, apart from the editor's. }
+    ListZoom: integer;
     WordWrap: boolean;
     {** Hide the unchanged lines of a file, keeping ContextLines around
       each change; on at first, so a large file shows its changes. }
@@ -162,6 +165,9 @@ type
     {** The name of the syntax theme (see gittan.syntaxthemes); empty for
       the default. }
     SyntaxTheme: string;
+    {** Show additions in blue and deletions in orange, not green and
+      red, for red-green color blindness (gittan.theme's DiffTones). }
+    ColorBlind: boolean;
     {** Command that opens a file from the context menu, with the path
       appended; empty opens it with the desktop's default application. }
     EditorCommand: string;
@@ -807,9 +813,11 @@ begin
     give is the default (0), not a font of 5000 points. }
   FontSize := InRangeOrZero(IntOf(O, 'fontSize'), 6, 72);
   Zoom := InRangeOrZero(IntOf(O, 'zoom'), 10, 1000);
+  ListZoom := InRangeOrZero(IntOf(ObjOf(FSettingsDoc, 'lists'), 'zoom'), 50, 400);
   TabSize := InRangeOrZero(IntOf(O, 'tabSize'), 1, 16);
   WordWrap := BoolOf(O, 'wordWrap', False);
   SyntaxTheme := StrOf(O, 'syntaxTheme');
+  ColorBlind := BoolOf(O, 'colorBlind', False);
   O := ObjOf(FSettingsDoc, 'diff');
   OnlyChanges := BoolOf(O, 'onlyChanges', True);
   ContextLines := Max(0, IntOf(O, 'contextLines', 3));
@@ -901,6 +909,8 @@ begin
   O.Integers['tabSize'] := TabSize;
   O.Booleans['wordWrap'] := WordWrap;
   O.Strings['syntaxTheme'] := SyntaxTheme;
+  O.Booleans['colorBlind'] := ColorBlind;
+  ChildOf(FSettingsDoc, 'lists').Integers['zoom'] := ListZoom;
   O := ChildOf(FSettingsDoc, 'diff');
   O.Booleans['onlyChanges'] := OnlyChanges;
   O.Integers['contextLines'] := ContextLines;

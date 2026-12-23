@@ -1,12 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><title>Gittan</title>
-<g transform="translate(128 128) scale(1.2174) translate(-128 -128)">
-<rect x="38" y="42" width="180" height="172" rx="20" fill="#1F473A"/><path d="M58 40H198A22 22 0 0 1 220 62V72H36V62A22 22 0 0 1 58 40Z" fill="#56647F"/>
-<rect x="36" y="72" width="184" height="74" fill="#4A2A36"/>
-<path d="M36 144H220V194A22 22 0 0 1 198 216H58A22 22 0 0 1 36 194Z" fill="#1F473A"/>
-<rect x="50" y="100" width="32" height="16" rx="4" fill="#FF4B58"/>
-<rect x="98" y="90" width="76" height="36" rx="16" fill="#FF4B58"/>
-<rect x="50" y="172" width="32" height="16" rx="4" fill="#2BE070"/><rect x="58" y="164" width="16" height="32" rx="4" fill="#2BE070"/>
-<rect x="98" y="162" width="108" height="36" rx="16" fill="#2BE070"/>
-<rect x="40" y="44" width="176" height="168" rx="18" fill="none" stroke="#56647F" stroke-width="8"/>
-</g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="14 14 228 228"><title>Gittan, the desktop icon, 16 to 40 pixels</title><g id="h" fill="none" stroke="#E08A00" stroke-width="20" stroke-linecap="round"><path d="M106 126C98 108 86 102 70 102V66"/><path d="M70 102C54 102 42 98 38 86"/><circle cx="70" cy="46" r="13" stroke-width="17"/></g><use href="#h" transform="translate(256 0) scale(-1 1)"/><g fill="#E08A00"><ellipse cx="76" cy="138" rx="21" ry="11" transform="rotate(28 76 138)"/><ellipse cx="180" cy="138" rx="21" ry="11" transform="rotate(-28 180 138)"/><path fill-rule="evenodd" d="M90 150A38 38 0 0 1 166 150L154 196A26 26 0 0 1 102 196ZM104 156a8 8 0 1 0 16 0a8 8 0 1 0 -16 0ZM136 156a8 8 0 1 0 16 0a8 8 0 1 0 -16 0Z"/></g></svg>

@@ -15,8 +15,7 @@
     </General>
     <VersionInfo>
       <UseVersionInfo Value="True"/>
-      <MajorVersionNr Value="1"/>
-      <MinorVersionNr Value="1"/>
+      <MajorVersionNr Value="2"/>
       <StringTable FileDescription="Git Tree Analyzer &amp; Navigator" InternalName="Gittan" OriginalFilename="Gittan.exe" ProductName="Git Tree Analyzer &amp; Navigator"/>
     </VersionInfo>
     <BuildModes>
@@ -183,6 +182,14 @@ if TargetOS='darwin' then CustomOptions += ' -k-rpath -k@loader_path';"/>
       </Unit>
       <Unit>
         <Filename Value="src/ui/gittan.absorbdlg.pp"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="src/ui/gittan.composedlg.pp"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="src/core/gittan.compose.pp"/>
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>

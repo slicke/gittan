@@ -48,7 +48,6 @@ var
   Count, Fuzzy, Untranslated, Edited, i, Row: integer;
   Starts: boolean;
   Kinds: TIntegerDynArray;
-  Decor: PATGutterDecorItem;
   Part: TATLinePart;
 
   function Joined(const ALines: TStringArray): string;
@@ -106,13 +105,10 @@ begin
   SetRowNumbers(FEditOld, Rows.LeftLines, Kinds);
   SetRowNumbers(Edit, Rows.RightLines, Kinds);
   { A fuzzy entry's translation has a "!" before its number. }
-  for i := 0 to Edit.GutterDecor.Count - 1 do
-  begin
-    Decor := Edit.GutterDecor.ItemPtr(i);
-    Row := Decor^.Data.LineNum;
-    if (Kinds[Row] = bmFuzzy) and ((Row = 0) or (Kinds[Row - 1] <> bmFuzzy)) then
-      Decor^.Data.TextAll := FuzzyMark + Decor^.Data.TextAll;
-  end;
+  for Row := 0 to High(FRowNumbers[False]) do
+    if (FRowNumbers[False][Row] <> '') and (Kinds[Row] = bmFuzzy) and
+      ((Row = 0) or (Kinds[Row - 1] <> bmFuzzy)) then
+      FRowNumbers[False][Row] := FuzzyMark + FRowNumbers[False][Row];
   UpdateNumberWidth(Edit);
   { The blocks: the first row of every changed entry, which gets the
     diff's strip on the new side, or of every entry that needs work. }

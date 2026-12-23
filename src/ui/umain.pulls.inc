@@ -60,11 +60,20 @@ begin
   UpdateStatus;
 end;
 
+{ The open pull requests the job last read, counted on the sidebar's row;
+  no count while there are none or they are not known. }
+procedure TRepoFrame.UpdatePullCount;
+begin
+  if FSideNav <> nil then
+    FSideNav.SetRowCount(navPulls, Length(FPulls));
+end;
+
 { What the job knows, to the page: the open pull requests, gh's message
   when it failed, whether it is being asked, the branch's own pull
   request and the one compared against. }
 procedure TRepoFrame.UpdatePullPage;
 begin
+  UpdatePullCount;
   if FPullPage = nil then
     Exit;
   FPullPage.SetRepository(ExtractFileName(FRepo.Root), FRepo.Root);
@@ -334,6 +343,33 @@ begin
       if (FPulls[i].State = prOpen) and (FPulls[i].HeadRef = RemoteBranch) then
         Exit(False);
   end;
+end;
+
+{ The commits of the current branch that its merged or closed pull
+  request did not have and the default branch lacks, for the status bar;
+  0 also when that cannot be told (the pull request's head is not here)
+  or the branch is the default one. git is asked once for each HEAD and
+  each fetch, as UpdateStatus runs often: a fetch may bring the pull
+  request's head, or move the default branch over the commits. }
+function TRepoFrame.CommitsSincePull: integer;
+var
+  Key, Remote, Default: string;
+begin
+  Result := 0;
+  if not FHasPull or (FPull.State = prOpen) or (FPull.HeadOid = '') or (FSnapHead = '') or
+    (FOperation <> '') then
+    Exit;
+  if (FDefaultBranch <> '') and FRepo.SplitRemoteRef(FDefaultBranch, Remote, Default) and
+    (FBranch = Default) then
+    Exit;
+  Key := FRepo.Root + #0 + FSnapHead + #0 + FPull.HeadOid + #0 + FDefaultBranch + #0 +
+    FloatToStr(FRepo.LastFetch);
+  if Key <> FSincePullKey then
+  begin
+    FSincePullKey := Key;
+    FSincePull := FRepo.CountCommitsBesides(FPull.HeadOid, FSnapHead, FDefaultBranch);
+  end;
+  Result := Max(0, FSincePull);
 end;
 
 procedure TRepoFrame.CreatePull(const ABranch: string);
