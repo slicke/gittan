@@ -46,7 +46,9 @@ Gittan needs git 2.30 or later on your `PATH`. The macOS build is signed ad hoc,
 
 **History beside the code.** Blame puts who last changed each line, and when, in a column beside the diff. Code History lays the earlier versions of the selected lines, or the function the caret is in, under the lines themselves, one color per commit. Time-lapse plays a file through every version it has had, the lines each commit brought in lit up and the ones it took away struck through on their way out. The commit graph draws every branch and tag, marks what is not pushed or not pulled, and filters as you type (`author:`, `since:`, `until:`, `path:`, and `change:` for the commits that added or removed a text, or lines matching a `/regex/`). Browse the files of any commit as they were then, or turn the graph into commits per week and author.
 
-**Commit, sync and merge.** Tick the files that belong together, skip a block of a file for a later commit, write the message and commit. Pull, push and fetch sit in the status bar with the ahead and behind counts; a failed command tells in a banner with git's reason instead of a dialog. Branches, stashes, tags, reflog, remotes, clone and init, patches, cherry-pick, revert, reset, interactive rebase, bisect, a conflict view with Use Mine, Use Theirs and one conflict at a time, and a merge editor that takes the lines you want from both sides. Branch > Undo takes back a commit, a merge, a reset, a switch or a deleted branch, and Redo does it again. Anything that would throw work away asks first.
+**Commit, sync and merge.** Tick the files that belong together, skip a block of a file for a later commit, write the message and commit. Compose Commits plans several at once: it lays the changes out as the commits they will become, block by block, so a fix and a refactoring in the same file go into different ones, and Commit All makes them in order. Pull, push and fetch sit in the status bar with the ahead and behind counts; a failed command tells in a banner with git's reason instead of a dialog. Branches, stashes, tags, reflog, remotes, clone and init, patches, cherry-pick, revert, reset, interactive rebase, bisect, a conflict view with Use Mine, Use Theirs and one conflict at a time, and a merge editor that takes the lines you want from both sides. Branch > Undo takes back a commit, a merge, a reset, a switch or a deleted branch, and Redo does it again. Anything that would throw work away asks first.
+
+**A terminal under the editor.** View > Terminal (Cmd+J on macOS, Ctrl+J elsewhere) opens your own shell in the repository's folder on macOS, Linux and Windows. A click with Cmd (Ctrl elsewhere) on a commit id shows its diff, and on a file's name opens it, at the line a compiler or grep wrote after it. Beside it, Git Log lists every git and gh command Gittan runs, and Search looks for a text in every file of the repository.
 
 **AI when you want it.** Turn it on in the settings and pick Claude Code or GitHub Copilot, whichever you already use; Gittan runs its command line tool in the repository with your own sign-in and has no account or API key of its own. ✦ AI in the Commit section writes the message for the ticked files, short and in the style of the repository's recent commits. Review Changes with AI goes through what the diff compares and puts what it finds, bugs, risks and questions, as cards under the lines they are about, beside a pull request's review comments. The agent may read the repository to check a finding but gets no tool that writes, runs a command or goes to the network, and nothing is sent until you ask.
 
@@ -65,10 +67,10 @@ Gittan needs git 2.30 or later on your `PATH`. The macOS build is signed ad hoc,
     </td>
     <td width="50%">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="https://gittan.app/assets/shots/commit-dark.png">
-        <img src="https://gittan.app/assets/shots/commit-light.png" alt="The Commit section: ticked files, a message and the Commit button">
+        <source media="(prefers-color-scheme: dark)" srcset="https://gittan.app/assets/shots/compose-dark.png">
+        <img src="https://gittan.app/assets/shots/compose-light.png" alt="Compose Commits: the planned commits in a list, the message and changes of one of them, and the lines of a change">
       </picture>
-      <p align="center"><sub>Commit from the tree</sub></p>
+      <p align="center"><sub>Compose Commits</sub></p>
     </td>
   </tr>
   <tr>
@@ -81,15 +83,15 @@ Gittan needs git 2.30 or later on your `PATH`. The macOS build is signed ad hoc,
     </td>
     <td width="50%">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="https://gittan.app/assets/shots/conflicts-dark.png">
-        <img src="https://gittan.app/assets/shots/conflicts-light.png" alt="A conflict with your side, the base and theirs in their own colors">
+        <source media="(prefers-color-scheme: dark)" srcset="https://gittan.app/assets/shots/terminal-dark.png">
+        <img src="https://gittan.app/assets/shots/terminal-light.png" alt="The terminal under a diff, with the output of git log and a grep whose hits name their file and line">
       </picture>
-      <p align="center"><sub>Conflicts</sub></p>
+      <p align="center"><sub>Terminal</sub></p>
     </td>
   </tr>
 </table>
 
-The [website](https://gittan.app) has the full tour, and the files in [spec/](spec/) describe how each area works. [UNIQUE.md](UNIQUE.md) lists what I have not found in other git clients.
+The [website](https://gittan.app) lists every feature and what is new, and the files in [spec/](spec/) describe how each area works. [UNIQUE.md](UNIQUE.md) lists what I have not found in other git clients.
 
 ## Build from source
 
