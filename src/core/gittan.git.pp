@@ -1856,6 +1856,11 @@ function PendingSubmodules(const ASubmodulePending: string): string;
   tried (ResumeSubmodules), so an old one does no harm. }
 function MergePending(const ANew, AOld: string): string;
 
+{** MergePending of what is left now, ANow, and what an update that was
+  begun when AThen was left ends with, AJobs: what has come to ANow since
+  is newer than AJobs' and goes before it, the rest is older. }
+function MergeLatePending(const AJobs, AThen, ANow: string): string;
+
 {** The branch HEAD is on in ADir, by its full ref with refs/heads/ taken
   off: symbolic-ref --short gives heads/main when a tag main exists too,
   which git switch and branch.<name> config do not take. False when HEAD
@@ -8597,6 +8602,46 @@ begin
   end;
 end;
 
+function MergeLatePending(const AJobs, AThen, ANow: string): string;
+var
+  Fields, Old: TStringList;
+  Since, Entry: string;
+  i, k: integer;
+
+  function EntryAt(AFields: TStringList; AAt: integer): string;
+  var
+    n: integer;
+  begin
+    Result := '';
+    for n := AAt to AAt + PendingFields - 1 do
+      Result := Result + AFields[n] + #0;
+  end;
+
+begin
+  Since := '';
+  Fields := TStringList.Create;
+  Old := TStringList.Create;
+  try
+    SplitNul(ANow, Fields);
+    SplitNul(AThen, Old);
+    i := 0;
+    while i + PendingFields <= Fields.Count do
+    begin
+      Entry := EntryAt(Fields, i);
+      k := 0;
+      while (k + PendingFields <= Old.Count) and (EntryAt(Old, k) <> Entry) do
+        Inc(k, PendingFields);
+      if k + PendingFields > Old.Count then
+        Since := Since + Entry;
+      Inc(i, PendingFields);
+    end;
+  finally
+    Old.Free;
+    Fields.Free;
+  end;
+  Result := MergePending(Since, MergePending(AJobs, ANow));
+end;
+
 function TGittanRepo.SubmoduleDir(const ARel: string): string;
 begin
   if ARel = '' then
@@ -8718,7 +8763,8 @@ begin
   if (Copy(AUrl, 1, 2) <> './') and (Copy(AUrl, 1, 3) <> '../') then
     Exit(AUrl);
   Base := ASuperUrl;
-  while (Base <> '') and IsSlash(Base[Length(Base)]) do
+  { One, as git does: of two the other ends an empty part. }
+  if (Base <> '') and IsSlash(Base[Length(Base)]) then
     Delete(Base, Length(Base), 1);
   { A folder named from here: a colon before any slash is a host's. }
   Cut := Pos('/', Base);
@@ -8874,10 +8920,6 @@ begin
       for Tries := 1 to 10 do
       begin
         Text := ReadFileBytes(Target);
-        Found := RunGitIn(ADir, Concat(Scope, ['--get', AGuard]), Output, AError);
-        AError := '';
-        if (Found <> (AWas <> '')) or Found and (Trim(Output) <> AWas) then
-          Exit(True);
         if not WriteFileReplacing(Temp, Text, &600) then
         begin
           AError := 'Cannot write ' + Temp + '.';
@@ -8893,8 +8935,13 @@ begin
               Exit(False);
           Inc(i, 2);
         end;
-        AError := '';
         Changed := ReadFileBytes(Temp);
+        { Last: it may be set in a file the config includes, which the lock
+          is not for and the look under it does not see. }
+        Found := RunGitIn(ADir, Concat(Scope, ['--get', AGuard]), Output, AError);
+        AError := '';
+        if (Found <> (AWas <> '')) or Found and (Trim(Output) <> AWas) then
+          Exit(True);
         if not MakeLockFile(Lock, Held) then
         begin
           AError := 'Unable to create ''' + Lock + ''': another git process seems to be writing ' +

@@ -125,7 +125,9 @@ type
     property Pending: string read FPending write FPending;
     {** For any other submodule update, what a pull before it left undone:
       SubmodulePending is what is left of that after it
-      (TGittanRepo.PendingAfterUpdate); set before Start. }
+      (TGittanRepo.PendingAfterUpdate). For a pull the same, and only
+      kept, to tell what has come since (MergeLatePending). Set before
+      Start. }
     property Planned: string read FPlanned write FPlanned;
     {** For a pull, what it is of: the branch checked out, or #1 and the
       commit's short id for a detached HEAD, as the user saw it when the
@@ -458,7 +460,7 @@ begin
   { All of it is left should the repository not open, or the update
     fail. }
   FSubmodulePending := FPending;
-  if FPending = '' then
+  if (FPending = '') and (FKind = rkSubmoduleUpdate) then
     FSubmodulePending := FPlanned;
   Repo := TGittanRepo.Create;
   try

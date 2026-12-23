@@ -912,7 +912,6 @@ begin
   Result := TicksFrom(AText, AAt + ATicks, ATicks);
 end;
 
-function CommentParts(const ABody: string): TGittanCommentParts;
 const
   { Tags that stand for a blank line, and for a line break. }
   ParaTags: array[0..13] of string = ('p', 'div', 'table', 'blockquote', 'ul', 'ol',
@@ -924,6 +923,67 @@ const
   { With those, but for picture, the ones that begin a block of their own
     at the start of a line, in a paragraph too. }
   BlockTags: array[0..1] of string = ('details', 'summary');
+
+{ Whether AName is one of AList. }
+function IsIn(const AName: string; const AList: array of string): boolean;
+var
+  k: integer;
+begin
+  for k := 0 to High(AList) do
+    if AList[k] = AName then
+      Exit(True);
+  Result := False;
+end;
+
+{ Whether AText, a line without what it is set in by, begins a block of
+  HTML, which ends the paragraph before it. }
+function BeginsBlock(const AText: string): boolean;
+var
+  k: integer;
+  Word: string;
+begin
+  if Copy(AText, 1, 4) = '<!--' then
+    Exit(True);
+  if Copy(AText, 1, 1) <> '<' then
+    Exit(False);
+  k := 2;
+  if Copy(AText, k, 1) = '/' then
+    Inc(k);
+  Word := '';
+  while (k <= Length(AText)) and (AText[k] in ['a'..'z', 'A'..'Z', '0'..'9']) do
+  begin
+    Word := Word + LowerCase(AText[k]);
+    Inc(k);
+  end;
+  Result := ((k > Length(AText)) or (AText[k] in [' ', #9, '>', '/'])) and
+    (IsIn(Word, BlockTags) or IsIn(Word, ParaTags) or IsIn(Word, LineTags) or
+    IsIn(Word, GoneTags) and (Word <> 'picture'));
+end;
+
+{ Whether a line after the one at AIndex of ALines, in the same paragraph,
+  has the ATicks ` that end a code span; AFences is as FencedLine left it
+  for that one. }
+function EndsLater(ALines: TStrings; AIndex, ATicks: integer; const AFences: TFences): boolean;
+var
+  Ahead: TFences;
+  k: integer;
+  Rest: string;
+begin
+  Result := False;
+  Ahead := AFences;
+  for k := AIndex + 1 to ALines.Count - 1 do
+  begin
+    if FencedLine(ALines[k], Ahead) or Ahead.Begins then
+      Exit;
+    Rest := TrimLeft(Ahead.Rest);
+    if (Rest = '') or HeadingOrRule(Rest) or BeginsBlock(Rest) then
+      Exit;
+    if TicksFrom(ALines[k], 1, ATicks) > 0 then
+      Exit(True);
+  end;
+end;
+
+function CommentParts(const ABody: string): TGittanCommentParts;
 var
   Lines: TStringList;
   Out, Summary, Href, Tag, Name, S, Inner: string;
@@ -932,63 +992,6 @@ var
   InComment, InSummary, InText, Closing, InBadge, AfterPicture: boolean;
   { The parts of the <details> blocks open, innermost last. }
   Open: array of integer;
-
-  function IsIn(const AName: string; const AList: array of string): boolean;
-  var
-    k: integer;
-  begin
-    for k := 0 to High(AList) do
-      if AList[k] = AName then
-        Exit(True);
-    Result := False;
-  end;
-
-  { Whether AText, a line without what it is set in by, begins a block of
-    HTML, which ends the paragraph before it. }
-  function BeginsBlock(const AText: string): boolean;
-  var
-    k: integer;
-    Word: string;
-  begin
-    if Copy(AText, 1, 4) = '<!--' then
-      Exit(True);
-    if Copy(AText, 1, 1) <> '<' then
-      Exit(False);
-    k := 2;
-    if Copy(AText, k, 1) = '/' then
-      Inc(k);
-    Word := '';
-    while (k <= Length(AText)) and (AText[k] in ['a'..'z', 'A'..'Z', '0'..'9']) do
-    begin
-      Word := Word + LowerCase(AText[k]);
-      Inc(k);
-    end;
-    Result := ((k > Length(AText)) or (AText[k] in [' ', #9, '>', '/'])) and
-      (IsIn(Word, BlockTags) or IsIn(Word, ParaTags) or IsIn(Word, LineTags) or
-      IsIn(Word, GoneTags) and (Word <> 'picture'));
-  end;
-
-  { Whether a line after the one being read, in the same paragraph, has
-    the ATicks ` that end a code span. }
-  function EndsLater(ATicks: integer): boolean;
-  var
-    Ahead: TFences;
-    k: integer;
-    Rest: string;
-  begin
-    Result := False;
-    Ahead := Fences;
-    for k := i + 1 to Lines.Count - 1 do
-    begin
-      if FencedLine(Lines[k], Ahead) or Ahead.Begins then
-        Exit;
-      Rest := TrimLeft(Ahead.Rest);
-      if (Rest = '') or HeadingOrRule(Rest) or BeginsBlock(Rest) then
-        Exit;
-      if TicksFrom(Lines[k], 1, ATicks) > 0 then
-        Exit(True);
-    end;
-  end;
 
   { Text that goes to the part being read, or to the summary being
     read. }
@@ -1269,7 +1272,7 @@ begin
           q := SpanEnd(S, p, Ticks);
           if q > 0 then
             Inc(q, Ticks)
-          else if EndsLater(Ticks) then
+          else if EndsLater(Lines, i, Ticks, Fences) then
           begin
             Span := Ticks;
             q := Length(S) + 1;
@@ -1740,10 +1743,11 @@ var
   Lines: TStringList;
   S, Path, Code: string;
   Fences: TFences;
-  i, p, q, n, k, m, Line, Len: integer;
+  i, p, q, n, k, m, Line, Len, Span: integer;
 begin
   Result := '';
   Fences := Default(TFences);
+  Span := 0;
   Lines := TStringList.Create;
   try
     Lines.Text := AMarkdown;
@@ -1758,6 +1762,19 @@ begin
         Continue;
       end;
       p := 1;
+      { The code span of a line before, which holds more than a path. }
+      if Span > 0 then
+      begin
+        q := TicksFrom(S, 1, Span);
+        if q = 0 then
+        begin
+          Result := Result + S;
+          Continue;
+        end;
+        p := q + Span;
+        Span := 0;
+        Result := Result + Copy(S, 1, p - 1);
+      end;
       while p <= Length(S) do
       begin
         case S[p] of
@@ -1773,6 +1790,11 @@ begin
             q := SpanEnd(S, p, n - p);
             if q = 0 then
             begin
+              if EndsLater(Lines, i, n - p, Fences) then
+              begin
+                Span := n - p;
+                n := Length(S) + 1;
+              end;
               Result := Result + Copy(S, p, n - p);
               p := n;
               Continue;

@@ -103,7 +103,7 @@ uses
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}BaseUnix,{$ENDIF}
   {$IFDEF WINDOWS}Windows,{$ENDIF}
   { DateUtils for LocalTimeToUniversal: FPC 3.2.2 has it only there. }
-  DateUtils, Math, StrUtils, fpjson, gittan.ext.folder, gittan.textfile;
+  DateUtils, Math, StrUtils, fpjson, gittan.ext.folder, gittan.ext.perm, gittan.textfile;
 
 { ---------------------------------------------------------------------------
   Real paths
@@ -1012,7 +1012,7 @@ begin
   NoCase := True;
   for i := PartCount(AReal) to PartCount(APath) - 1 do
     NoCase := NoCase and IgnoresAt(AParts, i);
-  Result := IsWild(Rest, AWild, NoCase);
+  Result := MatchesPattern(Rest, AWild, NoCase);
 end;
 
 { ExtPathInScope, with the patterns on, or leading to, a share that

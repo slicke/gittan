@@ -83,6 +83,7 @@ type
     procedure TestPullAddedBoundToAnother;
     procedure TestPullAddedSetUpLast;
     procedure TestPullAddedUrlSetMeanwhile;
+    procedure TestPullAddedUrlIncludedMeanwhile;
     procedure TestPutBackInIndex;
     procedure TestRemoteUrlSetMeanwhile;
     procedure TestHeadUnreadKeepsPlan;
@@ -1241,6 +1242,64 @@ begin
 end;
 {$ENDIF}
 
+{ The same with the user's in a file the config includes. }
+procedure TSubmodulesTest.TestPullAddedUrlIncludedMeanwhile;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Wrap, Real, Old, Won: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  Real := FileSearch('git', GetEnvironmentVariable('PATH'));
+  Wrap := IncludeTrailingPathDelimiter(FDir) + 'bin';
+  Won := IncludeTrailingPathDelimiter(FDir) + 'won';
+  ForceDirectories(Wrap);
+  UpLib := NewUp('uplib');
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Git(Clone, ['config', 'include.path', Won + '.inc']);
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    { Right before the write, after the look. }
+    Add('case " $* " in *" config submodule.lib.url "*|*" config -f "*" submodule.lib.url "*)');
+    Add('  "' + Real + '" config -f "' + Won + '.inc" submodule.lib.url theirs && touch "' + Won + '"');
+    Add('esac');
+    Add('exec "' + Real + '" "$@"');
+    SaveToFile(Wrap + '/git');
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Wrap + '/git', &755));
+  Old := GitExe;
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    SetGitExe(Wrap + '/git');
+    try
+      AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    finally
+      SetGitExe(Old);
+    end;
+    AssertEquals('no failure', '', Repo.SubmoduleError);
+    AssertTrue('in between', FileExists(Won));
+    AssertEquals('theirs stays', 'theirs', Trim(Git(Clone, ['config', 'submodule.lib.url'])));
+    AssertFalse('no lock left', FileExists(Clone + '/.git/config.lock'));
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the git run between is a shell script');
+end;
+{$ENDIF}
+
 { Another program sets the URL and the update setting of lib as Gittan
   writes them: git's lock lets one of the two in, and what the other wrote
   is never replaced. }
@@ -1327,9 +1386,14 @@ begin
   try
     LineBreak := #10;
     Add('#!/bin/sh');
-    { Right before the write, after the look. }
+    { Right before the write, after the last look. }
     Add('case " $* " in *" remote.origin.url ' + Other + ' "*)');
-    Add('  "' + Real + '" -C "' + Lib + '" config remote.origin.url mine; touch "' + Wrap + '-ran" ;;');
+    Add('  touch "' + Wrap + '-made" ;;');
+    Add('*" config --local --get remote.origin.url "*)');
+    Add('  if [ -f "' + Wrap + '-made" ]; then');
+    Add('    "' + Real + '" "$@"; rm "' + Wrap + '-made"; touch "' + Wrap + '-ran"');
+    Add('    "' + Real + '" -C "' + Lib + '" config remote.origin.url mine; exit 0');
+    Add('  fi ;;');
     Add('esac');
     Add('exec "' + Real + '" "$@"');
     SaveToFile(Wrap);
@@ -2913,6 +2977,8 @@ begin
   AssertEquals('/x', ResolveSubmoduleUrl('/srv/a:b', '../../x/'));
   AssertEquals('x', ResolveSubmoduleUrl('origin', '../x'));
   AssertEquals('../x', ResolveSubmoduleUrl('../origin', '../x'));
+  AssertEquals('https://x', ResolveSubmoduleUrl('https://host/o/r.git', '../../../x'));
+  AssertEquals('one slash goes', '/a/b/x', ResolveSubmoduleUrl('/a/b//', '../x'));
   AssertEquals('no part left', '', ResolveSubmoduleUrl('origin', '../../../x'));
 end;
 
@@ -3209,6 +3275,9 @@ begin
   AssertEquals('none now', '', MergePending('', ''));
   AssertEquals('the older kept', B2 + A + C, MergePending(B2, A + B + C));
   AssertEquals('by path', 'b'#0'a'#0'lib/c', PendingSubmodules(MergePending(B2, A + B + C)));
+  AssertEquals('a late one goes before what was there', B2 + A, MergeLatePending(B2, A + B, A + B));
+  AssertEquals('after what came since', B + A, MergeLatePending(B2, A, A + B));
+  AssertEquals('and beside it', C + B2 + A, MergeLatePending(B2, A + B, A + B + C));
 end;
 
 procedure TSubmodulesTest.TestSplitMoved;

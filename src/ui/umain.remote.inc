@@ -116,7 +116,8 @@ begin
   FRemoteJob := TGittanRemoteJob.Create(FRepo.Root, AKind, AMode, AArg, ARemote);
   FRemoteJob.NoVerify := ANoVerify;
   FRemoteJob.Pending := APending;
-  if (AKind = rkSubmoduleUpdate) and (APending = '') then
+  { Of a pull, to tell what came after it (LeftRemoteJobDone). }
+  if (AKind = rkPull) or (AKind = rkSubmoduleUpdate) and (APending = '') then
     FRemoteJob.Planned := FPullSubPending;
   { What the user asks to pull, which the job checks is still there. }
   if AKind = rkPull then
@@ -451,9 +452,14 @@ begin
   begin
     if Job.SubmodulePending = '' then
       Exit;
-    Rest := MergePending(Job.SubmodulePending, Was);
-    Title := Format(rsPulledSubmodulesFailed, [rsPulled]);
-    Detail := Job.SubmoduleError;
+    { A newer pull may have ended before it: what that left goes first,
+      and its words stay. }
+    Rest := MergeLatePending(Job.SubmodulePending, Job.Planned, Was);
+    if (Was = '') or (Was = Job.Planned) then
+    begin
+      Title := Format(rsPulledSubmodulesFailed, [rsPulled]);
+      Detail := Job.SubmoduleError;
+    end;
   end
   { An update did some of what it was of, unless another pull has added
     to that since. }

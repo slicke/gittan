@@ -636,6 +636,11 @@ end;
 
 procedure TReviewsTest.TestLinkFilePaths;
 begin
+  AssertEquals('a span over lines', '```a`b' + LineEnding + 'README.md' + LineEnding +
+    'c``` [README.md](gittan-file:README.md)',
+    LinkFilePaths('```a`b'#10'README.md'#10'c``` README.md', @IsFile));
+  AssertEquals('one nothing ends', '`a' + LineEnding + '[README.md](gittan-file:README.md)',
+    LinkFilePaths('`a'#10'README.md', @IsFile));
   AssertEquals('a span ends at as many ` as it began with', '```README.md```` suffix```',
     LinkFilePaths('```README.md```` suffix```', @IsFile));
   AssertEquals('See [src/ui/umain.pp](gittan-file:src/ui/umain.pp) here.',

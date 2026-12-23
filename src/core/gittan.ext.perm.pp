@@ -132,6 +132,13 @@ function RemoteUrlKey(const AUrl: string): string;
     are wildcards. True when APatterns is empty. }
 function ExtRepoInScope(const APatterns: TStringArray; const ARoot, ARemoteUrls: string): boolean;
 
+{** Whether all of AText is what APattern says: * is any text, none and
+  separators too, ? one character, and any other itself, ANoCase without
+  regard to case. StrUtils' IsWild takes a ? past the end of the text for
+  met ("/*??" and "/x"), which would let a script in where its pattern
+  does not. }
+function MatchesPattern(const AText, APattern: string; ANoCase: boolean): boolean;
+
 {** Whether the forge AForgeName ("GitHub", '' for none) is one of
   AForges (@forges, in lower case): True when AForges is empty, False
   for no forge when it is not. }
@@ -313,6 +320,62 @@ begin
     (APattern[2] = ':') and (APattern[3] in ['/', '\'])));
 end;
 
+function MatchesPattern(const AText, APattern: string; ANoCase: boolean): boolean;
+var
+  Text, Pattern: string;
+  t, p, Star, From: integer;
+
+  { Past the character at t: all bytes of one in UTF-8. }
+  procedure Skip(var AAt: integer);
+  begin
+    Inc(AAt);
+    while (AAt <= Length(Text)) and (Ord(Text[AAt]) and $C0 = $80) do
+      Inc(AAt);
+  end;
+
+begin
+  Text := AText;
+  Pattern := APattern;
+  if ANoCase then
+  begin
+    Text := AnsiUpperCase(Text);
+    Pattern := AnsiUpperCase(Pattern);
+  end;
+  t := 1;
+  p := 1;
+  { The last * met, and where what comes after it was last tried. }
+  Star := 0;
+  From := 0;
+  while t <= Length(Text) do
+    if (p <= Length(Pattern)) and (Pattern[p] = '*') then
+    begin
+      Star := p;
+      From := t;
+      Inc(p);
+    end
+    else if (p <= Length(Pattern)) and (Pattern[p] = '?') then
+    begin
+      Skip(t);
+      Inc(p);
+    end
+    else if (p <= Length(Pattern)) and (Pattern[p] = Text[t]) then
+    begin
+      Inc(t);
+      Inc(p);
+    end
+    else if Star > 0 then
+    begin
+      Skip(From);
+      t := From;
+      p := Star + 1;
+    end
+    else
+      Exit(False);
+  while (p <= Length(Pattern)) and (Pattern[p] = '*') do
+    Inc(p);
+  Result := p > Length(Pattern);
+end;
+
 function ExtRepoInScope(const APatterns: TStringArray; const ARoot, ARemoteUrls: string): boolean;
 var
   Pattern, Root, Line, Url: string;
@@ -329,7 +392,7 @@ begin
         Url := ScopePath(ExcludeTrailingPathDelimiter(GetUserDir) + Copy(Pattern, 2, MaxInt))
       else
         Url := ScopePath(Pattern);
-      if (Root <> '') and IsWild(Root, Url, not FileNameCaseSensitive) then
+      if (Root <> '') and MatchesPattern(Root, Url, not FileNameCaseSensitive) then
         Exit(True);
     end
     else
@@ -339,7 +402,7 @@ begin
         if p = 0 then
           Continue;
         Url := RemoteUrlKey(Copy(Line, p + 1, MaxInt));
-        if (Url <> '') and IsWild(Url, RemoteUrlKey(Pattern), False) then
+        if (Url <> '') and MatchesPattern(Url, RemoteUrlKey(Pattern), False) then
           Exit(True);
       end;
   Result := False;
@@ -482,11 +545,13 @@ type
     none, -1 for the end of a regular expression; and the last such place
     before the word that ends there. Opens has a character for each "("
     not closed yet, #1 for one a control statement has its condition in,
-    and Control is whether the last ")" closed one of those. }
+    and Blocks for each brace, #1 for one of statements or of a class;
+    Control is whether the last bracket of those that closed ended a
+    condition or a block. }
   TCodeScan = record
     At, Last, Before: integer;
     Quote: char;
-    Opens: string;
+    Opens, Blocks: string;
     Control: boolean;
   end;
 
@@ -518,12 +583,29 @@ begin
     (Name = 'await') and (WordBefore(ASource, ABefore, 0) = 'for');
 end;
 
+{ Whether a brace that opens after what ends at ALast, with ABefore before it, begins a
+  block and not an object: after nothing, a statement, a closing bracket,
+  the "=>" of a function or a word that no value comes after. After a ":"
+  it is taken for an object, as in one. }
+function OpensBlock(const ASource: string; ALast, ABefore: integer): boolean;
+const
+  Words: array[0..12] of string = ('return', 'typeof', 'case', 'in', 'of', 'delete', 'void',
+    'throw', 'new', 'instanceof', 'yield', 'await', 'default');
+begin
+  if ALast <= 0 then
+    Exit(True);
+  if IsIdentChar(ASource[ALast]) or (ASource[ALast] > #127) then
+    Exit(not AnsiMatchStr(WordBefore(ASource, ALast, ABefore), Words));
+  Result := (ASource[ALast] in [';', '{', '}', ')', ']', '"', '''', '`']) or
+    (ALast > 1) and (ASource[ALast] = '>') and (ASource[ALast - 1] = '=');
+end;
+
 { Whether a "/" after what ends at ALast (TCodeScan.Last) begins a regular
   expression, and does not divide: after nothing, an operator, an opening
   bracket or a word such as return, which after the dot of a member at
   ABefore (TCodeScan.Before) is a name. After a closing one it is taken
-  to divide, as (a + b) / c, but for the one of a condition (AControl),
-  as if (a) /b/.test(c). }
+  to divide, as (a + b) / c, but for the one of a condition or a block
+  (AControl), as if (a) /b/.test(c). }
 function RegExpAfter(const ASource: string; ALast, ABefore: integer; AControl: boolean): boolean;
 const
   Words: array[0..13] of string = ('return', 'typeof', 'case', 'in', 'of', 'delete', 'void',
@@ -531,9 +613,9 @@ const
 begin
   if ALast <= 0 then
     Exit(ALast = 0);
-  if ASource[ALast] = ')' then
+  if ASource[ALast] in [')', '}'] then
     Exit(AControl);
-  if ASource[ALast] in [']', '}', '"', '''', '`'] then
+  if ASource[ALast] in [']', '"', '''', '`'] then
     Exit(False);
   if not (IsIdentChar(ASource[ALast]) or (ASource[ALast] > #127)) then
     { After "a++" it divides. }
@@ -655,6 +737,13 @@ begin
       begin
         AScan.Control := (AScan.Opens <> '') and (AScan.Opens[Length(AScan.Opens)] = #1);
         SetLength(AScan.Opens, Max(0, Length(AScan.Opens) - 1));
+      end
+      else if C = '{' then
+        AScan.Blocks := AScan.Blocks + Chr(Ord(OpensBlock(ASource, AScan.Last, AScan.Before)))
+      else if C = '}' then
+      begin
+        AScan.Control := (AScan.Blocks <> '') and (AScan.Blocks[Length(AScan.Blocks)] = #1);
+        SetLength(AScan.Blocks, Max(0, Length(AScan.Blocks) - 1));
       end;
       if (AScan.Last <> AScan.At - 1) or (AScan.Last = 0) or not InWord(C) or
         not InWord(ASource[AScan.Last]) then

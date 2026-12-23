@@ -1070,6 +1070,9 @@ begin
   { With a wildcard of its own after it, which is one. }
   Op([P('in/l/*.txt')], 'write', P('in/l/x.txt'), 'x');
   Refused([P('in/l/*.txt')], 'write', P('out/axb/x.txt'), 'x');
+  { Each ? is a character, at the end too. }
+  Op([P('in/l/*??')], 'write', P('in/l/xy'), 'x');
+  Refused([P('in/l/*??')], 'write', P('in/l/x'), 'x');
   { The same for a folder above a link named in a pattern. }
   AssertEquals(0, fpSymlink('f', PChar(FDir + '/out/a*b/g')));
   AssertEquals(0, fpSymlink('secret', PChar(P('out/axb/g'))));
