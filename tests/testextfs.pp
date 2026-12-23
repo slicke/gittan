@@ -53,6 +53,8 @@ type
     procedure TestRunsPrograms;
     procedure TestBackOverFile;
     procedure TestWildInFolderName;
+    procedure TestLeadsElsewhere;
+    procedure TestGitByCase;
     procedure TestFolderSwapped;
     {$IFDEF WINDOWS}
     procedure TestHeldMadeJunction;
@@ -379,6 +381,11 @@ begin
     Refused([P('outer/CASE/m')], 'read', P('outer/case/m/a.txt'));
     Refused([P('outer/CASE')], 'read', P('outer/case/m/a.txt'));
     Refused([P('outer/CA*')], 'read', P('outer/case/m/a.txt'));
+    { .GIT is git's where case is ignored alone. }
+    Op([P('outer')], 'mkdir', P('outer/.GIT'));
+    Op([P('outer')], 'write', P('outer/.GIT/report.txt'), 'x');
+    Refused([P('outer')], 'write', P('outer/.git/config'), 'x');
+    Refused([P('outer')], 'mkdir', P('outer/case/m/.GIT'));
   finally
     if Inner then
       RunCommand('hdiutil', ['detach', '-quiet', '-force', P('outer/case/m')], Output);
@@ -1057,6 +1064,55 @@ end;
 
 { A * in the name of a folder on the disk is no wildcard: a link of
   @paths that leads to a*b does not take axb along. }
+{ A pattern through a link is good for where it led when it was allowed. }
+procedure TExtFsTest.TestLeadsElsewhere;
+{$IFDEF UNIX}
+var
+  Lead, Text: string;
+begin
+  NeedHeld;
+  ForceDirectories(P('out/one'));
+  ForceDirectories(P('out/two'));
+  AssertEquals(0, fpSymlink(PChar(P('out/one')), PChar(P('in/to'))));
+  Lead := ExtPathsLead(Arr([P('in/to/*.txt'), P('in/new (read)')]));
+  AssertTrue('as it was', ExtPathsLeadStill(Arr([P('in/to/*.txt'), P('in/new (read)')]), Lead));
+  ExtFsRun(Arr([P('in/to/*.txt'), P('in/new (read)')]), 'write', P('in/to/a.txt'), 'a', Lead);
+  ForceDirectories(P('in/new'));
+  AssertTrue('a folder made there since', ExtPathsLeadStill(Arr([P('in/to/*.txt'),
+    P('in/new (read)')]), Lead));
+  AssertEquals(0, fpUnlink(PChar(P('in/to'))));
+  AssertEquals(0, fpSymlink(PChar(P('out/two')), PChar(P('in/to'))));
+  AssertFalse('elsewhere', ExtPathsLeadStill(Arr([P('in/to/*.txt'), P('in/new (read)')]), Lead));
+  Text := '';
+  try
+    ExtFsRun(Arr([P('in/to/*.txt'), P('in/new (read)')]), 'write', P('in/to/a.txt'), 'a', Lead);
+  except
+    on E: Exception do
+      Text := E.Message;
+  end;
+  AssertTrue(Text, Pos('leads elsewhere', Text) > 0);
+  AssertFalse('not written', FileExists(P('out/two/a.txt')));
+  AssertFalse('none kept', ExtPathsLeadStill(Arr([P('in/to')]), ''));
+end;
+{$ELSE}
+begin
+  Ignore('symbolic links are made on Unix only');
+end;
+{$ENDIF}
+
+{ A folder named .GIT is git's only where case is ignored. }
+procedure TExtFsTest.TestGitByCase;
+begin
+  if DirectoryExists(UpperCase(FDir)) or DirectoryExists(P('IN')) then
+    Refused([P('in')], 'mkdir', P('in/.GIT'))
+  else
+  begin
+    Op([P('in')], 'mkdir', P('in/.GIT'));
+    Op([P('in')], 'write', P('in/.GIT/report.txt'), 'x');
+  end;
+  Refused([P('in')], 'mkdir', P('in/.git'));
+end;
+
 procedure TExtFsTest.TestWildInFolderName;
 begin
   {$IFDEF UNIX}

@@ -1399,10 +1399,11 @@ begin
   SetLength(Result, n);
 end;
 
-{ fsRun(scope, op, path, data, nuls) on the promise thread: data is
+{ fsRun(scope, op, path, data, nuls, lead) on the promise thread: data is
   written as WithNuls reads it when nuls is not empty; scope is the JSON
   list of the extension's @paths, which the facade was made with and
-  keeps in its closure, so the script cannot name another; ExtFsRun
+  keeps in its closure, so the script cannot name another, and lead
+  where they led when they were allowed; ExtFsRun
   takes the path to its real one, matches it and does the operation. }
 function TGittanExtApi.FsRun(const ctx: PJSContext; const func: string;
   const params: JSParameters; out res: JSValueVal): boolean;
@@ -1443,7 +1444,8 @@ begin
       Text := ParamStr(params, 3);
       if ParamStr(params, 4) <> '' then
         Text := WithNuls(Text);
-      res := StringToValueVal(ExtFsRun(Scope, ParamStr(params, 1), ParamStr(params, 2), Text));
+      res := StringToValueVal(ExtFsRun(Scope, ParamStr(params, 1), ParamStr(params, 2), Text,
+        ParamStr(params, 5)));
       Result := True;
     except
       on E: Exception do
@@ -1798,7 +1800,7 @@ const
     '      var d = data === undefined || data === null ? "" : String(data), z = d.indexOf("\0") >= 0;' + LineEnding +
     '      if (p.indexOf("\0") >= 0) return Promise.reject(new Error("Gittan.fs." + op + ": a path may hold no NUL"));' + LineEnding +
     '      if (z) d = d.split("\\").join("\\\\").split("\0").join("\\0");' + LineEnding +
-    '      return fsRunF(FSCOPE, op, p, d, z ? "1" : "")' + LineEnding +
+    '      return fsRunF(FSCOPE, op, p, d, z ? "1" : "", FLEAD)' + LineEnding +
     '        .then(function (r) { return JP(r).value; }, function (e) { throw new Error(String(e)); });' + LineEnding +
     '    };' + LineEnding +
     '    var NONE = function () {};' + LineEnding +
@@ -1937,7 +1939,7 @@ begin
     AddPromiseIf(epNet, 'httpRequest', @Api.HttpRequestCb, 4, 5, True);
     AddPromiseIf(epData, 'repoRead', @Api.RepoRead, 4, 4, True);
     { Taken into the facade's closure with the scope it was made with. }
-    AddPromiseIf(epFs, 'fsRun', @Api.FsRun, 3, 5, True);
+    AddPromiseIf(epFs, 'fsRun', @Api.FsRun, 3, 6, True);
     if CanRegister(epNet) then
       ExecuteInCurrent(FETCH_SHIM, '<fetch shim>');
     { The id and the permissions go into string literals: the id is a
@@ -1955,6 +1957,7 @@ begin
     Scope := PathsJson(AExt^.Paths);
     ExecuteInCurrent(API_FACADE_1 + ForgesJson + ';' + LineEnding +
       '  var FSCOPE = ' + string(JSStringLiteral(Scope)) + ';' + LineEnding +
+      '  var FLEAD = ' + string(JSStringLiteral(AExt^.PathsLead)) + ';' + LineEnding +
       '  var FSCOPE_LIST = Object.freeze(JP(FSCOPE))' + API_FACADE_FORGES + ExtId + API_FACADE_2 +
       Perms + API_FACADE_3,
       '<gittan api>');

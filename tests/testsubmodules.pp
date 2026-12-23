@@ -87,6 +87,7 @@ type
     procedure TestPutBackInIndex;
     procedure TestRemoteUrlSetMeanwhile;
     procedure TestHeadUnreadKeepsPlan;
+    procedure TestPullChecksCheckoutLast;
     procedure TestHookAndSetUpFail;
     procedure TestCheckedOutWithoutUrl;
     procedure TestAddedHookKeptBesideNested;
@@ -1470,6 +1471,61 @@ begin
     AssertEquals('kept', 'lib', PendingSubmodules(Repo.SubmodulePending));
     AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
     AssertEquals('moved', HeadOf(UpLib), HeadOf(Clone + '/lib'));
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the git run between is a shell script');
+end;
+{$ENDIF}
+
+{ Another branch is checked out while a pull reads the submodules: it is
+  not pulled into. }
+procedure TSubmodulesTest.TestPullChecksCheckoutLast;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Wrap, Real, Old, Was, Before: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  Real := FileSearch('git', GetEnvironmentVariable('PATH'));
+  Wrap := IncludeTrailingPathDelimiter(FDir) + 'wrap';
+  UpLib := NewUp('uplib');
+  MakeClone(UpLib, Super, Clone);
+  CommitFile(Super, 'new.txt', 'more');
+  Git(Clone, ['branch', '-q', '--track', 'other', '@{upstream}']);
+  Before := HeadOf(Clone);
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    Add('case " $* " in *" ls-tree "*|*" ls-files "*)');
+    Add('  "' + Real + '" -C "' + Clone + '" switch -q other ;; esac');
+    Add('exec "' + Real + '" "$@"');
+    SaveToFile(Wrap);
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Wrap, &755));
+  Old := GitExe;
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    Was := Repo.CheckedOut;
+    SetGitExe(Wrap);
+    try
+      AssertFalse('not pulled', Repo.Pull(pmAuto, Diverged, Was));
+    finally
+      SetGitExe(Old);
+    end;
+    AssertEquals('switched meanwhile', 'other', Repo.CheckedOut);
+    AssertTrue(Repo.Error, Pos('another branch is checked out', Repo.Error) > 0);
+    AssertEquals('left as it was', Before, HeadOf(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged, 'other'));
+    AssertEquals('pulled', HeadOf(Super), HeadOf(Clone));
   finally
     Repo.Free;
   end;

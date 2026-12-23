@@ -668,8 +668,11 @@ type
       (FollowSubmodules). When that update fails the pull is still done:
       SubmoduleError says why, and SubmodulePending what is left. So
       they do, with False, for a pull that went through and whose
-      autostash came back in conflict: none is updated then. }
-    function Pull(AMode: TGittanPullMode; out ADiverged: boolean): boolean;
+      autostash came back in conflict: none is updated then. With
+      ACheckout (CheckedOut) nothing is pulled when another branch or
+      commit is checked out by the time git pull is to run. }
+    function Pull(AMode: TGittanPullMode; out ADiverged: boolean;
+      const ACheckout: string = ''): boolean;
     {** The pull itself, without the submodules. False with AClashed when
       it went through and what it stashed came back in conflict. }
     function PullOnly(AMode: TGittanPullMode; out ADiverged, AClashed: boolean): boolean;
@@ -1168,6 +1171,9 @@ type
     function Branch: string;
     {** The same, with ADetached true when HEAD is on no branch. }
     function Branch(out ADetached: boolean): string;
+    {** What is checked out, as TGittanRemoteJob.Checkout has it: the
+      branch, or #1 and the commit for none. }
+    function CheckedOut: string;
     {** The remote-tracking branch the repository was cloned from, such as
       origin/main: what the remote's HEAD points at, else main or master
       on the remote RemoteFor gives, else empty. }
@@ -8183,7 +8189,8 @@ end;
   after there is nothing to do, nor to read. }
 procedure AddPath(var AList: string; const APath: string); forward;
 
-function TGittanRepo.Pull(AMode: TGittanPullMode; out ADiverged: boolean): boolean;
+function TGittanRepo.Pull(AMode: TGittanPullMode; out ADiverged: boolean;
+  const ACheckout: string): boolean;
 var
   AtRecorded, Hashes, Known, Recorded, KnownAfter, RecordedAfter, InHead, HeadHashes: TStringList;
   Items: TSubmoduleStatuses;
@@ -8250,6 +8257,12 @@ begin
     if HasSubmodules then
       TakeAtRecorded(Items, AtRecorded, Hashes);
     HeadRead := HasSubmodules and HeadGitlinks(FRoot, InHead, HeadHashes);
+    { Right before it: what was read above may have taken long. }
+    if (ACheckout <> '') and (CheckedOut <> ACheckout) then
+    begin
+      FError := 'Not pulled: another branch is checked out than the one the pull was asked for.';
+      Exit(False);
+    end;
     Result := PullOnly(AMode, ADiverged, Clashed);
     if not (Result or Clashed) or not HasModules(FRoot) then
       Exit;
@@ -13351,6 +13364,15 @@ begin
     else
       Result := '';
   end;
+end;
+
+function TGittanRepo.CheckedOut: string;
+var
+  Detached: boolean;
+begin
+  Result := Branch(Detached);
+  if Detached then
+    Result := #1 + Result;
 end;
 
 { X is the index column, Y the work tree. A "U" in either (or both sides

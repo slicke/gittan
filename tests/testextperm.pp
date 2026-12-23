@@ -407,6 +407,8 @@ begin
   AssertEquals('another name', '', ExtUnaskedUses('MyGittan.fsx = 1; Gittan.fsx();', []));
   AssertEquals('imported', 'Gittan.fs needs fs' + LineEnding + 'Gittan.net needs net',
     ExtUnaskedUses('import { ui, fs, net as n } from "gittan";' + LineEnding + 'fs.list("~");', []));
+  AssertEquals('by a name in quotes', 'Gittan.fs needs fs' + LineEnding + 'Gittan.net needs net',
+    ExtUnaskedUses('import { "fs" as files, ''net'' as n } from "gittan";', []));
   AssertEquals('imported from elsewhere', '',
     ExtUnaskedUses('import { fs } from "./lib.js";', []));
   AssertEquals('a tab before as', 'Gittan.fs needs fs',

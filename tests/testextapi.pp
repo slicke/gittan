@@ -47,6 +47,7 @@ type
     procedure TestRecentAndCommit;
     procedure TestBranchesTagsRemotes;
     procedure TestFileTextAndDiff;
+    procedure TestFsLeadsElsewhere;
     procedure TestAsyncReads;
     procedure TestGitRun;
     procedure TestExecRun;
@@ -67,7 +68,7 @@ type
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF} fpjson, gittan.textfile, gittan.ext.folder, testhelpers;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} fpjson, gittan.textfile, gittan.ext.folder, gittan.ext.fs, testhelpers;
 
 const
   AllPerms: TExtPermSet = [epData, epUI, epTimers, epNet, epExec, epSettings, epForge];
@@ -163,6 +164,7 @@ begin
     HashScript(AScript), AName, 'tests', AGranted);
   AssertNotNull('context', Result);
   Result^.Paths := APaths;
+  Result^.PathsLead := ExtPathsLead(APaths);
   FEngine.BeginRegistration(Result);
   try
     RegisterGittanApi(FEngine, Result, FSettings);
@@ -739,6 +741,39 @@ begin
   FSettings.HostingEnabled := False;
   AssertEquals('off in the settings', 'false', EvalIn(Info^.Ctx, 'String(Gittan.forge.info().ready)'));
 end;
+
+{ Gittan.fs does nothing once a link of @paths leads elsewhere than when
+  the extension was loaded. }
+procedure TExtApiTest.TestFsLeadsElsewhere;
+{$IFDEF UNIX}
+var
+  Ext: PExtContextInfo;
+  Link: string;
+begin
+  if not ExtFolderHeld then
+    Ignore('Gittan.fs works only where a folder is held');
+  Link := FDir + '/lead';
+  ForceDirectories(FDir + '/one');
+  ForceDirectories(FDir + '/two');
+  AssertEquals(0, fpSymlink(PChar(FDir + '/one'), PChar(Link)));
+  Ext := Load('lead', 'var said = "";', AllPerms + [epFs], TStringArray.Create(Link));
+  EvalIn(Ext^.Ctx, 'Gittan.fs.writeText("' + Link + '/a", "x").then(function () { said = "ok"; }, ' +
+    'function (e) { said = e.message; })');
+  WaitFor(Ext^.Ctx, 'said');
+  AssertEquals('ok', EvalIn(Ext^.Ctx, 'said'));
+  AssertEquals(0, fpUnlink(PChar(Link)));
+  AssertEquals(0, fpSymlink(PChar(FDir + '/two'), PChar(Link)));
+  EvalIn(Ext^.Ctx, 'said = ""; Gittan.fs.writeText("' + Link +
+    '/a", "x").then(function () { said = "ok"; }, function (e) { said = e.message; })');
+  WaitFor(Ext^.Ctx, 'said');
+  AssertTrue(EvalIn(Ext^.Ctx, 'said'), Pos('leads elsewhere', EvalIn(Ext^.Ctx, 'said')) > 0);
+  AssertFalse('not written', FileExists(FDir + '/two/a'));
+end;
+{$ELSE}
+begin
+  Ignore('symbolic links are made on Unix only');
+end;
+{$ENDIF}
 
 { Gittan.fs in the folder of @paths, refused outside it, and its
   native out of the script's reach, so it cannot name another scope. }

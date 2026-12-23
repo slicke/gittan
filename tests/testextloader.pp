@@ -52,6 +52,7 @@ type
     procedure TestTurnedOff;
     procedure TestInvalidManifest;
     procedure TestPermissionAskedAndKept;
+    procedure TestPathsLeadElsewhere;
     procedure TestPermissionDenied;
     procedure TestChangedWhileAsked;
     procedure TestModuleRunsOnlyAsHashed;
@@ -73,7 +74,7 @@ type
 implementation
 
 uses
-  testhelpers, gittan.ext.fs;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} testhelpers, gittan.ext.fs;
 
 procedure TExtLoaderTest.SetUp;
 begin
@@ -522,6 +523,37 @@ begin
   AssertEquals('asked again', 2, FHost.Asked.Count);
   AssertTrue('loaded then', FLoader.FindInfo('net', Inf) and Inf.Loaded);
 end;
+
+{ A link of @paths put elsewhere asks again, though the file is the same. }
+procedure TExtLoaderTest.TestPathsLeadElsewhere;
+{$IFDEF UNIX}
+var
+  Link: string;
+  Inf: TGittanExtInfo;
+begin
+  Link := FDir + '/link';
+  ForceDirectories(FDir + '/one');
+  ForceDirectories(FDir + '/two');
+  AssertEquals(0, fpSymlink(PChar(FDir + '/one'), PChar(Link)));
+  Put('notes.js', '/* @name Notes' + LineEnding + '@perms fs' + LineEnding + '@paths ' + Link +
+    ' */ Gittan.alert("notes");');
+  FHost.PermissionAnswer := True;
+  FLoader.Load;
+  AssertTrue('loaded', FLoader.FindInfo('notes', Inf) and Inf.Loaded);
+  FLoader.Reload;
+  AssertEquals('asked once', 1, FHost.Asked.Count);
+  AssertEquals(0, fpUnlink(PChar(Link)));
+  AssertEquals(0, fpSymlink(PChar(FDir + '/two'), PChar(Link)));
+  FLoader.Reload;
+  AssertEquals('asked again', 2, FHost.Asked.Count);
+  FLoader.Reload;
+  AssertEquals('and that kept', 2, FHost.Asked.Count);
+end;
+{$ELSE}
+begin
+  Ignore('symbolic links are made on Unix only');
+end;
+{$ENDIF}
 
 procedure TExtLoaderTest.TestPermissionDenied;
 var

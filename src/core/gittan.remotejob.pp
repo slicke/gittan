@@ -434,23 +434,10 @@ begin
     FOnOutput(Self);
 end;
 
-{ The branch checked out in ARepo, or #1 and the commit for none
-  (TGittanRemoteJob.Checkout). }
-function CheckoutOf(ARepo: TGittanRepo): string;
-var
-  Detached: boolean;
-begin
-  Result := ARepo.Branch(Detached);
-  if Detached then
-    Result := #1 + Result;
-end;
-
 procedure TGittanRemoteJob.Execute;
 var
   Repo: TGittanRepo;
-  Refused: string;
 begin
-  Refused := '';
   if FKind = rkClone then
   begin
     FOk := CloneRepository(FArg, FRoot, FSubmodules, FError, @Output);
@@ -474,14 +461,7 @@ begin
         rkFetch: FOk := Repo.Fetch;
         rkPull:
           begin
-            if (FCheckout <> '') and (CheckoutOf(Repo) <> FCheckout) then
-            begin
-              FOk := False;
-              Refused := 'Not pulled: another branch is checked out than the one the ' +
-                'pull was asked for.';
-            end
-            else
-              FOk := Repo.Pull(FMode, FDiverged);
+            FOk := Repo.Pull(FMode, FDiverged, FCheckout);
             FSubmoduleError := Repo.SubmoduleError;
             FSubmodulePending := Repo.SubmodulePending;
             FSubmodulesSkipped := Repo.SubmodulesSkipped;
@@ -530,9 +510,7 @@ begin
         rkLfsForceUnlock: FOk := Repo.LfsUnlock(FArg, True);
         rkClone: ;
       end;
-    if not FOk and (Refused <> '') then
-      FError := Refused
-    else if not FOk then
+    if not FOk then
       FError := Repo.Error;
   finally
     Repo.Free;

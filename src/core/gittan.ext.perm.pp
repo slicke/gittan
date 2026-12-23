@@ -1056,6 +1056,25 @@ var
     Result := Copy(ASource, Start, At - Start);
   end;
 
+  { The name in quotes at At, as import { "fs" as files } has it, '' for
+    none or one that does not end on its line. }
+  function QuotedName: string;
+  var
+    Close: integer;
+  begin
+    Result := '';
+    if not (Cur in ['"', '''']) then
+      Exit;
+    Close := At + 1;
+    while (Close <= Length(ASource)) and (ASource[Close] <> Cur) and
+      not (ASource[Close] in [#10, #13]) do
+      Inc(Close);
+    if (Close > Length(ASource)) or (ASource[Close] <> Cur) then
+      Exit;
+    Result := Copy(ASource, At + 1, Close - At - 1);
+    At := Close + 1;
+  end;
+
   { Past the import whose "import" was read, its names pushed; False,
     with At where the reading stopped, when it is none with names from
     "gittan", and what it pushed taken back by the caller. }
@@ -1094,6 +1113,8 @@ var
         At := Start;
         Exit;
       end;
+      if (Part = '') and (Name = '') then
+        Part := QuotedName;
       { The first word is the name imported, "as" and its alias after it. }
       if (Part <> '') and (Name = '') then
         Name := Part;

@@ -286,7 +286,7 @@ var
   Manifest: TExtManifest;
   Engine: TGittanExtEngine;
   Ext: PExtContextInfo;
-  Res: string;
+  Res, Lead: string;
   i: integer;
   Asked: boolean;
 begin
@@ -354,8 +354,8 @@ begin
       Exit;
     end;
     Asked := (Manifest.Requested * PermPromptable <> []) and
-      (FSettings.ExtPerm(Inf.Id, 'Hash') <> Inf.Hash);
-    Inf.Granted := GrantPermissionsFor(Inf.Id, AFileName, Inf.Hash, Manifest, FSettings);
+      ((FSettings.ExtPerm(Inf.Id, 'Hash') <> Inf.Hash) or (epFs in Manifest.Requested));
+    Inf.Granted := GrantPermissionsFor(Inf.Id, AFileName, Inf.Hash, Manifest, FSettings, Lead);
     if Inf.Granted = [] then
     begin
       Inf.Error := rsExtDenied;
@@ -406,6 +406,7 @@ begin
     Ext^.Forges := Inf.Forges;
     { The scope Gittan.fs is provisioned with. }
     Ext^.Paths := Inf.Paths;
+    Ext^.PathsLead := Lead;
     Ext^.Unasked := Inf.Unasked;
     if Assigned(FOnProvision) then
     begin

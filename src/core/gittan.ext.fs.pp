@@ -54,6 +54,16 @@ function ExtPathInScope(const APatterns: TStringArray; const AReal: string;
   so. }
 function ExtPathsRunPrograms(const APatterns: TStringArray): boolean;
 
+{** Where each of APatterns leads now, its folders before the first
+  wildcard with the links on the way followed, network shares too: asked
+  once they are granted, and kept with the grant. '' for no patterns. }
+function ExtPathsLead(const APatterns: TStringArray): string;
+
+{** Whether APatterns lead where ALead, ExtPathsLead's, has them: a link
+  or a junction on the way may have been put elsewhere since the user
+  allowed them. No share but those of ALead is asked. }
+function ExtPathsLeadStill(const APatterns: TStringArray; const ALead: string): boolean;
+
 {** The pattern of an entry of @paths without its (read) mark, and
   whether it had one: then the files there may be read, listed and
   looked at, but not written, made or removed. }
@@ -71,8 +81,11 @@ function ExtIsPathPattern(const AEntry: string): boolean;
   (dir, file, link, size and modified; null for nothing there), mkdir
   (null; the folders on the way
   too, each in scope) and remove (null; a file, a link itself or an
-  empty folder). Raises an Exception whose message says what is wrong. }
-function ExtFsRun(const APatterns: TStringArray; const AOp, APath, AData: string): string;
+  empty folder). Raises an Exception whose message says what is wrong.
+  With ALead (ExtPathsLead) nothing is done once a pattern leads
+  elsewhere than when it was allowed. }
+function ExtFsRun(const APatterns: TStringArray; const AOp, APath, AData: string;
+  const ALead: string = ''): string;
 
 const
   {** Why ExtFsRun refuses everything where gittan.ext.folder holds no
@@ -547,6 +560,61 @@ begin
   Result := AReal <> '';
 end;
 
+{ ExtPathsLead, with the shares ResolvePath may ask; a pattern that leads
+  to another, or nowhere, has ''. }
+function LeadOf(const APatterns: TStringArray; AAnyShare: boolean;
+  const AShares: TStringArray): string;
+var
+  Leads: TJSONArray;
+  Entry, Pattern, Real, Wild: string;
+begin
+  Result := '';
+  if Length(APatterns) = 0 then
+    Exit;
+  Leads := TJSONArray.Create;
+  try
+    for Entry in APatterns do
+    begin
+      ExtSplitPathEntry(Entry, Pattern);
+      if not SplitPattern(Pattern, AAnyShare, AShares, Real, Wild) then
+        Real := '';
+      Leads.Add(Real);
+    end;
+    Result := Leads.AsJSON;
+  finally
+    Leads.Free;
+  end;
+end;
+
+function ExtPathsLead(const APatterns: TStringArray): string;
+begin
+  Result := LeadOf(APatterns, True, nil);
+end;
+
+function ExtPathsLeadStill(const APatterns: TStringArray; const ALead: string): boolean;
+var
+  Data: TJSONData;
+  Shares: TStringArray;
+  i: integer;
+begin
+  Shares := nil;
+  Data := nil;
+  try
+    try
+      Data := GetJSON(ALead);
+      if Data is TJSONArray then
+        for i := 0 to TJSONArray(Data).Count - 1 do
+          Shares := Concat(Shares, [UncRoot(TJSONArray(Data).Strings[i])]);
+    except
+      { No list of ours, as in a state.json someone wrote: no lead. }
+      Exit(False);
+    end;
+  finally
+    Data.Free;
+  end;
+  Result := LeadOf(APatterns, False, Shares) = ALead;
+end;
+
 { The network shares the patterns are on, or lead to through the links
   of their own folders, which the user approved: the ones an operation
   may look at. }
@@ -573,22 +641,37 @@ begin
   {$ENDIF}
 end;
 
+type
+  { For each part of a real path, the root's first, whether the folder it
+    is in ignores case in its names (CaseOf). }
+  TCaseParts = array of boolean;
+
+{ Whether the part APart ignores case, by AParts; one past the last is as
+  the last. }
+function IgnoresAt(const AParts: TCaseParts; APart: integer): boolean;
+begin
+  Result := (Length(AParts) > 0) and AParts[Min(APart, High(AParts))];
+end;
+
 { Whether a part of APath is a .git folder or file: git runs the hooks in
   it and the programs its config names. On Windows also by the names the
   system takes for it (a dot or a blank after it, a stream, its short
-  name). }
-function HasGitPart(const APath: string): boolean;
+  name). With AParts (CaseOf) .GIT is one only in a folder that ignores
+  case, else anywhere. }
+function HasGitPart(const APath: string; const AParts: TCaseParts = nil): boolean;
 var
-  Start, i: integer;
+  Start, i, Index: integer;
   Part: string;
 begin
   Result := False;
+  Index := -1;
   Start := 1;
   for i := 1 to Length(APath) + 1 do
     if (i > Length(APath)) or IsSep(APath[i]) then
     begin
       Part := Copy(APath, Start, i - Start);
       Start := i + 1;
+      Inc(Index);
       {$IFDEF WINDOWS}
       if Pos(':', Part) > 0 then
         Part := Copy(Part, 1, Pos(':', Part) - 1);
@@ -597,7 +680,8 @@ begin
       if SameText(Copy(Part, 1, 4), 'git~') then
         Exit(True);
       {$ENDIF}
-      if SameText(Part, '.git') then
+      if (Part = '.git') or SameText(Part, '.git') and
+        ((AParts = nil) or IgnoresAt(AParts, Index)) then
         Exit(True);
     end;
 end;
@@ -695,18 +779,6 @@ begin
       if (Part = AName) or ANoCase and SameText(Part, AName) then
         Exit(True);
     end;
-end;
-
-type
-  { For each part of a real path, the root's first, whether the folder it
-    is in ignores case in its names (CaseOf). }
-  TCaseParts = array of boolean;
-
-{ Whether the part APart ignores case, by AParts; one past the last is as
-  the last. }
-function IgnoresAt(const AParts: TCaseParts; APart: integer): boolean;
-begin
-  Result := (Length(AParts) > 0) and AParts[Min(APart, High(AParts))];
 end;
 
 { How many parts APath (Slashed) has, the root one of them. }
@@ -1045,7 +1117,7 @@ begin
   GitDir := '';
   if AWrite then
     GitDir := GitDirOf(AReal);
-  InGit := AWrite and (HasGitPart(AReal) or (GitDir <> ''));
+  InGit := AWrite and (HasGitPart(Slashed(AReal), Parts) or (GitDir <> ''));
   for Entry in APatterns do
   begin
     if ExtSplitPathEntry(Entry, Pattern) and AWrite then
@@ -1120,6 +1192,11 @@ begin
     Unc := UncRoot(ExpandHome(Pattern));
     if (Unc <> '') and not SameText(Unc, UncRoot(ExpandHome('~'))) then
       Exit(True);
+    {$IFDEF WINDOWS}
+    { Nor is one that a link leads to a share. }
+    if not SplitPattern(Pattern, False, [UncRoot(ExpandHome('~'))], Real, Wild) then
+      Exit(True);
+    {$ENDIF}
     if HasGitPart(Pattern) or
       SplitPattern(Pattern, False, [UncRoot(ExpandHome('~'))], Real, Wild) and
       (GitDirOf(Real) <> '') and HasPart(Pattern, ExtractFileName(GitDirOf(Real)),
@@ -1175,7 +1252,7 @@ begin
   if IsGuarded(AReal) then
     Refuse(AOp, APath + ' is Gittan''s own (its settings, the grants, the extensions), ' +
       'which no extension may use');
-  if AWrite and (HasGitPart(AReal) or (GitDirOf(AReal) <> '')) and
+  if AWrite and (HasGitPart(Slashed(AReal), CaseOf(AReal)) or (GitDirOf(AReal) <> '')) and
     ExtPathInScope(APatterns, AReal, False) then
     Refuse(AOp, APath + ' is in a .git folder or another of git''s own, which a path of ' +
       '@paths has to name to be written in');
@@ -1501,7 +1578,8 @@ begin
   end;
 end;
 
-function ExtFsRun(const APatterns: TStringArray; const AOp, APath, AData: string): string;
+function ExtFsRun(const APatterns: TStringArray; const AOp, APath, AData: string;
+  const ALead: string): string;
 var
   Value: TJSONData;
   Envelope: TJSONObject;
@@ -1527,6 +1605,9 @@ begin
   { The system would take a name up to its NUL: another file. }
   if Pos(#0, APath) > 0 then
     Refuse(AOp, 'a path may hold no NUL');
+  if (ALead <> '') and not ExtPathsLeadStill(APatterns, ALead) then
+    Refuse(AOp, 'a path of @paths leads elsewhere than when it was allowed; reload the ' +
+      'extensions to be asked again');
   Shares := PatternShares(APatterns);
   if AOp = 'remove' then
   begin
