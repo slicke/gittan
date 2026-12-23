@@ -7749,6 +7749,8 @@ const
     'or update the submodule on its own to go by the change.';
   SubmoduleNoUrl = 'The submodule %s was not checked out: the .gitmodules of the commit gives it ' +
     'no name, or no URL that can be used.';
+  SubmoduleHeadUnknown = 'The submodule %s was not updated, as git could not read what is ' +
+    'checked out in it.';
   SubmoduleHeadUnread = 'The submodule %s was updated, but git could not read what is checked ' +
     'out in it, so the ones in it were not looked at.';
   SubmodulesWait = 'The submodules were left as they were, as the changes put back after the ' +
@@ -7859,7 +7861,7 @@ begin
     end;
 end;
 
-{ The commit checked out in ADir, '' for none. }
+{ The commit checked out in ADir, '' for none, or when it cannot be read. }
 function HeadIn(const ADir: string): string;
 var
   Err: string;
@@ -8832,68 +8834,105 @@ begin
   Result := True;
 end;
 
-{ Puts ASettings of SetUpSettings into the config of ADir, under the lock
-  git's own writers take: a URL that has come there since is the user's,
-  and all stays as it is, so does an update setting, and none can come in
-  between the look and the write. All of it goes in at once or none does.
-  False, with the reason in AError, when it cannot be written. }
-function WriteSetUp(const ADir: string; const ASettings: TStringArray;
-  out AError: string): boolean;
+{ Puts AChanges, key and value in turn, into the config file of ADir as
+  long as AGuard is AWas, '' for not set, in all of the config or with
+  ALocal in that file. Another value is the user's, set since, and all
+  stays as it is, which is no failure. Of the other keys one that is set
+  stays too. All goes in at once or none does. What is to be written is
+  made ready first; under the lock git's own writers take, the file is
+  only compared with what that was made from, and made over when it has
+  changed, so none comes in between, and the lock is the new file, put in
+  the old one's place as git does it: it is there for a moment, and
+  nothing is left to take away. False, with the reason in AError, when it
+  cannot be written. }
+function ChangeConfig(const ADir: string; const AChanges: TStringArray;
+  const AGuard, AWas: string; ALocal: boolean; out AError: string): boolean;
 var
   Output, Target, Lock, Temp: string;
+  Text, Changed: RawByteString;
+  Scope: TStringArray;
   Held: THandle;
-  Mode: integer;
+  Mode, Tries, i: integer;
+  Found: boolean;
   {$IFNDEF WINDOWS}
   Info: Stat;
   {$ENDIF}
-  i: integer;
 begin
   AError := '';
-  if ASettings = nil then
-    Exit(True);
   Result := ConfigFileOf(ADir, Target, AError);
   if not Result then
     Exit;
+  Scope := ['config'];
+  if ALocal then
+    Scope := ['config', '--local'];
   { Beside the file a link leads to, as git has it. }
   Target := ThroughLinks(Target);
   Lock := Target + '.lock';
-  if not MakeLockFile(Lock, Held) then
-  begin
-    AError := 'Unable to create ''' + Lock + ''': another git process seems to be writing ' +
-      'the config of this repository.';
-    Exit(False);
-  end;
   Temp := TempFileName('gittan-config-');
   try
-    { The URL is the last. }
-    if RunGitIn(ADir, ['config', '--get', ASettings[High(ASettings) - 1]], Output, AError) then
-      Exit(True);
     try
-      Mode := &644;
-      {$IFNDEF WINDOWS}
-      if FpStat(Target, Info) = 0 then
-        Mode := Info.st_mode and &777;
-      {$ENDIF}
-      Result := WriteFileReplacing(Temp, ReadFileBytes(Target), &600);
-      i := 0;
-      while Result and (i < High(ASettings)) do
+      for Tries := 1 to 10 do
       begin
-        if not RunGitIn(ADir, ['config', '--get', ASettings[i]], Output, AError) then
-          Result := RunGitIn(ADir, ['config', '-f', Temp, ASettings[i], ASettings[i + 1]],
-            Output, AError);
-        Inc(i, 2);
+        Text := ReadFileBytes(Target);
+        Found := RunGitIn(ADir, Concat(Scope, ['--get', AGuard]), Output, AError);
+        AError := '';
+        if (Found <> (AWas <> '')) or Found and (Trim(Output) <> AWas) then
+          Exit(True);
+        if not WriteFileReplacing(Temp, Text, &600) then
+        begin
+          AError := 'Cannot write ' + Temp + '.';
+          Exit(False);
+        end;
+        i := 0;
+        while i < High(AChanges) do
+        begin
+          if (AChanges[i] = AGuard) or
+            not RunGitIn(ADir, Concat(Scope, ['--get', AChanges[i]]), Output, AError) then
+            if not RunGitIn(ADir, ['config', '-f', Temp, AChanges[i], AChanges[i + 1]], Output,
+              AError) then
+              Exit(False);
+          Inc(i, 2);
+        end;
+        AError := '';
+        Changed := ReadFileBytes(Temp);
+        if not MakeLockFile(Lock, Held) then
+        begin
+          AError := 'Unable to create ''' + Lock + ''': another git process seems to be writing ' +
+            'the config of this repository.';
+          Exit(False);
+        end;
+        try
+          Result := ReadFileBytes(Target) = Text;
+          if Result then
+          begin
+            Mode := &644;
+            {$IFNDEF WINDOWS}
+            if FpStat(Target, Info) = 0 then
+              Mode := Info.st_mode and &777;
+            FpChmod(Lock, Mode);
+            {$ENDIF}
+            Result := (FileWrite(Held, Changed[1], Length(Changed)) = Length(Changed)) and
+              FileFlush(Held);
+            FileClose(Held);
+            Held := THandle(-1);
+            Result := Result and MoveReplacing(Lock, Target);
+            if not Result then
+            begin
+              AError := 'Cannot write ' + Target + '.';
+              SysUtils.DeleteFile(Lock);
+            end;
+            Exit;
+          end;
+        finally
+          if Held <> THandle(-1) then
+          begin
+            FileClose(Held);
+            SysUtils.DeleteFile(Lock);
+          end;
+        end;
       end;
-      if Result then
-      begin
-        Result := WriteFileReplacing(Target, ReadFileBytes(Temp), Mode);
-        {$IFNDEF WINDOWS}
-        { What the umask took. }
-        if Result then
-          FpChmod(Target, Mode);
-        {$ENDIF}
-      end;
-      if not Result and (AError = '') then
-        AError := 'Cannot write ' + Target + '.';
+      AError := Target + ' is being changed all the time.';
+      Result := False;
     except
       on E: Exception do
       begin
@@ -8903,9 +8942,20 @@ begin
     end;
   finally
     SysUtils.DeleteFile(Temp);
-    FileClose(Held);
-    SysUtils.DeleteFile(Lock);
   end;
+end;
+
+{ Puts ASettings of SetUpSettings into the config of ADir: a URL that has
+  come there since is the user's, and all stays as it is, so does an
+  update setting. False, with the reason in AError, when it cannot be
+  written. }
+function WriteSetUp(const ADir: string; const ASettings: TStringArray;
+  out AError: string): boolean;
+begin
+  AError := '';
+  { The URL is the last. }
+  Result := (ASettings = nil) or
+    ChangeConfig(ADir, ASettings, ASettings[High(ASettings) - 1], '', False, AError);
 end;
 
 { Whether the submodule at ASub has the commit ATarget, fetched when it
@@ -8952,6 +9002,16 @@ var
   Items: TSubmoduleStatuses;
   Dir, Sub, Target, Head, Before, Err, Why, Index: string;
   Read, Listed, Left: boolean;
+
+  { It could not be told whether the user has moved it, for AError: tried
+    again by Update. }
+  function NotKnown(const AError: string): boolean;
+  begin
+    FError := AError;
+    AddPending('M', ARel, APath, AHash, Target);
+    Result := False;
+  end;
+
 begin
   NestAt := TStringList.Create;
   NestHashes := TStringList.Create;
@@ -8977,7 +9037,11 @@ begin
     end;
     { Asked last: the ones before it may have taken long to fetch, and the
       user committed in this one, or recorded another commit, meanwhile. }
-    Target := RecordedCommit(Dir, APath);
+    if not ReadRecorded(Dir, APath, Target) and (ATarget <> '') then
+    begin
+      Target := ATarget;
+      Exit(NotKnown(SubmodulesUnread));
+    end;
     if (Target = '') or ((ATarget <> '') and (Target <> ATarget)) then
     begin
       AddPath(FSubmodulesStale, JoinRel(ARel, APath));
@@ -8989,7 +9053,10 @@ begin
       Exit(False);
     end;
     try
-      if HeadIn(Sub) <> AHash then
+      Head := HeadIn(Sub);
+      if Head = '' then
+        Exit(NotKnown(Format(SubmoduleHeadUnknown, [JoinRel(ARel, APath)])));
+      if Head <> AHash then
       begin
         AddPath(FSubmodulesStale, JoinRel(ARel, APath));
         Exit(True);
@@ -9008,7 +9075,12 @@ begin
         Exit(False);
       end;
       { Another commit may be recorded for it by now, too. }
-      if (HeadIn(Sub) <> AHash) or (RecordedCommit(Dir, APath) <> Target) then
+      Head := HeadIn(Sub);
+      if Head = '' then
+        Exit(NotKnown(Format(SubmoduleHeadUnknown, [JoinRel(ARel, APath)])));
+      if not ReadRecorded(Dir, APath, Before) then
+        Exit(NotKnown(SubmodulesUnread));
+      if (Head <> AHash) or (Before <> Target) then
       begin
         AddPath(FSubmodulesStale, JoinRel(ARel, APath));
         Exit(True);
@@ -9276,7 +9348,10 @@ var
     that ended before it was set up in the config. }
   function TakenUp: boolean;
   begin
-    if HeadIn(Sub) <> ATarget then
+    Before := HeadIn(Sub);
+    if Before = '' then
+      Exit(Left(Format(SubmoduleHeadUnknown, [Rel])));
+    if Before <> ATarget then
     begin
       AddPath(FSubmodulesStale, Rel);
       Exit(True);
@@ -9301,7 +9376,9 @@ begin
     Exit(False);
   end;
   try
-    if RecordedCommit(Dir, APath) <> ATarget then
+    if not ReadRecorded(Dir, APath, Before) then
+      Exit(Left(SubmodulesUnread));
+    if Before <> ATarget then
     begin
       AddPath(FSubmodulesStale, Rel);
       Exit(True);
@@ -9346,7 +9423,9 @@ begin
         AddPending('A', ARel, APath, '', ATarget);
         Exit(False);
       end;
-      if RecordedCommit(Dir, APath) <> ATarget then
+      if not ReadRecorded(Dir, APath, Before) then
+        Exit(Left(SubmodulesUnread));
+      if Before <> ATarget then
       begin
         AddPath(FSubmodulesStale, Rel);
         Exit(True);
@@ -9356,14 +9435,8 @@ begin
       { Or told git to leave it alone meanwhile. }
       if LeftOff then
         Exit(True);
-      if From <> '' then
-      begin
-        if not RunGitIn(Sub, ['config', '--local', '--get', Key], Before, Err) then
-          Before := '';
-        if (Trim(Before) = Was) and
-          not RunGitIn(Sub, ['config', '--local', Key, From], Before, Err) then
-          Exit(Left(Trim(Err)));
-      end;
+      if (From <> '') and not ChangeConfig(Sub, [Key, From], Key, Was, True, Err) then
+        Exit(Left(Trim(Err)));
     end;
     if not SetUpSettings(Dir, Name, Url, 'HEAD:.gitmodules', Settings) then
       Exit(Left(Format(SubmoduleNoUrl, [APath])));
@@ -9555,7 +9628,14 @@ begin
         AddPath(FSubmodulesStale, JoinRel(Rel, Path))
       else if Fields[i] = 'C' then
       begin
-        if HeadIn(SubmoduleDir(JoinRel(Rel, Path))) = Recorded then
+        InHead := HeadIn(SubmoduleDir(JoinRel(Rel, Path)));
+        if InHead = '' then
+        begin
+          FError := Format(SubmoduleHeadUnknown, [JoinRel(Rel, Path)]);
+          AddPendingAs('C', Rel, Path, Fields[i + 3], Fields[i + 4], Fields[i + 5]);
+          Result := False;
+        end
+        else if InHead = Recorded then
         begin
           AddPath(FSubmodulesNotRedone, JoinRel(Rel, Path));
           for k := i to i + PendingFields - 1 do

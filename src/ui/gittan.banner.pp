@@ -384,7 +384,9 @@ begin
   H := Px(RowHeight);
   if FExpanded then
     H := H + Min(Length(Unfolded), MaxLines + 1) * LineHeight(FDetailFont) + Px(Pad)
-  else if FListed then
+  { Where not even Close All has room the list waits for a higher window. }
+  else if FListed and ((Parent = nil) or (Parent.ClientHeight - BorderSpacing.Top >=
+    H + Px(ListRow) + Px(Gap) div 2)) then
   begin
     ClampListTop;
     H := H + (ShownRows + 1) * Px(ListRow) + Px(Gap) div 2;
@@ -425,14 +427,15 @@ end;
   whole height has room for it, and none in a parent lower than that. }
 function TGittanBanner.ShownRows: integer;
 var
-  Room, Rest: integer;
+  Room, Rest, Whole: integer;
 begin
   Result := ListCount;
   if (Parent = nil) or (Parent.ClientHeight <= 0) then
     Exit;
   Rest := Px(RowHeight) + Px(ListRow) + Px(Gap) div 2;
-  Room := Max(0, Parent.ClientHeight * 2 div 3 - Rest) div Px(ListRow);
-  if (Room = 0) and (Parent.ClientHeight >= Rest + Px(ListRow)) then
+  Whole := Parent.ClientHeight - BorderSpacing.Top;
+  Room := Max(0, Whole * 2 div 3 - Rest) div Px(ListRow);
+  if (Room = 0) and (Whole >= Rest + Px(ListRow)) then
     Room := 1;
   Result := Min(Result, Room);
 end;

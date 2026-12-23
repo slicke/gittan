@@ -762,6 +762,10 @@ jobs:
           cat > lazbuild-haiku <<WRAP
           #!/bin/bash
           log=\$(mktemp)
+          # With job control lazbuild and the compiler it starts are a
+          # process group of their own, which kill ends as one: neither
+          # killall nor pkill is known to be there.
+          set -m
           "$PWD/lazarus-haiku/lazbuild" --lazarusdir="$PWD/lazarus-haiku" --compiler="$PWD/fpc-haiku/bin/fpc" "\$@" > "\$log" 2>&1 &
           pid=\$!
           shown=0
@@ -785,10 +789,7 @@ jobs:
             fi
             if [ -z "\$ended" ] && [ \$((SECONDS - heard)) -ge 600 ]; then
               echo "lazbuild was quiet for ten minutes; killed" >&2
-              kill -9 \$pid 2> /dev/null
-              # Haiku has killall; pkill only with procps.
-              killall -9 ppcx64 2> /dev/null || pkill -9 ppcx64 2> /dev/null
-              killall -9 fpc 2> /dev/null || pkill -9 fpc 2> /dev/null
+              kill -9 -- -\$pid 2> /dev/null || kill -9 \$pid 2> /dev/null
               wait \$pid 2> /dev/null
               rm -f "\$log"
               exit 1

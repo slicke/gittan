@@ -610,6 +610,9 @@ begin
   AssertEquals('nor after a bracket', '', ExtUnaskedUses(
     'const a = (b) / c, d = `${a / 2}/`; const {/* } */ permissions} = Gittan;'#10 +
     'if (permissions.has("net")) Gittan.net.fetch(u);', []));
+  AssertEquals('after a word and a blank beyond ASCII', '', ExtUnaskedUses(
+    'function f() { return'#$C2#$A0'/`/; }'#10'const { /* } */ permissions } = Gittan;'#10 +
+    'if (permissions.has("net")) Gittan.net.fetch(u);', []));
   AssertEquals('nor after a member of a word''s name', '', ExtUnaskedUses(
     'const a = b. return / c, s = `/`, {/* } */ permissions} = Gittan;'#10 +
     'if (permissions.has("net")) Gittan.net.fetch(u);', []));

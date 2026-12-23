@@ -885,6 +885,26 @@ begin
   end;
 end;
 
+{ How many ` follow each other in AText from AAt. }
+function RunAt(const AText: string; AAt: integer): integer;
+begin
+  Result := 0;
+  while (AAt + Result <= Length(AText)) and (AText[AAt + Result] = '`') do
+    Inc(Result);
+end;
+
+{ Where the code span ends that the ATicks ` at AAt of AText begin: the
+  place of as many ` and no more, 0 for none. }
+function SpanEnd(const AText: string; AAt, ATicks: integer): integer;
+begin
+  Result := AAt + ATicks;
+  while (Result <= Length(AText)) and
+    ((AText[Result] <> '`') or (RunAt(AText, Result) <> ATicks)) do
+    Inc(Result, Max(1, RunAt(AText, Result)));
+  if Result > Length(AText) then
+    Result := 0;
+end;
+
 function CommentParts(const ABody: string): TGittanCommentParts;
 const
   { Tags that stand for a blank line, and for a line break. }
@@ -902,14 +922,6 @@ var
   InComment, InSummary, InText, Closing, InBadge, AfterPicture: boolean;
   { The parts of the <details> blocks open, innermost last. }
   Open: array of integer;
-
-  { How many ` follow each other in AText from AAt. }
-  function RunAt(const AText: string; AAt: integer): integer;
-  begin
-    Result := 0;
-    while (AAt + Result <= Length(AText)) and (AText[AAt + Result] = '`') do
-      Inc(Result);
-  end;
 
   function IsIn(const AName: string; const AList: array of string): boolean;
   var
@@ -1183,13 +1195,13 @@ begin
         if S[p] = '`' then
         begin
           Ticks := RunAt(S, p);
-          q := p + Ticks;
-          while (q <= Length(S)) and ((S[q] <> '`') or (RunAt(S, q) <> Ticks)) do
-            Inc(q, Max(1, RunAt(S, q)));
-          if q <= Length(S) then
+          q := SpanEnd(S, p, Ticks);
+          if q > 0 then
             Inc(q, Ticks)
           else if Ticks > 1 then
-            q := p + Ticks;
+            q := p + Ticks
+          else
+            q := Length(S) + 1;
           Emit(Copy(S, p, q - p));
           p := q;
           Continue;
@@ -1681,10 +1693,8 @@ begin
           { A code span: a link around it when it holds only a path. }
           '`':
           begin
-            n := p;
-            while (n <= Length(S)) and (S[n] = '`') do
-              Inc(n);
-            q := Pos(Copy(S, p, n - p), S, n);
+            n := p + RunAt(S, p);
+            q := SpanEnd(S, p, n - p);
             if q = 0 then
             begin
               Result := Result + Copy(S, p, n - p);

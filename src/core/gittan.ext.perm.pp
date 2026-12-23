@@ -625,6 +625,10 @@ begin
         AScan.Before := AScan.Last;
       AScan.Last := AScan.At;
     end;
+    { All of a blank beyond ASCII, whose later bytes are none on their
+      own. }
+    if AScan.Quote = #0 then
+      Inc(AScan.At, Max(0, BlankAt(ASource, AScan.At) - 1));
     Exit(True);
   end;
   Result := False;

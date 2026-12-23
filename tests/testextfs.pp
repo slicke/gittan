@@ -725,6 +725,11 @@ begin
   AssertTrue('of a login', ExtPathsRunPrograms(Arr(['~/.bash_login'])));
   AssertTrue('of zsh''s', ExtPathsRunPrograms(Arr(['~/.zlogin'])));
   AssertFalse('read only', ExtPathsRunPrograms(Arr(['~/.bash_login (read)'])));
+  AssertTrue('a snippet of fish''s', ExtPathsRunPrograms(Arr(['~/.config/fish/conf.d/journal.fish'])));
+  AssertTrue('some of them', ExtPathsRunPrograms(Arr(['~/.config/fish/conf.d/j*.fish'])));
+  AssertTrue('all of them', ExtPathsRunPrograms(Arr(['~/.config/fish/c*.fish'])));
+  AssertFalse('read only', ExtPathsRunPrograms(Arr(['~/.config/fish/conf.d/journal.fish (read)'])));
+  AssertFalse('beside them', ExtPathsRunPrograms(Arr(['~/.config/fish/themes/a.theme'])));
   { Another share than the home folder's is not looked at, and may hold
     a git directory named apart: warned of, without asking its server. }
   {$IFDEF WINDOWS}

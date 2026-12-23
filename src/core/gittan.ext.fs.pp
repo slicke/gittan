@@ -1108,6 +1108,8 @@ const
   Files: array[0..10] of string = ('.gitconfig', '.config/git/config', '.profile',
     '.bashrc', '.bash_profile', '.zshrc', '.zshenv', '.zprofile',
     '.bash_login', '.zlogin', '.config/fish/config.fish');
+  { And a folder fish reads every .fish of. }
+  FishSnippets = '~/.config/fish/conf.d';
 var
   Entry, Pattern, Name, Real, Wild, Err, Unc: string;
 begin
@@ -1124,6 +1126,15 @@ begin
       NameIgnoresCase(GitDirOf(Real), CaseOf(Real))) then
       Exit(True);
   end;
+  { One in it, by whatever name, or one that takes its files. }
+  for Entry in APatterns do
+    if not ExtSplitPathEntry(Entry, Pattern) and
+      SplitPattern(Pattern, False, [UncRoot(ExpandHome('~'))], Real, Wild) and
+      InScope([FishSnippets], Real, True, False, [UncRoot(ExpandHome('~'))]) then
+      Exit(True);
+  if ExtRealPath(FishSnippets + '/gittan.fish', Real, Err) and
+    InScope(APatterns, Real, True, False, [UncRoot(ExpandHome('~')), UncRoot(Real)]) then
+    Exit(True);
   for Name in Files do
     if ExtRealPath('~/' + Name, Real, Err) and
       InScope(APatterns, Real, True, False, [UncRoot(ExpandHome('~')), UncRoot(Real)]) then

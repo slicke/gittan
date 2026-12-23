@@ -173,6 +173,10 @@ function TempFileName(const APrefix: string): string;
 function WriteFileReplacing(const AFileName: RawByteString; const AText: RawByteString;
   AMode: integer = &644): boolean;
 
+{** Renames AFrom over ATo, in one step also where a rename replaces no
+  file (Windows): ATo is the old file or the new one, never none. }
+function MoveReplacing(const AFrom, ATo: RawByteString): boolean;
+
 {** AFileName, or the file the symbolic link there leads to, through a
   few links at most (a loop of them ends there); a relative target
   counts from the link's folder. }
@@ -1162,6 +1166,18 @@ begin
   DeleteFile(Result);
 end;
 
+function MoveReplacing(const AFrom, ATo: RawByteString): boolean;
+begin
+  {$IFDEF WINDOWS}
+  { RenameFile does not replace a file on Windows; MoveFileEx does, in
+    one step, so the file on disk stays the old one when it fails. }
+  Result := MoveFileExW(PWideChar(UTF8Decode(AFrom)), PWideChar(UTF8Decode(ATo)),
+    MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH);
+  {$ELSE}
+  Result := RenameFile(AFrom, ATo);
+  {$ENDIF}
+end;
+
 function WriteFileReplacing(const AFileName: RawByteString; const AText: RawByteString;
   AMode: integer): boolean;
 var
@@ -1194,14 +1210,7 @@ begin
     DeleteFile(Temp);
     Exit;
   end;
-  {$IFDEF WINDOWS}
-  { RenameFile does not replace a file on Windows; MoveFileEx does, in
-    one step, so the file on disk stays the old one when it fails. }
-  Result := MoveFileExW(PWideChar(UTF8Decode(Temp)), PWideChar(UTF8Decode(Name)),
-    MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH);
-  {$ELSE}
-  Result := RenameFile(Temp, Name);
-  {$ENDIF}
+  Result := MoveReplacing(Temp, Name);
   if not Result then
     DeleteFile(Temp);
 end;

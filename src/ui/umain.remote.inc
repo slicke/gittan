@@ -1039,9 +1039,11 @@ begin
   FRetryBranch := AJob.Branch;
   FRetryRefs := AJob.Refs;
   FRetryNoVerify := AJob.NoVerify;
-  { A pull's are the banner's to try (NotePullSubmodules). }
+  { A pull's are the banner's to try (NotePullSubmodules). An update the
+    user asked for, not one of what was left, is tried again as it was
+    asked for: what it left may be less than that. }
   FRetryPending := '';
-  if AJob.Kind = rkSubmoduleUpdate then
+  if (AJob.Kind = rkSubmoduleUpdate) and (AJob.Pending <> '') then
     FRetryPending := AJob.SubmodulePending;
   FRetryNone := (AJob.Kind = rkSubmoduleUpdate) and (AJob.Pending <> '') and
     (AJob.SubmodulePending = '');

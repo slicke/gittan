@@ -84,6 +84,8 @@ type
     procedure TestPullAddedSetUpLast;
     procedure TestPullAddedUrlSetMeanwhile;
     procedure TestPutBackInIndex;
+    procedure TestRemoteUrlSetMeanwhile;
+    procedure TestHeadUnreadKeepsPlan;
     procedure TestAddedHookKeptBesideNested;
     procedure TestTurnedOffWhileFetched;
     procedure TestAddedTurnedOffWhileFetched;
@@ -1283,11 +1285,125 @@ begin
       SetGitExe(Old);
     end;
     AssertEquals('no failure', '', Repo.SubmoduleError);
-    if FileExists(Won) then
-      AssertEquals('theirs stays', 'theirs', Trim(Git(Clone, ['config', 'submodule.lib.url'])))
-    else
-      AssertEquals('ours', UpLib, Trim(Git(Clone, ['config', 'submodule.lib.url'])));
+    AssertTrue('in between', FileExists(Won));
+    AssertEquals('theirs stays', 'theirs', Trim(Git(Clone, ['config', 'submodule.lib.url'])));
     AssertFalse('no lock left', FileExists(Clone + '/.git/config.lock'));
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the git run between is a shell script');
+end;
+{$ENDIF}
+
+{ lib, cloned and never checked out, is given its remote's URL while
+  Gittan puts another there: the user's stays. }
+procedure TSubmodulesTest.TestRemoteUrlSetMeanwhile;
+{$IFDEF UNIX}
+var
+  UpLib, Other, Super, Clone, Lib, Wrap, Real, Old: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  Real := FileSearch('git', GetEnvironmentVariable('PATH'));
+  Wrap := IncludeTrailingPathDelimiter(FDir) + 'wrap';
+  UpLib := NewUp('uplib');
+  Super := NewUp('super');
+  Clone := IncludeTrailingPathDelimiter(FDir) + 'clone';
+  Lib := Clone + '/lib';
+  Git(FDir, ['clone', '-q', Super, Clone]);
+  Git(Super, ['submodule', 'add', '-q', UpLib, 'lib']);
+  CommitFile(Super + '/lib', 'b.txt', 'not pushed');
+  Git(Super, ['add', 'lib']);
+  Git(Super, ['commit', '-q', '-m', 'add lib']);
+  Other := IncludeTrailingPathDelimiter(FDir) + 'other';
+  Git(FDir, ['clone', '-q', '--bare', Super + '/lib', Other]);
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    { Right before the write, after the look. }
+    Add('case " $* " in *" remote.origin.url ' + Other + ' "*)');
+    Add('  "' + Real + '" -C "' + Lib + '" config remote.origin.url mine; touch "' + Wrap + '-ran" ;;');
+    Add('esac');
+    Add('exec "' + Real + '" "$@"');
+    SaveToFile(Wrap);
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Wrap, &755));
+  Old := GitExe;
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    AssertTrue('the commit is not there', Repo.SubmoduleError <> '');
+    Git(Clone, ['config', 'submodule.lib.url', Other]);
+    SetGitExe(Wrap);
+    try
+      AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
+    finally
+      SetGitExe(Old);
+    end;
+    AssertTrue('in between', FileExists(Wrap + '-ran'));
+    AssertTrue('checked out', FileExists(Lib + '/b.txt'));
+    AssertEquals('the user''s', 'mine', Trim(Git(Lib, ['config', 'remote.origin.url'])));
+  finally
+    Repo.Free;
+  end;
+end;
+{$ELSE}
+begin
+  Ignore('the git run between is a shell script');
+end;
+{$ENDIF}
+
+{ What is checked out in lib cannot be read right before it is moved: that
+  is no move of the user's, and it is tried again. }
+procedure TSubmodulesTest.TestHeadUnreadKeepsPlan;
+{$IFDEF UNIX}
+var
+  UpLib, Super, Clone, Wrap, Real, Old: string;
+  Repo: TGittanRepo;
+  Diverged: boolean;
+begin
+  AllowFileTransport;
+  Real := FileSearch('git', GetEnvironmentVariable('PATH'));
+  Wrap := IncludeTrailingPathDelimiter(FDir) + 'wrap';
+  UpLib := NewUp('uplib');
+  MakeClone(UpLib, Super, Clone);
+  CommitFile(UpLib, 'b.txt', 'second');
+  Git(Super + '/lib', ['pull', '-q']);
+  Git(Super, ['commit', '-q', '-a', '-m', 'move lib']);
+  with TStringList.Create do
+  try
+    LineBreak := #10;
+    Add('#!/bin/sh');
+    Add('case "$PWD $* " in */lib*" rev-parse --verify -q HEAD "*) exit 128 ;; esac');
+    Add('exec "' + Real + '" "$@"');
+    SaveToFile(Wrap);
+  finally
+    Free;
+  end;
+  AssertEquals(0, FpChmod(Wrap, &755));
+  Old := GitExe;
+  Repo := TGittanRepo.Create;
+  try
+    AssertTrue(Repo.Open(Clone));
+    SetGitExe(Wrap);
+    try
+      AssertTrue(Repo.Error, Repo.Pull(pmAuto, Diverged));
+    finally
+      SetGitExe(Old);
+    end;
+    AssertEquals('no move of the user''s', '', Repo.SubmodulesStale);
+    AssertTrue(Repo.SubmoduleError, Pos('could not read what is', Repo.SubmoduleError) > 0);
+    AssertEquals('kept', 'lib', PendingSubmodules(Repo.SubmodulePending));
+    AssertTrue(Repo.Error, Repo.ResumeSubmodules(Repo.SubmodulePending));
+    AssertEquals('moved', HeadOf(UpLib), HeadOf(Clone + '/lib'));
   finally
     Repo.Free;
   end;
