@@ -28,7 +28,7 @@
     if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
   })();
 </script>
-<link rel="stylesheet" href="assets/site.css?v=2.0">
+<link rel="stylesheet" href="assets/site.css?v=2.0.1">
 <script type="application/ld+json">
 {"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Gittan", "alternateName": "Git Tree Analyzer & Navigator", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows, Linux, Haiku, FreeBSD", "url": "https://gittan.app/", "downloadUrl": "https://github.com/slicke/gittan/releases/latest", "image": "https://gittan.app/assets/shots/unified-light.png", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}
 </script>
@@ -150,6 +150,29 @@
       <li><h3>AI from the agent you already have</h3><p>Off until you turn it on. Then Claude Code or GitHub Copilot, signed in as you, reviews changes and suggests commits.</p></li>
     </ul>
     <p class="onward"><a href="features.html">All features</a></p>
+  </div>
+</section>
+
+<section id="everywhere">
+  <div class="wrap">
+    <div class="intro">
+      <h2>Native on each system</h2>
+      <p>One code base, with no browser engine inside. Gittan follows your system’s dark mode and opens your own shell.</p>
+    </div>
+    <div class="pair">
+      <article><h3>Windows 11, with PowerShell</h3><div class="shot"><picture>
+      <source srcset="assets/shots/windows-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
+      <source srcset="assets/shots/windows-dark.png" media="(prefers-color-scheme: dark)" data-dark>
+      <source srcset="assets/shots/windows-light.avif" type="image/avif">
+      <img src="assets/shots/windows-light.png" width="1279" height="828" loading="lazy" alt="Gittan on Windows 11 with the diff of distance.ts over a PowerShell terminal that shows a search in the repository">
+    </picture></div></article>
+      <article><h3>Fedora, with Bash</h3><div class="shot"><picture>
+      <source srcset="assets/shots/linux-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
+      <source srcset="assets/shots/linux-dark.png" media="(prefers-color-scheme: dark)" data-dark>
+      <source srcset="assets/shots/linux-light.avif" type="image/avif">
+      <img src="assets/shots/linux-light.png" width="1278" height="801" loading="lazy" alt="Gittan on Fedora with the same diff over a Bash terminal">
+    </picture></div></article>
+    </div>
   </div>
 </section>
 
