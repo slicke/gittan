@@ -619,19 +619,33 @@ var
 begin
   FHeaderUnkeep := -1;
   FHeaderInclude := -1;
+  FAsTextPill := -1;
   if FConflictRoles <> nil then
     Exit;
   Captions := nil;
-  if IsRepoFile(FCurrentPath) and ReachedWithoutLink(FRepo.Root, FCurrentPath) then
+  { A binary file shown as text is not to be edited as UTF-8; the one
+    shown as plain text on request can be shown as binary again. }
+  if FDecoded <> '' then
+  begin
+    if FPlainPath = FCurrentPath then
+    begin
+      Captions := [rsShowAsBinaryAction];
+      FAsTextPill := 0;
+    end;
+  end
+  else if IsRepoFile(FCurrentPath) and ReachedWithoutLink(FRepo.Root, FCurrentPath) then
     Captions := [rsEditAction];
-  if CanLeaveOut and ShownFileChosen and (FLeftOut.Count(FCurrentPath) > 0) then
+  if (FDecoded = '') and CanLeaveOut and ShownFileChosen and
+    (FLeftOut.Count(FCurrentPath) > 0) then
   begin
     FHeaderInclude := Length(Captions);
     SetLength(Captions, Length(Captions) + 1);
     Captions[High(Captions)] := rsIncludeAllAction;
   end;
+  { Not over a binary file shown as text, where HeaderAction takes no
+    pill but the one above: the kept changes are of its diff as text. }
   n := FKeeps.Count(FCurrentPath);
-  if n > 0 then
+  if (n > 0) and (FDecoded = '') then
   begin
     FHeaderUnkeep := Length(Captions);
     SetLength(Captions, Length(Captions) + 1);

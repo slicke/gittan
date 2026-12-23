@@ -348,12 +348,20 @@ begin
     FStatus.ShowMessage(AText, stNormal, ASeconds);
 end;
 
+{ An extension's message in the banner, marked with the puzzle piece; a
+  note closes itself as BannerInfo's do. }
 procedure TRepoFrame.ExtNotify(const ATitle, ADetail: string; AError: boolean);
 begin
+  { The extensions load before the repository opens, whose opening
+    clears the banner but for theirs. }
+  if FRepo.Root = '' then
+    FExtEarly := True;
+  MarkNews;
+  FBanner.DetailFont.Assign(Edit.Font);
   if AError then
-    BannerError(ATitle, ADetail)
+    FBanner.AddExtension(ATitle, ADetail, bkError)
   else
-    BannerInfo(ATitle, ADetail);
+    FBanner.AddExtension(ATitle, ADetail, bkInfo, BannerInfoSeconds);
 end;
 
 procedure TRepoFrame.ExtOpenFile(const APath: string; ALine: integer);

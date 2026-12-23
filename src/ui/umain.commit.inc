@@ -10,7 +10,8 @@
   git does not track it yet; a click on a box (TTreeView.OnStateClick,
   which leaves the selection alone) or Space on the selected row flips
   it, and a folder's box flips every file under it. Only the flips are
-  kept (FCommitOn, FCommitOff), by path, so they outlive the watcher's
+  kept (and for a submodule, whose default changes with what is checked
+  out in it, what the user last set) (FCommitOn, FCommitOff), by path, so they outlive the watcher's
   refreshes, and are dropped after a commit. The boxes show only while
   the work tree is compared with HEAD: against another base the tree
   is not what would be committed. The commit runs in a thread
@@ -437,8 +438,16 @@ begin
   Result := (FRepo.Root <> '') and (FRepo.Base = '') and not ContinueMode;
 end;
 
-{ Whether FStats[AIndex] is chosen: as flipped, else unless git does
-  not track it yet. }
+{ Whether FStats[AIndex] is chosen when the user has not flipped it:
+  unless git does not track it yet, or it is a submodule a pull left
+  behind, whose commit would move it back to the commit before. }
+function TRepoFrame.CommitChosenByDefault(AIndex: integer): boolean;
+begin
+  Result := (FStats[AIndex].Kind <> ckUntracked) and
+    not SubmoduleLeftBehind(FStats[AIndex].Path);
+end;
+
+{ Whether FStats[AIndex] is chosen: as flipped, else by default. }
 function TRepoFrame.CommitChosen(AIndex: integer): boolean;
 var
   Path: string;
@@ -448,7 +457,7 @@ begin
     Exit(True);
   if FCommitOff.IndexOf(Path) >= 0 then
     Exit(False);
-  Result := FStats[AIndex].Kind <> ckUntracked;
+  Result := CommitChosenByDefault(AIndex);
 end;
 
 procedure TRepoFrame.SetCommitChosen(AIndex: integer; AValue: boolean);
@@ -463,7 +472,10 @@ begin
   i := FCommitOff.IndexOf(Path);
   if i >= 0 then
     FCommitOff.Delete(i);
-  if AValue = (FStats[AIndex].Kind <> ckUntracked) then
+  { A submodule's default changes as it is left behind or the user commits
+    in it: what the user set, alone or with all the others, is kept also
+    when it is the default now. }
+  if (AValue = CommitChosenByDefault(AIndex)) and (SubmoduleAt(Path) < 0) then
     Exit;
   if AValue then
     FCommitOn.Add(Path)
@@ -1083,6 +1095,7 @@ end;
 procedure TRepoFrame.SkipHooksItemClick(Sender: TObject);
 begin
   FSkipHooks := not FSkipHooks;
+  FSkipHooksSet := True;
   UpdateCommitOptions;
 end;
 
@@ -1114,6 +1127,7 @@ begin
     end;
   if not ChooseCoAuthors(FCoAuthors, Known) then
     Exit;
+  FCoAuthorsSet := True;
   for i := High(FCoAuthors) downto 0 do
     App.Settings.AddCoAuthor(FCoAuthors[i]);
   UpdateCommitOptions;
@@ -1589,13 +1603,16 @@ begin
       { Skip Hooks and the co-authors are for one commit, or for every
         commit of the plan that Commit All makes. Commit Again of a
         planned commit was made with its own (FRetrySkipHooks,
-        FRetryCoAuthors): those of the More menu are left. }
+        FRetryCoAuthors): those of the More menu are left, but for the
+        plan's, which the failure of its first commit left on. }
       if FComposing then
       begin
         if FComposeLeft = 0 then
           ComposeOptionsBack;
       end
-      else if not Retried then
+      else if Retried then
+        ComposeOptionsBack
+      else
       begin
         FSkipHooks := False;
         FCoAuthors := nil;
@@ -1612,6 +1629,7 @@ begin
         if k >= 0 then
           FCommitOff.Delete(k);
         FLeftOut.Clear(Job.Paths[i]);
+        ShownTouched(Job.Paths[i]);
       end
     else
     begin
@@ -1701,7 +1719,7 @@ begin
     after its last commit (a status not read). }
   if FPendingRemote and not Job.Ok then
   begin
-    FPendingRemote := False;
+    DropPendingRemote;
     StatusNote(rsWaitingDropped, True);
   end
   else if FPendingRemote and (FAutoFetchJob = nil) and not FComposing then
@@ -1729,7 +1747,7 @@ begin
       { No ComposeEnd follows to run it: the plan stopped short. }
       if FPendingRemote then
       begin
-        FPendingRemote := False;
+        DropPendingRemote;
         StatusNote(rsComposeWaitingDropped, True);
       end;
       FRetrySkipHooks := coNoVerify in Job.Options;
@@ -1751,6 +1769,7 @@ end;
 procedure TRepoFrame.ShowCommitFailure(const AError: string; APlanned: boolean);
 begin
   FNoticeCommit := True;
+  FRetryNone := False;
   FNoticePlanned := APlanned;
   FStatus.ShowMessage(rsCommitFailed, stBad, StatusErrorSeconds);
   FNotice.DetailFont.Assign(Edit.Font);

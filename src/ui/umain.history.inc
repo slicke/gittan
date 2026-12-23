@@ -36,6 +36,13 @@ begin
     StatusNote(rsHistoryNeedsFile);
     Exit;
   end;
+  { A file git takes for binary has no history of its lines: -L would
+    leave out its newest versions and show an older one as the file. }
+  if (FView = gvChanges) and (FDecoded <> '') then
+  begin
+    StatusNote(rsNoHistory);
+    Exit;
+  end;
   if ChunkRows(FromRow, ToRow, Title) then
   begin
     if not ChunkLines(FromRow, ToRow, FromLine, ToLine) then

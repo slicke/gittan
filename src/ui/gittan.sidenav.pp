@@ -151,11 +151,13 @@ procedure ThemeSideNav(ANav: TGittanSideNav; ADark: boolean; AText: TColor);
 implementation
 
 uses
-  gittan.textfit, gittan.theme;
+  gittan.textfit, gittan.theme, gittan.smooth;
 
 const
   RowHeight = 26;
   PadX = 8;
+  { Beside the digits in the pill of a row's count. }
+  CountPadX = 6;
   PadY = 6;
   IconSize = 14;
   IconGap = 7;
@@ -685,8 +687,9 @@ end;
 procedure TGittanSideNav.Paint;
 var
   i, TextH, TextY, TextX, TextRight, Y, Icon, Gap, PenW: integer;
-  R: TRect;
+  R, Pill: TRect;
   Count: string;
+  RowBack: TColor;
 begin
   Canvas.Brush.Style := bsSolid;
   Canvas.Brush.Color := FBack;
@@ -730,14 +733,16 @@ begin
       Gap := FIconGap;
     end;
     TextH := Canvas.TextHeight('Xg');
+    RowBack := FBack;
+    if i = FSelected then
+      RowBack := FSelectedBack
+    else if i = FHot then
+      RowBack := FHover;
     if (i = FSelected) or (i = FHot) then
     begin
       Canvas.Pen.Style := psClear;
       Canvas.Brush.Style := bsSolid;
-      if i = FSelected then
-        Canvas.Brush.Color := FSelectedBack
-      else
-        Canvas.Brush.Color := FHover;
+      Canvas.Brush.Color := RowBack;
       Canvas.RoundRect(R, Px(Radius), Px(Radius));
       Canvas.Pen.Style := psSolid;
     end;
@@ -756,12 +761,18 @@ begin
     TextRight := R.Right - Px(PadX);
     if FCounts[i] > 0 then
     begin
+      { In a gray pill, as it is a count and nothing that waits; a round
+        one for a single digit. }
       Count := IntToStr(FCounts[i]);
       Canvas.Font.Style := [];
-      Canvas.Font.Color := FDim;
-      Dec(TextRight, Canvas.TextWidth(Count));
-      Canvas.TextOut(TextRight, TextY, Count);
-      Dec(TextRight, Gap);
+      Pill := Rect(0, TextY - 1, TextRight, TextY + TextH + 1);
+      Pill.Left := TextRight - Max(Pill.Height, Canvas.TextWidth(Count) + 2 * Px(CountPadX));
+      SmoothRoundRect(Canvas, Pill, Pill.Height, MixColor(RowBack, FText, 0.14),
+        GetCanvasScaleFactor);
+      Canvas.Brush.Style := bsClear;
+      Canvas.Font.Color := MixColor(FDim, FText, 0.5);
+      Canvas.TextOut(Pill.Left + (Pill.Width - Canvas.TextWidth(Count)) div 2, TextY, Count);
+      TextRight := Pill.Left - Gap;
     end;
     Canvas.Font.Color := FText;
     if i = FSelected then

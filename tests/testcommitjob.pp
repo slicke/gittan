@@ -36,6 +36,8 @@ type
     procedure TestAbortFetch;
     procedure TestStopPush;
     procedure TestRemoteJobProgress;
+    procedure TestPullJobChecksCheckout;
+    procedure TestSubmoduleJobKeepsPlan;
     procedure TestTerminalText;
     procedure TestTransferProgress;
   end;
@@ -394,6 +396,57 @@ begin
     raise;
   end;
   RemoveTree(Remote);
+end;
+
+{ A pull asked for on one branch pulls nothing once another is checked
+  out: its Checkout is what it was of. }
+procedure TCommitJobTest.TestPullJobChecksCheckout;
+var
+  Job: TGittanRemoteJob;
+  Branch: string;
+begin
+  WriteFile('a.txt', 'a');
+  Git(['add', '-A']);
+  Git(['commit', '-q', '-m', 'first']);
+  Branch := 'start';
+  Git(['switch', '-q', '-c', Branch]);
+  Git(['switch', '-q', '-c', 'other']);
+  Job := TGittanRemoteJob.Create(FDir, rkPull);
+  try
+    Job.OnDone := @JobDone;
+    Job.Checkout := Branch;
+    RunJob(Job);
+    AssertFalse('not pulled', Job.Ok);
+    AssertTrue(Job.Error, Pos('another branch is checked out', Job.Error) > 0);
+    AssertEquals('what it was of', Branch, Job.Checkout);
+  finally
+    Job.Free;
+  end;
+end;
+
+{ An update of submodules in a repository that does not open leaves all
+  a pull left to do, by either of the two it is given. }
+procedure TCommitJobTest.TestSubmoduleJobKeepsPlan;
+var
+  Job: TGittanRemoteJob;
+  Again: boolean;
+begin
+  for Again in boolean do
+  begin
+    Job := TGittanRemoteJob.Create(FDir + PathDelim + 'gone', rkSubmoduleUpdate);
+    try
+      Job.OnDone := @JobDone;
+      if Again then
+        Job.Pending := 'left'
+      else
+        Job.Planned := 'left';
+      RunJob(Job);
+      AssertFalse('not updated', Job.Ok);
+      AssertEquals('all of it left', 'left', Job.SubmodulePending);
+    finally
+      Job.Free;
+    end;
+  end;
 end;
 
 { A carriage return starts the line over, also across chunks; one before

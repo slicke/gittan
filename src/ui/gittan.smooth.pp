@@ -14,6 +14,8 @@ unit gittan.smooth;
 interface
 
 uses
+  { First, as it has names of Types and Graphics too. }
+  {$IFDEF LCLCocoa}MacOSAll,{$ENDIF}
   Types, Graphics;
 
 {** Fills R in AColor with corners rounded as RoundRect's with
@@ -24,6 +26,18 @@ procedure SmoothRoundRect(ACanvas: TCanvas; const R: TRect; ADiameter: integer;
 {** Fills the ellipse in R in AColor. }
 procedure SmoothEllipse(ACanvas: TCanvas; const R: TRect; AColor: TColor;
   AScale: double);
+
+const
+  {** The colors of the authors' tiles (AuthorColorIndex), which a white
+    letter reads on in either theme: blue, green, violet, orange, pink,
+    teal, red, slate. }
+  AuthorTileColors: array[0..7] of TColor = ($D67735, $528C2D, $DF5082, $1668C9,
+    $8939BF, $8C8716, $3E45CF, $7B6E63);
+
+{** The tile of an author, ASize across at X, Y: a disc in AColor with
+  AGlyph in white, bold in the canvas's font. }
+procedure SmoothTile(ACanvas: TCanvas; X, Y, ASize: integer; const AGlyph: string;
+  AColor: TColor; AScale: double);
 
 {** A disc ASize across at X, Y in AFill with a check in AInk, its line
   APenWidth wide, as a clean tree shows it. }
@@ -46,10 +60,26 @@ procedure SmoothMeet(ACanvas: TCanvas; const R: TRect; AJoin, ACheck, AAlpha: si
 procedure SmoothDashRing(ACanvas: TCanvas; X, Y, ARadius: integer; AWidth: single;
   AColor: TColor; AScale: double);
 
+{** Lays AColor over R, from none of it at the top to all of it at the
+  bottom: the end of a text that goes on. }
+procedure SmoothFade(ACanvas: TCanvas; const R: TRect; AColor: TColor; AScale: double);
+
 implementation
 
 uses
+  {$IFDEF LCLCocoa}CocoaGDIObjects,{$ENDIF}
   Math, BGRABitmap, BGRABitmapTypes;
+
+procedure SmoothTile(ACanvas: TCanvas; X, Y, ASize: integer; const AGlyph: string;
+  AColor: TColor; AScale: double);
+begin
+  SmoothEllipse(ACanvas, Rect(X, Y, X + ASize, Y + ASize), AColor, AScale);
+  ACanvas.Font.Style := [fsBold];
+  ACanvas.Font.Color := clWhite;
+  ACanvas.Brush.Style := bsClear;
+  ACanvas.TextOut(X + (ASize - ACanvas.TextWidth(AGlyph)) div 2,
+    Y + (ASize - ACanvas.TextHeight(AGlyph)) div 2, AGlyph);
+end;
 
 function NewLayer(const R: TRect; AScale: double; out S: single): TBGRABitmap;
 begin
@@ -62,6 +92,55 @@ function Pixel(AColor: TColor): TBGRAPixel;
 begin
   Result := ColorToBGRA(ColorToRGB(AColor));
 end;
+
+procedure SmoothFade(ACanvas: TCanvas; const R: TRect; AColor: TColor; AScale: double);
+{$IFDEF LCLCocoa}
+{ Filled by the canvas, a row at a time: a bitmap's colors are taken to
+  the screen in another color space, and its end would show on what the
+  canvas filled in the same color. }
+var
+  Context: CGContextRef;
+  y: integer;
+begin
+  if (R.Right <= R.Left) or (R.Bottom <= R.Top) then
+    Exit;
+  Context := TCocoaContext(ACanvas.Handle).CGContext;
+  ACanvas.Brush.Style := bsSolid;
+  ACanvas.Brush.Color := AColor;
+  CGContextSaveGState(Context);
+  try
+    for y := R.Top to R.Bottom - 1 do
+    begin
+      CGContextSetAlpha(Context, (y + 1 - R.Top) / (R.Bottom - R.Top));
+      ACanvas.FillRect(R.Left, y, R.Right, y + 1);
+    end;
+  finally
+    CGContextRestoreGState(Context);
+  end;
+end;
+{$ELSE}
+var
+  Bmp: TBGRABitmap;
+  S: single;
+  P: TBGRAPixel;
+  y: integer;
+begin
+  if (R.Right <= R.Left) or (R.Bottom <= R.Top) then
+    Exit;
+  Bmp := NewLayer(R, AScale, S);
+  try
+    P := Pixel(AColor);
+    for y := 0 to Bmp.Height - 1 do
+    begin
+      P.alpha := Round(255 * (y + 1) / Bmp.Height);
+      Bmp.SetHorizLine(0, y, Bmp.Width - 1, P);
+    end;
+    Bmp.Draw(ACanvas, R, False);
+  finally
+    Bmp.Free;
+  end;
+end;
+{$ENDIF}
 
 procedure SmoothRoundRect(ACanvas: TCanvas; const R: TRect; ADiameter: integer;
   AColor: TColor; AScale: double);

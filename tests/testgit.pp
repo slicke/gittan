@@ -156,6 +156,9 @@ type
     procedure TestRevertFiles;
     procedure TestRevertLinks;
     procedure TestFileChangesLoneCR;
+    procedure TestDecodedChanges;
+    procedure TestDecodedUnborn;
+    procedure TestDecodedLfsGone;
     procedure TestFileFingerprint;
     procedure TestFileStatStamp;
     procedure TestKernelLinkTarget;
@@ -210,6 +213,7 @@ type
 {** Sets a variable in the test's own environment, where every git the
   tests start finds it. }
 procedure SetTestVariable(const AName, AValue: string);
+procedure UnsetTestVariable(const AName: string);
 
 implementation
 
@@ -1314,6 +1318,8 @@ end;
   store by hand. }
 procedure TGitRepoTest.TestLfsFiles;
 var
+  Lines: TStringList;
+  Enc: string;
   OldOid, NewOid: string;
   Data: RawByteString;
   Size: int64;
@@ -1402,6 +1408,27 @@ begin
   AssertEquals('old'#0'image', Data);
   AssertTrue(FRepo.FileBlob('art.psd', '', Data));
   AssertEquals('new'#0'img', Data);
+  { By the object's own size, whatever the pointer gives. }
+  Store(OldOid, 'larger than the 9 of its pointer');
+  Store(NewOid, 'larger than the 7 of its pointer');
+  AssertFalse('a commit''s', FRepo.FileBlob('art.psd', 'HEAD', Data, 9));
+  AssertEquals('', Data);
+  AssertFalse('the work tree''s', FRepo.FileBlob('art.psd', '', Data, 9));
+  AssertEquals('', Data);
+  AssertTrue('as large as may be', FRepo.FileBlob('art.psd', 'HEAD', Data, 32));
+  AssertEquals(32, Length(Data));
+  { Text on both sides, read through the pointers. }
+  Store(OldOid, #$FF#$FE'a'#0#10#0);
+  Store(NewOid, #$FF#$FE'b'#0#10#0);
+  Lines := TStringList.Create;
+  try
+    AssertTrue(FRepo.Error, FRepo.DecodedChanges('art.psd', False, Lines, Enc));
+    AssertEquals('-a|+b|', Joined(Lines));
+  finally
+    Lines.Free;
+  end;
+  Store(OldOid, 'old'#0'image');
+  Store(NewOid, 'new'#0'img');
   AssertTrue(FRepo.FileSize('art.psd', 'HEAD', Size, Missing));
   AssertFalse(Missing);
   AssertTrue(FRepo.FileSize('art.psd', 'HEAD', Size));
@@ -4441,6 +4468,7 @@ begin
   try
     Git(['remote', 'add', 'origin', Remote]);
     AssertTrue(FRepo.Error, FRepo.Push(Rejected));
+    AssertEquals('what was pushed', FRepo.Branch, FRepo.PushedBranch);
     AssertTrue('upstream set', FRepo.AheadBehind(Ahead, Behind));
     AssertEquals(0, Ahead);
     WriteFile('a.txt', 'pushed'#10);
@@ -4571,6 +4599,15 @@ begin
       Trim(Git(['--git-dir=' + Fork, 'rev-parse', 'refs/heads/fresh'])));
     AssertEquals('fresh not on origin', '',
       Trim(Git(['--git-dir=' + Remote, 'branch', '--list', 'fresh'])));
+    { Nor where remote.<name>.push maps it. }
+    Git(['checkout', '-q', '-b', 'topic']);
+    Git(['config', 'remote.origin.push', 'refs/heads/topic:refs/heads/mapped']);
+    AssertTrue(FRepo.Error, FRepo.Push(Rejected));
+    AssertEquals('by its own name', Trim(Git(['rev-parse', 'HEAD'])),
+      Trim(Git(['--git-dir=' + Remote, 'rev-parse', 'refs/heads/topic'])));
+    AssertEquals('not as mapped', '',
+      Trim(Git(['--git-dir=' + Remote, 'branch', '--list', 'mapped'])));
+    Git(['config', '--unset', 'remote.origin.push']);
     Git(['checkout', '-q', 'fix']);
 
     Git(['config', 'push.default', 'upstream']);
@@ -6520,6 +6557,176 @@ begin
     AssertTrue(FRepo.FileChanges('n*.txt', Lines));
     AssertEquals('untracked, so new', '+n|', Joined(Lines));
     {$ENDIF}
+  finally
+    Lines.Free;
+  end;
+end;
+
+{ UTF-16 is diffed as the text it is; a side made UTF-8 stays text, and
+  text with a NUL in it only as plain text when asked. }
+procedure TGitRepoTest.TestDecodedChanges;
+
+  function Le16(const S: string): string;
+  var
+    i: integer;
+  begin
+    Result := #$FF#$FE;
+    for i := 1 to Length(S) do
+      Result := Result + S[i] + #0;
+  end;
+
+var
+  Lines: TStringList;
+  Enc, Id: string;
+begin
+  MakeHistory;
+  WriteFile('w.txt', Le16('one'#13#10'two'#13#10));
+  WriteFile('n.txt', 'x'#0'y'#10);
+  WriteFile('u.txt', 'same'#10);
+  Commit('wide');
+  WriteFile('w.txt', Le16('one'#13#10'three'#13#10));
+  WriteFile('n.txt', 'x'#0'z'#10);
+  WriteFile('new.txt', Le16('fresh'));
+  AssertTrue(FRepo.Open(FDir));
+  Lines := TStringList.Create;
+  try
+    AssertTrue('wide: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    AssertEquals('UTF-16LE', Enc);
+    AssertEquals(' one|-two|+three|', Joined(Lines));
+    AssertTrue('the CR is kept as for any CRLF file', HasCr(Lines, 0));
+    AssertTrue('new: ' + FRepo.Error, FRepo.DecodedChanges('new.txt', False, Lines, Enc));
+    AssertEquals('+fresh|', Joined(Lines));
+    AssertTrue('no newline at the end', HasNoNewline(Lines, 0));
+    AssertFalse('a NUL in UTF-8', FRepo.DecodedChanges('n.txt', False, Lines, Enc));
+    AssertFalse('no wide side', FRepo.DecodedChanges('u.txt', False, Lines, Enc));
+    AssertTrue('plain: ' + FRepo.Error, FRepo.DecodedChanges('n.txt', True, Lines, Enc));
+    AssertEquals('UTF-8', Enc);
+    AssertEquals('-x'#$E2#$90#$80'y|+x'#$E2#$90#$80'z|', Joined(Lines));
+    { The user's own attributes apply to the temporary files too. }
+    WriteFile('attributes', '* -diff'#10);
+    SetTestVariable('GIT_CONFIG_COUNT', '1');
+    SetTestVariable('GIT_CONFIG_KEY_0', 'core.attributesFile');
+    SetTestVariable('GIT_CONFIG_VALUE_0', IncludeTrailingPathDelimiter(FDir) + 'attributes');
+    try
+      AssertTrue('attributes: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    finally
+      SetTestVariable('GIT_CONFIG_COUNT', '0');
+    end;
+    AssertEquals(' one|-two|+three|', Joined(Lines));
+    AssertTrue('unchanged', FRepo.DecodedChanges('u.txt', True, Lines, Enc));
+    AssertEquals(' same|', Joined(Lines));
+    WriteFile('w.txt', 'one'#13#10'two'#13#10);
+    AssertTrue('converted: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    AssertEquals('converted', 'UTF-16LE → UTF-8', Enc);
+    AssertEquals('the same text', ' one| two|', Joined(Lines));
+    { Bytes that are no UTF-8 are not made into it. }
+    WriteFile('w.txt', #$FF#10);
+    AssertFalse('no encoding known', FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    { A control character and the picture it is shown as are two texts. }
+    WriteFile('w.txt', #$FF#$FE + 'a'#0#1#0#10#0);
+    Commit('control');
+    WriteFile('w.txt', #$FF#$FE + 'a'#0#1#$24#10#0);
+    AssertTrue('control: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    AssertEquals('-a'#$E2#$90#$81'|+a'#$E2#$90#$81'|', Joined(Lines));
+    { Out of the index and still on the disk: deleted, to git. }
+    Git(['rm', '-q', '--cached', 'w.txt']);
+    AssertTrue('out of the index: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False,
+      Lines, Enc));
+    AssertEquals('-a'#$E2#$90#$81'|', Joined(Lines));
+    Git(['reset', '-q']);
+    { A link committed, and a file of text in its place. }
+    WriteFile('target', 'w.txt');
+    Id := Trim(Git(['hash-object', '-w', 'target']));
+    Git(['update-index', '--add', '--cacheinfo', '120000,' + Id + ',link']);
+    Git(['commit', '-q', '-m', 'link']);
+    WriteFile('link', Le16('text'));
+    AssertFalse('a link', FRepo.DecodedChanges('link', False, Lines, Enc));
+    { A side git cannot read is no empty one. }
+    Id := Trim(Git(['rev-parse', 'HEAD:w.txt']));
+    Id := FDir + '/.git/objects/' + Copy(Id, 1, 2) + '/' + Copy(Id, 3, MaxInt);
+    FileSetAttr(Id, 0);
+    AssertTrue('the object gone', DeleteFile(Id));
+    AssertFalse('a side not read', FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+  finally
+    Lines.Free;
+  end;
+end;
+
+{ A Git LFS object that goes between the look at its size and the read
+  leaves the pointer, which is no text of the file. }
+procedure TGitRepoTest.TestDecodedLfsGone;
+{$ifdef unix}
+const
+  Oid = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+var
+  Lines: TStringList;
+  Enc, Real, Old, Obj, Wrap: string;
+begin
+  MakeHistory;
+  WriteFile('w.txt', 'version https://git-lfs.github.com/spec/v1'#10'oid sha256:' + Oid +
+    #10'size 6'#10);
+  Commit('pointer');
+  WriteFile('w.txt', #$FF#$FE'a'#0'b'#0#10#0);
+  AssertTrue(FRepo.Open(FDir));
+  Obj := FRepo.LfsObjectFile(Oid);
+  ForceDirectories(ExtractFileDir(Obj));
+  Lines := TStringList.Create;
+  try
+    Lines.LineBreak := #10;
+    Lines.Text := 'hello';
+    Lines.SaveToFile(Obj);
+    AssertTrue('there: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    AssertEquals('-hello|+ab|', Joined(Lines));
+    Real := FileSearch('git', GetEnvironmentVariable('PATH'));
+    Wrap := IncludeTrailingPathDelimiter(FDir) + 'gitwrap';
+    Lines.Clear;
+    Lines.Add('#!/bin/sh');
+    { The first reads the pointer for the size. }
+    Lines.Add('case " $* " in *" cat-file blob "*)');
+    Lines.Add('  if [ -e "' + Wrap + '-asked" ]; then rm -f "' + Obj + '"; fi');
+    Lines.Add('  touch "' + Wrap + '-asked" ;;');
+    Lines.Add('esac');
+    Lines.Add('exec "' + Real + '" "$@"');
+    Lines.SaveToFile(Wrap);
+    AssertEquals(0, FpChmod(Wrap, &755));
+    Old := GitExe;
+    SetGitExe(Wrap);
+    try
+      AssertFalse('gone', FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    finally
+      SetGitExe(Old);
+    end;
+    AssertFalse('the object', FileExists(Obj));
+  finally
+    Lines.Free;
+  end;
+end;
+{$else}
+begin
+  Ignore('the git run between is a shell script');
+end;
+{$endif}
+
+{ Before the first commit every file is new. }
+procedure TGitRepoTest.TestDecodedUnborn;
+var
+  Lines: TStringList;
+  Enc: string;
+begin
+  Git(['init', '-q']);
+  WriteFile('w.txt', #$FF#$FE'a'#0'b'#0);
+  Git(['add', 'w.txt']);
+  AssertTrue(FRepo.Open(FDir));
+  Lines := TStringList.Create;
+  try
+    AssertTrue(FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    AssertEquals('+ab|', Joined(Lines));
+    { One under the name of the branch is not the branch. }
+    Git(['commit', '-q', '-m', 'first']);
+    Git(['branch', 'feature/foo']);
+    Git(['checkout', '-q', '--orphan', 'feature']);
+    AssertTrue('beside another: ' + FRepo.Error, FRepo.DecodedChanges('w.txt', False, Lines, Enc));
+    AssertEquals('+ab|', Joined(Lines));
   finally
     Lines.Free;
   end;

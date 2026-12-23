@@ -56,7 +56,7 @@ begin
 end;
 
 procedure TRepoFrame.StartRemote(AKind: TGittanRemoteKind; AMode: TGittanPullMode;
-  const AArg, ARemote: string; ANoVerify: boolean);
+  const AArg, ARemote: string; ANoVerify: boolean; const APending: string);
 var
   Remote, Ref: string;
 begin
@@ -78,6 +78,7 @@ begin
     FPendingArg := AArg;
     FPendingRemoteName := ARemote;
     FPendingNoVerify := ANoVerify;
+    FPendingSubmodules := APending;
     FPendingHead := CheckoutId;
     FStatus.ShowBusy(rsWaitingForFetch, HintFetch);
     Exit;
@@ -114,6 +115,15 @@ begin
     rkDeleteRemoteTag]) and not ANoVerify and FRepo.HasHook('pre-push');
   FRemoteJob := TGittanRemoteJob.Create(FRepo.Root, AKind, AMode, AArg, ARemote);
   FRemoteJob.NoVerify := ANoVerify;
+  FRemoteJob.Pending := APending;
+  { Of a pull, to tell what came after it (LeftRemoteJobDone). }
+  if (AKind = rkPull) or (AKind = rkSubmoduleUpdate) and (APending = '') then
+    FRemoteJob.Planned := FPullSubPending;
+  if (AKind = rkSubmoduleUpdate) and (APending = '') then
+    FRemoteJob.Recorded := FSubRecorded;
+  { What the user asks to pull, which the job checks is still there. }
+  if AKind = rkPull then
+    FRemoteJob.Checkout := CheckoutName;
   FRemoteJob.OnDone := @RemoteJobDone;
   FRemoteJob.OnOutput := @RemoteJobOutput;
   if AKind = rkLfsFetch then
@@ -133,7 +143,7 @@ begin
         if AArg = '' then
           FStatus.ShowBusy(rsSubUpdatingAll)
         else
-          FStatus.ShowBusy(Format(rsSubUpdating, [AArg]));
+          FStatus.ShowBusy(Format(rsSubUpdating, [SubUpdateNames(AArg)]));
       rkLfsFetch:
         FStatus.ShowBusy(Format(rsLfsDownloading, [ExtractFileName(AArg)]),
           HintDown);
@@ -273,7 +283,7 @@ begin
       if FRemoteJob.Arg = '' then
         Result := rsNoticeSubUpdatingAll
       else
-        Result := Format(rsNoticeSubUpdating, [FRemoteJob.Arg]);
+        Result := Format(rsNoticeSubUpdating, [SubUpdateNames(FRemoteJob.Arg)]);
     rkSubmoduleAdd: Result := Format(rsNoticeSubAdding, [FRemoteJob.Path]);
     rkFetchPull: Result := Format(rsNoticeFetchingPull, [StrToIntDef(FRemoteJob.Arg, 0)]);
     rkLfsFetch: Result := Format(rsNoticeLfsDownloading, [ExtractFileName(FRemoteJob.Arg)]);
@@ -295,6 +305,12 @@ begin
   FNotice.Popup(RemoteNoticeTitle, FRemoteJob.Progress, True);
   if not FNoticeHook then
     FNotice.Progress := TransferProgress(FRemoteJob.Progress);
+  { From the notice on, a job is in the Dock too, also once the notice
+    is closed. }
+  FDockJob := True;
+  ShowDockProgress;
+  { The system may ask now whether Gittan may tell when it is done. }
+  OsNotifyPrepare;
   if FPushStop then
     FNotice.SetButtons([rsStopAction]);
 end;
@@ -332,21 +348,391 @@ begin
     if not FNoticeHook then
       FNotice.Progress := TransferProgress(Job.Progress);
   end;
+  ShowDockProgress;
+end;
+
+{ How far the remote job has come, in the Dock: not known while its
+  pre-push hook runs. }
+procedure TRepoFrame.ShowDockProgress;
+begin
+  if not FDockJob or (FRemoteJob = nil) then
+    Exit;
+  if FNoticeHook then
+    DockProgressSet(Self, -1)
+  else
+    DockProgressSet(Self, TransferProgress(FRemoteJob.Progress));
+end;
+
+procedure TRepoFrame.EndDockProgress(AOk: boolean);
+begin
+  if not FDockJob then
+    Exit;
+  FDockJob := False;
+  DockProgressDone(Self, AOk);
+end;
+
+{ What a pull could not do with the submodules after it, and no more: an
+  update of those submodules with all in them (UpdateSubmodulesAsk) would
+  take one inside them off the user's commit, which the pull left. It
+  moves none the user did, so nothing is asked. }
+procedure TRepoFrame.PullSubmodulesAgainClick(Sender: TObject);
+begin
+  if FPullSubPending = '' then
+    Exit;
+  if CanSubmoduleAction then
+    StartRemote(rkSubmoduleUpdate, pmAuto, PendingSubmodules(FPullSubPending), '', False,
+      FPullSubPending);
+  if ((FRemoteJob <> nil) and (FRemoteJob.Pending = FPullSubPending)) or
+    (FPendingRemote and (FPendingSubmodules = FPullSubPending)) then
+    Exit;
+  { Something else runs, or waits (which StartRemote said): the click
+    closed the banner, and nothing else offers what is left. }
+  if not FPendingRemote then
+    StatusNote(rsSubBusy, True);
+  OfferPullSubmodules;
+end;
+
+{ What the last pull left, kept for the repository open now as another
+  opens in its place. }
+procedure TRepoFrame.KeepPullSubPending;
+begin
+  if FRepo.Root <> '' then
+    SavePullSubPending(FRepo.Root, FPullSubPending, FPullSubTitle, FPullSubDetail);
+end;
+
+{ APending, with the banner's title and detail, in place of what is kept
+  for the repository ARoot; '' keeps nothing for it. }
+procedure TRepoFrame.SavePullSubPending(const ARoot, APending, ATitle, ADetail: string);
+var
+  i: integer;
+begin
+  i := FPullSubRoots.IndexOf(ARoot);
+  if i >= 0 then
+    ForgetPullSubPending(i);
+  if APending = '' then
+    Exit;
+  FPullSubRoots.Add(ARoot);
+  FPullSubSaved.Add(APending);
+  FPullSubTitles.Add(ATitle);
+  FPullSubDetails.Add(ADetail);
+end;
+
+{ A pull, or an update of the submodules, that went on after another
+  repository opened in its place: what it left of the submodules is kept
+  for its own, or offered at once when that is open again. Nothing else
+  is told of it. }
+procedure TRepoFrame.LeftRemoteJobDone(Sender: TObject);
+var
+  Job: TGittanRemoteJob;
+  Was, Rest, Title, Detail: string;
+  i: integer;
+  Open: boolean;
+begin
+  Job := TGittanRemoteJob(Sender);
+  FLeftRemoteJobs.Remove(Job);
+  FBlameZombies.Add(Job);
+  Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
+  Open := FRepo.Root = Job.Root;
+  i := FPullSubRoots.IndexOf(Job.Root);
+  Was := '';
+  Title := '';
+  Detail := '';
+  if Open then
+  begin
+    Was := FPullSubPending;
+    Title := FPullSubTitle;
+    Detail := FPullSubDetail;
+  end
+  else if i >= 0 then
+  begin
+    Was := FPullSubSaved[i];
+    Title := FPullSubTitles[i];
+    Detail := FPullSubDetails[i];
+  end;
+  Rest := Was;
+  if Job.Kind = rkPull then
+  begin
+    if Job.SubmodulePending = '' then
+      Exit;
+    { A newer pull may have ended before it: what that left goes first,
+      and its words stay. }
+    Rest := MergeLatePending(Job.SubmodulePending, Job.Planned, Was);
+    if (Was = '') or (Was = Job.Planned) then
+    begin
+      Title := Format(rsPulledSubmodulesFailed, [rsPulled]);
+      Detail := Job.SubmoduleError;
+    end;
+  end
+  { An update did some of what it was of; what another pull has added since
+    stays. }
+  else if (Was <> '') and (Job.Pending <> '') then
+  begin
+    if Job.Ok then
+      Rest := MergeDonePending(Job.Pending, '', Was)
+    else
+      Rest := MergeDonePending(Job.Pending, Job.SubmodulePending, Was);
+  end
+  else if (Was <> '') and (Job.Planned <> '') then
+    Rest := MergeDonePending(Job.Planned, Job.SubmodulePending, Was);
+  if Rest = Was then
+    Exit;
+  if not Open then
+  begin
+    SavePullSubPending(Job.Root, Rest, Title, Detail);
+    Exit;
+  end;
+  FPullSubPending := Rest;
+  FPullSubTitle := Title;
+  FPullSubDetail := Detail;
+  { The tab may be in the background. }
+  if Rest <> '' then
+    MarkNews;
+  OfferPullSubmodules;
+end;
+
+procedure TRepoFrame.ForgetPullSubPending(AIndex: integer);
+begin
+  FPullSubRoots.Delete(AIndex);
+  FPullSubSaved.Delete(AIndex);
+  FPullSubTitles.Delete(AIndex);
+  FPullSubDetails.Delete(AIndex);
+end;
+
+{ And its own again once it is open again, for OfferPullSubmodules. }
+procedure TRepoFrame.TakeBackPullSubPending;
+var
+  i: integer;
+begin
+  i := FPullSubRoots.IndexOf(FRepo.Root);
+  if i < 0 then
+    Exit;
+  FPullSubPending := FPullSubSaved[i];
+  FPullSubTitle := FPullSubTitles[i];
+  FPullSubDetail := FPullSubDetails[i];
+  ForgetPullSubPending(i);
+end;
+
+{ The banner of what the last pull could not do with the submodules. }
+procedure TRepoFrame.OfferPullSubmodules;
+begin
+  FBanner.CloseAction(@PullSubmodulesAgainClick);
+  if FPullSubPending = '' then
+    Exit;
+  FBanner.DetailFont.Assign(Edit.Font);
+  FBanner.AddAction(FPullSubTitle, FPullSubDetail, bkError, 0, rsSubUpdateAction,
+    @PullSubmodulesAgainClick);
+end;
+
+{ What waited for the background fetch is not run; when it was a
+  banner's update of the submodules, that is offered again. }
+procedure TRepoFrame.DropPendingRemote;
+begin
+  FPendingRemote := False;
+  if FPendingKind <> rkSubmoduleUpdate then
+    Exit;
+  if FPendingSubmodules = '' then
+    OfferCatchUpAgain
+  else if FPendingSubmodules = FPullSubPending then
+    OfferPullSubmodules;
+end;
+
+{ What an update of submodules that went well did, and whether it did all
+  it was asked to: what is left is left as it should be, but the user is
+  not told it was updated. }
+function TRepoFrame.SubmodulesDoneText(AJob: TGittanRemoteJob; out AAll: boolean): string;
+begin
+  AAll := (AJob.SubmodulesSkipped = '') and (AJob.SubmodulesStale = '') and
+    (AJob.SubmodulesNotRedone = '');
+  Result := '';
+  if AJob.SubmodulesStale <> '' then
+    Result := Format(rsSubStale, [SubUpdateNames(AJob.SubmodulesStale)]);
+  if AJob.SubmodulesSkipped <> '' then
+  begin
+    if Result <> '' then
+      Result := Result + '. ';
+    Result := Result + Format(rsSubSkipped, [SubUpdateNames(AJob.SubmodulesSkipped)]);
+  end;
+  if AJob.SubmodulesNotRedone <> '' then
+  begin
+    if Result <> '' then
+      Result := Result + '. ';
+    Result := Result + Format(rsSubNotRedone, [SubUpdateNames(AJob.SubmodulesNotRedone)]);
+  end;
+  if not AAll then
+    Exit;
+  if AJob.Arg = '' then
+    Result := rsSubUpdatedAll
+  else
+    Result := Format(rsSubUpdated, [SubUpdateNames(AJob.Arg)]);
+end;
+
+{ What a remote job that went well did, as the banner and the status
+  bar say it, for a notice of the system: without the counts the refresh
+  after it finds. }
+function TRepoFrame.RemoteDoneText(AJob: TGittanRemoteJob): string;
+var
+  All: boolean;
+begin
+  case AJob.Kind of
+    rkFetch: Result := rsFetched;
+    rkPull: Result := rsPulled;
+    rkPush: Result := Format(rsPushedBranch, [AJob.Branch]);
+    rkForcePush: Result := Format(rsForcePushed, [AJob.Branch]);
+    rkPushBranch: Result := Format(rsPushedBranchTo, [AJob.Arg, AJob.Remote + '/' + AJob.Arg]);
+    rkPushTag:
+      if AJob.Arg = '' then
+        Result := Format(rsPushedTags, [AJob.Remote])
+      else
+        Result := Format(rsPushedTag, [AJob.Arg, AJob.Remote]);
+    rkDeleteRemote: Result := Format(rsDeletedRemote, [AJob.Arg]);
+    rkDeleteRemoteTag: Result := Format(rsDeletedRemoteTag, [AJob.Arg, AJob.Remote]);
+    rkClone: Result := Format(rsCloned, [ExtractFileName(ExcludeTrailingPathDelimiter(AJob.Root))]);
+    rkSubmoduleUpdate:
+      Result := SubmodulesDoneText(AJob, All);
+    rkSubmoduleAdd: Result := Format(rsSubAddedOk, [AJob.Path]);
+    rkFetchPull: Result := Format(rsFetchedPull, [StrToIntDef(AJob.Arg, 0)]);
+    rkLfsFetch: Result := Format(rsLfsDownloaded, [ExtractFileName(AJob.Arg)]);
+    rkLfsPull: Result := rsLfsPulled;
+    rkLfsInstall: Result := rsLfsInstalled;
+    rkLfsLock: Result := Format(rsLfsLocked, [AJob.Arg]);
+    rkLfsUnlock, rkLfsForceUnlock: Result := Format(rsLfsUnlocked, [AJob.Arg]);
+    else
+      Result := '';
+  end;
+end;
+
+{ A notice of the system for a job of the Dock's that ended while Gittan
+  was in the background, so the user need not keep looking: what the
+  banner or the failure's notice says of it, with the first line of the
+  reason. None for one the user stopped. }
+procedure TRepoFrame.NotifyRemoteDone(AJob: TGittanRemoteJob; AHookFailed: boolean);
+var
+  Title, Body, Error: string;
+  i: integer;
+begin
+  if not FDockJob or (AJob.Stopped and not AJob.Ok) or not AppInBackground then
+    Exit;
+  { A clone is of no repository open here, also when one is. }
+  if (AJob.Kind <> rkClone) and (FRepo.Root <> '') then
+    Title := TabTitle
+  else
+    Title := 'Gittan';
+  { A pull whose submodules could not follow is not done: the banner says
+    so, and so does the notice. }
+  if AJob.Ok and (AJob.SubmoduleError <> '') then
+    Body := Format(rsPulledSubmodulesFailed, [RemoteDoneText(AJob)])
+  { One it left as it was, as the banner says too. }
+  else if AJob.Ok and (AJob.Kind = rkPull) and (AJob.SubmodulesStale <> '') then
+    Body := RemoteDoneText(AJob) + LineEnding +
+      Format(rsSubStale, [SubUpdateNames(AJob.SubmodulesStale)])
+  else if AJob.Ok then
+    Body := RemoteDoneText(AJob)
+  else
+  begin
+    Body := RemoteFailedTitle(AJob, AHookFailed);
+    { A hook's output keeps its colours in the notice panel. }
+    Error := Trim(TerminalPlainText(AJob.Error));
+    i := Pos(#10, Error);
+    if i > 0 then
+      Error := TrimRight(Copy(Error, 1, i - 1));
+    if Error <> '' then
+      Body := Format(rsOsNotifyFailedWith, [Body, Error]);
+  end;
+  if Body <> '' then
+    OsNotify(Title, Body);
+end;
+
+{ The paths of AList, NUL between them, as an array. }
+function NulListJson(const AList: string): TJSONArray;
+var
+  Path: string;
+begin
+  Result := TJSONArray.Create;
+  for Path in AList.Split([#0], TStringSplitOptions.ExcludeEmpty) do
+    Result.Add(Path);
 end;
 
 { The tree, the counts and the graph follow at once; then what came of
   it, or the choice git left to the user. }
 procedure TRepoFrame.RemoteJobDone(Sender: TObject);
+begin
+  if Sender <> FRemoteJob then
+    Exit;
+  RemoteJobEnded(Sender);
+  { An update of submodules that waited for this job (RunPendingSubmodules)
+    runs once nothing else does, which may be a job started above. }
+  if FPendingRemote and (FAutoFetchJob = nil) and (FRemoteJob = nil) and
+    (FCommitJob = nil) and not FComposing then
+    RunPendingRemote;
+end;
+
+{ The banner of a pull, told of by AMsg, whose submodules are left to
+  do. The next Pull would not take them again: one not checked out is no
+  longer new, so Update tries those ones. The banner of a pull before
+  would try them too: it goes. }
+procedure TRepoFrame.NotePullSubmodules(AJob: TGittanRemoteJob; const AMsg: string);
+begin
+  FPullSubPending := MergePending(AJob.SubmodulePending, FPullSubPending);
+  FPullSubTitle := Format(rsPulledSubmodulesFailed, [AMsg]);
+  FPullSubDetail := AJob.SubmoduleError;
+  MarkNews;
+  FBanner.DetailFont.Assign(Edit.Font);
+  OfferPullSubmodules;
+  if FPullSubPending = '' then
+    FBanner.Add(FPullSubTitle, FPullSubDetail, bkError);
+end;
+
+{ Whether a pull that was of the checkout AWas (CheckoutName) is to be of
+  what is checked out now: asked when that is another, by the name git
+  gives now, as the frame's is of the last status; and again when it
+  changed while that was asked. }
+function TRepoFrame.AskPullOther(const AWas: string): boolean;
+var
+  Was, Now, Shown: string;
+begin
+  Was := AWas;
+  Now := CheckoutName;
+  while Was <> Now do
+  begin
+    Shown := StringReplace(Now, #1, '', []);
+    if AskDlg(rsPullOtherTitle, Format(rsPullOther, [StringReplace(AWas, #1, '', []),
+      Shown, Shown]), mtConfirmation, [mrYes, Format(rsPullOtherAction, [Shown]), mrCancel,
+      rsCancelButton, 'IsCancel', 'IsDefault'], 0) <> mrYes then
+      Exit(False);
+    Was := Now;
+    Now := CheckoutName;
+  end;
+  Result := True;
+end;
+
+{ The job goes to the finished ones when all is told: a question asked
+  on the way runs the queue, and FreeBlameJobsAsync, also one queued for
+  another job, would free it while it is still read. }
+procedure TRepoFrame.RemoteJobEnded(Sender: TObject);
 var
   Job: TGittanRemoteJob;
+begin
+  Job := TGittanRemoteJob(Sender);
+  if Job <> FRemoteJob then
+    Exit;
+  FRemoteJob := nil;
+  try
+    TellRemoteJob(Job);
+  finally
+    FBlameZombies.Add(Job);
+    Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
+  end;
+end;
+
+{ What RemoteJobEnded does with the job Job, which is no longer
+  FRemoteJob. }
+procedure TRepoFrame.TellRemoteJob(Job: TGittanRemoteJob);
+var
   HookFailed, Always, Stopped: boolean;
   Count: integer;
   Msg: string;
   Choice: TModalResult;
 begin
-  Job := TGittanRemoteJob(Sender);
-  if Job <> FRemoteJob then
-    Exit;
   MarkNews;
   { The push stopped before git reported anything of its own: the
     pre-push hook said no. }
@@ -355,11 +741,10 @@ begin
   FPushTimer.Enabled := False;
   FPushSilent := False;
   FPushStop := False;
-  FRemoteJob := nil;
-  FBlameZombies.Add(Job);
-  Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
   FNoticeTimer.Enabled := False;
-  if Job.Ok then
+  NotifyRemoteDone(Job, HookFailed);
+  EndDockProgress(Job.Ok and (Job.SubmoduleError = ''));
+  if Job.Ok and (Job.SubmoduleError = '') then
     FNotice.Finish
   else
     FNotice.Close;
@@ -389,7 +774,12 @@ begin
     ExtEmit('push.after', TJSONObject.Create(['ok', Job.Ok, 'error',
       BoolToStr(Stopped, rsPushStopped, Job.Error), 'kind', ExtRemoteKind(Job.Kind)]))
   else if Job.Kind = rkPull then
-    ExtEmit('pull.after', TJSONObject.Create(['ok', Job.Ok, 'error', Job.Error]));
+    { One left as it was, as it moved since, is not updated either; one
+      git is told to leave alone is as it should be. }
+    ExtEmit('pull.after', TJSONObject.Create(['ok', Job.Ok, 'error', Job.Error,
+      'submodulesOk', (Job.SubmoduleError = '') and (Job.SubmodulesStale = ''),
+      'submoduleError', Job.SubmoduleError, 'submodulesStale',
+      NulListJson(Job.SubmodulesStale)]));
   if Stopped then
   begin
     FAfterFetchRef := '';
@@ -473,7 +863,17 @@ begin
             Msg := rsPulled;
           { With commits of its own to push and none to pull now, as after
             a commit made behind the upstream, the push is next. }
-          if FHasUpstream and (FAhead > 0) and (FBehind = 0) then
+          { The pull is done; the submodules it moved are not, and a
+            commit now would record them as they were. }
+          if Job.SubmoduleError <> '' then
+            NotePullSubmodules(Job, Msg)
+          else if Job.SubmodulesStale <> '' then
+          begin
+            { Not updated, so not to be pushed as it is either. }
+            MarkNews;
+            FBanner.Add(Msg, Format(rsSubStale, [SubUpdateNames(Job.SubmodulesStale)]), bkInfo);
+          end
+          else if FHasUpstream and (FAhead > 0) and (FBehind = 0) then
           begin
             MarkNews;
             FBanner.DetailFont.Assign(Edit.Font);
@@ -515,6 +915,10 @@ begin
       FStatus.Celebrate;
     Exit;
   end;
+  { The pull went through, but what it stashed came back in conflict: the
+    submodules wait for that, and no later pull would take them. }
+  if (Job.Kind = rkPull) and (Job.SubmodulePending <> '') then
+    NotePullSubmodules(Job, rsPulled);
   { A question names no repository: a frame in the background shows its
     tab before it asks. }
   if Job.Diverged or Job.Rejected or Job.Unseen or Job.Stale then
@@ -527,6 +931,12 @@ begin
     Choice := AskDlgCheck(rsPullDivergedTitle, rsPullDiverged, mtConfirmation,
       [mrYes, rsMergeAction, 'IsDefault', mrNo, rsRebaseAction, mrCancel,
       rsCancelButton, 'IsCancel'], rsPullAlways, Always);
+    { The answer was to the branch the pull was of: another checked out
+      since, outside Gittan while it asked, is merged or rebased only
+      when the user says so for it, and Always kept only then, as it is
+      written for the branch checked out too. }
+    if (Choice in [mrYes, mrNo]) and not AskPullOther(Job.Checkout) then
+      Choice := mrCancel;
     if Always and (Choice in [mrYes, mrNo]) and not FRepo.SetPullMode(Choice = mrNo) then
       StatusNote(FRepo.Error, True);
     case Choice of
@@ -585,74 +995,46 @@ end;
   output with it, in the editor's font with the end in view and the rest
   a scroll away, under a red title, with the same again and a copy of
   the output as its buttons. The status bar says it too, for a while. }
+{ What the notice says of a remote job that failed: AHookFailed when
+  the pre-push hook said no before git reported anything. }
+function TRepoFrame.RemoteFailedTitle(AJob: TGittanRemoteJob; AHookFailed: boolean): string;
+begin
+  case AJob.Kind of
+    rkFetch: Result := rsFetchFailed;
+    rkPull: Result := rsGitPullFailed;
+    rkPush, rkForcePush, rkPushBranch, rkPushTag:
+      if AHookFailed then
+        Result := rsHookFailed
+      else
+        Result := rsPushFailed;
+    rkClone: Result := rsCloneFailed;
+    rkSubmoduleUpdate: Result := rsSubUpdateFailed;
+    rkSubmoduleAdd: Result := rsSubAddFailed;
+    rkFetchPull: Result := Format(rsPullFailed, [StrToIntDef(AJob.Arg, 0)]);
+    rkLfsFetch, rkLfsPull: Result := rsLfsDownloadFailed;
+    rkLfsInstall: Result := rsLfsInstallFailed;
+    rkLfsLock: Result := Format(rsLfsLockFailed, [AJob.Arg]);
+    rkLfsUnlock, rkLfsForceUnlock: Result := Format(rsLfsUnlockFailed, [AJob.Arg]);
+    else
+      if AHookFailed then
+        Result := rsHookFailed
+      else
+        Result := Format(rsDeleteRemoteFailed, [AJob.Arg]);
+  end;
+end;
+
 procedure TRepoFrame.ShowRemoteFailure(AJob: TGittanRemoteJob; AHookFailed: boolean);
 var
   Title, Again: string;
 begin
+  Title := RemoteFailedTitle(AJob, AHookFailed);
   case AJob.Kind of
-    rkFetch:
-      begin
-        Title := rsFetchFailed;
-        Again := rsFetchAgain;
-      end;
-    rkPull:
-      begin
-        Title := rsGitPullFailed;
-        Again := rsPullAgain;
-      end;
-    rkPush, rkForcePush, rkPushBranch, rkPushTag:
-      begin
-        if AHookFailed then
-          Title := rsHookFailed
-        else
-          Title := rsPushFailed;
-        Again := rsPushAgain;
-      end;
-    rkClone:
-      begin
-        Title := rsCloneFailed;
-        Again := rsCloneAgain;
-      end;
-    rkSubmoduleUpdate:
-      begin
-        Title := rsSubUpdateFailed;
-        Again := rsSubUpdateAgain;
-      end;
-    rkSubmoduleAdd:
-      begin
-        Title := rsSubAddFailed;
-        Again := rsTryAgain;
-      end;
-    rkFetchPull:
-      begin
-        Title := Format(rsPullFailed, [StrToIntDef(AJob.Arg, 0)]);
-        Again := rsTryAgain;
-      end;
-    rkLfsFetch, rkLfsPull:
-      begin
-        Title := rsLfsDownloadFailed;
-        Again := rsTryAgain;
-      end;
-    rkLfsInstall:
-      begin
-        Title := rsLfsInstallFailed;
-        Again := rsTryAgain;
-      end;
-    rkLfsLock:
-      begin
-        Title := Format(rsLfsLockFailed, [AJob.Arg]);
-        Again := rsTryAgain;
-      end;
-    rkLfsUnlock, rkLfsForceUnlock:
-      begin
-        Title := Format(rsLfsUnlockFailed, [AJob.Arg]);
-        Again := rsTryAgain;
-      end;
+    rkFetch: Again := rsFetchAgain;
+    rkPull: Again := rsPullAgain;
+    rkPush, rkForcePush, rkPushBranch, rkPushTag: Again := rsPushAgain;
+    rkClone: Again := rsCloneAgain;
+    rkSubmoduleUpdate: Again := rsSubUpdateAgain;
     else
-      if AHookFailed then
-        Title := rsHookFailed
-      else
-        Title := Format(rsDeleteRemoteFailed, [AJob.Arg]);
       Again := rsTryAgain;
   end;
   FRetryKind := AJob.Kind;
@@ -660,11 +1042,21 @@ begin
   FRetryArg := AJob.Arg;
   FRetryRemote := AJob.Remote;
   FRetryRoot := AJob.Root;
+  { The checkout the job was of, not what is checked out by now. }
+  FRetryCheckout := AJob.Checkout;
   FRetrySubmodules := AJob.Submodules;
   FRetryPath := AJob.Path;
   FRetryBranch := AJob.Branch;
   FRetryRefs := AJob.Refs;
   FRetryNoVerify := AJob.NoVerify;
+  { A pull's are the banner's to try (NotePullSubmodules). An update the
+    user asked for, not one of what was left, is tried again as it was
+    asked for: what it left may be less than that. }
+  FRetryPending := '';
+  if (AJob.Kind = rkSubmoduleUpdate) and (AJob.Pending <> '') then
+    FRetryPending := AJob.SubmodulePending;
+  FRetryNone := (AJob.Kind = rkSubmoduleUpdate) and (AJob.Pending <> '') and
+    (AJob.SubmodulePending = '');
   FNoticeCommit := False;
   FStatus.ShowMessage(Title, stBad, StatusErrorSeconds);
   FNotice.DetailFont.Assign(Edit.Font);
@@ -673,6 +1065,11 @@ begin
   { The hook said no: the same push again without it. }
   if AHookFailed then
     FNotice.SetButtons([Again, rsCopyOutput, rsPushNoVerifyAction])
+  else if FRetryNone then
+  begin
+    FNotice.SetButtons([rsCopyOutput]);
+    StatusNote(rsSubNothingSafe);
+  end
   else
     FNotice.SetButtons([Again, rsCopyOutput]);
 end;
@@ -685,6 +1082,9 @@ begin
     StopPush;
     Exit;
   end;
+  { Without Again. }
+  if FRetryNone and (AIndex >= 0) then
+    Inc(AIndex);
   case AIndex of
     0:
       begin
@@ -711,10 +1111,29 @@ begin
           AddSubmoduleAsk(FRetryArg, FRetryPath, FRetryBranch)
         else if FRetryKind = rkFetchPull then
           StartPullFetch(StrToIntDef(FRetryArg, 0), FRetryRemote, FRetryBranch)
+        { An update of them with all in them, which looks first whether it
+          would take the user from a commit: one may have been made since
+          it failed. The rest of a pull's is looked at as it is done. }
+        else if (FRetryKind = rkSubmoduleUpdate) and (FRetryPending = '') then
+          UpdateSubmodulesAsk(FRetryArg)
         else if FRetryKind = rkLfsFetch then
           StartLfsDownload(FRetryArg, FRetryRefs)
+        { Another branch checked out since: what was left of the pull
+          is of the one before, and a pull of this one, with what it
+          does to its submodules, is the user's to say. }
+        else if (FRetryKind = rkPull) and (FRetryCheckout <> CheckoutName) then
+        begin
+          if AskPullOther(FRetryCheckout) then
+            StartRemote(rkPull, FRetryMode, '', FRetryRemote, FRetryNoVerify, '');
+        end
         else
-          StartRemote(FRetryKind, FRetryMode, FRetryArg, FRetryRemote, FRetryNoVerify);
+        begin
+          { What was done before it failed is not done again. }
+          if FRetryPending <> '' then
+            FRetryArg := PendingSubmodules(FRetryPending);
+          StartRemote(FRetryKind, FRetryMode, FRetryArg, FRetryRemote, FRetryNoVerify,
+            FRetryPending);
+        end;
       end;
     1:
       begin
@@ -733,14 +1152,26 @@ end;
 
 { A fetch (the background one, or one the user started) is given up,
   its git ended, as nothing is lost with it; any other job goes on
-  without a handler when the repository changes, and quitting waits for
-  it, as a pull stopped halfway would leave a mess; a push is waited for
+  without a handler when the repository changes, but for what a pull or
+  an update leaves of the submodules (LeftRemoteJobDone), and quitting
+  waits for it, as a pull stopped halfway would leave a mess; a push is waited for
   until it has been silent for a minute (TGittanRemoteJob.Leave). }
 procedure TRepoFrame.StopRemoteJob(AWait: boolean);
 var
   Job: TGittanRemoteJob;
+  i: integer;
 begin
+  { The frame goes: nothing keeps what those left before leave. }
+  if AWait then
+    for i := FLeftRemoteJobs.Count - 1 downto 0 do
+    begin
+      Job := TGittanRemoteJob(FLeftRemoteJobs[i]);
+      Job.OnDone := nil;
+      FBlameZombies.Add(Job);
+      FLeftRemoteJobs.Delete(i);
+    end;
   FPendingRemote := False;
+  FPendingSubQueued := False;
   StopLfsLocks;
   { The Git LFS check reads only, and is dropped rather than waited for. }
   if FLfsCheckJob <> nil then
@@ -762,6 +1193,7 @@ begin
   FPushSilent := False;
   FPushStop := False;
   FNotice.Close;
+  EndDockProgress(False);
   FAfterFetchRef := '';
   if FRemoteJob.Abortable then
   begin
@@ -777,6 +1209,12 @@ begin
     Job.Leave(AWait, FNoticeHook);
     Job.OnDone := nil;
     Job.OnOutput := nil;
+    if not AWait and (Job.Kind in [rkPull, rkSubmoduleUpdate]) then
+    begin
+      Job.OnDone := @LeftRemoteJobDone;
+      FLeftRemoteJobs.Add(Job);
+      Exit;
+    end;
     { git may wait for a password nobody can give while this waits: the
       questions are given up until it ends. }
     if AWait then
@@ -958,8 +1396,11 @@ var
   Wait: integer;
 begin
   { Not between two commits of Commit All either, as no fetch of the
-    user's starts then: the timer tries again after it. }
-  if (FRepo.Root = '') or (FAutoFetchJob <> nil) or (FRemoteJob <> nil) or FComposing then
+    user's starts then: the timer tries again after it. Nor before an
+    update of submodules that waited for the last one has run: what is
+    asked for during this one would take its place. }
+  if (FRepo.Root = '') or (FAutoFetchJob <> nil) or (FRemoteJob <> nil) or FComposing or
+    FPendingSubQueued then
     Exit;
   if not AForce then
   begin
@@ -1021,14 +1462,19 @@ end;
   the branch; for a detached HEAD #1 and its short id in place of the
   branch, so a branch named as that id is another checkout. }
 function TRepoFrame.CheckoutId: string;
+begin
+  Result := FRepo.Root + #0 + CheckoutName;
+end;
+
+{ The branch checked out, or #1 and the commit's short id for none, as
+  TGittanRemoteJob.Checkout has it. }
+function TRepoFrame.CheckoutName: string;
 var
   Detached: boolean;
-  Head: string;
 begin
-  Head := FRepo.Branch(Detached);
+  Result := FRepo.Branch(Detached);
   if Detached then
-    Head := #1 + Head;
-  Result := FRepo.Root + #0 + Head;
+    Result := #1 + Result;
 end;
 
 { The fetch, pull or push asked for while the background fetch ran. }
@@ -1048,9 +1494,40 @@ begin
   end;
   if FPendingKind = rkFetchPull then
     StartPullFetch(StrToIntDef(FPendingArg, 0), FPendingRemoteName, FPendingBranch)
+  { Its question may have to be asked again, which cannot be done from
+    the end of a job's thread. }
+  else if (FPendingKind = rkSubmoduleUpdate) and (FPendingSubmodules = '') then
+  begin
+    FPendingSubQueued := True;
+    Application.QueueAsyncCall(@RunPendingSubmodules, 0);
+  end
   else
     StartRemote(FPendingKind, FPendingMode, FPendingArg, FPendingRemoteName,
-      FPendingNoVerify);
+      FPendingNoVerify, FPendingSubmodules);
+end;
+
+{ The update of submodules that waited. The user may have committed in
+  one of them since the question, or since there was nothing to ask, so
+  what it would leave is looked at again. }
+procedure TRepoFrame.RunPendingSubmodules(Data: PtrInt);
+begin
+  if not FPendingSubQueued then
+    Exit;
+  FPendingSubQueued := False;
+  if FPendingRemote or (FRepo.Root = '') or
+    (Copy(FPendingHead, 1, Length(FRepo.Root) + 1) <> FRepo.Root + #0) then
+    Exit;
+  { A job started before it got here: it waits for that one's end, which
+    runs it as the fetch's end would have (RemoteJobDone, CommitJobDone,
+    ComposeEnd). }
+  if not CanSubmoduleAction then
+  begin
+    FPendingRemote := True;
+    Exit;
+  end;
+  UpdateSubmodulesAsk(FPendingArg, FSubAsked);
+  if not SubmoduleUpdateTaken(FPendingArg) then
+    OfferCatchUpAgain;
 end;
 
 { The file's versions ARefs (an empty one for the work tree) from Git

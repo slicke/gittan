@@ -64,11 +64,14 @@ type
 
   {** A part of a note's text as laid out (CommentParts): LazInk's
     markup, how deep in <details> blocks it is, the part it is when it
-    is the summary of one (-1 for text), and its top and height below
+    is the summary of one (-1 for text) and whether that is Open, what
+    it is quoted as, and its top and height below
     the top of the text. }
   TGittanSummaryNoteRow = record
     Markup: string;
     Depth, Detail, Top, Height: integer;
+    Open: boolean;
+    Quote: TGittanQuoteKind;
   end;
 
   {** A note of the conversation as laid out: the parts of its text
@@ -97,12 +100,16 @@ type
     { A pill after a row's file name, '' for none, such as Resolve on a
       conflicted file; FActionRects are where they were last painted,
       FActionHot the row whose pill is under the mouse, -1 for none. }
-    FRowActions: array of string;
+    FRowActions, FRowActionHints: array of string;
+    { Rows that are no change of the user's, as a submodule a pull left
+      behind: left out of the header's totals and counted apart. }
+    FRowBehind: array of boolean;
     FActionRects: array of TRect;
     FActionHot: integer;
     FOnRowAction: TGittanSelectFileEvent;
     FHot: integer;
-    FBack, FText, FDim, FHover, FSelectedBack, FAdded, FDeleted, FLine, FLink: TColor;
+    FBack, FText, FDim, FHover, FSelectedBack, FAdded, FDeleted, FLine, FLink,
+    FWarn: TColor;
     FNotesTitle: string;
     FNotes: TGittanPullNotes;
     { The first of them that is shown. }
@@ -270,6 +277,8 @@ type
     procedure SetLinkHot(AValue: integer);
     function LinkAt(X, Y: integer): integer;
     function NoteInkOptions: THTMLOptions;
+    function QuoteColor(AQuote: TGittanQuoteKind): TColor;
+    function ToneSeverity(const AMarkup: string): string;
     function TextLinkAt(X, Y: integer): string;
     function NoteDetailsKey(ANote, ADetail: integer): string;
     function NoteDetailsAt(X, Y: integer): string;
@@ -303,6 +312,8 @@ type
     function CentersClean: boolean;
     function CleanText: string;
     function HeaderBlockHeight(ACanvas: TCanvas): integer;
+    {** Whether row AIndex is marked behind (FRowBehind). }
+    function RowBehind(AIndex: integer): boolean;
     function CenterBlockHeight(ACanvas: TCanvas): integer;
     procedure DrawCheck(X, Y, ASize: integer);
     procedure PaintCleanHeader(Y: integer);
@@ -330,10 +341,14 @@ type
       show in place of a row's counts and bar, such as the commits a
       submodule moved between; empty for the counts. AActions holds a
       pill to show after a row's file name, '' for none; a click on it
-      raises OnRowAction. }
+      raises OnRowAction. AActionHints holds the tooltip of each pill,
+      '' for none. ABehind marks the rows that are no change of the
+      user's, as a submodule a pull left behind: the header counts them
+      as behind, not in the changed files and their lines. }
     procedure SetRepository(const AName, ABranch, ABase: string;
       const AStats: TGittanFileStats; const AIcons: array of integer;
-      const ATexts, AActions: array of string);
+      const ATexts, AActions, AActionHints: array of string;
+      const ABehind: array of boolean);
     {** Sets the palette: the background, the text, the dim text for paths
       and counts, the hovered row, the selected row, the added and deleted
       colors, and the line color for the divider and the empty part of a
@@ -349,6 +364,10 @@ type
     {** Shows ANotes, the conversation of a pull request, under the
       heading ATitle; no notes shows none. }
     procedure SetNotes(const ATitle: string; const ANotes: TGittanPullNotes);
+    {** Makes the notes' markup again, as the files their paths link to
+      (OnFileExists) may have come or gone; the layouts of the text stay
+      in their cache. }
+    procedure RelinkNotes;
     {** Counts APulls, the open pull requests waiting for the user's
       review, in a row under the conversation; nil shows none. }
     procedure SetReviewPulls(const APulls: TGittanPullRequests);
@@ -386,6 +405,8 @@ type
       const APaths: TStringArray = nil);
     {** The color of the notes' links. }
     property LinkColor: TColor read FLink write FLink;
+    {** What warns: a major finding, an alert. Set before SetColors. }
+    property WarnColor: TColor read FWarn write FWarn;
     {** The image list the file badges come from. }
     property Images: TCustomImageList read FImages write FImages;
     {** The path of the file whose row is marked: the one the editor last
@@ -468,6 +489,7 @@ uses
 resourcestring
   rsCardNote = 'Note';
   rsOneFile = '1 changed file';
+  rsBehindCount = '%d behind';
   rsManyFiles = '%d changed files';
   rsMoreFiles = '%d more in the file tree';
   rsClean = 'Working tree clean';
@@ -495,6 +517,11 @@ resourcestring
   rsNoteDismissed = 'review dismissed';
   rsNotesEarlier = '%d earlier on %s';
   rsNoteLink = '%s ↗';
+  rsAlertNote = 'Note';
+  rsAlertTip = 'Tip';
+  rsAlertImportant = 'Important';
+  rsAlertWarning = 'Warning';
+  rsAlertCaution = 'Caution';
   rsNoteMore = 'Show more';
   rsNoteLess = 'Show less';
   rsReviewOne = '1 pull request needs your review';
@@ -548,7 +575,22 @@ const
   NoteStripe = 3;
   { How far the text in a <details> block is indented, per level. }
   NoteIndent = 14;
+  { A note's card in the conversation: room inside it, its corners, the
+    bar of a quote or of a review's outcome, and between the author's
+    tile and the name, which the text stands under. }
+  TalkPadX = 14;
+  TalkPadY = 12;
+  TalkRadius = 10;
+  TalkBar = 3;
+  TalkTileGap = 10;
+  { Between the parts of its text. }
+  TalkPartGap = 6;
+  { More of it around a quote, and before the text after a <details>
+    block. }
+  TalkBlockGap = 12;
   NoteMaxLines = 12;
+  { The room between a note's text and its Show more or Show less. }
+  NoteMoreGap = 8;
   { The most lines a commit's subject takes in its card. }
   SubjectMaxLines = 3;
 
@@ -571,6 +613,7 @@ begin
   FNotesWidth := -1;
   FCardWidth := -1;
   FLink := clHighlight;
+  FWarn := clOlive;
   FMeasure := TBitmap.Create;
   FInk := THTMLLayoutCache.Create;
   FNotesOpen := TStringList.Create;
@@ -591,7 +634,8 @@ end;
 
 procedure TGittanSummary.SetRepository(const AName, ABranch, ABase: string;
   const AStats: TGittanFileStats; const AIcons: array of integer;
-  const ATexts, AActions: array of string);
+  const ATexts, AActions, AActionHints: array of string;
+  const ABehind: array of boolean);
 var
   i: integer;
 begin
@@ -601,8 +645,18 @@ begin
   SetLength(FRowActions, Length(AActions));
   for i := 0 to High(AActions) do
     FRowActions[i] := AActions[i];
+  SetLength(FRowActionHints, Length(AActionHints));
+  for i := 0 to High(AActionHints) do
+    FRowActionHints[i] := AActionHints[i];
+  SetLength(FRowBehind, Length(ABehind));
+  for i := 0 to High(ABehind) do
+    FRowBehind[i] := ABehind[i];
   FActionRects := nil;
   SetLength(FActionRects, Length(AStats));
+  { The pill under the pointer may be gone with its row: its hint goes
+    too, which SetActionHot would leave, the pill being off already. }
+  if (FActionHot >= 0) and not FActionLinkHot then
+    Hint := '';
   FActionHot := -1;
   FRepoName := AName;
   FBranch := ABranch;
@@ -857,6 +911,8 @@ begin
   FAdded := AAdded;
   FDeleted := ADeleted;
   FLine := ALine;
+  { The markup of the notes has colors in it. }
+  FNotesWidth := -1;
   Color := ABack;
   Invalidate;
 end;
@@ -902,6 +958,18 @@ begin
   FNotesWidth := -1;
   FLinkHot := -1;
   FMoreHot := -1;
+  UpdateHeight;
+  Invalidate;
+end;
+
+procedure TGittanSummary.RelinkNotes;
+begin
+  if Length(FNotes) = 0 then
+    Exit;
+  FNoteParts := nil;
+  FNoteMarkup := nil;
+  FNotesWidth := -1;
+  FLinkHot := -1;
   UpdateHeight;
   Invalidate;
 end;
@@ -963,30 +1031,64 @@ begin
   end;
 end;
 
-{ Where the last paint drew part K of ABox's text, past its indent. }
+function AlertTitle(AQuote: TGittanQuoteKind): string;
+begin
+  case AQuote of
+    qkTip: Result := rsAlertTip;
+    qkImportant: Result := rsAlertImportant;
+    qkWarning: Result := rsAlertWarning;
+    qkCaution: Result := rsAlertCaution;
+    else
+      Result := rsAlertNote;
+  end;
+end;
+
+{ AText bold in AColor, as LazInk's markup. }
+function InColor(const AText: string; AColor: TColor): string;
+var
+  C: longint;
+begin
+  C := ColorToRGB(AColor);
+  Result := Format('<font color="#%.2x%.2x%.2x"><b>%s</b></font>', [Red(C), Green(C), Blue(C),
+    AText]);
+end;
+
+{ How far in the text of ARow starts: past the rules of the blocks it is
+  in, and past its chevron or the bar of its quote. }
+function NoteRowIndent(const ARow: TGittanSummaryNoteRow): integer;
+begin
+  Result := ARow.Depth;
+  if (ARow.Detail >= 0) or (ARow.Quote <> qkNone) then
+    Inc(Result);
+  Result := Result * Px(NoteIndent);
+end;
+
+{ Where the last paint drew the text of part K of ABox. }
 function NoteRowRect(const ABox: TGittanSummaryNoteBox; K: integer): TRect;
 begin
   Result := ABox.TextRect;
-  Inc(Result.Left, ABox.Rows[K].Depth * Px(NoteIndent));
+  Inc(Result.Left, NoteRowIndent(ABox.Rows[K]));
   Inc(Result.Top, ABox.Rows[K].Top);
   Result.Bottom := Result.Top + ABox.Rows[K].Height;
 end;
 
 { Lays the notes out at the control's width, when it changed: each
   note's parts (CommentParts) as LazInk lays their Markdown out at that
-  width, a <details> block as its summary after "▸", and after "▾" with
-  the parts in it indented when it is open (FNotesOpen). The text is at
-  most NoteMaxLines lines high with an ellipsis and Show more after,
+  width, a <details> block as its summary after a chevron, with the
+  parts in it indented when it is open (FNotesOpen), and a quote a part
+  of its own beside a bar (SplitQuotes). The text is at
+  most NoteMaxLines lines high, faded out at its end with Show more after,
   unless a block in it is open, since that was asked for, or Show more
   was clicked (NoteDetailsKey with -1 in FNotesOpen), when Show less
   follows it. }
 procedure TGittanSummary.LayoutNotes;
 var
   C: TCanvas;
-  Inner, LineHeight, i, k, At, HideBelow, Room: integer;
+  Inner, LineHeight, TileSize, i, k, At, HideBelow, Room: integer;
   Box: TGittanSummaryNoteBox;
   Parts: TGittanCommentParts;
   Row: TGittanSummaryNoteRow;
+  Defs, Body: string;
   AnyOpen: boolean;
 begin
   if FNotesWidth = Width then
@@ -1000,7 +1102,8 @@ begin
   C := FMeasure.Canvas;
   C.Font := Font;
   LineHeight := C.TextHeight('Xg');
-  Inner := Max(40, Width - 2 * Px(Pad) - 2 * Px(NotePadX) - Px(NoteStripe));
+  TileSize := LineHeight + Px(6);
+  Inner := Max(40, Width - 2 * Px(Pad) - 2 * Px(TalkPadX) - TileSize - Px(TalkTileGap));
   { The section's heading. }
   At := LineHeight + Px(NoteGap);
   if Length(FNoteParts) <> Length(FNotes) then
@@ -1009,15 +1112,30 @@ begin
     SetLength(FNoteMarkup, Length(FNotes));
     for i := 0 to High(FNotes) do
     begin
-      Parts := CommentParts(FNotes[i].Body);
+      Parts := SplitQuotes(CommentParts(FNotes[i].Body));
       FNoteParts[i] := Parts;
       SetLength(FNoteMarkup[i], Length(Parts));
+      { The note's link definitions with each part, wherever they are:
+        before its text, so the note's first of a label goes before one
+        the part has again (in a quote), as the first counts, and none
+        lands in a fence the part leaves open. }
+      Defs := LinkDefinitions(Parts);
+      if Defs <> '' then
+        Defs := Defs + LineEnding;
       for k := 0 to High(Parts) do
-        if (Parts[k].Kind = cpText) and Assigned(FOnFileExists) then
-          FNoteMarkup[i][k] := MarkdownToInk(LinkFilePaths(TameMarkdown(Parts[k].Text), FOnFileExists),
-            [imoInlineHTML, imoNoFootnotes])
+        if Parts[k].Kind <> cpText then
+          FNoteMarkup[i][k] := MarkdownToInk(TameMarkdown(Parts[k].Text), [imoInlineHTML,
+            imoNoFootnotes])
         else
-          FNoteMarkup[i][k] := MarkdownToInk(TameMarkdown(Parts[k].Text), [imoInlineHTML, imoNoFootnotes]);
+        begin
+          Body := Defs + Parts[k].Text;
+          if Assigned(FOnFileExists) then
+            FNoteMarkup[i][k] := MarkdownToInk(LinkFilePaths(TameMarkdown(Body),
+              FOnFileExists), [imoInlineHTML, imoNoFootnotes])
+          else
+            FNoteMarkup[i][k] := MarkdownToInk(TameMarkdown(Body), [imoInlineHTML,
+              imoNoFootnotes]);
+        end;
     end;
   end;
   SetLength(FNoteBoxes, Length(FNotes));
@@ -1035,25 +1153,32 @@ begin
       Row := Default(TGittanSummaryNoteRow);
       Row.Depth := Parts[k].Depth;
       Row.Detail := -1;
+      Row.Quote := Parts[k].Quote;
       Row.Markup := FNoteMarkup[i][k];
+      if Row.Quote > qkPlain then
+        Row.Markup := InColor(AlertTitle(Row.Quote), QuoteColor(Row.Quote)) + '<br>' + Row.Markup;
       if Parts[k].Kind = cpDetails then
       begin
         Row.Detail := k;
         if FNotesOpen.IndexOf(NoteDetailsKey(i, k)) >= 0 then
         begin
-          Row.Markup := '▾ ' + Row.Markup;
+          Row.Open := True;
           AnyOpen := True;
         end
         else
-        begin
-          Row.Markup := '▸ ' + Row.Markup;
           HideBelow := Parts[k].Depth;
-        end;
+        Row.Markup := ToneSeverity(Row.Markup);
       end;
       if Length(Box.Rows) > 0 then
-        Inc(Box.TextHeight, Px(4));
+        if (Row.Quote <> qkNone) or (Box.Rows[High(Box.Rows)].Quote <> qkNone) or
+          (Row.Detail < 0) and (Row.Depth <= Box.Rows[High(Box.Rows)].Depth) and
+          ((Box.Rows[High(Box.Rows)].Detail >= 0) or
+          (Row.Depth < Box.Rows[High(Box.Rows)].Depth)) then
+          Inc(Box.TextHeight, Px(TalkBlockGap))
+        else
+          Inc(Box.TextHeight, Px(TalkPartGap));
       Row.Top := Box.TextHeight;
-      Row.Height := HTMLTextExtentOpt(C, Rect(0, 0, Max(40, Inner - Row.Depth * Px(NoteIndent)),
+      Row.Height := HTMLTextExtentOpt(C, Rect(0, 0, Max(40, Inner - NoteRowIndent(Row)),
         100000), [], Row.Markup, NoteInkOptions, FInk).cy;
       Inc(Box.TextHeight, Row.Height);
       SetLength(Box.Rows, Length(Box.Rows) + 1);
@@ -1067,11 +1192,11 @@ begin
     Box.TextHeight := Min(Box.TextHeight, MaxNotesHeight div 2);
     Box.Top := At;
     { The header line, then the text under a little room. }
-    Box.Height := 2 * Px(NotePadY) + LineHeight;
+    Box.Height := 2 * Px(TalkPadY) + TileSize;
     if Box.TextHeight > 0 then
-      Inc(Box.Height, 4 + Box.TextHeight);
+      Inc(Box.Height, Px(TalkPartGap) + Box.TextHeight);
     if Box.Long then
-      Inc(Box.Height, LineHeight);
+      Inc(Box.Height, Px(NoteMoreGap) + LineHeight);
     FNoteBoxes[i] := Box;
     Inc(At, Box.Height + Px(NoteGap));
   end;
@@ -1130,7 +1255,8 @@ begin
     begin
       for k := 0 to High(FNoteBoxes[i].Rows) do
         if (FNoteBoxes[i].Rows[k].Detail >= 0) and
-          PtInRect(NoteRowRect(FNoteBoxes[i], k), Point(X, Y)) then
+          (Y >= NoteRowRect(FNoteBoxes[i], k).Top) and
+          (Y < NoteRowRect(FNoteBoxes[i], k).Bottom) then
           Exit(NoteDetailsKey(i, FNoteBoxes[i].Rows[k].Detail));
       Exit;
     end;
@@ -1173,22 +1299,58 @@ begin
     end;
 end;
 
-{ The heading, then a card per note: a stripe in the color of the
-  review's outcome, the author in bold, what they did and when, the link
-  to GitHub at the right, and the text under them. Y is advanced past
-  the section. }
+{ The color of the bar beside a quote, and of an alert's title. }
+function TGittanSummary.QuoteColor(AQuote: TGittanQuoteKind): TColor;
+begin
+  case AQuote of
+    qkNote, qkImportant: Result := FLink;
+    qkTip: Result := FAdded;
+    qkWarning: Result := FWarn;
+    qkCaution: Result := FDeleted;
+    else
+      Result := MixColor(FLine, FDim, 0.3);
+  end;
+end;
+
+{ A block's summary that starts with how severe its findings are
+  ("Major · ...", as CodeRabbit's badges say), with that in its color. }
+function TGittanSummary.ToneSeverity(const AMarkup: string): string;
+const
+  Names: array[0..3] of string = ('Critical', 'Major', 'Minor', 'Trivial');
+var
+  Tones: array[0..3] of TColor;
+  i: integer;
+begin
+  Result := AMarkup;
+  Tones[0] := FDeleted;
+  Tones[1] := FWarn;
+  Tones[2] := FLink;
+  Tones[3] := FDim;
+  for i := 0 to High(Names) do
+    if (Copy(AMarkup, 1, Length(Names[i])) = Names[i]) and
+      AnsiStartsStr('·', TrimLeft(Copy(AMarkup, Length(Names[i]) + 1, MaxInt))) then
+      Exit(InColor(Names[i], Tones[i]) + ' ' +
+        TrimLeft(Copy(AMarkup, Length(Names[i]) + 1, MaxInt)));
+end;
+
+{ The heading, then a card per note: a bar in the color of a review's
+  outcome, the author's tile and name, what they did and when, the link
+  to GitHub at the right, and the text under the name. Y is advanced
+  past the section. }
 procedure TGittanSummary.PaintNotes(var Y: integer);
 var
-  i, k, d, X, LineHeight, At: integer;
+  i, k, d, X, LineHeight, TileSize, Mid, Half, At: integer;
   Card, R: TRect;
-  What, Age, Link: string;
+  What, Age, Link, Author: string;
   Tone: TColor;
+  IsBot: boolean;
 begin
   LayoutNotes;
   if Length(FNoteBoxes) = 0 then
     Exit;
   Canvas.Font := Font;
   LineHeight := Canvas.TextHeight('Xg');
+  TileSize := LineHeight + Px(6);
   Canvas.Brush.Style := bsClear;
   Canvas.Font.Style := [fsBold];
   Canvas.Font.Color := FDim;
@@ -1228,22 +1390,29 @@ begin
     Canvas.Pen.Color := FLine;
     Canvas.Brush.Style := bsSolid;
     Canvas.Brush.Color := FSelectedBack;
-    Canvas.RoundRect(Card, Px(8), Px(8));
-    Canvas.Pen.Style := psClear;
-    Canvas.Brush.Color := Tone;
-    Canvas.RoundRect(Card.Left, Card.Top, Card.Left + 2 * Px(NoteStripe), Card.Bottom, Px(4), Px(4));
-    Canvas.Brush.Color := FSelectedBack;
-    Canvas.FillRect(Card.Left + Px(NoteStripe), Card.Top + 1, Card.Left + 2 * Px(NoteStripe),
-      Card.Bottom - 1);
-    Canvas.Pen.Style := psSolid;
-    Canvas.Brush.Style := bsClear;
+    Canvas.RoundRect(Card, 2 * Px(TalkRadius), 2 * Px(TalkRadius));
+    { A comment has no outcome, and no bar. }
+    if FNotes[i].Kind in [pnApproved, pnChangesRequested] then
+    begin
+      Canvas.Pen.Style := psClear;
+      Canvas.Brush.Color := Tone;
+      Canvas.RoundRect(Card.Left + Px(4), Card.Top + Px(TalkRadius), Card.Left + Px(4) +
+        Px(TalkBar) + 1, Card.Bottom - Px(TalkRadius) + 1, Px(TalkBar), Px(TalkBar));
+      Canvas.Pen.Style := psSolid;
+    end;
 
-    X := Card.Left + Px(NoteStripe) + Px(NotePadX);
-    At := Card.Top + Px(NotePadY);
+    X := Card.Left + Px(TalkPadX);
+    At := Card.Top + Px(TalkPadY);
+    Author := AuthorName(FNotes[i].Author, IsBot);
+    SmoothTile(Canvas, X, At, TileSize, AuthorInitial(Author),
+      AuthorTileColors[AuthorColorIndex(Author, Length(AuthorTileColors))], GetCanvasScaleFactor);
+    Inc(X, TileSize + Px(TalkTileGap));
+    Inc(At, (TileSize - LineHeight) div 2);
+    Canvas.Brush.Style := bsClear;
     Canvas.Font.Style := [fsBold];
     Canvas.Font.Color := FText;
-    Canvas.TextOut(X, At, FNotes[i].Author);
-    Inc(X, Canvas.TextWidth(FNotes[i].Author) + Px(Gap) div 2);
+    Canvas.TextOut(X, At, Author);
+    Inc(X, Canvas.TextWidth(Author) + Px(Gap) div 2);
     Canvas.Font.Style := [];
     if FNotes[i].Kind in [pnApproved, pnChangesRequested] then
       Canvas.Font.Color := Tone
@@ -1261,19 +1430,23 @@ begin
     if FNotes[i].Url <> '' then
     begin
       Link := Format(rsNoteLink, [FForgeName]);
-      FNoteBoxes[i].LinkRect := Rect(Card.Right - Px(NotePadX) - Canvas.TextWidth(Link),
-        At, Card.Right - Px(NotePadX), At + LineHeight);
-      Canvas.Font.Color := FLink;
+      FNoteBoxes[i].LinkRect := Rect(Card.Right - Px(TalkPadX) - Canvas.TextWidth(Link),
+        At, Card.Right - Px(TalkPadX), At + LineHeight);
+      { Dim until the mouse is on it, as every card has one. }
+      Canvas.Font.Color := FDim;
       if i = FLinkHot then
+      begin
+        Canvas.Font.Color := FLink;
         Canvas.Font.Style := [fsUnderline];
+      end;
       Canvas.TextOut(FNoteBoxes[i].LinkRect.Left, At, Link);
       Canvas.Font.Style := [];
     end;
 
-    Inc(At, LineHeight + 4);
+    At := Card.Top + Px(TalkPadY) + TileSize + Px(TalkPartGap);
     Canvas.Font.Color := FText;
-    X := Card.Left + Px(NoteStripe) + Px(NotePadX);
-    FNoteBoxes[i].TextRect := Rect(X, At, Card.Right - Px(NotePadX), At + FNoteBoxes[i].TextHeight);
+    X := Card.Left + Px(TalkPadX) + TileSize + Px(TalkTileGap);
+    FNoteBoxes[i].TextRect := Rect(X, At, Card.Right - Px(TalkPadX), At + FNoteBoxes[i].TextHeight);
     if FNoteBoxes[i].TextHeight > 0 then
     begin
       { Not through Clipping and ClipRect: on GTK 3 they reset cairo's
@@ -1291,6 +1464,27 @@ begin
           for d := 1 to FNoteBoxes[i].Rows[k].Depth do
             Canvas.Line(X + (d - 1) * Px(NoteIndent) + Px(4), R.Top,
               X + (d - 1) * Px(NoteIndent) + Px(4), R.Bottom);
+          d := X + FNoteBoxes[i].Rows[k].Depth * Px(NoteIndent);
+          if FNoteBoxes[i].Rows[k].Quote <> qkNone then
+          begin
+            Canvas.Brush.Style := bsSolid;
+            Canvas.Brush.Color := QuoteColor(FNoteBoxes[i].Rows[k].Quote);
+            Canvas.FillRect(d, R.Top, d + Px(TalkBar), R.Bottom);
+          end;
+          if FNoteBoxes[i].Rows[k].Detail >= 0 then
+          begin
+            { A chevron beside the first line: right while folded, down
+              while open. }
+            Canvas.Pen.Color := FDim;
+            Half := Px(4);
+            Mid := R.Top + LineHeight div 2;
+            if FNoteBoxes[i].Rows[k].Open then
+              Canvas.Polyline([Point(d, Mid - Half div 2), Point(d + Half, Mid - Half div 2 + Half),
+                Point(d + 2 * Half, Mid - Half div 2)])
+            else
+              Canvas.Polyline([Point(d + Half div 2, Mid - Half), Point(d + Half div 2 + Half, Mid),
+                Point(d + Half div 2, Mid + Half)]);
+          end;
           Canvas.Font := Font;
           if FNoteBoxes[i].Rows[k].Detail >= 0 then
             Canvas.Font.Color := FDim
@@ -1308,12 +1502,14 @@ begin
     FNoteBoxes[i].MoreRect := Rect(0, 0, 0, 0);
     if FNoteBoxes[i].Long then
     begin
-      At := FNoteBoxes[i].TextRect.Bottom;
+      At := FNoteBoxes[i].TextRect.Bottom + Px(NoteMoreGap);
       if FNoteBoxes[i].Cut then
       begin
-        Canvas.Font.Color := FDim;
-        Canvas.TextOut(X, At, '… ');
-        Inc(X, Canvas.TextWidth('… '));
+        { It ends where it may be in the middle of a line. }
+        R := FNoteBoxes[i].TextRect;
+        R.Top := Max(R.Top, R.Bottom - 2 * LineHeight);
+        SmoothFade(Canvas, R, FSelectedBack, GetCanvasScaleFactor);
+        Canvas.Brush.Style := bsClear;
         Link := rsNoteMore;
       end
       else
@@ -1954,6 +2150,9 @@ begin
   FActionLinkHot := AValue;
   if AValue then
     Hint := FActionHint
+  { Left for a row's pill in the same move: its hint stays. }
+  else if (FActionHot >= 0) and (FActionHot <= High(FRowActionHints)) then
+    Hint := FRowActionHints[FActionHot]
   else
     Hint := '';
   UpdateCursor;
@@ -2041,6 +2240,10 @@ begin
   if FActionHot = AValue then
     Exit;
   FActionHot := AValue;
+  if (AValue >= 0) and (AValue <= High(FRowActionHints)) then
+    Hint := FRowActionHints[AValue]
+  else if not FActionLinkHot then
+    Hint := '';
   Invalidate;
 end;
 
@@ -2057,7 +2260,7 @@ end;
   divider below. Y is advanced past the header. }
 procedure TGittanSummary.PaintHeader(var Y: integer);
 var
-  X, TitleHeight, BodyHeight, TextY, IconW, Added, Deleted, i: integer;
+  X, TitleHeight, BodyHeight, TextY, IconW, Added, Deleted, Mine, i: integer;
   Heading: string;
 begin
   Canvas.Brush.Style := bsClear;
@@ -2146,21 +2349,27 @@ begin
 
   Added := 0;
   Deleted := 0;
+  Mine := 0;
   for i := 0 to High(FStats) do
-  begin
-    Inc(Added, FStats[i].Added);
-    Inc(Deleted, FStats[i].Deleted);
-  end;
+    if not RowBehind(i) then
+    begin
+      Inc(Mine);
+      Inc(Added, FStats[i].Added);
+      Inc(Deleted, FStats[i].Deleted);
+    end;
   X := Px(Pad);
   FTotalsRect := Rect(0, 0, 0, 0);
   if (Length(FStats) = 0) and not CentersClean then
     PaintCleanHeader(Y);
-  if Length(FStats) > 0 then
+  { Only rows that are behind: the dim count of them alone. }
+  if (Length(FStats) > 0) and (Mine = 0) then
+    PaintKinds(Y, X, Width - Px(Pad));
+  if Mine > 0 then
   begin
-    if Length(FStats) = 1 then
+    if Mine = 1 then
       Heading := rsOneFile
     else
-      Heading := Format(rsManyFiles, [Length(FStats)]);
+      Heading := Format(rsManyFiles, [Mine]);
     { The totals are a chip while a click drops what the change is made
       of, filled under the mouse as the branch chip is. }
     if Assigned(FOnTotalsClick) then
@@ -2226,13 +2435,17 @@ procedure TGittanSummary.PaintKinds(Y, ALeft, ARight: integer);
 var
   Counts: array[TGittanChangeKind] of integer;
   Kind: TGittanChangeKind;
-  i, X, BodyHeight, Total: integer;
+  i, X, BodyHeight, Total, Behind: integer;
   KindText: string;
 begin
   for Kind := Low(Kind) to High(Kind) do
     Counts[Kind] := 0;
+  Behind := 0;
   for i := 0 to High(FStats) do
-    Inc(Counts[FStats[i].Kind]);
+    if RowBehind(i) then
+      Inc(Behind)
+    else
+      Inc(Counts[FStats[i].Kind]);
   Canvas.Font.Color := FDim;
   BodyHeight := Canvas.TextHeight('Xg');
   Total := 0;
@@ -2240,6 +2453,9 @@ begin
     if Counts[Kind] > 0 then
       Inc(Total, Px(DotSize) + Px(Gap) div 2 + Canvas.TextWidth(Format(KindCount[Kind],
         [Counts[Kind]])) + Px(Gap));
+  if Behind > 0 then
+    Inc(Total, Px(DotSize) + Px(Gap) div 2 + Canvas.TextWidth(Format(rsBehindCount,
+      [Behind])) + Px(Gap));
   Dec(Total, Px(Gap));
   if (Total <= 0) or (ALeft + Total > ARight) then
     Exit;
@@ -2259,6 +2475,24 @@ begin
       Canvas.TextOut(X, Y, KindText);
       Inc(X, Canvas.TextWidth(KindText) + Px(Gap));
     end;
+  { The behind ones last, with a dim dot: nothing the user changed. }
+  if Behind > 0 then
+  begin
+    Canvas.Pen.Style := psClear;
+    Canvas.Brush.Style := bsSolid;
+    Canvas.Brush.Color := FDim;
+    Canvas.Ellipse(X, Y + (BodyHeight - Px(DotSize)) div 2, X + Px(DotSize),
+      Y + (BodyHeight + Px(DotSize)) div 2);
+    Canvas.Pen.Style := psSolid;
+    Canvas.Brush.Style := bsClear;
+    Inc(X, Px(DotSize) + Px(Gap) div 2);
+    Canvas.TextOut(X, Y, Format(rsBehindCount, [Behind]));
+  end;
+end;
+
+function TGittanSummary.RowBehind(AIndex: integer): boolean;
+begin
+  Result := (AIndex <= High(FRowBehind)) and FRowBehind[AIndex];
 end;
 
 { The bars of the rows share the width: a sixth of it, within bounds. }

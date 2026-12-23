@@ -17,11 +17,24 @@
 - VoiceOver on macOS reads the Commit and Compose buttons as buttons, with their caption and what their tooltip says, and presses them. Before, they and the rest of the window were hidden from it below the window itself.
 - A syntax theme of Gittan's own under View > Syntax Theme and in the settings: Gittan, in the colors of the new icon, with red and green left to the diff.
 
+- On macOS the Dock shows how far a fetch, pull, push or clone has come, with a bar along the bottom of Gittan's icon, while it runs, also with Gittan in the background or its notice closed. When several repositories transfer at once it shows the one that has come least far. On Windows the taskbar button shows the same.
+- When a fetch, pull, push or clone that showed its notice ends while Gittan is in the background, the system says so in a notification, with the reason when it failed. macOS asks once whether Gittan may; on Windows the taskbar button flashes as well.
+- Extensions can read and write files outside the repositories with the new `fs` permission and `Gittan.fs`, but only in the files and folders their `@paths` names; a path marked `(read)` may only be read, and what is in a `.git` folder is written only when a path names it. Gittan lists those paths when it asks you for the permission, follows symbolic links before it checks a path, and shows the paths on the Extensions page of the settings. `Gittan.fs` is not available on Haiku and FreeBSD.
+- A message from an extension in the banner has the extension's puzzle piece in place of the round icon, so it does not pass for one of Gittan's own, and a note from `Gittan.ui.notify` starts with the extension's name.
+- The count of older messages in the banner, "+2", is a button: it lists them under the message in view, where a click shows one, its cross closes it, and Close All closes them all.
+- A file in UTF-16 or UTF-32, which git calls binary, is shown as a text diff in the change view, with its encoding in the header. For any other binary file the header has Show as Text, which shows it as UTF-8 text with stray NULs and other control characters drawn as symbols (␀); Show as Binary goes back. Such a file cannot be edited or discarded block by block from there.
+- When an extension uses something its permissions do not cover, such as `Gittan.fs` without `fs`, Gittan says so as it loads it and on the Extensions page, and the error when such a call fails says which permission is missing. An unhandled error in an extension's promise names the extension, and an extension's errors at the start are no longer lost when the repository opens.
+
 ### Changed
 
+- A pull updates the submodules it moves, those that were at the commit the repository recorded for them, and checks out those it adds, so they no longer show as changed after it. A submodule you moved yourself stays where it is.
+- A submodule that a pull or checkout in a terminal left at an older commit than the one recorded shows with a plain folder icon as "3 commits behind the recorded commit" with a Catch Up button (Catch Up All in a banner when there are several). The summary's header counts it as behind rather than changed, and it is not ticked to commit, since committing it would move it back.
+- Asking the agent which files hold something moved from the filter field over the file tree to the Search tab of the panel under the editor: the sparkle is in its field, Cmd+Return (Ctrl+Return elsewhere) asks too, and AI > Ask Which Files... opens it. The files it names are listed there with its reason for each, and stay until you search again, where before they dropped from the filter field and closed at the first click outside. The filter field only filters the files now.
 - The Project page of a Lazarus project says which packages are behind their remote, and how many commits each one moved since the last tag; a click on a move lists those commits on the submodule's page. The title, version and units are on one line, a column with nothing in it is not shown, and the changes and buttons, for every kind of project, stand beside their row rather than at the window's right edge.
 - The Project page of a Lazarus project says when the program was last built and how large it is, and lists the packages in the repository that the required ones need in turn.
 - Back from a submodule's page returns to the page it was opened from.
+- The Submodules section in the sidebar is easier to read: the folder all submodules are in is left out of the rows, and what the remote has that you lack stands in a pill at the right edge. The tooltip has the whole path.
+- The cards of a pull request's conversation on Home are easier to read: each starts with its author's tile, a quote or a note has one bar in its color beside it, and what a review bot folds away shows how severe it is in color. Only an approval or a request for changes has a colored edge.
 - Fetch in the list under the status bar's "Up to date" says when the remote was last checked, and comes first when there is nothing to pull or push.
 - The tiles on the Repository page say what is going on: the commits of the last week, how many branches are merged into the default branch, the newest tag's age, the lines in all files, and, in amber, how many submodules are behind their remote. A tile that can be clicked has a chevron in its corner. The date of the first commit and the size of the objects moved up beside the path, and a repository with one author no longer shows a bar of 100 % for them.
 - The composition on the Repository page is one bar split between code, tests, documentation and configuration, with their files, lines and shares close together under it. In a wide window the remotes and the contributors are beside it instead of under it.
@@ -49,6 +62,7 @@
 - The line numbers of the change view have the same margins as the file view's. The editor draws them itself now, through an event that Gittan added to ATSynEdit (`OnCalcLineNumber`). ATSynEdit also has Gittan's fix for a text that showed cut off after another one, and two options of Gittan's that keep a line's strip and number, and the lines down a block of code, off the review comments under it, so Gittan no longer works around any of them (ATSynEdit updated).
 - View > Refresh (Cmd+R on macOS, Ctrl+R elsewhere) also fetches from the remote in the background, so the counts of commits to pull and push are right at once. Before, it showed only what the last fetch knew, up to ten minutes old.
 - A new icon and wordmark: a reindeer whose antlers are git's branch sign, in place of the window with a red and a green line. The dialogs and the welcome view show it too. On macOS its amber tile has a gradient, lighter at the top.
+- In a Dockerfile the shell code after `RUN`, `CMD` and `ENTRYPOINT` is colored as shell, `HEALTHCHECK`, `SHELL` and `STOPSIGNAL` as instructions, and a comment needs no space after its `#`.
 
 ### Fixed
 
@@ -58,6 +72,7 @@
 - The editor's zoom is kept for the next start. A zoom applies to every tab, so a tab left at another zoom no longer puts that one back when Gittan closes.
 - The output of a hook shows hidden text, double underline and overline as a terminal does, and a color for the underline no longer turns the text after it dim, italic or underlined.
 - In the Markdown preview a long word breaks inside a table cell where it would run out of it, and a highlighted row no longer covers text that reaches into the next cell. Bold or italic text with code inside it shows as written in the rich editor, not as Markdown source (LazInk updated).
+- The Markdown preview shows GIFs it could not read before, those with a full code table or colors past their palette, and a big moving one no longer holds up the window.
 
 ## 1.1 (build-149, 2026-12-01)
 

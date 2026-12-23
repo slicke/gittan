@@ -218,6 +218,7 @@ begin
     FSearchView.OnEdited := @SearchEdited;
     FSearchView.OnOpen := @SearchOpen;
     FSearchView.OnLeave := @SearchLeave;
+    FSearchView.OnAsk := @SearchAskAgent;
     FSearchView.Font.Assign(Edit.Font);
     FSearchView.Font.Size := EditorFontSize(Edit);
     FTermSplitter := TSplitter.Create(Self);
@@ -227,6 +228,7 @@ begin
     FTermSplitter.ResizeStyle := rsUpdate;
     FTermSplitter.MinSize := Px(60);
     ApplyTermTheme;
+    UpdateFindAction;
   end;
   if ATab >= 0 then
     FBottomTab := ATab;
@@ -282,6 +284,16 @@ begin
     ShowBottom(False);
 end;
 
+{ The agent still looking for the text before is given up as a search
+  of it is: its answer would be listed over the hits of this text. }
+procedure TRepoFrame.AbandonFindForText;
+begin
+  if FFindJob = nil then
+    Exit;
+  AbandonFindJob;
+  UpdateFindAction;
+end;
+
 { The Search view wants its text looked for (gittan.reposearch): on a
   thread, the search before given up, git ended with it. An empty text
   only ends one. }
@@ -290,6 +302,7 @@ var
   Options: TGittanSearchOptions;
 begin
   AbandonSearchJob;
+  AbandonFindForText;
   Options := FSearchView.Options;
   if Options.Text = '' then
     Exit;
@@ -308,6 +321,7 @@ end;
 procedure TRepoFrame.SearchEdited(Sender: TObject);
 begin
   AbandonSearchJob;
+  AbandonFindForText;
 end;
 
 procedure TRepoFrame.SearchJobDone(Sender: TObject);
@@ -403,6 +417,12 @@ begin
     if (FEditPath <> '') and Edit.Modified and (ShownRelPath = APath) then
       StatusNote(rsSearchUnsaved, True);
     ShowFileLine(APath, ARow);
+    { An agent's answer without a line is the whole file, and one may
+      name a line the file does not have: ShowFileLine leaves the focus
+      where it was for those. }
+    if AFocus and not Edit.Focused and Edit.Visible and (ShownRelPath = APath) and
+      Edit.CanFocus then
+      Edit.SetFocus;
     { The caret at the match: git counts bytes, the editor UTF-16 units. }
     if (ACol > 1) and Edit.Visible and (ShownRelPath = APath) and (Edit.Carets.Count > 0) then
     begin

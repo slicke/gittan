@@ -30,7 +30,8 @@ type
     following Branch. A pull request fetch fetches the pull request
     numbered Arg from Remote, its head at PullRef (the forge's), with its
     base branch Branch, and gives the ref its head is fetched to in
-    HeadRef. A Git LFS download fetches the object of the path Arg as
+    HeadRef. A push or a force push only keeps the branch it pushes in
+    Branch, for what is said of it when it is done. A Git LFS download fetches the object of the path Arg as
     it is in each of Refs (see TGittanRepo.LfsDownload); a pull of Git
     LFS downloads every file of HEAD (LfsPull), an install sets Git
     LFS up (LfsInstall), and a lock or an unlock locks the file Arg on
@@ -47,9 +48,12 @@ type
     taken it. One left (Leave) is ended once it has been silent for long. }
   TGittanRemoteJob = class(TGittanJob)
   private
-    FRoot, FArg, FRemote, FPath, FBranch, FPullRef: string;
+    FRoot, FArg, FRemote, FPath, FBranch, FPullRef, FPending, FPlanned, FCheckout,
+      FRecorded: string;
     FKind: TGittanRemoteKind;
     FMode: TGittanPullMode;
+    FSubmoduleError, FSubmodulePending, FSubmodulesSkipped, FSubmodulesStale,
+      FSubmodulesNotRedone: string;
     FOk, FDiverged, FRejected, FStale, FUnseen, FSubmodules, FNoVerify, FAsk: boolean;
     FHeadRef: string;
     FRefs: TStringArray;
@@ -116,6 +120,25 @@ type
     {** The branch a submodule add follows, empty for the remote's
       default; set before Start. }
     property Branch: string read FBranch write FBranch;
+    {** For a submodule update that goes on with what a pull left undone,
+      that (TGittanRepo.ResumeSubmodules), Arg the paths it has; set
+      before Start. }
+    property Pending: string read FPending write FPending;
+    {** For any other submodule update, what a pull before it left undone:
+      SubmodulePending is what is left of that after it
+      (TGittanRepo.PendingAfterUpdate). For a pull the same, and only
+      kept, to tell what has come since (MergeLatePending). Set before
+      Start. }
+    property Planned: string read FPlanned write FPlanned;
+    {** For a submodule update the user asked for, what the index recorded
+      when it was looked at for the question
+      (TGittanRepo.RecordedGitlinks); set before Start. }
+    property Recorded: string read FRecorded write FRecorded;
+    {** For a pull, what it is of: the branch checked out, or #1 and the
+      commit's short id for a detached HEAD, as the user saw it when the
+      pull was asked for; set before Start. With another checked out by
+      the time it runs, nothing is pulled. '' for no check. }
+    property Checkout: string read FCheckout write FCheckout;
     {** For a pull request fetch, the ref the remote serves its head at. }
     property PullRef: string read FPullRef write FPullRef;
     {** For a Git LFS download, the commits whose version of Arg is
@@ -140,6 +163,21 @@ type
     property HeadRef: string read FHeadRef;
     {** git's reason, when not Ok. }
     property Error: string read FError;
+    {** For a pull that was done: why the submodules it moved could not be
+      updated after it, '' when they were (TGittanRepo.SubmoduleError). }
+    property SubmoduleError: string read FSubmoduleError;
+    {** Then what is left to do, and what is after a submodule update with
+      Pending that failed (TGittanRepo.SubmodulePending), or one with
+      Planned. }
+    property SubmodulePending: string read FSubmodulePending;
+    {** For a submodule update that was done, and the one after a pull,
+      the ones it left: those git is told not to update, and those what
+      was to be done is out of date for (TGittanRepo.SubmodulesSkipped,
+      SubmodulesStale). }
+    property SubmodulesSkipped: string read FSubmodulesSkipped;
+    property SubmodulesStale: string read FSubmodulesStale;
+    {** TGittanRepo.SubmodulesNotRedone. }
+    property SubmodulesNotRedone: string read FSubmodulesNotRedone;
     {** What git and the hooks it runs have written so far, as a
       terminal would show it (a progress line written over keeps its
       last state), the newest ProgressKeep bytes of it. }
@@ -411,6 +449,11 @@ begin
     Done;
     Exit;
   end;
+  { All of it is left should the repository not open, or the update
+    fail. }
+  FSubmodulePending := FPending;
+  if (FPending = '') and (FKind = rkSubmoduleUpdate) then
+    FSubmodulePending := FPlanned;
   Repo := TGittanRepo.Create;
   try
     Repo.OnOutput := @Output;
@@ -421,14 +464,46 @@ begin
     if Repo.Open(FRoot) then
       case FKind of
         rkFetch: FOk := Repo.Fetch;
-        rkPull: FOk := Repo.Pull(FMode, FDiverged);
-        rkPush: FOk := Repo.Push(FRejected);
+        rkPull:
+          begin
+            FOk := Repo.Pull(FMode, FDiverged, FCheckout);
+            FSubmoduleError := Repo.SubmoduleError;
+            FSubmodulePending := Repo.SubmodulePending;
+            FSubmodulesSkipped := Repo.SubmodulesSkipped;
+            FSubmodulesStale := Repo.SubmodulesStale;
+            FSubmodulesNotRedone := Repo.SubmodulesNotRedone;
+          end;
+        rkPush:
+          begin
+            FOk := Repo.Push(FRejected);
+            FBranch := Repo.PushedBranch;
+          end;
         rkDeleteRemote: FOk := Repo.DeleteRemoteBranch(FArg);
-        rkForcePush: FOk := Repo.ForcePush(FStale, FUnseen);
+        rkForcePush:
+          begin
+            FOk := Repo.ForcePush(FStale, FUnseen);
+            FBranch := Repo.PushedBranch;
+          end;
         rkPushBranch: FOk := Repo.PushBranch(FArg, FRemote);
         rkPushTag: FOk := Repo.PushTag(FRemote, FArg);
         rkDeleteRemoteTag: FOk := Repo.DeleteRemoteTag(FRemote, FArg);
-        rkSubmoduleUpdate: FOk := Repo.UpdateSubmodules(FArg);
+        rkSubmoduleUpdate:
+          begin
+            if FPending <> '' then
+            begin
+              FOk := Repo.ResumeSubmodules(FPending);
+              FSubmodulePending := Repo.SubmodulePending;
+            end
+            else
+            begin
+              FOk := Repo.UpdateSubmodules(FArg, FRecorded);
+              if FOk and (FPlanned <> '') then
+                FSubmodulePending := Repo.PendingAfterUpdate(FPlanned, FArg);
+            end;
+            FSubmodulesSkipped := Repo.SubmodulesSkipped;
+            FSubmodulesStale := Repo.SubmodulesStale;
+            FSubmodulesNotRedone := Repo.SubmodulesNotRedone;
+          end;
         rkSubmoduleAdd: FOk := Repo.AddSubmodule(FArg, FPath, FBranch);
         rkFetchPull: FOk := Repo.FetchPullRequest(FRemote, StrToIntDef(FArg, 0), FPullRef,
             FBranch, FHeadRef);

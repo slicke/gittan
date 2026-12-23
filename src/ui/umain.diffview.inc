@@ -1039,6 +1039,8 @@ end;
   when the panel resizes. }
 procedure TRepoFrame.EditorPanelResize(Sender: TObject);
 begin
+  if FBanner <> nil then
+    FBanner.Refit;
   if FGraph <> nil then
     FGraph.Recenter;
   if FNotice <> nil then

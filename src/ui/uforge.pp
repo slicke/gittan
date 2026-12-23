@@ -1186,6 +1186,8 @@ end;
 
 procedure TForgeView.BoxResize(Sender: TObject);
 begin
+  { How many lines its messages take goes by the width. }
+  FBanner.Refit;
   FPage.FitHeight(FBox.ClientHeight);
   if FBatch.Visible then
     FBatch.FitHeight(FBox.ClientHeight);

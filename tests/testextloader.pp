@@ -11,10 +11,16 @@ interface
 uses
   Classes, SysUtils, fpcunit, testregistry, gittan.ext.engine, gittan.ext.host,
   gittan.ext.loader, gittan.ext.perm, gittan.ext.quickjs, gittan.ext.functions,
+  gittan.ext.promise, gittan.ext.api,
   gittan.settings, testextengine;
 
 type
   TExtLoaderTest = class(TTestCase)
+  private
+    { What the tasks of the extension that throws (late) have under way and
+      wrote, and what the others wrote. Every test's: the engine keeps the
+      first test's tasks by their names. }
+    class var FEntered, FWorking, FWrites, FLateWrites, FDropWaits: longint;
   private
     FHost: TFakeExtHost;
     FDir: string;
@@ -23,10 +29,20 @@ type
     FAskedAgain: boolean;
     procedure Put(const AName, AScript: string);
     procedure EditModule;
+    procedure MoveLink;
     procedure EditModules(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
     procedure SwapFiles(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
     procedure AddSlowTask(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
     procedure ReloadAgain;
+    procedure AddWorkTask(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
+    procedure AddWorkAndApi(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
+    function WorkTask(const ctx: PJSContext; const func: string;
+      const params: JSParameters; out res: JSValueVal): boolean;
+    function LateTask(const ctx: PJSContext; const func: string;
+      const params: JSParameters; out res: JSValueVal): boolean;
+    procedure AwaitEntered;
+    procedure DropWaits;
+    procedure PumpEngine;
     function SlowTask(const ctx: PJSContext; const func: string;
       const params: JSParameters; out res: JSValueVal): boolean;
   protected
@@ -37,24 +53,30 @@ type
     procedure TestTurnedOff;
     procedure TestInvalidManifest;
     procedure TestPermissionAskedAndKept;
+    procedure TestPathsLeadElsewhere;
+    procedure TestPathsMovedWhileAsked;
     procedure TestPermissionDenied;
     procedure TestChangedWhileAsked;
     procedure TestModuleRunsOnlyAsHashed;
     procedure TestReloadPicksUpEdits;
     procedure TestScriptErrorListed;
     procedure TestThrowDropsWhatWasRegistered;
+    procedure TestThrowStartsNoMore;
+    procedure TestThrowEndsItsWork;
+    procedure TestThrowStoresNoMore;
     procedure TestCaseTwinRefused;
     procedure TestCaseTwinWithEqualsRefused;
     procedure TestNameRefused;
     procedure TestRunsWhatWasRead;
     procedure TestQueuedImportRunsWhatWasRead;
     procedure TestNoReloadDuringUnload;
+    procedure TestUnaskedSaid;
   end;
 
 implementation
 
 uses
-  testhelpers;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} testhelpers, gittan.ext.fs;
 
 procedure TExtLoaderTest.SetUp;
 begin
@@ -159,6 +181,193 @@ begin
   Result := True;
 end;
 
+procedure TExtLoaderTest.AddWorkTask(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
+begin
+  AEngine.AddPromise('workTask', @WorkTask, 0, 0, True);
+  AEngine.AddPromise('lateTask', @LateTask, 0, 0, True);
+  AddSlowTask(AEngine, AExt);
+end;
+
+{ One whose write was begun already, and which is under way still as the
+  wait a dropped context starts with is over (DropWaits): nothing can
+  call it back. }
+function TExtLoaderTest.LateTask(const ctx: PJSContext; const func: string;
+  const params: JSParameters; out res: JSValueVal): boolean;
+var
+  GiveUpAt: QWord;
+begin
+  Result := False;
+  res := StringToValueVal('');
+  if not ExtBeginWork then
+    Exit;
+  InterlockedIncrement(FWorking);
+  InterlockedIncrement(FEntered);
+  GiveUpAt := GetTickCount64 + 20000;
+  try
+    while (FDropWaits = 0) and (GetTickCount64 < GiveUpAt) do
+      Sleep(2);
+    InterlockedIncrement(FLateWrites);
+  finally
+    InterlockedDecrement(FWorking);
+    ExtEndWork;
+  end;
+  Result := True;
+end;
+
+{ Holds the script that asks until both its tasks are let in. }
+procedure TExtLoaderTest.AwaitEntered;
+var
+  GiveUpAt: QWord;
+begin
+  GiveUpAt := GetTickCount64 + 8000;
+  while (FEntered < 2) and (GetTickCount64 < GiveUpAt) do
+    Sleep(2);
+end;
+
+{ As Gittan.fs works: let in, then a while before the disk is changed. }
+function TExtLoaderTest.WorkTask(const ctx: PJSContext; const func: string;
+  const params: JSParameters; out res: JSValueVal): boolean;
+begin
+  Result := False;
+  res := StringToValueVal('');
+  if not ExtBeginWork then
+    Exit;
+  try
+    Sleep(200);
+    if not ExtWorkAbandoned then
+      InterlockedIncrement(FWrites);
+  finally
+    ExtEndWork;
+  end;
+  Result := True;
+end;
+
+{ The window's loop, first run by a drop once its wait without it is
+  over. }
+procedure TExtLoaderTest.DropWaits;
+begin
+  InterlockedIncrement(FDropWaits);
+end;
+
+{ Until the last job has answered, however long the ones before it take. }
+procedure TExtLoaderTest.PumpEngine;
+var
+  GiveUpAt: QWord;
+begin
+  GiveUpAt := GetTickCount64 + 20000;
+  repeat
+    TGittanExtEngine.Instance.PumpJobs;
+  until (FHost.Alerts.IndexOf('refused') >= 0) or (FHost.Alerts.IndexOf('began') >= 0) or
+    (GetTickCount64 >= GiveUpAt);
+  DropWaits;
+end;
+
+{ What an extension that threw had queued runs while its work is waited
+  for, and starts nothing more. }
+procedure TExtLoaderTest.TestThrowStartsNoMore;
+begin
+  FWrites := 0;
+  FLateWrites := 0;
+  FEntered := 0;
+  FDropWaits := 0;
+  ExtWatchdogMs := 60000;
+  try
+    { More jobs than the load runs: the last of them comes in the wait. A
+      pump stops at the 64th once 50 ms have gone, so one in 64 takes its
+      time: each a millisecond would be some 15 on Windows, whose clock
+      steps so, and the load would last until lateTask had ended. }
+    Put('b.js', '/* @name Bee */ lateTask(); lateTask(); Gittan.confirm("entered");' +
+      ' for (var i = 0; i < 128; i++) Promise.resolve().then(i % 64 ? function () {} :' +
+      ' function () { var e = Date.now() + 60; while (Date.now() < e); });' +
+      ' Promise.resolve().then(function () { try { workTask(); Gittan.alert("began"); }' +
+      ' catch (e) { Gittan.alert("refused"); } });' +
+      ' throw new Error("late");');
+    FLoader.OnProvision := @AddWorkTask;
+    FHost.OnConfirm := @AwaitEntered;
+    FHost.OnPump := @PumpEngine;
+    FLoader.Load;
+    FHost.OnPump := nil;
+    FHost.OnConfirm := nil;
+    AssertEquals('what it had begun landed', 2, FLateWrites);
+    AssertTrue('it began no more: ' + FHost.Alerts.CommaText,
+      (FHost.Alerts.IndexOf('refused') >= 0) and (FHost.Alerts.IndexOf('began') < 0));
+    AssertEquals('nor wrote', 0, FWrites);
+  finally
+    ExtWatchdogMs := 10000;
+  end;
+end;
+
+procedure TExtLoaderTest.AddWorkAndApi(AEngine: TGittanExtEngine; AExt: PExtContextInfo);
+begin
+  AddWorkTask(AEngine, AExt);
+  RegisterGittanApi(AEngine, AExt, FSettings);
+end;
+
+{ Nor does it store anything, which would outlive it. }
+procedure TExtLoaderTest.TestThrowStoresNoMore;
+begin
+  FWrites := 0;
+  FLateWrites := 0;
+  FEntered := 0;
+  FDropWaits := 0;
+  ExtWatchdogMs := 60000;
+  try
+    Put('b.js', '/* @name Bee */ lateTask(); lateTask(); Gittan.confirm("entered");' +
+      ' for (var i = 0; i < 128; i++) Promise.resolve().then(i % 64 ? function () {} :' +
+      ' function () { var e = Date.now() + 60; while (Date.now() < e); });' +
+      ' Promise.resolve().then(function () { try { Gittan.storage.set("k", "v"); Gittan.alert("began"); }' +
+      ' catch (e) { Gittan.alert("refused"); } });' +
+      ' throw new Error("late");');
+    FLoader.OnProvision := @AddWorkAndApi;
+    FHost.OnConfirm := @AwaitEntered;
+    FHost.OnPump := @PumpEngine;
+    FLoader.Load;
+    AssertTrue('refused: ' + FHost.Alerts.CommaText, FHost.Alerts.IndexOf('refused') >= 0);
+    AssertEquals('nothing stored', '', FSettings.ExtValue('b', 'k'));
+  finally
+    FHost.OnPump := nil;
+    FHost.OnConfirm := nil;
+    ExtWatchdogMs := 10000;
+  end;
+end;
+
+{ What an extension that throws began on the disk changes nothing once it
+  is listed as not loaded, and another extension's goes on. What ends
+  while that is waited for (slowTask) does not call it. }
+procedure TExtLoaderTest.TestThrowEndsItsWork;
+var
+  Inf: TGittanExtInfo;
+  GiveUpAt: QWord;
+begin
+  FWrites := 0;
+  FLateWrites := 0;
+  FEntered := 0;
+  FDropWaits := 0;
+  Put('a.js', '/* @name Ay */ workTask();');
+  Put('b.js', '/* @name Bee */ var goOn = function () { Gittan.alert("went on"); };' +
+    ' slowTask().then(goOn, goOn); lateTask().then(goOn, goOn); lateTask().then(goOn, goOn);' +
+    ' Gittan.confirm("entered");' +
+    ' throw new Error("late");');
+  FLoader.OnProvision := @AddWorkTask;
+  FHost.OnConfirm := @AwaitEntered;
+  FHost.OnPump := @DropWaits;
+  FLoader.Load;
+  FHost.OnPump := nil;
+  FHost.OnConfirm := nil;
+  AssertTrue('both were under way as it was dropped', FDropWaits > 0);
+  AssertEquals('both were let in', 2, FEntered);
+  AssertEquals('none of it under way once it is listed', 0, FWorking);
+  AssertEquals('what it had begun landed before that', 2, FLateWrites);
+  AssertEquals('it did not go on', -1, FHost.Alerts.IndexOf('went on'));
+  AssertTrue(FLoader.FindInfo('b', Inf));
+  AssertFalse('not loaded', Inf.Loaded);
+  GiveUpAt := GetTickCount64 + 10000;
+  while (ActiveAsyncTaskCount > 0) and (GetTickCount64 < GiveUpAt) do
+    CheckSynchronize(10);
+  AssertEquals('all ended', 0, ActiveAsyncTaskCount);
+  AssertEquals('the one that loaded alone wrote', 1, FWrites);
+end;
+
 procedure TExtLoaderTest.ReloadAgain;
 begin
   FAskedAgain := True;
@@ -230,6 +439,24 @@ begin
   AssertEquals('not run', '', FHost.Alerts.CommaText);
 end;
 
+{ An extension that uses Gittan.fs without fs in @perms still loads, and
+  the loader says what it leaves out, in a banner and in its info. }
+procedure TExtLoaderTest.TestUnaskedSaid;
+var
+  Inf: TGittanExtInfo;
+begin
+  Put('journal.js', '/* @name Journal */' + LineEnding +
+    'Gittan.commands.register({id: "c", title: "C", run: function () { Gittan.fs.readText("~/x"); }});');
+  Put('fine.js', '/* @name Fine */ Gittan.alert("fine");');
+  FLoader.Load;
+  AssertTrue('loaded', FLoader.FindInfo('journal', Inf) and Inf.Loaded);
+  AssertEquals('what it leaves out', 'Gittan.fs needs fs', Inf.Unasked);
+  AssertEquals('said once: ' + FHost.Errors.Text, 1, FHost.Errors.Count);
+  AssertTrue('by name', Pos('Journal uses what it does not ask for', FHost.Errors[0]) = 1);
+  AssertTrue('and what', Pos('Gittan.fs needs fs', FHost.Errors[0]) > 0);
+  AssertTrue('the other has nothing', FLoader.FindInfo('fine', Inf) and (Inf.Unasked = ''));
+end;
+
 procedure TExtLoaderTest.TestPermissionAskedAndKept;
 var
   Inf: TGittanExtInfo;
@@ -248,6 +475,14 @@ begin
   FLoader.Reload;
   AssertEquals('not asked again', 1, FHost.Asked.Count);
   AssertTrue('loaded again', FLoader.FindInfo('net', Inf) and Inf.Loaded);
+  { A grant written into state.json gives no more than the file asks. }
+  FSettings.SetExtPerm('net', 'Granted', 'net,exec,fs,settings');
+  FLoader.Reload;
+  AssertTrue(FLoader.FindInfo('net', Inf) and Inf.Loaded);
+  AssertTrue('net still', epNet in Inf.Granted);
+  AssertFalse('no exec', epExec in Inf.Granted);
+  AssertFalse('no settings', epSettings in Inf.Granted);
+  AssertEquals('the folder is Gittan''s', FSettings.Dir, ExtFsGuarded[0]);
   FSettings.ClearExtPerm('net');
   FLoader.Reload;
   AssertEquals('asked after a reset', 2, FHost.Asked.Count);
@@ -289,6 +524,73 @@ begin
   FLoader.Reload;
   AssertEquals('asked again', 2, FHost.Asked.Count);
   AssertTrue('loaded then', FLoader.FindInfo('net', Inf) and Inf.Loaded);
+end;
+
+{ A link of @paths put elsewhere asks again, though the file is the same. }
+procedure TExtLoaderTest.TestPathsLeadElsewhere;
+{$IFDEF UNIX}
+var
+  Link: string;
+  Inf: TGittanExtInfo;
+begin
+  Link := FDir + '/link';
+  ForceDirectories(FDir + '/one');
+  ForceDirectories(FDir + '/two');
+  AssertEquals(0, fpSymlink(PChar(FDir + '/one'), PChar(Link)));
+  Put('notes.js', '/* @name Notes' + LineEnding + '@perms fs' + LineEnding + '@paths ' + Link +
+    ' */ Gittan.alert("notes");');
+  FHost.PermissionAnswer := True;
+  FLoader.Load;
+  AssertTrue('loaded', FLoader.FindInfo('notes', Inf) and Inf.Loaded);
+  FLoader.Reload;
+  AssertEquals('asked once', 1, FHost.Asked.Count);
+  AssertEquals(0, fpUnlink(PChar(Link)));
+  AssertEquals(0, fpSymlink(PChar(FDir + '/two'), PChar(Link)));
+  FLoader.Reload;
+  AssertEquals('asked again', 2, FHost.Asked.Count);
+  FLoader.Reload;
+  AssertEquals('and that kept', 2, FHost.Asked.Count);
+end;
+{$ELSE}
+begin
+  Ignore('symbolic links are made on Unix only');
+end;
+{$ENDIF}
+
+{ A link of @paths put elsewhere while the question is up: it is asked
+  once more, and where it leads then is what is kept. }
+procedure TExtLoaderTest.TestPathsMovedWhileAsked;
+{$IFDEF UNIX}
+var
+  Inf: TGittanExtInfo;
+begin
+  ForceDirectories(FDir + '/one');
+  ForceDirectories(FDir + '/two');
+  AssertEquals(0, fpSymlink(PChar(FDir + '/one'), PChar(FDir + '/link')));
+  Put('notes.js', '/* @name Notes' + LineEnding + '@perms fs' + LineEnding + '@paths ' + FDir +
+    '/link */ Gittan.alert("notes");');
+  FHost.PermissionAnswer := True;
+  FHost.OnAsk := @MoveLink;
+  FLoader.Load;
+  FHost.OnAsk := nil;
+  AssertEquals('asked twice', 2, FHost.Asked.Count);
+  AssertTrue('loaded', FLoader.FindInfo('notes', Inf) and Inf.Loaded);
+  AssertTrue('where it leads', Pos('two', FSettings.ExtPerm('notes', 'Lead')) > 0);
+  FLoader.Reload;
+  AssertEquals('kept', 2, FHost.Asked.Count);
+end;
+{$ELSE}
+begin
+  Ignore('symbolic links are made on Unix only');
+end;
+{$ENDIF}
+
+procedure TExtLoaderTest.MoveLink;
+begin
+  {$IFDEF UNIX}
+  fpUnlink(PChar(FDir + '/link'));
+  fpSymlink(PChar(FDir + '/two'), PChar(FDir + '/link'));
+  {$ENDIF}
 end;
 
 procedure TExtLoaderTest.TestPermissionDenied;

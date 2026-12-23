@@ -175,7 +175,9 @@ function TRepoFrame.CanResolveBlocks: boolean;
 begin
   Result := (FRepo <> nil) and (FView = gvChanges) and (FCurrentPath <> '') and
     (FEditPath = '') and not FRepo.IsRange and (Length(FConflictStarts) > 0) and
-    IsConflictPath(FCurrentPath);
+    IsConflictPath(FCurrentPath) and
+    { A block taken compares its decoded lines with the file's own bytes. }
+    (FDecoded = '');
 end;
 
 { The row of each conflict's "<<<<<<<" line (FConflictRows from
@@ -573,7 +575,22 @@ end;
   file at its first conflict, where the band's buttons resolve it; a
   file without markers (deleted on one side) shows its header's pills. }
 procedure TRepoFrame.SummaryRowAction(Sender: TObject; const APath: string);
+var
+  i: integer;
+  Conflict: boolean;
 begin
+  { Update, of a submodule a pull left behind: unless the row is a
+    conflict's, whose pill is Resolve (ApplySnapshot asks in that
+    order). }
+  Conflict := False;
+  for i := 0 to High(FStats) do
+    if (FStats[i].Path = APath) and (FStats[i].Kind = ckConflict) then
+      Conflict := True;
+  if not Conflict and SubmoduleLeftBehind(APath) then
+  begin
+    UpdateSubmodulesAsk(APath);
+    Exit;
+  end;
   SummarySelectFile(Sender, APath);
   if (FView = gvChanges) and (FCurrentPath = APath) and (Length(FConflictRows) > 0) then
     ShowChangeAt(FConflictRows[0]);

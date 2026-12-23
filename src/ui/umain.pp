@@ -33,7 +33,7 @@ uses
   gittan.forge, gittan.lfslocks, gittan.askdlg,
   gittan.discard, gittan.keep, gittan.leaveout, gittan.compose, gittan.composedlg, gittan.absorb, gittan.hoverpills, gittan.submodules, gittan.reviews, gittan.imagediff, gittan.graph,
   fpjson, gittan.ext.engine, gittan.ext.registry, gittan.ext.api, gittan.ext.loader,
-  gittan.app, gittan.smooth, gittan.searchbox, gittan.commitgraph, gittan.notice, gittan.banner, gittan.pofile, gittan.binaryview, gittan.commitjob, gittan.ai, gittan.remotejob, gittan.askpass, gittan.mdpreview,
+  gittan.app, gittan.smooth, gittan.searchbox, gittan.commitgraph, gittan.notice, gittan.dockprogress, gittan.osnotify, gittan.banner, gittan.pofile, gittan.binaryview, gittan.commitjob, gittan.ai, gittan.remotejob, gittan.askpass, gittan.mdpreview,
   gittan.rebase, gittan.worktrees, gittan.gitflow, gittan.repolist, gittan.rebasedlg, gittan.cleandlg, gittan.absorbdlg, gittan.patchdlg, gittan.filespage, gittan.pullpage, gittan.clonedlg,
   gittan.remotesdlg, gittan.submoduledlg, gittan.identitydlg, gittan.coauthorsdlg, gittan.merge, gittan.mergeview,
   gittan.notedlg, gittan.issuelinks,
@@ -381,16 +381,14 @@ type
     { The cards the extensions put in the change view (Gittan.ui.addCard),
       shown while the work tree is compared. }
     FExtThreads: TGittanReviewThreads;
-    { Where something is (umain.ai.inc): the sparkle in the filter field
-      asks the agent, and the files it names drop from the field. }
+    { Where something is (umain.ai.inc): the sparkle in the Search
+      view's field asks the agent, and the files it names are listed
+      there. }
     FFindJob: TGittanFindJob;
-    FFindPopup: TGittanPopupList;
-    FFoundFiles: TGittanFoundFiles;
-    { What they were the answer to; whether they, or the plan, wait for
-      the tab to be shown. }
-    FFindQuestion: string;
-    FFindWaiting, FPlanWaiting: boolean;
-    FFoundPick: TGittanFoundFile;
+    { AI > Ask Which Files... }
+    FAskFilesItem: TMenuItem;
+    { Whether the plan waits for the tab to be shown. }
+    FPlanWaiting: boolean;
     { A conflict resolved by the agent (umain.ai.inc): the job while it
       runs, and the item of the conflict list that starts or stops it
       (-1 while the list has none). }
@@ -416,6 +414,9 @@ type
     { ComposeOptionsBack put Skip Hooks and the co-authors back for
       this run of Commit All already. }
     FComposeOptionsBack: boolean;
+    { The user has set Skip Hooks or the co-authors since then: also to
+      what the plan was made with, they are for a commit by hand. }
+    FSkipHooksSet, FCoAuthorsSet: boolean;
     FComposeCoAuthors: TStringArray;
     {** The branch Commit All commits on (ComposeBranch), and the changes
       its commit being started was laid out from (ComposeAsSeen). }
@@ -578,6 +579,11 @@ type
       (QueueExtCards). }
     FExtCardsQueued: boolean;
     FExtOpening: boolean;
+    { An extension reported something before a repository was open (as
+      they load at the start): OpenRepository keeps the extensions'
+      messages then, which are not the repository's, and only those the
+      user has not closed. }
+    FExtEarly: boolean;
     FStatus: TGittanStatusBar;
     {** What the status bar's transport buttons do now. }
     FStatusSteps: array[spLeft..spRight] of TStatusStep;
@@ -672,6 +678,21 @@ type
     FNewPullItem, FNewPullPopItem: TMenuItem;
     FPullAfterPush, FPushedBranch: string;
     FPullRange: string;
+    { What the last pull could not do with the submodules after it
+      (TGittanRepo.SubmodulePending), for the banner's Update, and what
+      an update of that left, for the notice's Update Again. }
+    FPullSubPending, FRetryPending: string;
+    { That banner's message, to show it again when its Update could not
+      start. }
+    FPullSubTitle, FPullSubDetail: string;
+    { What a pull left of each repository opened in this tab before, at
+      one index in each: its root, the plan, the banner's title and its
+      detail; offered again when it opens again, as a pull there now may
+      not take those submodules up again. }
+    FPullSubRoots, FPullSubSaved, FPullSubTitles, FPullSubDetails: TStringList;
+    { The pulls and updates still running in repositories left since
+      (LeftRemoteJobDone); each goes to FBlameZombies when it is done. }
+    FLeftRemoteJobs: TFPList;
     FPullNumber: integer;
     { The tree sits in a panel under a filter field (Go > Filter Files):
       FillFileTree keeps only the files whose path holds FTreeFilterText,
@@ -842,6 +863,8 @@ type
     FSyntaxPopupNames: TStringList;
     { What the change is made of, dropped from the summary's totals. }
     FCompositionPopup: TGittanPopupList;
+    { What it counts (CompositionKey). }
+    FCompositionKey: string;
     { The actions of a base that is a branch compared through the merge
       base with the current one (umain.branches.inc): the list dropped
       from the base label in the summary and the status bar, and the
@@ -1266,6 +1289,9 @@ type
     FNotice: TGittanNotice;
     FNoticeTimer: TTimer;
     FNoticeHook: boolean;
+    { The remote job is in the Dock (gittan.dockprogress), from its
+      notice on. }
+    FDockJob: boolean;
     { Looks each second whether a push has gone silent: past
       PushSilentFrom the status bar and the notice count the seconds,
       past PushStopFrom the notice has a Stop button. }
@@ -1303,9 +1329,15 @@ type
     { A clone's folder and submodules, for Clone Again; a submodule's
       path and branch, for Try Again after an add. }
     FRetryRoot, FRetryPath, FRetryBranch: string;
+    { What the pull that failed was of (its job's Checkout), which Pull
+      Again is of. }
+    FRetryCheckout: string;
     FRetrySubmodules: boolean;
     { The failed push skipped the pre-push hook, and Push Again does too. }
     FRetryNoVerify: boolean;
+    { The job failed was a resumed update with nothing left to do again
+      safely, which an ordinary update would not keep to. }
+    FRetryNone: boolean;
     { A Git LFS download's commits, an empty one for the work tree: the
       one StartRemote hands its job (FLfsRefs), the failed one's for Try
       Again (FRetryRefs), and the sides of the image or binary file shown
@@ -1314,6 +1346,16 @@ type
     { The header pill of that Download: after the conflict's pills for
       a file in conflict, which stay. }
     FLfsPill: integer;
+    { A file git calls binary shown as text (TGittanRepo.DecodedChanges):
+      its encoding while the change view shows one, '' otherwise; the
+      path the user asked to see as plain text (Show as Text), '' for
+      none; and the header pill that asks it, or shows the file as
+      binary again, -1 for none. }
+    FDecoded, FPlainPath: string;
+    { The file Show as Binary was asked of, which is not read as text
+      again until another is shown. }
+    FBinaryPath: string;
+    FAsTextPill: integer;
     { The background fetch (umain.remote.inc): its job, apart from
       FRemoteJob so the rest of the form is never busy for it, the timer
       that looks once a minute whether one is due, and what StartRemote
@@ -1328,6 +1370,13 @@ type
       it (FLfsShown), not shown again once closed until it changes. }
     FLfsCheckJob: TGittanLfsCheckJob;
     FLfsChecked, FLfsShown: string;
+    { The left-behind submodules the Catch Up All banner was shown for
+      (ShowCatchUpAll). }
+    FCatchUpShown: string;
+    { What UpdateSubmodulesAsk told of last, '' for nothing: the question
+      the user said yes to, when its update waits for the background
+      fetch; and what the index recorded for the submodules as it looked. }
+    FSubAsked, FSubRecorded: string;
     { Git LFS locks (umain.lfslocks.inc): whether git-lfs is installed,
       as the check found, the files that may be locked, as it read
       them (sorted), the locks the job last read,
@@ -1349,6 +1398,9 @@ type
     FSnapHead: string;
     FAutoFetchTimer: TTimer;
     FPendingRemote: boolean;
+    { The update of submodules RunPendingRemote queued, until it runs:
+      StopRemoteJob drops it as it does FPendingRemote. }
+    FPendingSubQueued: boolean;
     { The background fetch's last try and how many in a row failed (or
       found no remote): the next waits AutoFetchMinutes, doubled for
       each failure up to AutoFetchBackoffMax times. }
@@ -1358,6 +1410,7 @@ type
     FPendingMode: TGittanPullMode;
     FPendingArg, FPendingRemoteName, FPendingBranch, FPendingHead: string;
     FPendingNoVerify: boolean;
+    FPendingSubmodules: string;
     { The checkout (CheckoutId) the push or pull a banner offers after a
       commit or a pull is for (OfferCommitRemote): one checked out
       since is not pushed or pulled from it. }
@@ -1776,6 +1829,7 @@ type
     procedure MenuSearchClick(Sender: TObject);
     procedure SearchAsk(Sender: TObject);
     procedure SearchEdited(Sender: TObject);
+    procedure AbandonFindForText;
     procedure SearchJobDone(Sender: TObject);
     procedure AbandonSearchJob;
     procedure SearchOpen(Sender: TObject; const APath: string; ARow, ACol: integer;
@@ -1864,7 +1918,9 @@ type
     procedure StartAutoFetch(AForce: boolean);
     procedure AutoFetchDone(Sender: TObject);
     procedure RunPendingRemote;
+    procedure RunPendingSubmodules(Data: PtrInt);
     function CheckoutId: string;
+    function CheckoutName: string;
     procedure ShowBinaryFile(const AFileName: string);
     function SidesShown: boolean;
     function ShowsChangedFile: boolean;
@@ -2173,16 +2229,14 @@ type
     procedure StartAIReview;
     procedure AIReviewDone(Sender: TObject);
     procedure AbandonAIReview;
-    {** Shows the sparkle in the filter field while AIAvailable, lit
-      while the agent looks. }
+    {** Shows the sparkle in the Search view's field while AIAvailable,
+      lit while the agent looks, and AI > Ask Which Files... }
     procedure UpdateFindAction;
-    procedure SearchBoxAction(Sender: TObject);
+    procedure SearchAskAgent(Sender: TObject);
+    procedure MenuAskFilesClick(Sender: TObject);
     procedure StartFindJob(const AQuestion: string);
     procedure FindJobDone(Sender: TObject);
-    procedure FindPopupPick(Sender: TObject; AIndex: integer);
-    procedure ShowFoundAsync(Data: PtrInt);
     procedure AbandonFindJob;
-    procedure ShowFound;
     procedure ShowAnswers;
     procedure ShowAnswersAsync(Data: PtrInt);
     {** Asks the agent to resolve conflict AIndex of the shown file; its
@@ -2246,6 +2300,10 @@ type
       for the next. }
     procedure ComposeNext;
     procedure ComposeOptionsBack;
+    procedure OfferPullSubmodules;
+    procedure DropPendingRemote;
+    function SubmodulesDoneText(AJob: TGittanRemoteJob; out AAll: boolean): string;
+    function CompositionKey: string;
     procedure KeepComposeShown;
     procedure ComposeNextAsync(Data: PtrInt);
     procedure ComposeEnd(const ANote: string);
@@ -2349,7 +2407,7 @@ type
     procedure MenuGoToRepoSymbolClick(Sender: TObject);
     procedure SymbolBarPick(Sender: TObject; AIndex: integer);
     procedure SymbolBarClose(Sender: TObject);
-    procedure SymbolBarVisibleChange(Sender: TObject);
+    procedure TopRowVisibleChange(Sender: TObject);
     procedure EditMouseMove(Sender: TObject; Shift: TShiftState; X, Y: integer);
     procedure EditMouseLeave(Sender: TObject);
     procedure HoverLookup(Ed: TATSynEdit; const Word: string);
@@ -2493,6 +2551,7 @@ type
     procedure ShowCommitBox;
     function CommitChoosing: boolean;
     function CommitChosen(AIndex: integer): boolean;
+    function CommitChosenByDefault(AIndex: integer): boolean;
     procedure SetCommitChosen(AIndex: integer; AValue: boolean);
     function CommitStatOf(ANode: TTreeNode): integer;
     procedure ApplyCommitChecks;
@@ -2803,8 +2862,13 @@ type
     function BisectStartAt(const ABad, AGood: string): boolean;
     procedure BisectEndClick;
     procedure StartRemote(AKind: TGittanRemoteKind; AMode: TGittanPullMode = pmAuto;
-      const AArg: string = ''; const ARemote: string = ''; ANoVerify: boolean = False);
+      const AArg: string = ''; const ARemote: string = ''; ANoVerify: boolean = False;
+      const APending: string = '');
     procedure RemoteJobDone(Sender: TObject);
+    procedure RemoteJobEnded(Sender: TObject);
+    procedure TellRemoteJob(Job: TGittanRemoteJob);
+    procedure NotePullSubmodules(AJob: TGittanRemoteJob; const AMsg: string);
+    function AskPullOther(const AWas: string): boolean;
     procedure RemoteJobOutput(Sender: TObject);
     procedure NoticeTimerTimer(Sender: TObject);
     procedure PushTimerTimer(Sender: TObject);
@@ -2814,6 +2878,17 @@ type
     procedure NoticeButton(Sender: TObject; AIndex: integer);
     procedure ShowRemoteFailure(AJob: TGittanRemoteJob; AHookFailed: boolean);
     procedure ShowRemoteNotice;
+    procedure ShowDockProgress;
+    procedure EndDockProgress(AOk: boolean);
+    procedure NotifyRemoteDone(AJob: TGittanRemoteJob; AHookFailed: boolean);
+    procedure PullSubmodulesAgainClick(Sender: TObject);
+    procedure KeepPullSubPending;
+    procedure SavePullSubPending(const ARoot, APending, ATitle, ADetail: string);
+    procedure LeftRemoteJobDone(Sender: TObject);
+    procedure TakeBackPullSubPending;
+    procedure ForgetPullSubPending(AIndex: integer);
+    function RemoteDoneText(AJob: TGittanRemoteJob): string;
+    function RemoteFailedTitle(AJob: TGittanRemoteJob; AHookFailed: boolean): string;
     function RemoteNoticeTitle: string;
     procedure StopRemoteJob(AWait: boolean);
     procedure MenuFetchClick(Sender: TObject);
@@ -2839,8 +2914,26 @@ type
     {** "6a1f2c0 → 1a377b1" for submodule AIndex when it moved, else
       empty. }
     function SubmoduleMoveText(AIndex: integer): string;
+    {** Whether the submodule at APath is checked out at an older commit
+      than the recorded one, as a pull leaves it (LeftBehind). }
+    function SubmoduleLeftBehind(const APath: string): boolean;
+    function SubmoduleOnlyBehind(const APath: string): boolean;
+    {** The tooltip line of submodule AIndex that moved, empty when it
+      did not: where it moved, or that it is left behind. }
+    function SubmoduleMoveHint(AIndex: integer): string;
+    {** Offers Catch Up All in the banner while two or more submodules
+      are left behind; once closed, not again until which ones changes
+      (FCatchUpShown). }
+    procedure ShowCatchUpAll;
+    procedure CatchUpAllClick(Sender: TObject);
+    function SubmoduleUpdateTaken(const APath: string): boolean;
+    procedure OfferCatchUpAgain;
     procedure SelectShownSubmodule;
     function SubmoduleRowText(AIndex: integer): string;
+    function SubmoduleMark(AIndex: integer): string;
+    procedure SubTreeAdvancedCustomDrawItem(Sender: TCustomTreeView;
+      Node: TTreeNode; State: TCustomDrawState; Stage: TCustomDrawStage;
+      var PaintImages, DefaultDraw: boolean);
     procedure FillSubmoduleTree;
     {** Starts a job per submodule. AKeep keeps what the previous jobs
       found shown meanwhile, for a poll. }
@@ -2857,7 +2950,7 @@ type
     function CanSubmoduleAction: boolean;
     procedure UpdateSubmoduleItems;
     procedure RecheckSubmodules;
-    procedure UpdateSubmodulesAsk(const APath: string);
+    procedure UpdateSubmodulesAsk(const APath: string; const AAsked: string = '');
     procedure SyncSubmodulesNow(const APath: string);
     procedure AddSubmoduleAsk(const AUrl, APath, ABranch: string);
     procedure SubmoduleRemoteDone(AJob: TGittanRemoteJob);
@@ -3166,7 +3259,7 @@ implementation
 
 uses
   Clipbrd, LCLIntf, Process, FileUtil, LazFileUtils, DateUtils, StrUtils, LazUTF8, LCLProc,
-  LConvEncoding, InkMarkdown, ATStrings, EncConv, gittan.textfit
+  LConvEncoding, InkMarkdown, ATStrings, EncConv, gittan.textfit, gittan.terminal
   {$IFDEF LCLCocoa}, CocoaConfig, gittan.titlebar{$ENDIF};
 
 resourcestring
@@ -3466,9 +3559,11 @@ resourcestring
   rsFindStopHint = 'Stop %s looking';
   rsFindEmpty = 'Type what you are looking for, then ask %s with the sparkle.';
   rsFindLooking = '%s is looking for "%s"...';
-  rsFindHeader = 'Files for "%s"';
-  rsFindNone = '%s found no file for "%s".';
+  rsFindNamed = '%s named %d files for "%s"';
+  rsFindNamedOne = '%s named 1 file for "%s"';
+  rsFindNone = '%s found no file for "%s"';
   rsFindFailed = '%s could not find it';
+  rsAskFilesMenu = 'Ask Which Files...';
   rsResolveAI = 'Resolve with %s';
   rsResolveAIStop = 'Stop %s Resolving';
   rsResolvingAI = '%s is resolving the conflict at line %d of %s...';
@@ -3632,6 +3727,7 @@ resourcestring
   rsPushing = 'Pushing...';
   rsRunningHook = 'Running the pre-push hook...';
   rsNoticeFetching = 'Fetching';
+  rsOsNotifyFailedWith = '%s: %s';
   rsNoticePulling = 'Pulling';
   rsNoticePushing = 'Pushing';
   rsNoticeHook = 'Running the pre-push hook';
@@ -3651,6 +3747,12 @@ resourcestring
   rsNoVerifyLfs = 'The pre-push hook uploads the Git LFS files too. Without it the remote ' +
     'gets the commits but not the files they point to, until a push with the hook runs.';
   rsPullAgain = 'Pull Again';
+  rsPullOtherTitle = 'Another Branch Is Checked Out';
+  { %s is the branch the pull failed on, then the one checked out now
+    (twice). }
+  rsPullOther = 'The pull that failed was of %s, and %s is checked out now. A pull now ' +
+    'is one of %s, which also updates its submodules.';
+  rsPullOtherAction = 'Pull %s';
   rsFetchAgain = 'Fetch Again';
   rsTryAgain = 'Try Again';
   rsCopyOutput = 'Copy Output';
@@ -3659,6 +3761,7 @@ resourcestring
   rsFetchedBehind = 'Fetched: %d commits to pull';
   rsFetchedBehindOne = 'Fetched: 1 commit to pull';
   rsPulled = 'Pulled';
+  rsPulledSubmodulesFailed = '%s, but the submodules it moved could not be updated';
   rsPulledOne = 'Pulled 1 commit into %s';
   rsPulledCount = 'Pulled %d commits into %s';
   rsPulledNothing = 'Pulled: %s was up to date';
@@ -4315,15 +4418,28 @@ resourcestring
   rsNoticeSubUpdatingAll = 'Updating the submodules';
   rsSubUpdated = 'Updated %s';
   rsSubUpdatedAll = 'Updated the submodules';
+  { %s is the paths of the submodules. }
+  rsSubSkipped = 'Not updated, as the repository''s settings say not to: %s';
+  rsSubStale = 'Not updated, as the repository or the submodule has been moved to another ' +
+    'commit since the pull: %s';
+  rsSubNotRedone = 'Already checked out, and what failed after the checkout before, such as ' +
+    'a hook, was not run again: %s';
+  rsSubNothingSafe = 'Nothing that was left can be done again safely: update it yourself.';
+  rsSubUpdateUnread = 'Some of the submodules inside them could not be looked at, so one ' +
+    'with commits of its own may not be told of here.';
+  rsSubBusy = 'The submodules cannot be updated until what is running is done';
   rsSubUpdateFailed = 'The submodule update failed';
   rsLfsDownloadAction = 'Download';
+  rsShowAsTextAction = 'Show as Text';
+  rsShowAsBinaryAction = 'Show as Binary';
+  rsCannotShowAsText = 'The file cannot be shown as text';
   rsLfsNotDownloaded = 'Not downloaded from Git LFS';
   rsLfsDownloading = 'Downloading %s from Git LFS...';
   rsNoticeLfsDownloading = 'Downloading %s from Git LFS';
   rsLfsDownloaded = 'Downloaded %s';
   rsLfsDownloadFailed = 'The Git LFS download failed';
-  rsWaitingDropped = 'The waiting fetch, pull or push was dropped, as the commit failed';
-  rsComposeWaitingDropped = 'The waiting fetch, pull or push was dropped, as Commit All ' +
+  rsWaitingDropped = 'What waited for the background fetch was dropped, as the commit failed';
+  rsComposeWaitingDropped = 'What waited for the background fetch was dropped, as Commit All ' +
     'stopped short';
   rsBranchWaitingDropped = 'The waiting pull or push was dropped, as another branch ' +
     'was checked out meanwhile';
@@ -4364,6 +4480,17 @@ resourcestring
   rsSubAddedOk = 'Added the submodule %s; commit it with .gitmodules';
   rsSubAddFailed = 'The submodule could not be added';
   rsSubNone = 'none';
+  rsSubLeftBehind = 'behind the recorded commit';
+  rsSubLeftBehindOne = '1 commit behind the recorded commit';
+  rsSubLeftBehindCount = '%d commits behind the recorded commit';
+  rsSubCatchUpPill = 'Catch Up';
+  rsSubCatchUpHint = 'Checks out the commit this repository records for the submodule. ' +
+    'That commit doesn''t change.';
+  rsHintSubLeftBehind = 'Submodule checked out %s; Catch Up checks out the recorded one';
+  rsSubCatchUpTitle = '%d submodules are behind the commits this repository records';
+  rsSubCatchUpDetail = 'A pull or checkout left older commits checked out in them. ' +
+    'Catch Up All checks out the recorded ones.';
+  rsSubCatchUpAll = 'Catch Up All';
   rsSubCopied = 'Copied %s';
   rsHintSubmodule = 'Submodule moved %s; click to see the commits';
   rsAddToIgnore = 'Add to .&gitignore';
@@ -4772,6 +4899,7 @@ const
   rsFilterLocks = 'Filter locks';
   rsFetchingPull = 'Fetching pull request #%d...';
   rsPullFailed = 'Could not fetch pull request #%d';
+  rsFetchedPull = 'Fetched pull request #%d';
   { Bookmark kinds in the editor's second bookmark list, used only for the
     line backgrounds of a diff: an added line, a deleted one, a gap row
     standing for hidden lines, and a filler row of the side-by-side
@@ -5034,6 +5162,7 @@ begin
   FHotGapChip := gapPartNone;
   FFramedBlock := -1;
   FHeaderUnkeep := -1;
+  FAsTextPill := -1;
   FKeeps := TGittanKeeps.Create;
   FLeftOut := TGittanKeeps.Create;
   FHeaderInclude := -1;
@@ -5044,6 +5173,12 @@ begin
   FSignCache := TGittanSignatureCache.Create;
   FNavHistory := TGittanNavHistory.Create;
   FUndoHistory := TGittanUndoHistory.Create;
+  FLeftRemoteJobs := TFPList.Create;
+  FPullSubRoots := TStringList.Create;
+  FPullSubRoots.CaseSensitive := True;
+  FPullSubSaved := TStringList.Create;
+  FPullSubTitles := TStringList.Create;
+  FPullSubDetails := TStringList.Create;
   Application.AddOnIdleHandler(@NavIdle);
   FDroppedCommits := TList.Create;
   FThreadFlips := TStringList.Create;
@@ -5190,7 +5325,8 @@ begin
   FSymbolBar.Visible := False;
   FSymbolBar.OnPick := @SymbolBarPick;
   FSymbolBar.OnClose := @SymbolBarClose;
-  FSymbolBar.OnVisibleChange := @SymbolBarVisibleChange;
+  FSymbolBar.OnVisibleChange := @TopRowVisibleChange;
+  FHeader.AddHandlerOnVisibleChanged(@TopRowVisibleChange);
   { The time-lapse bar sits under the editor while a time-lapse plays. }
   FTimelapseBar := TGittanTimelapseBar.Create(Self);
   FTimelapseBar.Parent := EditorPanel;
@@ -5385,9 +5521,6 @@ begin
   FCompositionPopup := TGittanPopupList.Create(Self);
   FCompositionPopup.Parent := Self;
   FCompositionPopup.OnPick := @CompositionPopupPick;
-  FFindPopup := TGittanPopupList.Create(Self);
-  FFindPopup.Parent := Self;
-  FFindPopup.OnPick := @FindPopupPick;
   FBasePopup := TGittanPopupList.Create(Self);
   FBasePopup.Parent := Self;
   FBasePopup.OnPick := @BasePopupPick;
@@ -5489,6 +5622,7 @@ end;
 procedure TRepoFrame.Activated;
 begin
   FHasNews := False;
+  FBanner.RestartTime;
   {$IFDEF LCLCocoa}
   CocoaConfigMenu.appMenu.customMenus := FAppMenuItem;
   {$ENDIF}
@@ -5515,7 +5649,7 @@ begin
   if App.UpdateOk then
     ShowUpdateBadge;
   { After the click or the key that showed the tab is done with. }
-  if FFindWaiting or FPlanWaiting then
+  if FPlanWaiting then
     Application.QueueAsyncCall(@ShowAnswersAsync, 0);
 end;
 
@@ -5708,6 +5842,11 @@ begin
   StopWatcher;
   FreeAndNil(FNavHistory);
   FreeAndNil(FUndoHistory);
+  FreeAndNil(FPullSubSaved);
+  FreeAndNil(FLeftRemoteJobs);
+  FreeAndNil(FPullSubTitles);
+  FreeAndNil(FPullSubDetails);
+  FreeAndNil(FPullSubRoots);
   FreeAndNil(FSubJobs);
   FreeAndNil(FForge);
   ClearRevertUndo;
@@ -6041,7 +6180,7 @@ begin
   FTimelapseBar.SetColors(P.Shade, P.Text, P.Dim, P.Line, P.Accent);
   for List in [FBranchPopup, FStashPopup, FUpstreamPopup, FTagPopup, FViewPopup,
     FSubListPopup, FReflogPopup, FPullPopup, FReviewPopup, FSyncPopup, FPanelPopup,
-    FSyntaxPopup, FBasePopup, FConflictPopup, FFindPopup, FCompositionPopup, FWorktreePopup,
+    FSyntaxPopup, FBasePopup, FConflictPopup, FCompositionPopup, FWorktreePopup,
     FPalettePopup, FKindsPopup] do
     List.SetColors(P.Popup, P.Text, P.Dim, P.Hover, P.Border, P.Accent);
   FZoomBox.SetColors(P.Popup, P.Text, P.Dim, P.Border, P.Accent);
@@ -6101,6 +6240,7 @@ begin
     FMdPreview.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(222, 222, 222), FLinkColor, False);
   FSummary.LinkColor := FLinkColor;
+  FSummary.WarnColor := P.Warning;
   if FDark then
   begin
     FSummary.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
@@ -6460,6 +6600,7 @@ function OperationNoun(const AOperation: string): string; forward;
 function FindingKey(const AThread: TGittanReviewThread): string; forward;
 function ExtRemoteKind(AKind: TGittanRemoteKind): string; forward;
 function ExtPullMode(AMode: TGittanPullMode): string; forward;
+function SubUpdateNames(const AArg: string): string; forward;
 
 { The transport in the middle of the status bar: the primary button is
   the next step, with what else can be done on its sides. While git is
@@ -6638,12 +6779,15 @@ begin
   PlaceUnderTitleBar;
 end;
 
-procedure TRepoFrame.SymbolBarVisibleChange(Sender: TObject);
+procedure TRepoFrame.TopRowVisibleChange(Sender: TObject);
 begin
   PlaceUnderTitleBar;
 end;
 
-{ The banner is the first alTop control of the panel when shown (Top 0
+{ Runs also as the header or the symbol bar is shown or hidden: one shown
+  while the banner is up has the Top of when it was first, and would come
+  before it, under the title bar.
+  The banner is the first alTop control of the panel when shown (Top 0
   puts it before the header), and takes the strip's height as its own
   spacing so the header under it does not leave a gap. The find bar and
   the symbol bar follow the header in that order (a Top past the panel's
@@ -6667,6 +6811,7 @@ begin
     begin
       FBanner.BorderSpacing.Top := FTitleBarHeight;
       FBanner.Top := 0;
+      FHeader.Top := FBanner.Height;
       FHeader.BorderSpacing.Top := 0;
       FSummaryBox.BorderSpacing.Top := 0;
     end
@@ -7162,6 +7307,7 @@ begin
   FAIMenu.Add(NewLine);
   FSummarizeItem := AddItem(FAIMenu, rsSummarizeMenu, 0, @MenuSummarizeClick);
   FWhyItem := AddItem(FAIMenu, rsWhyAIMenu, 0, @MenuWhyClick);
+  FAskFilesItem := AddItem(FAIMenu, rsAskFilesMenu, 0, @MenuAskFilesClick);
 
   ToolsMenu := TMenuItem.Create(Main);
   ToolsMenu.Caption := rsTools;
@@ -7544,6 +7690,12 @@ begin
   AbandonOpenJob;
   FlushEdit;
   LeaveEdit;
+  { Show as Text or as Binary holds until another file is shown, this one
+    too; the same one opened keeps it. }
+  if AFileName <> IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(FPlainPath) then
+    FPlainPath := '';
+  if AFileName <> IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(FBinaryPath) then
+    FBinaryPath := '';
   { The editor's LoadFromFile does nothing for a missing file and raises
     nothing: the text of the view before would pass for the file's, open
     to edits and to a save over its name. }
@@ -8290,8 +8442,15 @@ begin
     FStatus.SetZoom('')
   else
     FStatus.SetZoom(Format(rsZoomStatus, [Scale]), Scale = 100);
+  { With its range: the box may have been opened over another view,
+    and the lists zoom less far than the code. }
   if (FZoomBox <> nil) and FZoomBox.Visible then
-    FZoomBox.SetZoom(Scale);
+  begin
+    if ListZooms then
+      FZoomBox.SetRange(MinListZoom, MaxListZoom, Scale)
+    else
+      FZoomBox.SetRange(MinEditZoom, MaxEditZoom, Scale);
+  end;
 end;
 
 { ---------------------------------------------------------------------------
@@ -8575,14 +8734,24 @@ begin
   SaveIndex;
   FSummary.Notice := '';
   FCurrentPath := '';
+  { Show as Text or as Binary was asked of a path of the previous
+    repository. }
+  FPlainPath := '';
+  FBinaryPath := '';
   { The discards, the keeps and the changes left out of the previous
     repository are not for this one. }
   FDiscards := nil;
   FKeeps.ClearAll;
   FLeftOut.ClearAll;
+  { Nor what Show in Commit Section left out of them: the same path in
+    this one would be held to it. }
+  FShownPaths := nil;
+  FShownKept := nil;
   ClearRevertUndo;
   UpdateDiscardItems;
   FPullRange := '';
+  KeepPullSubPending;
+  FPullSubPending := '';
   FMarkHash := '';
   FSignCache.Clear;
   NavClear;
@@ -8606,10 +8775,15 @@ begin
   FSubKey := '';
   FSubShown := '';
   FSubSince := '';
-  { Its failures are not this one's. }
-  FBanner.Clear;
+  { Its failures are not this one's; the extensions' from before the
+    first are no repository's. }
+  if FExtEarly then
+    FBanner.ClearAllButExtensions
+  else
+    FBanner.Clear;
   FLfsChecked := '';
   FLfsShown := '';
+  FCatchUpShown := '';
   FLfsInstalled := False;
   FLfsLockable.Clear;
   FLfsLocks := nil;
@@ -8683,6 +8857,9 @@ begin
     Exit;
   end;
   FRepo.OpenAt(Job.Root, Job.GitDir);
+  { The extensions' messages from before are kept only until a
+    repository is open, also through a folder that was none. }
+  FExtEarly := False;
   BottomFollowRepo;
   { The commit a terminal link's id was found to be (TermLinkCommit) is
     the repository's before. }
@@ -8711,6 +8888,10 @@ begin
   FSummary.Selected := '';
   LoadSnapshots;
   Snap := Job.Snapshot;
+  { Before the extensions are told: a message box of one lets a pull that
+    was left running for this repository end, and what that leaves is
+    added to what was kept. Offered further down. }
+  TakeBackPullSubPending;
   { repo.opened tells the extensions, not ApplySnapshot's repo.changed;
     an error in it must not leave that silenced for the tab. }
   FExtOpening := True;
@@ -8735,6 +8916,10 @@ begin
     ShowSummary;
     StartIndexing;
   end;
+  { Its root is this one's whether or not it could be read: what the last
+    pull left is offered all the same, over the error too. }
+  if FPullSubPending <> '' then
+    OfferPullSubmodules;
   StartWatcher;
   for i := 0 to High(OnOpened) do
     OnOpened[i](Self);
@@ -8828,7 +9013,8 @@ end;
 procedure TRepoFrame.ApplySnapshot(const ASnap: TGittanRepoSnapshot);
 var
   Icons: array of integer;
-  Texts, Actions: array of string;
+  Texts, Actions, ActionHints: array of string;
+  Behind: array of boolean;
   i: integer;
   RepoOwner, RepoName: string;
   Branch: string;
@@ -8848,8 +9034,10 @@ begin
   FUndoHistory.Track(ASnap.RefState, ASnap.Operation <> '');
   UpdateUndoItems;
   ClearBlameCache;
-  { The files a comment's paths link to may have come or gone. }
+  { The files a comment's paths link to may have come or gone, in the
+    cards and in the conversation. }
   FReviewSegments.Clear;
+  FSummary.RelinkNotes;
   FStats := ASnap.Stats;
   FStatsOk := ASnap.Ok;
   FBranch := ASnap.Branch;
@@ -8902,15 +9090,35 @@ begin
   UpdateCommitState;
   FillRepoFiles;
   FillSubmodules;
+  { Its rows count what was changed before. }
+  if FCompositionPopup.Visible and (CompositionKey <> FCompositionKey) then
+    FCompositionPopup.Close;
   SetLength(Icons, Length(FStats));
   SetLength(Texts, Length(FStats));
   SetLength(Actions, Length(FStats));
+  SetLength(ActionHints, Length(FStats));
+  SetLength(Behind, Length(FStats));
   for i := 0 to High(FStats) do
   begin
-    Icons[i] := StatIcon(FStats[i]);
+    { A submodule has the folder icon, as in the Submodules section;
+      one left behind without the dot of a change, since the user
+      changed nothing. }
+    Behind[i] := SubmoduleLeftBehind(FStats[i].Path);
+    if Behind[i] then
+      Icons[i] := iconFolder
+    else if SubmoduleAt(FStats[i].Path) >= 0 then
+      Icons[i] := FolderIcon(FStats[i].Kind)
+    else
+      Icons[i] := StatIcon(FStats[i]);
     Texts[i] := SubmoduleMoveText(SubmoduleAt(FStats[i].Path));
+    ActionHints[i] := '';
     if FStats[i].Kind = ckConflict then
       Actions[i] := rsResolvePill
+    else if SubmoduleLeftBehind(FStats[i].Path) then
+    begin
+      Actions[i] := rsSubCatchUpPill;
+      ActionHints[i] := rsSubCatchUpHint;
+    end
     else
       Actions[i] := '';
   end;
@@ -8939,7 +9147,7 @@ begin
     FSummary.SetCommit(Default(TGittanCommitLine), '', Default(TGittanSignature));
   UpdateCommitSteps;
   FSummary.SetRepository(ExtractFileName(FRepo.Root), Branch, BaseLabel, FStats, Icons,
-    Texts, Actions);
+    Texts, Actions, ActionHints, Behind);
   FWelcome.Visible := False;
   ShowSidebar(True);
   { The page of a submodule keeps the box; RefreshRepository shows it
@@ -9085,7 +9293,7 @@ end;
 
 procedure TRepoFrame.AppActivate(Sender: TObject);
 begin
-  if FFindWaiting or FPlanWaiting then
+  if FPlanWaiting then
     Application.QueueAsyncCall(@ShowAnswersAsync, 0);
   if FWatcher = nil then
     Exit;
@@ -9537,6 +9745,16 @@ begin
   if FLfsSides <> nil then
     FBinaryView.SetNote(rsLfsNotDownloaded);
   ShowLfsDownload(APath);
+  { Text with a stray NUL or two, or in an encoding git has no name
+    for, may be read as text when the user asks. Not a file in
+    conflict, whose header has its own pills, nor one in Git LFS that
+    is not here. }
+  FAsTextPill := -1;
+  if (FLfsSides = nil) and not IsConflictPath(APath) then
+  begin
+    FHeader.SetActions([rsShowAsTextAction]);
+    FAsTextPill := 0;
+  end;
   FView := gvBinary;
   HideMergeView;
   FSymbolBar.Visible := False;
@@ -9758,8 +9976,9 @@ end;
 function TRepoFrame.ShowChanges(const APath: string): boolean;
 var
   Lines: TStringList;
-  i, c: integer;
+  i, c, Added, Deleted: integer;
   Binary: boolean;
+  Encoding: string;
 begin
   { Asked before the header names the next file, not when the text is
     replaced further down. }
@@ -9771,13 +9990,33 @@ begin
   { A binary file has no lines to diff; a new one would be read as
     text. }
   Binary := (i >= 0) and FStats[i].Binary;
+  FDecoded := '';
+  FAsTextPill := -1;
+  if APath <> FPlainPath then
+    FPlainPath := '';
+  if APath <> FBinaryPath then
+    FBinaryPath := ''
+  { Text by now, but asked to be seen as binary; one in conflict has no
+    Show as Text to go back by. }
+  else if (i >= 0) and (FStats[i].Kind <> ckConflict) then
+    Binary := True;
   { Before the diff is read: a write meanwhile makes the stamp an older
     one's, and a jump to a line reads the changes again. }
   FFileStamp := ShownFileStamp(IncludeTrailingPathDelimiter(FRepo.Root) +
     SetDirSeparators(APath));
   Lines := TStringList.Create;
   try
-    if not Binary and not FRepo.FileChanges(APath, Lines) then
+    { UTF-16 is text, and so is what the user asked to see as text;
+      read only: Discard and Leave Out go by the stat, still binary, and
+      there is no Edit (SetChangeActions) or blame. }
+    if Binary and not IsImagePath(APath) and (FBinaryPath <> APath) and
+      (FRepo.DecodedChanges(APath, False, Lines, Encoding) or (FPlainPath = APath) and
+      FRepo.DecodedChanges(APath, True, Lines, Encoding)) then
+    begin
+      Binary := False;
+      FDecoded := Encoding;
+    end
+    else if not Binary and not FRepo.FileChanges(APath, Lines) then
     begin
       StatusNote(FRepo.Error, True);
       FSummary.Notice := '';
@@ -9791,8 +10030,13 @@ begin
     Lines.Free;
   end;
   { The changes kept as code this session are plain lines from here on
-    (see umain.discard.inc). }
-  FKeeps.Apply(APath, FChangeLines, FKeptOf, FKeptOldNum);
+    (see umain.discard.inc). Not in a binary file shown as text: its
+    pairs are of the bytes, and no Unkeep is offered there to show them
+    again, so a pair kept before it was decoded hides nothing. }
+  if FDecoded = '' then
+    FKeeps.Apply(APath, FChangeLines, FKeptOf, FKeptOldNum)
+  else
+    ApplyKeeps(FChangeLines, [], FKeptOf, FKeptOldNum);
   if APath <> FCurrentPath then
     FExpanded := nil;
   { The file may have changed since the head was mapped onto it. }
@@ -9810,8 +10054,23 @@ begin
   if i >= 0 then
   begin
     FHeader.SetFile(APath, StatIcon(FStats[i]));
-    FHeader.SetCounts(FStats[i].Added, FStats[i].Deleted, FStats[i].Binary);
+    FHeader.SetCounts(FStats[i].Added, FStats[i].Deleted, FStats[i].Binary or Binary);
     FHeader.SetStage(FStats[i].Staged, FStats[i].Unstaged);
+    if FDecoded <> '' then
+    begin
+      { git counts no lines of a binary file. }
+      Added := 0;
+      Deleted := 0;
+      { Of the diff as it is, before anything is shown as kept. }
+      for c := 0 to FRawChangeLines.Count - 1 do
+        if FRawChangeLines[c] <> '' then
+          case FRawChangeLines[c][1] of
+            '+': Inc(Added);
+            '-': Inc(Deleted);
+          end;
+      FHeader.SetCounts(Added, Deleted, False);
+      FHeader.SetDetail(FDecoded);
+    end;
     if FStats[i].Kind = ckConflict then
     begin
       FConflictRoles := ConflictRoles(FChangeLines, FRepo.ConflictMarkerSize(APath));
@@ -9819,7 +10078,8 @@ begin
       SetLength(FConflictEnds, Length(FConflictStarts));
       for c := 0 to High(FConflictStarts) do
         FConflictEnds[c] := ConflictEnd(FChangeLines, FConflictRoles, FConflictStarts[c]);
-      if Length(FConflictStarts) > 0 then
+      { The merge editor takes no decoded text (CanOpenMerge). }
+      if (Length(FConflictStarts) > 0) and (FDecoded = '') then
         FHeader.SetActions([rsUseMine, rsUseTheirs, rsMarkResolved, rsOpenMerge])
       else
         FHeader.SetActions([rsUseMine, rsUseTheirs, rsMarkResolved]);
@@ -9840,7 +10100,9 @@ begin
     UpdateStatus;
     Exit;
   end;
-  if FTranslations and IsPoPath(APath) and (FConflictRoles = nil) then
+  { The translations are read from the file as it is, which is no use for
+    one decoded (UTF-16). }
+  if FTranslations and IsPoPath(APath) and (FConflictRoles = nil) and (FDecoded = '') then
   begin
     ShowTranslationChanges(APath);
     Exit;
@@ -10092,14 +10354,12 @@ begin
   FSearchBox.Align := alTop;
   FSearchBox.BorderSpacing.Around := 6;
   FSearchBox.OnChange := @TreeFilterChange;
-  FSearchBox.OnAction := @SearchBoxAction;
   FSearchBox.ShowHint := True;
   FSearchBox.Parent := FTreePanel;
   FSearchBox.FitHeight;
   FTreeFilter := FSearchBox.Edit;
   FTreeFilter.TextHint := rsFilterHint;
   FTreeFilter.OnKeyDown := @TreeFilterKeyDown;
-  UpdateFindAction;
   SetupSideNav;
   FileTree.Parent := FTreePanel;
   FileTree.Align := alClient;
@@ -10215,11 +10475,8 @@ begin
 end;
 
 { Escape clears the filter, or leaves the field when it is empty; Enter
-  and Down go to the tree, Cmd+Enter (Ctrl+Enter elsewhere) asks the
-  agent where it is, as the sparkle does. }
+  and Down go to the tree. }
 procedure TRepoFrame.TreeFilterKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
-var
-  Asks: boolean;
 begin
   case Key of
     VK_ESCAPE:
@@ -10232,11 +10489,8 @@ begin
       end;
     VK_RETURN, VK_DOWN:
       begin
-        Asks := (Key = VK_RETURN) and (ssModifier in Shift) and FSearchBox.ShowAction;
         Key := 0;
-        if Asks then
-          SearchBoxAction(nil)
-        else if FileTree.CanFocus then
+        if FileTree.CanFocus then
         begin
           if (FileTree.Selected = nil) and (FileTree.Items.Count > 0) then
             FileTree.Selected := FileTree.Items.GetFirstNode;
@@ -10329,8 +10583,8 @@ begin
   else if Node <> nil then
   begin
     i := SubmoduleAt(Node.GetTextPath);
-    if (i >= 0) and (SubmoduleMoveText(i) <> '') then
-      Tip := Format(rsHintSubmodule, [SubmoduleMoveText(i)]);
+    if i >= 0 then
+      Tip := SubmoduleMoveHint(i);
   end;
   SetTreeHint(FileTree, Node, Tip);
 end;

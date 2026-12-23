@@ -162,6 +162,7 @@ type
     procedure AddFrom(const AText: string);
     procedure RowPaint(Sender: TObject);
     procedure Fit;
+    procedure FitTall(AWidth: integer);
   protected
     procedure KeyDown(var Key: word; Shift: TShiftState); override;
     procedure Paint; override;
@@ -392,6 +393,7 @@ begin
     FButtonRow.BorderSpacing.Right);
   Constraints.MaxWidth := W;
   Constraints.MinWidth := W;
+  FitTall(W);
   if FFrom = nil then
     Exit;
   TextLeft := Scale96ToForm(IconLeft + IconSize + IconGap);
@@ -426,6 +428,60 @@ begin
       (TextBottom + FButtonRow.BorderSpacing.Top);
     if Need > 0 then
       FButtonRow.BorderSpacing.Top := FButtonRow.BorderSpacing.Top + Need;
+  finally
+    Bmp.Free;
+  end;
+end;
+
+{ A text taller than half the screen (an extension's long list of
+  paths) scrolls in a box of that height: in the form's AutoSize it would
+  push the buttons off the screen, and the user could not answer. }
+procedure TAskForm.FitTall(AWidth: integer);
+var
+  Bmp: TBitmap;
+  Box: TScrollBox;
+  Lbl: TLabel;
+  R: TRect;
+  i, Limit, Room: integer;
+begin
+  Limit := Screen.WorkAreaHeight div 2;
+  Bmp := TBitmap.Create;
+  try
+    Bmp.SetSize(1, 1);
+    for i := 0 to High(FTexts) do
+    begin
+      Lbl := FTexts[i];
+      Bmp.Canvas.Font := Lbl.Font;
+      Room := AWidth - Lbl.BorderSpacing.Left - Lbl.BorderSpacing.Right;
+      R := Rect(0, 0, Room, 0);
+      DrawText(Bmp.Canvas.Handle, PChar(Lbl.Caption), Length(Lbl.Caption), R,
+        DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
+      if R.Bottom - R.Top <= Limit then
+        Continue;
+      Box := TScrollBox.Create(Self);
+      Box.BorderStyle := bsNone;
+      Box.HorzScrollBar.Visible := False;
+      Box.VertScrollBar.Tracking := True;
+      Box.Align := alTop;
+      Box.Top := Lbl.Top;
+      Box.BorderSpacing.Left := Lbl.BorderSpacing.Left;
+      Box.BorderSpacing.Right := Lbl.BorderSpacing.Right;
+      Box.BorderSpacing.Top := Lbl.BorderSpacing.Top;
+      Box.Height := Limit;
+      Box.Parent := Self;
+      Lbl.Align := alNone;
+      Lbl.BorderSpacing.Left := 0;
+      Lbl.BorderSpacing.Right := 0;
+      Lbl.BorderSpacing.Top := 0;
+      Lbl.Parent := Box;
+      { Measured again at the width beside the scroll bar: an AutoSize
+        label out of alignment takes the width of its longest line. }
+      Lbl.AutoSize := False;
+      R := Rect(0, 0, Room - GetSystemMetrics(SM_CXVSCROLL), 0);
+      DrawText(Bmp.Canvas.Handle, PChar(Lbl.Caption), Length(Lbl.Caption), R,
+        DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
+      Lbl.SetBounds(0, 0, Room - GetSystemMetrics(SM_CXVSCROLL), R.Bottom - R.Top);
+    end;
   finally
     Bmp.Free;
   end;

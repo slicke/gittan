@@ -139,6 +139,8 @@ resourcestring
   rsExtPermsLine = 'Permissions: %s';
   rsExtReposLine = 'Runs for: %s';
   rsExtForgesLine = 'Runs on: %s';
+  rsExtPathsLine = 'Files in: %s';
+  rsExtUnaskedLine = 'Not in @perms, so it fails: %s';
   rsExtNotLoaded = 'Not loaded: %s';
   rsSettingsTitle = 'Settings';
   rsEditorPage = 'Editor';
@@ -432,6 +434,7 @@ type
       settings are generated into (ShowExtInfo), each control's Tag an
       index into FExtDefs; the lists are the caller's (TSettingsValues). }
     FExtList: TCheckListBox;
+    FExtInfoBox: TScrollBox;
     FExtInfo: TLabel;
     FExtResetBtn, FExtFolderBtn, FExtReloadBtn: TButton;
     FExtReload: TSettingsExtReload;
@@ -811,8 +814,20 @@ begin
   FExtList.Height := Scale96ToForm(110);
   FExtList.OnSelectionChange := @ExtListSelect;
   Place(FExtList, 8);
-  FExtInfo := AddLabel('', 8);
+  { As high as its text, up to where it scrolls: many paths would push
+    the buttons off the screen. }
+  FExtInfoBox := TScrollBox.Create(Self);
+  FExtInfoBox.BorderStyle := bsNone;
+  FExtInfoBox.HorzScrollBar.Visible := False;
+  FExtInfoBox.AutoSize := True;
+  FExtInfoBox.Constraints.MaxHeight := Scale96ToForm(150);
+  Place(FExtInfoBox, 8);
+  FBox := FExtInfoBox;
+  FExtInfo := AddLabel('', 0);
   FExtInfo.WordWrap := True;
+  { An & in a path such as ~/R&D, a name or an error is no accelerator. }
+  FExtInfo.ShowAccelChar := False;
+  FBox := FExtPage;
   Row := AddRow(8);
   FExtFolderBtn := TButton.Create(Self);
   FExtFolderBtn.Caption := rsExtOpenFolder;
@@ -1252,6 +1267,7 @@ var
   i, Index: integer;
   Info: TGittanExtInfo;
   About: string;
+  Shown: TStringArray;
   Lbl: TLabel;
   Chk: TCheckBox;
   Ed: TEdit;
@@ -1283,9 +1299,24 @@ begin
     About := About + LineEnding + Format(rsExtReposLine, [string.Join(', ', Info.Repos)]);
   if Length(Info.Forges) > 0 then
     About := About + LineEnding + Format(rsExtForgesLine, [ForgeNamesOf(Info.Forges)]);
+  if Length(Info.Paths) > 0 then
+  begin
+    { Each broken after a separator when long, as the permission's
+      question has it: the label breaks at blanks alone, and its box
+      shows no scroll bar across. }
+    Shown := nil;
+    SetLength(Shown, Length(Info.Paths));
+    for i := 0 to High(Info.Paths) do
+      Shown[i] := BreakPath(Info.Paths[i], '', 44);
+    About := About + LineEnding + Format(rsExtPathsLine, [string.Join(', ', Shown)]);
+  end;
+  if Info.Unasked <> '' then
+    About := About + LineEnding + Format(rsExtUnaskedLine,
+      [StringReplace(Info.Unasked, LineEnding, ', ', [rfReplaceAll])]);
   if not Info.Loaded and (Info.Error <> '') then
     About := About + LineEnding + Format(rsExtNotLoaded, [Info.Error]);
   FExtInfo.Caption := About;
+  FExtInfoBox.VertScrollBar.Position := 0;
   FExtResetBtn.Enabled := Info.Requested * PermPromptable <> [];
   if (FExtResets <> nil) and (FExtResets.IndexOf(Info.Id) >= 0) then
     FExtResetBtn.Enabled := False;

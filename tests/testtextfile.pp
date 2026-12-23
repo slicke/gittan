@@ -24,6 +24,8 @@ type
     procedure TestJsonTooDeep;
     procedure TestGetJSONLimited;
     procedure TestUtf8Clean;
+    procedure TestDecodeWideText;
+    procedure TestControlPictures;
     procedure TestTomlTooDeep;
     procedure TestXmlTooDeep;
     procedure TestWriteThroughLink;
@@ -103,6 +105,13 @@ begin
     AssertFalse('a FIFO', ReadPlainFileBytes(Dir + 'fifo', 100, Bytes));
     AssertEquals(0, FpSymlink(PChar(Dir + 'fifo'), PChar(Dir + 'tofifo')));
     AssertFalse('a link to a FIFO', ReadPlainFileBytes(Dir + 'tofifo', 100, Bytes));
+    {$IFDEF LINUX}
+    { Its size is 0. }
+    AssertTrue('of /proc', ReadPlainFileBytes('/proc/version', 4096, Bytes));
+    AssertEquals('Linux', Copy(Bytes, 1, 5));
+    AssertFalse('over the limit', ReadPlainFileBytes('/proc/version', 4, Bytes));
+    AssertEquals('', Bytes);
+    {$ENDIF}
     {$ENDIF}
   finally
     RemoveTree(Dir);
@@ -231,6 +240,96 @@ begin
   AssertEquals(Bad + Bad + '/', Utf8Clean(#$C0#$AF'/'));
   AssertEquals(Bad + Bad + Bad, Utf8Clean(#$ED#$A0#$80));
   AssertEquals(Bad + 'a', Utf8Clean(#$FF'a'));
+end;
+
+{ ASCII as UTF-16LE, without a mark. }
+function Le16(const S: string): RawByteString;
+var
+  i: integer;
+begin
+  Result := '';
+  for i := 1 to Length(S) do
+    Result := Result + S[i] + #0;
+end;
+
+procedure TTextFileTest.TestDecodeWideText;
+var
+  Text: RawByteString;
+  Enc: string;
+  Ints: RawByteString;
+  i: integer;
+begin
+  AssertFalse('empty', DecodeWideText('', Text, Enc));
+  AssertEquals('', Enc);
+  AssertTrue(DecodeWideText(#$FF#$FE + Le16('ab'#13#10), Text, Enc));
+  AssertEquals('UTF-16LE', Enc);
+  AssertEquals('the mark is left out', 'ab'#13#10, Text);
+  AssertTrue(DecodeWideText(#$FE#$FF#0'a'#$00#$E4, Text, Enc));
+  AssertEquals('UTF-16BE', Enc);
+  AssertEquals('a'#$C3#$A4, Text);
+  AssertTrue(DecodeWideText(#$FF#$FE#0#0'a'#0#0#0#0#$F6#1#0, Text, Enc));
+  AssertEquals('UTF-32LE', Enc);
+  AssertEquals('past the BMP', 'a'#$F0#$9F#$98#$80, Text);
+  AssertTrue(DecodeWideText(#0#0#$FE#$FF#0#0#0'z', Text, Enc));
+  AssertEquals('UTF-32BE', Enc);
+  AssertEquals('z', Text);
+  { A pair: U+1F600 as D83D DE00. }
+  AssertTrue(DecodeWideText(#$FF#$FE#$3D#$D8#$00#$DE, Text, Enc));
+  AssertEquals(#$F0#$9F#$98#$80, Text);
+  AssertTrue(DecodeWideText(#$FF#$FE#$3D#$D8'a'#0, Text, Enc));
+  AssertEquals('a lone surrogate', #$EF#$BF#$BD'a', Text);
+  AssertTrue(DecodeWideText(#$FF#$FE'a'#0'b', Text, Enc));
+  AssertEquals('a byte left over', 'a'#$EF#$BF#$BD, Text);
+  { Without a mark. }
+  AssertTrue(DecodeWideText(Le16('hello, world'#10), Text, Enc));
+  AssertEquals('UTF-16LE', Enc);
+  AssertEquals('hello, world'#10, Text);
+  { The DE00 of a pair has its zero in the other half. }
+  AssertTrue(DecodeWideText(Le16('hello ') + #$3D#$D8#$00#$DE + Le16(#10), Text, Enc));
+  AssertEquals('UTF-16LE', Enc);
+  AssertEquals('hello '#$F0#$9F#$98#$80#10, Text);
+  AssertTrue(DecodeWideText(#0'h'#0'i'#0'!'#$D8#$3D#$DE#$00, Text, Enc));
+  AssertEquals('UTF-16BE', Enc);
+  AssertEquals('hi!'#$F0#$9F#$98#$80, Text);
+  AssertTrue(DecodeWideText(#0'h'#0'i', Text, Enc));
+  AssertEquals('UTF-16BE', Enc);
+  AssertEquals('hi', Text);
+  AssertTrue(DecodeWideText('h'#0#0#0'i'#0#0#0, Text, Enc));
+  AssertEquals('UTF-32LE', Enc);
+  AssertEquals('hi', Text);
+  { As UTF-32 both would be U+A0061, where no character is. }
+  AssertTrue(DecodeWideText(Le16('a'#10), Text, Enc));
+  AssertEquals('UTF-16LE', Enc);
+  AssertEquals('a'#10, Text);
+  AssertTrue(DecodeWideText(#0#10#0'a', Text, Enc));
+  AssertEquals('UTF-16BE', Enc);
+  AssertEquals(#10'a', Text);
+  AssertTrue(DecodeWideText(#0#1#4#0, Text, Enc));
+  AssertEquals('of both orders the one with a character', 'UTF-32BE', Enc);
+  AssertEquals('U+10400', #$F0#$90#$90#$80, Text);
+  AssertFalse('a NUL character', DecodeWideText(Le16('ab') + #0#0 + Le16('cd'), Text, Enc));
+  AssertFalse('odd length', DecodeWideText(Le16('ab') + 'c', Text, Enc));
+  AssertFalse('plain ASCII', DecodeWideText('hello', Text, Enc));
+  AssertFalse('a PNG', DecodeWideText(#$89'PNG'#13#10#$1A#10#0#0#0#13'IHDR', Text, Enc));
+  { Small numbers as 32-bit integers have the zeros of UTF-32, but are
+    control characters. }
+  Ints := '';
+  for i := 1 to 50 do
+    Ints := Ints + Chr(i mod 7) + #0#0#0;
+  AssertFalse('small numbers', DecodeWideText(Ints, Text, Enc));
+  { As UTF-32 each is U+0080, a control character. }
+  AssertFalse('numbers of 128', DecodeWideText(DupeString(#$80#0#0#0, 64), Text, Enc));
+  AssertEquals('', Text);
+  AssertEquals('', Enc);
+end;
+
+procedure TTextFileTest.TestControlPictures;
+begin
+  AssertEquals('', ControlPictures(''));
+  AssertEquals('a'#9'b'#13#10, ControlPictures('a'#9'b'#13#10));
+  AssertEquals('x'#$E2#$90#$80'y', ControlPictures('x'#0'y'));
+  AssertEquals(#$E2#$90#$9B#$E2#$90#$A1, ControlPictures(#27#127));
+  AssertEquals('ä', ControlPictures('ä'));
 end;
 
 procedure TTextFileTest.TestJsonTooDeep;

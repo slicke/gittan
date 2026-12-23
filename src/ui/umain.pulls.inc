@@ -348,8 +348,9 @@ end;
 { The commits of the current branch that its merged or closed pull
   request did not have and the default branch lacks, for the status bar;
   0 also when that cannot be told (the pull request's head is not here)
-  or the branch is the default one. git is asked once for each HEAD, as
-  UpdateStatus runs often. }
+  or the branch is the default one. git is asked once for each HEAD and
+  each fetch, as UpdateStatus runs often: a fetch may bring the pull
+  request's head, or move the default branch over the commits. }
 function TRepoFrame.CommitsSincePull: integer;
 var
   Key, Remote, Default: string;
@@ -361,7 +362,8 @@ begin
   if (FDefaultBranch <> '') and FRepo.SplitRemoteRef(FDefaultBranch, Remote, Default) and
     (FBranch = Default) then
     Exit;
-  Key := FRepo.Root + #0 + FSnapHead + #0 + FPull.HeadOid + #0 + FDefaultBranch;
+  Key := FRepo.Root + #0 + FSnapHead + #0 + FPull.HeadOid + #0 + FDefaultBranch + #0 +
+    FloatToStr(FRepo.LastFetch);
   if Key <> FSincePullKey then
   begin
     FSincePullKey := Key;

@@ -42,6 +42,12 @@ private
   FSuccess: boolean;        /// True if callback indicates success; otherwise reject
   FGeneration: QWord;
     /// The context's generation when the task began; 0 when it had none
+  FEpoch: QWord;
+    /// The unloads before it was made (gEpoch then)
+  FDropped: boolean;
+    /// Its context is dropped (ExtDropWork); under gTaskLock
+  FWorking: boolean;
+    /// Let in by ExtBeginWork and not ended; under gTaskLock
 
 protected
       {** Thread entry point. Invokes the registered callback (via ProcessResult),
@@ -96,6 +102,34 @@ var
 procedure SetExtShuttingDown(const Value: boolean);
 function IsExtShuttingDown: boolean;
 
+{** Whether the task on this thread may begin work that changes or reads
+    the disk for its extension (Gittan.fs): not once its context was
+    dropped (ExtDropWork) or an unload began since the task was made, also when the unload is over by the time the thread
+    runs, as the grant it was made under may be gone. True counts it in
+    until ExtEndWork; the check and the count are one step, so an unload
+    that waits for ExtWorkCount to come to 0 (ExtWaitForWork) has no work
+    begin behind it. }
+function ExtBeginWork: boolean;
+procedure ExtEndWork;
+
+{** Waits until no work ExtBeginWork let in is under way, up to ATimeoutMs:
+    after it an unload knows what an extension wrote has landed. Calls
+    APump while it waits, when given. False when some is still under way
+    at the end. }
+function ExtWaitForWork(ATimeoutMs: QWord; APump: TProcedure): boolean;
+
+{** Whether the task on this thread was made before an unload that began
+    since, or one is under way, or its context was dropped: its work is
+    no longer wanted. }
+function ExtWorkAbandoned: boolean;
+
+{** The context ctx is about to be freed alone, its extension not loaded
+    after all: none of its tasks begins anything more, and work let in
+    already is waited for, up to ATimeoutMs (nothing is pumped). False
+    when some is still under way then, which can only be a call of the
+    system already made. The tasks of other contexts go on. }
+function ExtDropWork(ctx: JSContext; ATimeoutMs: QWord): boolean;
+
 {** Number of TJSAsyncTask threads created but not yet finished. Shutdown and
     reload paths wait until this drops to zero instead of a fixed delay. }
 function ActiveAsyncTaskCount: integer;
@@ -135,6 +169,43 @@ gActiveAsyncTasks: longint = 0;
 gTaskLock: TRTLCriticalSection;
 gTaskContexts: array of JSContext;
 gTaskCounts: array of integer;
+  { Under gTaskLock: the unloads begun (SetExtShuttingDown(True)) and the
+    work ExtBeginWork let in that has not ended. }
+gEpoch: QWord = 0;
+gWorking: integer = 0;
+
+  { Every task not yet finished, under gTaskLock: a context's address may
+    be another's later, so a drop marks the tasks themselves. }
+gTasks: array of TJSAsyncTask;
+
+threadvar
+  { The task this thread runs, set before its callback. }
+gThreadTask: TJSAsyncTask;
+
+
+procedure ListTask(ATask: TJSAsyncTask; AIn: boolean);
+var
+  i: integer;
+begin
+  EnterCriticalSection(gTaskLock);
+  try
+    if AIn then
+    begin
+      SetLength(gTasks, Length(gTasks) + 1);
+      gTasks[High(gTasks)] := ATask;
+      Exit;
+    end;
+    for i := 0 to High(gTasks) do
+      if gTasks[i] = ATask then
+      begin
+        gTasks[i] := gTasks[High(gTasks)];
+        SetLength(gTasks, Length(gTasks) - 1);
+        Exit;
+      end;
+  finally
+    LeaveCriticalSection(gTaskLock);
+  end;
+end;
 
 procedure CountTask(ctx: JSContext; ADelta: integer);
 var
@@ -186,12 +257,119 @@ end;
 
 procedure SetExtShuttingDown(const Value: boolean);
 begin
+  if Value then
+  begin
+    EnterCriticalSection(gTaskLock);
+    try
+      Inc(gEpoch);
+    finally
+      LeaveCriticalSection(gTaskLock);
+    end;
+  end;
   gExtShuttingDown := Value;
 end;
 
 function IsExtShuttingDown: boolean;
 begin
   Result := gExtShuttingDown;
+end;
+
+function ExtBeginWork: boolean;
+begin
+  EnterCriticalSection(gTaskLock);
+  try
+    Result := (gThreadTask <> nil) and (gThreadTask.FEpoch = gEpoch) and
+      not gThreadTask.FDropped and not gExtShuttingDown;
+    if Result then
+    begin
+      Inc(gWorking);
+      gThreadTask.FWorking := True;
+    end;
+  finally
+    LeaveCriticalSection(gTaskLock);
+  end;
+end;
+
+procedure ExtEndWork;
+begin
+  EnterCriticalSection(gTaskLock);
+  try
+    Dec(gWorking);
+    if gThreadTask <> nil then
+      gThreadTask.FWorking := False;
+  finally
+    LeaveCriticalSection(gTaskLock);
+  end;
+end;
+
+function WorkCount: integer;
+begin
+  EnterCriticalSection(gTaskLock);
+  try
+    Result := gWorking;
+  finally
+    LeaveCriticalSection(gTaskLock);
+  end;
+end;
+
+function ExtWaitForWork(ATimeoutMs: QWord; APump: TProcedure): boolean;
+var
+  Until_: QWord;
+begin
+  Until_ := GetTickCount64 + ATimeoutMs;
+  while (WorkCount > 0) and (GetTickCount64 < Until_) do
+  begin
+    if Assigned(APump) then
+      APump;
+    { The user quit meanwhile, which waits for nothing. }
+    if ExtHost.Terminated then
+      Break;
+    Sleep(2);
+  end;
+  Result := WorkCount = 0;
+end;
+
+function ExtWorkAbandoned: boolean;
+begin
+  EnterCriticalSection(gTaskLock);
+  try
+    Result := (gThreadTask <> nil) and ((gThreadTask.FEpoch <> gEpoch) or
+      gThreadTask.FDropped or gExtShuttingDown);
+  finally
+    LeaveCriticalSection(gTaskLock);
+  end;
+end;
+
+function ExtDropWork(ctx: JSContext; ATimeoutMs: QWord): boolean;
+
+  function Working: boolean;
+  var
+    i: integer;
+  begin
+    Result := False;
+    EnterCriticalSection(gTaskLock);
+    try
+      for i := 0 to High(gTasks) do
+        if gTasks[i].FContext = ctx then
+        begin
+          gTasks[i].FDropped := True;
+          Result := Result or gTasks[i].FWorking;
+        end;
+    finally
+      LeaveCriticalSection(gTaskLock);
+    end;
+  end;
+
+var
+  Until_: QWord;
+begin
+  Until_ := GetTickCount64 + ATimeoutMs;
+  Result := not Working;
+  while not Result and (GetTickCount64 < Until_) do
+  begin
+    Sleep(2);
+    Result := not Working;
+  end;
 end;
 
 function ActiveAsyncTaskCount: integer;
@@ -207,6 +385,12 @@ cbfunc: PJSDoubleVal);
 begin
   FContext := Context;
   FPromise := func;
+  EnterCriticalSection(gTaskLock);
+  try
+    FEpoch := gEpoch;
+  finally
+    LeaveCriticalSection(gTaskLock);
+  end;
   FGeneration := 0;
   if Assigned(ExtContextGeneration) and (Context <> nil) then
     FGeneration := ExtContextGeneration(Context);
@@ -225,11 +409,13 @@ begin
   // a started-but-not-yet-counted task; Execute decrements when done.
   InterLockedIncrement(gActiveAsyncTasks);
   CountTask(FContext, 1);
+  ListTask(Self, True);
   try
     inherited Create(false);
   except
     { No thread: nothing will count it out, and the caller (AsyncTask)
       rejects the promise and releases its values. }
+    ListTask(Self, False);
     CountTask(FContext, -1);
     InterLockedDecrement(gActiveAsyncTasks);
     FPairHeld := False;
@@ -244,6 +430,17 @@ end;
     - Free parameter data allocated during parsing.
     - Terminate the thread. }
 procedure TJSAsyncTask.Execute;
+
+  function Unloaded: boolean;
+  begin
+    EnterCriticalSection(gTaskLock);
+    try
+      Result := (FEpoch <> gEpoch) or FDropped;
+    finally
+      LeaveCriticalSection(gTaskLock);
+    end;
+  end;
+
 begin
   try
     // The application on its way out: its main thread may never answer a
@@ -251,12 +448,14 @@ begin
     if ExtHost.Terminated then
       Exit;
 
-    // An unload under way (IsExtShuttingDown) or a missing function: nothing
-    // runs, but the parameters and the resolve/reject pair are still let go
-    // on the main thread, or the unloaded context could never be freed.
-    if IsExtShuttingDown or not Assigned(FPromise.callback) then
+    // Its context dropped, an unload under way (IsExtShuttingDown), one since the task was made
+    // (its thread may start only after the unload is done, and its grant
+    // with it) or a missing function: nothing runs, but the parameters and
+    // the resolve/reject pair are still let go on the main thread, or the
+    // unloaded context could never be freed.
+    if IsExtShuttingDown or Unloaded or not Assigned(FPromise.callback) then
     begin
-      if not IsExtShuttingDown then
+      if not (IsExtShuttingDown or Unloaded) then
         ExtError('Error: Missing Function');
       FSuccess := false;
       try
@@ -268,6 +467,9 @@ begin
 
     if FPromise.threaded then
     begin
+      // What the callback may begin is the task's (ExtBeginWork): an
+      // unload since it was made shuts it out.
+      gThreadTask := Self;
       // Threaded callback: do the (potentially slow) native work right here on
       // the worker thread so the UI stays responsive; only the JS resolve/reject
       // is synchronized to the main thread, since QuickJS is single-threaded.
@@ -292,6 +494,8 @@ begin
     end;
     self.Terminate;
   finally
+    gThreadTask := nil;
+    ListTask(Self, False);
     CountTask(FContext, -1);
     InterLockedDecrement(gActiveAsyncTasks);
   end;
@@ -328,7 +532,8 @@ end;
     Runs entirely on the main thread (legacy, non-threaded path). }
 procedure TJSAsyncTask.ProcessResult;
 begin
-  if IsExtShuttingDown then
+  { A drop is made on this thread too, so FDropped stands while it runs. }
+  if IsExtShuttingDown or FDropped then
   begin
     Abandon;
     Exit;
@@ -416,8 +621,9 @@ begin
     was freed after the task began (the wait in UnloadExtensions is
     capped, and the shutdown flag is cleared once it is done): resolve
     and reject are not called then, only released through the runtime,
-    which lets the freed context's heap go with them. }
-  if ExtHost.Terminated or IsExtShuttingDown or (FContext = nil) or
+    which lets the freed context's heap go with them. Nor for a task of a
+    context being dropped, whose extension is not to go on. }
+  if FDropped or ExtHost.Terminated or IsExtShuttingDown or (FContext = nil) or
     ((FGeneration <> 0) and Assigned(ExtContextGeneration) and
     (ExtContextGeneration(FContext) <> FGeneration)) then
   begin

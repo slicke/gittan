@@ -206,6 +206,7 @@ end;
   are findings for what is compared. }
 procedure TRepoFrame.UpdateAIReviewItems;
 begin
+  UpdateFindAction;
   if FAIReviewItem = nil then
     Exit;
   FAIMenu.Visible := AIAvailable;
@@ -334,24 +335,30 @@ begin
   FAIReviewJob := nil;
 end;
 
-{ The third is the sparkle in the filter field: the agent is asked
-  which files hold what the field says, and they drop from the field to
-  be picked. }
+{ The third is the sparkle in the Search view's field: the agent is
+  asked which files hold what the field says, and they are listed there
+  (gittan.searchview). AI > Ask Which Files... opens the view for it. }
 procedure TRepoFrame.UpdateFindAction;
 begin
-  if FSearchBox = nil then
+  if FAskFilesItem <> nil then
+    FAskFilesItem.Visible := AIAvailable;
+  if FSearchView = nil then
     Exit;
-  FSearchBox.ShowAction := AIAvailable;
-  FSearchBox.ActionBusy := FFindJob <> nil;
+  FSearchView.Box.ShowAction := AIAvailable;
+  FSearchView.Box.ActionBusy := FFindJob <> nil;
   if FFindJob <> nil then
-    FSearchBox.ActionHint := Format(rsFindStopHint, [AgentName])
+    FSearchView.Box.ActionHint := Format(rsFindStopHint, [AgentName])
   else
-    FSearchBox.ActionHint := Format(rsFindHint, [AgentName]);
+    FSearchView.Box.ActionHint := Format(rsFindHint, [AgentName]);
+  if AIAvailable then
+    FSearchView.Box.Edit.TextHint := Format(rsSearchAskHint, [AgentName])
+  else
+    FSearchView.Box.Edit.TextHint := rsSearchHint;
 end;
 
-{ The sparkle or Cmd+Enter: asks about the field's text, or stops the
+{ The sparkle or Cmd+Return: asks about the field's text, or stops the
   agent while it looks. }
-procedure TRepoFrame.SearchBoxAction(Sender: TObject);
+procedure TRepoFrame.SearchAskAgent(Sender: TObject);
 var
   Question: string;
 begin
@@ -361,38 +368,51 @@ begin
     UpdateFindAction;
     Exit;
   end;
-  Question := Trim(FTreeFilter.Text);
+  if not AIAvailable then
+    Exit;
+  Question := Trim(FSearchView.Options.Text);
   if Question = '' then
   begin
     StatusNote(Format(rsFindEmpty, [AgentName]));
-    if FTreeFilter.CanFocus then
-      FTreeFilter.SetFocus;
+    FSearchView.Activate;
     Exit;
   end;
   StartFindJob(Question);
 end;
 
+{ AI > Ask Which Files...: the Search view, its field ready for what to
+  ask; the sparkle or Cmd+Return asks. }
+procedure TRepoFrame.MenuAskFilesClick(Sender: TObject);
+begin
+  if not AIAvailable then
+    Exit;
+  ShowBottom(True, BottomSearch);
+  FSearchView.Activate;
+end;
+
 procedure TRepoFrame.StartFindJob(const AQuestion: string);
 begin
-  if (FFindJob <> nil) or not AIAvailable or (FRepo.Root = '') then
+  if (FFindJob <> nil) or not AIAvailable or (FRepo.Root = '') or (FSearchView = nil) then
     Exit;
+  { A search of the text still running would put its hits over the
+    answer. }
+  AbandonSearchJob;
   FFindJob := TGittanFindJob.Create(FRepo.Root, FAI, AQuestion);
   FFindJob.OnDone := @FindJobDone;
   FFindJob.Start;
   FStatus.ShowBusyFor(FFindJob, Format(rsFindLooking, [AgentName, AQuestion]),
     HintSparkle);
+  FSearchView.SetAsking(Format(rsFindLooking, [AgentName, AQuestion]));
   UpdateFindAction;
 end;
 
-{ The files the agent named that are in the work tree, under the field;
-  none is a status note, a failure a banner. The list cuts a caption at
-  its end and gives the detail its whole width, so the why is cut to a
-  part of the list's width here, and the path at its start, keeping the
-  file's name. }
+{ The files the agent named that are in the work tree, listed in the
+  Search view with its reason for each; a failure is a banner too. }
 procedure TRepoFrame.FindJobDone(Sender: TObject);
 var
   Job: TGittanFindJob;
   Agent: string;
+  Hits: TGittanSearchHits;
   i: integer;
 begin
   Job := TGittanFindJob(Sender);
@@ -404,44 +424,47 @@ begin
   FStatus.EndBusy(Job);
   UpdateFindAction;
   Agent := Job.AgentName;
+  if FSearchView = nil then
+    Exit;
   if not Job.Ok then
   begin
+    FSearchView.SetAnswers(nil, Format(rsFindFailed, [Agent]));
     BannerError(Format(rsFindFailed, [Agent]), Job.Error);
     Exit;
   end;
-  FFoundFiles := nil;
+  Hits := nil;
   for i := 0 to High(Job.Files) do
     if RepoFileExists(Job.Files[i].Path) then
-      Insert(Job.Files[i], FFoundFiles, Length(FFoundFiles));
-  if Length(FFoundFiles) = 0 then
-  begin
-    StatusNote(Format(rsFindNone, [Agent, Job.Question]));
-    Exit;
+    begin
+      SetLength(Hits, Length(Hits) + 1);
+      with Hits[High(Hits)] do
+      begin
+        Path := Job.Files[i].Path;
+        Row := Max(0, Job.Files[i].Line);
+        Col := 1;
+        Line := Job.Files[i].Why;
+        Start := 0;
+        Len := 0;
+      end;
+    end;
+  case Length(Hits) of
+    0: FSearchView.SetAnswers(nil, Format(rsFindNone, [Agent, Job.Question]));
+    1: FSearchView.SetAnswers(Hits, Format(rsFindNamedOne, [Agent, Job.Question]));
+    else
+      FSearchView.SetAnswers(Hits, Format(rsFindNamed, [Agent, Length(Hits), Job.Question]));
   end;
-  FFindQuestion := Job.Question;
-  FFindWaiting := True;
   MarkNews;
-  ShowAnswers;
 end;
 
-{ The answers an agent gave while the tab or the application was in the
+{ The plan an agent gave while the tab or the application was in the
   background: a list closes at the first click outside it, so it waits
-  until it can be seen. Only one list at a time is of use. }
+  until it can be seen. }
 procedure TRepoFrame.ShowAnswers;
 begin
-  if not Application.Active or not FWindow.IsActive(Self) or not (FFindWaiting or
-    FPlanWaiting) then
+  if not Application.Active or not FWindow.IsActive(Self) or not FPlanWaiting then
     Exit;
-  if FFindWaiting then
-  begin
-    FFindWaiting := False;
-    ShowFound;
-  end
-  else
-  begin
-    FPlanWaiting := False;
-    ShowPlan;
-  end;
+  FPlanWaiting := False;
+  ShowPlan;
 end;
 
 procedure TRepoFrame.ShowAnswersAsync(Data: PtrInt);
@@ -449,64 +472,16 @@ begin
   ShowAnswers;
 end;
 
-procedure TRepoFrame.ShowFound;
-const
-  { What the list gives the caption and the detail, at its widest. }
-  FindRoom = 360;
-  WhyRoom = 170;
-var
-  Item, Why: string;
-  i: integer;
-  P: TPoint;
-  C: TCanvas;
-begin
-  FFindPopup.Clear;
-  FFindPopup.AddHeader(Format(rsFindHeader, [FFindQuestion]));
-  C := MeasureCanvas(Font);
-  for i := 0 to High(FFoundFiles) do
-  begin
-    Why := FitTextRight(C, FFoundFiles[i].Why, Px(WhyRoom));
-    Item := FFoundFiles[i].Path;
-    if FFoundFiles[i].Line > 0 then
-      Item := Item + ':' + IntToStr(FFoundFiles[i].Line);
-    Item := FitTextLeft(C, Item, Px(FindRoom) - C.TextWidth(Why) - Px(10));
-    FFindPopup.Add(Item, Why, False, i);
-  end;
-  P := FSearchBox.ClientToScreen(Point(0, 0));
-  FFindPopup.Popup(Rect(P.X, P.Y, P.X + FSearchBox.Width, P.Y + FSearchBox.Height));
-end;
-
-procedure TRepoFrame.FindPopupPick(Sender: TObject; AIndex: integer);
-var
-  i: PtrInt;
-begin
-  i := FFindPopup.TagOf(AIndex);
-  if (i < 0) or (i > High(FFoundFiles)) then
-    Exit;
-  { The question was the agent's, not a filter of the tree. }
-  FTreeFilter.Text := '';
-  { The file picked, kept now: another find may be done before the
-    call and put other files in FFoundFiles. }
-  FFoundPick := FFoundFiles[i];
-  Application.QueueAsyncCall(@ShowFoundAsync, 0);
-end;
-
-{ After the list has closed and given the focus back to the field, so
-  the editor keeps the focus ShowFileLine gives it. }
-procedure TRepoFrame.ShowFoundAsync(Data: PtrInt);
-begin
-  ShowFileLine(FFoundPick.Path, FFoundPick.Line);
-end;
-
 procedure TRepoFrame.AbandonFindJob;
 begin
-  FFindWaiting := False;
   if FFindJob = nil then
     Exit;
   FFindJob.Stop(False);
   FStatus.EndBusy(FFindJob);
   FBlameZombies.Add(FFindJob);
   FFindJob := nil;
+  if FSearchView <> nil then
+    FSearchView.SetAsking('');
 end;
 
 { The conflict as the view has it now, markers and all, goes to the
@@ -1636,6 +1611,8 @@ begin
         enabled while the commits are made, and a change there is for
         a later commit by hand, not for the rest of the plan. }
       FComposeOptionsBack := False;
+      FSkipHooksSet := False;
+      FCoAuthorsSet := False;
       FComposing := True;
       FComposeLeft := Length(FCommitPlan);
       FComposeMade := 0;
@@ -1765,26 +1742,19 @@ end;
   plan was made), when the commit cannot start, and after as many
   commits as the plan had, should one leave its changes behind. }
 { Skip Hooks and the co-authors put back after Commit All, as after a
-  single commit: each only when it is still as the plan was made with
-  it. One changed in the More menu meanwhile was set for the next commit
-  by hand, and stays. }
+  single commit, but for one the user set in the More menu meanwhile:
+  that is for the next commit by hand, also when it is what the plan was
+  made with. }
 procedure TRepoFrame.ComposeOptionsBack;
-var
-  i: integer;
-  Same: boolean;
 begin
   { Once for a run of Commit All, at its last commit or where it ends:
-    what the user sets after that is not held against what the plan
-    was made with a second time. }
+    what the user sets after that is for a commit by hand. }
   if FComposeOptionsBack then
     Exit;
   FComposeOptionsBack := True;
-  if FSkipHooks = FComposeSkipHooks then
+  if not FSkipHooksSet then
     FSkipHooks := False;
-  Same := Length(FCoAuthors) = Length(FComposeCoAuthors);
-  for i := 0 to High(FCoAuthors) do
-    Same := Same and (FCoAuthors[i] = FComposeCoAuthors[i]);
-  if Same then
+  if not FCoAuthorsSet then
     FCoAuthors := nil;
 end;
 
@@ -2249,7 +2219,7 @@ begin
   if FPendingRemote then
     if ANote <> '' then
     begin
-      FPendingRemote := False;
+      DropPendingRemote;
       StatusNote(rsComposeWaitingDropped, True);
     end
     else if (FAutoFetchJob = nil) and (FCommitJob = nil) then

@@ -1297,8 +1297,20 @@ end;
 
 function TGittanPty.Flush: boolean;
 {$if defined(GITTAN_PTY)}
+const
+  { How long one call goes on writing while the program takes it, and
+    how long it waits for room before the rest is left for the next
+    call, in milliseconds. macOS's terminal takes about 1 KB at a time,
+    so one write a call sent a paste of 1 MB in a quarter of a minute,
+    the keys typed after it behind it. A program that reads nothing
+    costs a call the short wait alone. }
+  FlushMs = 8;
+  RoomMs = 2;
 var
   Done, N: integer;
+  Began: QWord;
+  P: TPollFd;
+  R: cint;
 begin
   Result := FMaster >= 0;
   if not Result then
@@ -1307,23 +1319,41 @@ begin
     Exit;
   end;
   Done := 0;
-  while Done < Length(FPending) do
+  Began := GetTickCount64;
+  { The clock is asked before every write, also after one that went well
+    or was interrupted; the first is always made. }
+  while (Done < Length(FPending)) and ((Done = 0) or (GetTickCount64 - Began < FlushMs)) do
   begin
     N := FpWrite(FMaster, FPending[Done + 1], Length(FPending) - Done);
     if N > 0 then
       Inc(Done, N)
     else if (N < 0) and (fpgeterrno = ESysEINTR) then
-      Continue
+    begin
+      if GetTickCount64 - Began >= FlushMs then
+        Break;
+    end
     else
     begin
-      { Full (EAGAIN): the rest waits. Anything else: the terminal is
-        gone, and so is the rest. }
+      { Anything but full (EAGAIN): the terminal is gone, and so is the
+        rest. }
       if (N < 0) and (fpgeterrno <> ESysEAGAIN) then
       begin
         Result := False;
         Done := Length(FPending);
+        Break;
       end;
-      Break;
+      { Full: the rest waits for the next call, unless the program
+        makes room at once. }
+      if GetTickCount64 - Began >= FlushMs then
+        Break;
+      P.fd := FMaster;
+      P.events := POLLOUT;
+      P.revents := 0;
+      repeat
+        R := FpPoll(@P, 1, RoomMs);
+      until (R >= 0) or (fpgeterrno <> ESysEINTR) or (GetTickCount64 - Began >= FlushMs);
+      if R <= 0 then
+        Break;
     end;
   end;
   Delete(FPending, 1, Done);

@@ -1676,13 +1676,16 @@ begin
     Added[Cat] := 0;
     Deleted[Cat] := 0;
   end;
+  { As the header counts them: without the submodules a pull left
+    behind, which are no change of the user's. }
   for i := 0 to High(FStats) do
-  begin
-    Cat := FileCategory(FStats[i].Path);
-    Inc(Files[Cat]);
-    Inc(Added[Cat], FStats[i].Added);
-    Inc(Deleted[Cat], FStats[i].Deleted);
-  end;
+    if not SubmoduleLeftBehind(FStats[i].Path) then
+    begin
+      Cat := FileCategory(FStats[i].Path);
+      Inc(Files[Cat]);
+      Inc(Added[Cat], FStats[i].Added);
+      Inc(Deleted[Cat], FStats[i].Deleted);
+    end;
   AllFiles := 0;
   AllAdded := 0;
   AllDeleted := 0;
@@ -1700,7 +1703,20 @@ begin
     if Files[Cat] > 0 then
       FCompositionPopup.Add(CategoryName(Cat), Detail(Added[Cat], Deleted[Cat], Files[Cat]),
         False, Ord(Cat));
+  FCompositionKey := CompositionKey;
   FCompositionPopup.Popup(AScreenRect);
+end;
+
+{ The files SummaryTotalsClick counts, with their lines. }
+function TRepoFrame.CompositionKey: string;
+var
+  i: integer;
+begin
+  Result := '';
+  for i := 0 to High(FStats) do
+    if not SubmoduleLeftBehind(FStats[i].Path) then
+      Result := Result + FStats[i].Path + #0 + IntToStr(FStats[i].Added) + ' ' +
+        IntToStr(FStats[i].Deleted) + #0;
 end;
 
 procedure TRepoFrame.CompositionPopupPick(Sender: TObject; AIndex: integer);
@@ -1712,9 +1728,20 @@ begin
   if Picked < 0 then
     Exit;
   for i := 0 to High(FStats) do
-    if (Picked = CompositionAll) or (Ord(FileCategory(FStats[i].Path)) = Picked) then
+    if ((Picked = CompositionAll) or (Ord(FileCategory(FStats[i].Path)) = Picked)) and
+      not SubmoduleLeftBehind(FStats[i].Path) then
     begin
       SummarySelectFile(Self, FStats[i].Path);
+      { The tree's filter may have left it out, though it is counted. }
+      if (SubmoduleAt(FStats[i].Path) < 0) and ((FileTree.Selected = nil) or
+        (FileTree.Selected.GetTextPath <> FStats[i].Path)) then
+      begin
+        FileTree.Selected := nil;
+        FRepoTree.Selected := nil;
+        FSubTree.Selected := nil;
+        if ShowChanges(FStats[i].Path) then
+          GoToFirstChange;
+      end;
       Exit;
     end;
 end;

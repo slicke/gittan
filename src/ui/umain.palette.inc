@@ -104,6 +104,7 @@ begin
   AddHelp(@MenuGoToDefinitionClick, '', 'declaration jump');
   AddHelp(@MenuGoToRepoSymbolClick, '', 'function class find');
   AddHelp(@MenuSearchClick, '', 'grep search text');
+  AddHelp(@MenuAskFilesClick, '', 'ai agent where which files find search');
   { The repository. }
   AddHelp(@MenuFetchClick, '', 'update remote sync');
   AddHelp(@MenuForcePushClick, '', 'overwrite lease');
@@ -249,11 +250,16 @@ var
   end;
 
   { Whether the action at AIndex opens a repository of File > Open
-    Recent. }
+    Recent: not the menu's Clear, which is an action like any other. }
   function IsRecentRepo(AIndex: integer): boolean;
+  var
+    Item: TMenuItem;
+    Opens: TNotifyEvent;
   begin
-    Result := (FRecentMenu <> nil) and
-      (TMenuItem(Actions.Objects[AIndex]).Parent = FRecentMenu);
+    Item := TMenuItem(Actions.Objects[AIndex]);
+    Opens := @MenuRecentClick;
+    Result := (FRecentMenu <> nil) and (Item.Parent = FRecentMenu) and
+      (TMethod(Item.OnClick).Code = TMethod(Opens).Code);
   end;
 
 begin

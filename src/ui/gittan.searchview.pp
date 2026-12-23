@@ -12,6 +12,14 @@ unit gittan.searchview;
   the search (gittan.reposearch) for Options and answers with SetResults.
   A text of one character waits for Return, since it is on most rows.
 
+  The field's sparkle (its box's ShowAction, which the frame sets while
+  an agent is set up) and Cmd+Return (Ctrl+Return elsewhere) raise
+  OnAsk instead: the frame asks the agent which files hold what the
+  field says, shows that it does with SetAsking, and lists the files it
+  named with SetAnswers, each a file's row with one under it that has
+  the agent's reason in place of a hit, its line's number when it named
+  one.
+
   A click on a hit raises OnOpen and keeps the focus, a double click or
   Return raises it asking the editor to take the focus. A click on a
   file's row folds its hits away. The arrows move through the rows (up
@@ -67,8 +75,12 @@ type
     FError, FWarning: string;
     FRowH, FNumW: integer;
     FBack, FText, FDim, FSelBack, FMark, FErrorColor, FBar, FLine, FAccent: TColor;
-    FOnSearch, FOnLeave, FOnEdited: TNotifyEvent;
+    { What SetAnswers put in place of what was found, '' for a search's
+      hits; what SetAsking says while the agent looks. }
+    FAnswered, FAsking: string;
+    FOnSearch, FOnLeave, FOnEdited, FOnAsk: TNotifyEvent;
     FOnOpen: TGittanSearchOpenEvent;
+    procedure BoxAction(Sender: TObject);
     procedure BoxChange(Sender: TObject);
     procedure BoxKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
     procedure Tick(Sender: TObject);
@@ -135,6 +147,13 @@ type
     {** Forgets the hits (another repository) and a search that waits
       for the pause after typing; the text stays for Return. }
     procedure Clear;
+    {** The hits gone and ASummary in place of what was found, while the
+      agent looks; '' ends that. }
+    procedure SetAsking(const ASummary: string);
+    {** The files an agent named, as hits whose Line is its reason and
+      Row the line it named or 0, with ASummary in place of the count of
+      what was found. }
+    procedure SetAnswers(const AHits: TGittanSearchHits; const ASummary: string);
     {** Whether the field or the rows have the focus. }
     function HasFocus: boolean;
     {** Whether the field has it: its keys and its clipboard are its own. }
@@ -153,11 +172,14 @@ type
     property OnOpen: TGittanSearchOpenEvent read FOnOpen write FOnOpen;
     {** Escape in the field. }
     property OnLeave: TNotifyEvent read FOnLeave write FOnLeave;
+    {** The sparkle, or Cmd+Return in the field while it shows. }
+    property OnAsk: TNotifyEvent read FOnAsk write FOnAsk;
     property Font;
   end;
 
 resourcestring
   rsSearchHint = 'Search the repository';
+  rsSearchAskHint = 'Search the repository, or ask %s';
   rsSearchCase = 'Match case';
   rsSearchWord = 'Whole words';
   rsSearchRegex = 'Regular expression';
@@ -216,6 +238,8 @@ begin
   FBox.Parent := Self;
   FBox.Edit.TextHint := rsSearchHint;
   FBox.OnChange := @BoxChange;
+  FBox.OnAction := @BoxAction;
+  FBox.ShowHint := True;
   FBox.Edit.OnKeyDown := @BoxKeyDown;
   FTimer := TTimer.Create(Self);
   FTimer.Enabled := False;
@@ -305,6 +329,30 @@ begin
     { Waiting for Return: the hits listed are another text's, and a
       pick among them would look like this one's. }
     Clear;
+end;
+
+procedure TGittanSearchView.BoxAction(Sender: TObject);
+begin
+  if Assigned(FOnAsk) then
+    FOnAsk(Self);
+end;
+
+procedure TGittanSearchView.SetAsking(const ASummary: string);
+begin
+  { Ending the asking leaves the rest: a search that takes its place
+    (Return in the field) is busy already. }
+  if ASummary <> '' then
+    Clear;
+  FAsking := ASummary;
+  Invalidate;
+end;
+
+procedure TGittanSearchView.SetAnswers(const AHits: TGittanSearchHits;
+  const ASummary: string);
+begin
+  SetResults(AHits, False, False, '');
+  FAnswered := ASummary;
+  Invalidate;
 end;
 
 procedure TGittanSearchView.Tick(Sender: TObject);
@@ -406,6 +454,8 @@ var
 begin
   FBusy := False;
   FSearched := True;
+  FAnswered := '';
+  FAsking := '';
   FHits := Copy(AHits, 0, Length(AHits));
   FMore := AMore;
   FHalted := AHalted;
@@ -444,6 +494,8 @@ begin
   FMore := False;
   FHalted := False;
   FSearched := False;
+  FAnswered := '';
+  FAsking := '';
   ClearReason;
   { Emptied while a search ran (another repository): no answer comes. }
   FBusy := False;
@@ -491,8 +543,12 @@ function TGittanSearchView.Summary: string;
 begin
   if FBusy then
     Result := rsSearching
+  else if FAsking <> '' then
+    Result := FAsking
   else if FError <> '' then
     Result := FError
+  else if FAnswered <> '' then
+    Result := FAnswered
   else if FSearched then
   begin
     Result := SearchSummary(Length(FHits), Length(FFiles), FMore, FHalted);
@@ -834,14 +890,19 @@ begin
         Canvas.TextRect(Rect(X, Y, Right, Y + FRowH), X, Y + Px(2), Folder);
         Inc(X, Canvas.TextWidth(Folder) + Px(Pad));
       end;
-      if X < Right then
+      { The agent names a file once: no count. }
+      if (X < Right) and (FAnswered = '') then
         Canvas.TextRect(Rect(X, Y, Right, Y + FRowH), X, Y + Px(2), IntToStr(F.Count));
       Continue;
     end;
     H := FHits[FRows[i].Hit];
     X := Px(Pad) + Px(14);
     Canvas.Font.Color := FDim;
-    Part := IntToStr(H.Row);
+    { An answer without a line has no number. }
+    if H.Row > 0 then
+      Part := IntToStr(H.Row)
+    else
+      Part := '';
     Canvas.TextOut(X + FNumW - Canvas.TextWidth(Part), Y + Px(2), Part);
     Inc(X, FNumW + Px(Pad) + Px(4));
     Canvas.Font.Color := FText;
@@ -951,7 +1012,9 @@ procedure TGittanSearchView.BoxKeyDown(Sender: TObject; var Key: word; Shift: TS
 begin
   case Key of
     VK_RETURN:
-      if FBox.Edit.Text <> '' then
+      if (ssModifier in Shift) and FBox.ShowAction then
+        BoxAction(Self)
+      else if FBox.Edit.Text <> '' then
         Ask;
     VK_DOWN:
       if Length(FRows) > 0 then
