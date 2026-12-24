@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.0 (build-150, 2026-12-23)
+
 ### Added
 
 - The Repository page shows the activity: a bar for each week of the last half year with the commits made in it, or since the first commit in a younger repository. The week under the mouse is named with its commits, and a click on it opens the commit graph with that week's commits.
