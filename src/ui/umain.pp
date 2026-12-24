@@ -36,7 +36,7 @@ uses
   gittan.app, gittan.smooth, gittan.searchbox, gittan.commitgraph, gittan.notice, gittan.dockprogress, gittan.osnotify, gittan.banner, gittan.pofile, gittan.binaryview, gittan.commitjob, gittan.ai, gittan.remotejob, gittan.askpass, gittan.mdpreview,
   gittan.rebase, gittan.worktrees, gittan.gitflow, gittan.repolist, gittan.rebasedlg, gittan.cleandlg, gittan.absorbdlg, gittan.patchdlg, gittan.filespage, gittan.pullpage, gittan.clonedlg,
   gittan.remotesdlg, gittan.submoduledlg, gittan.identitydlg, gittan.coauthorsdlg, gittan.merge, gittan.mergeview,
-  gittan.notedlg, gittan.issuelinks,
+  gittan.notedlg, gittan.newpulldlg, gittan.issuelinks,
   ATSynEdit_Gaps, md5;
 
 type
@@ -673,10 +673,17 @@ type
     FPullMenu, FOpenPullItem, FCopyPullItem: TMenuItem;
     { Branch > Create Pull Request... and the status bar's item for it
       (umain.pulls.inc). FPullAfterPush names the branch whose push was
-      asked for first, which opens the forge's page when it worked;
+      asked for first, which goes on to the dialog when it worked;
       FPushedBranch the branch the banner after a push offers it for. }
     FNewPullItem, FNewPullPopItem: TMenuItem;
     FPullAfterPush, FPushedBranch: string;
+    { The job opening a pull request on the forge; what was written for
+      the one of FKeptPullKey (the root and the branch) until it is
+      open, so neither a refusal nor Cancel loses it; the branch Try
+      Again asks for, and the address of the one opened last. }
+    FNewPullJob: TGittanNewPullJob;
+    FKeptPull: TGittanNewPull;
+    FKeptPullKey, FNewPullBranch, FNewPullUrl: string;
     FPullRange: string;
     { What the last pull could not do with the submodules after it
       (TGittanRepo.SubmodulePending), for the banner's Update, and what
@@ -1763,6 +1770,14 @@ type
     function CanCreatePull(const ABranch: string): boolean;
     procedure CreatePull(const ABranch: string);
     procedure OpenNewPull(const ABranch: string);
+    procedure OpenPushedPull(Data: PtrInt);
+    procedure AskNewPull(const ABranch, ARemoteBranch, AHeadRepo: string);
+    procedure FillNewPull(var ANew: TGittanNewPull; const ABranch: string; ABases: TStrings);
+    function PullTemplateAt(const ACommit: string): string;
+    procedure StartNewPull(const ANew: TGittanNewPull; const ABranch: string);
+    procedure NewPullDone(Sender: TObject);
+    procedure NewPullRetryClick(Sender: TObject);
+    procedure NewPullOpenClick(Sender: TObject);
     procedure PushedBanner(const ATitle, ABranch: string);
     procedure MenuNewPullClick(Sender: TObject);
     procedure NewPullBannerClick(Sender: TObject);
@@ -4862,6 +4877,12 @@ const
     'request holds them?';
   rsPushAndOpen = 'Push and Open';
   rsOpenAnyway = 'Open Anyway';
+  rsNewPullOpening = 'Creating the pull request on %s…';
+  rsNewPullCreated = 'Created pull request #%d';
+  rsNewPullCreatedPlain = 'Created the pull request';
+  rsNewPullFailed = 'Could not create the pull request on %s';
+  rsNewPullRetry = 'Try Again';
+  rsNewPullView = 'Open on %s';
   rsNewPullNoRemote = 'The repository has no remote to push %s to';
   rsNewPullHasOne = '%s already has pull request #%d';
   rsNewPullOtherHost = 'The remote %s is not on %s';

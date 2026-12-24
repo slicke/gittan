@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Branch > Create Pull Request... asks for the title, the description, the branch to go into and whether it is a draft, and creates the pull request on GitHub without leaving Gittan. A branch with one commit starts with that commit's message, and the repository's pull request template is filled in. The description is Markdown, and Preview (Cmd+Shift+V on macOS, Ctrl+Shift+V elsewhere) shows it drawn. If GitHub refuses it, what you wrote is still there when you try again. Continue on GitHub in the dialog opens the web page as before.
+
 ## 2.0 (build-150, 2026-12-23)
 
 ### Added

@@ -39,6 +39,7 @@ type
     procedure TestLinkFilePaths;
     procedure TestLinkFilePathsLeftAlone;
     procedure TestTameMarkdown;
+    procedure TestCommentBreaks;
     procedure TestFileOfLink;
   end;
 
@@ -685,6 +686,15 @@ begin
     LinkFilePaths('- [ ] fix README.md, see [docs](https://a.b)', @IsFile));
   AssertEquals('an index', 'a[i] in [README.md](gittan-file:README.md)',
     LinkFilePaths('a[i] in README.md', @IsFile));
+end;
+
+procedure TReviewsTest.TestCommentBreaks;
+begin
+  AssertEquals('', CommentBreaks(''));
+  AssertEquals('One  '#10'two'#10#10'three'#10, CommentBreaks('One'#10'two'#10#10'three'#10));
+  AssertEquals('- a  '#10'- b', CommentBreaks('- a'#10'- b'));
+  AssertEquals('a code fence', '```pascal'#10'a'#10'b'#10'```'#10#10'x  '#10'y',
+    CommentBreaks('```pascal'#10'a'#10'b'#10'```'#10#10'x'#10'y'));
 end;
 
 procedure TReviewsTest.TestTameMarkdown;

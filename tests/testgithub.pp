@@ -32,6 +32,9 @@ type
     procedure TestIssueNumber;
     procedure TestWebArgs;
     procedure TestPullActionArgs;
+    procedure TestNewPullArgs;
+    procedure TestPullOfOutput;
+    procedure TestNewPullText;
     procedure TestPullActionFits;
     procedure TestNewPullUrl;
     procedure TestFileOfUrl;
@@ -493,6 +496,55 @@ begin
   AssertEquals('Marking ready for review', PullActionDoing(plReady));
   AssertTrue(PullActionMerges(plSquash));
   AssertFalse(PullActionIsReview(plReady));
+end;
+
+procedure TGitHubTest.TestNewPullArgs;
+var
+  New: TGittanNewPull;
+begin
+  New := Default(TGittanNewPull);
+  New.RepoUrl := 'https://github.com/o/r';
+  New.BaseBranch := 'main';
+  New.HeadRepo := 'O/r';
+  New.HeadBranch := 'feature/x';
+  New.Title := '--web';
+  New.Body := 'Not an argument';
+  AssertEquals('pr|create|--repo=github.com/o/r|--base=main|--head=feature/x|--title=--web|' +
+    '--body-file=-', string.Join('|', GitHubNewPullArgs(New)));
+  New.HeadRepo := '';
+  New.IsDraft := True;
+  AssertEquals('pr|create|--repo=github.com/o/r|--base=main|--head=feature/x|--title=--web|' +
+    '--body-file=-|--draft', string.Join('|', GitHubNewPullArgs(New)));
+  New.HeadRepo := 'maja/r';
+  AssertEquals('a fork', '--head=maja:feature/x', GitHubNewPullArgs(New)[4]);
+  AssertTrue(TGittanGitHubForge.CanOpenPulls);
+end;
+
+procedure TGitHubTest.TestPullOfOutput;
+var
+  Number: integer;
+  Url: string;
+begin
+  AssertTrue(GitHubPullOfOutput('https://github.com/o/r/pull/12'#10, Number, Url));
+  AssertEquals(12, Number);
+  AssertEquals('https://github.com/o/r/pull/12', Url);
+  AssertTrue(GitHubPullOfOutput('Creating pull request'#13#10'https://ghe.example.org/o/r/pull/7'#13#10,
+    Number, Url));
+  AssertEquals(7, Number);
+  AssertFalse(GitHubPullOfOutput('', Number, Url));
+  AssertFalse(GitHubPullOfOutput('https://github.com/o/r/pull/new', Number, Url));
+  AssertEquals(0, Number);
+  AssertEquals('', Url);
+end;
+
+procedure TGitHubTest.TestNewPullText;
+begin
+  AssertEquals('Dark mode', PullTitleOfBranch('feature/dark-mode'));
+  AssertEquals('Fix it', PullTitleOfBranch('fix_it'));
+  AssertEquals('', PullTitleOfBranch(''));
+  AssertEquals('Why', PullBodyOf('Why'#10, ''));
+  AssertEquals('## What', PullBodyOf('', '## What'#10));
+  AssertEquals('Why'#10#10'## What', PullBodyOf('Why', '## What'));
 end;
 
 procedure TGitHubTest.TestPullActionFits;

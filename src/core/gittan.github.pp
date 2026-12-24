@@ -135,6 +135,19 @@ function GitHubNewPullUrl(const ARepoUrl, ABranch, AHeadRepo: string): string;
 function GitHubPullActionArgs(const ARepo: string; ANumber: integer;
   AAction: TGittanPullAction; const AText: string): TStringArray;
 
+{** The arguments of gh that open ANew: gh pr create with --repo as
+  "host/owner/name", --base, --head and --title, and --draft for one.
+  The head of a fork is "owner:branch"; --head also keeps gh from
+  pushing or forking. The text comes on the standard input (--body-file
+  -), so it may be empty and of any length. A value goes in one argument
+  with its flag, so one that starts with a dash is no flag. }
+function GitHubNewPullArgs(const ANew: TGittanNewPull): TStringArray;
+
+{** The pull request's address in what gh pr create printed, the last
+  line that is one, and its number; false when there is none. }
+function GitHubPullOfOutput(const AOutput: string; out ANumber: integer;
+  out AUrl: string): boolean;
+
 {** The repository ("owner/name"), the file and the line (0 for none)
   of a GitHub address of a file in a commit or on a branch:
   "https://github.com/owner/name/blob/<ref>/src/a.pp#L10-L20" gives
@@ -192,6 +205,14 @@ type
     class function HasPullActions: boolean; override;
     function ActionJob(const ARoot, ARepo: string; ANumber: integer;
       AAction: TGittanPullAction; const AText: string): TGittanPullActionJob; override;
+    class function CanOpenPulls: boolean; override;
+    {** pull_request_template with .md, .txt or no extension, in .github,
+      the root and docs. }
+    class function PullTemplates: TStringArray; override;
+    {** gh browse --no-browser with no target: gh's default repository. }
+    function PullRepoUrl(const ARoot: string; out AUrl, AError: string): boolean; override;
+    function NewPullJob(const ARoot: string; const ANew: TGittanNewPull): TGittanNewPullJob;
+      override;
   end;
 
 {** gh's configuration folder: GH_CONFIG_DIR, else "GitHub CLI" in
@@ -1280,6 +1301,16 @@ type
       AAction: TGittanPullAction; const AText: string);
   end;
 
+  { gh pr create (GitHubNewPullArgs). }
+  TGitHubNewPullJob = class(TGittanNewPullJob)
+  private
+    FExe: string;
+  protected
+    function Ask(out ANumber: integer; out AUrl, AError: string): boolean; override;
+  public
+    constructor Create(const AExe, ARoot: string; const ANew: TGittanNewPull);
+  end;
+
   { gh api graphql with ReviewThreadsQuery, a page of 100 threads at a
     time, at most twenty pages. }
   TGitHubReviewJob = class(TGittanReviewJob)
@@ -1883,6 +1914,87 @@ function TGittanGitHubForge.ActionJob(const ARoot, ARepo: string; ANumber: integ
   AAction: TGittanPullAction; const AText: string): TGittanPullActionJob;
 begin
   Result := TGitHubPullActionJob.Create(Cli, ARoot, ARepo, ANumber, AAction, AText);
+end;
+
+function GitHubNewPullArgs(const ANew: TGittanNewPull): TStringArray;
+var
+  Base, Head: string;
+begin
+  Base := RemoteRepoPath(ANew.RepoUrl);
+  Head := ANew.HeadBranch;
+  if (Pos('/', ANew.HeadRepo) > 1) and not SameText(ANew.HeadRepo, Base) then
+    Head := Copy(ANew.HeadRepo, 1, Pos('/', ANew.HeadRepo) - 1) + ':' + Head;
+  Result := ['pr', 'create', '--repo=' + RemoteHost(ANew.RepoUrl) + '/' + Base,
+    '--base=' + ANew.BaseBranch, '--head=' + Head, '--title=' + ANew.Title,
+    '--body-file=-'];
+  if ANew.IsDraft then
+    Result := Concat(Result, ['--draft']);
+end;
+
+function GitHubPullOfOutput(const AOutput: string; out ANumber: integer;
+  out AUrl: string): boolean;
+var
+  Line, Text: string;
+  p: integer;
+begin
+  ANumber := 0;
+  AUrl := '';
+  for Line in AOutput.Split([#10]) do
+  begin
+    Text := Trim(Line);
+    p := Text.LastIndexOf('/pull/');
+    if (p > 0) and Text.StartsWith('http') and
+      (StrToIntDef(Copy(Text, p + 7, MaxInt), 0) > 0) then
+    begin
+      ANumber := StrToInt(Copy(Text, p + 7, MaxInt));
+      AUrl := Text;
+    end;
+  end;
+  Result := ANumber > 0;
+end;
+
+constructor TGitHubNewPullJob.Create(const AExe, ARoot: string; const ANew: TGittanNewPull);
+begin
+  inherited Create(ARoot, ANew);
+  FExe := AExe;
+end;
+
+function TGitHubNewPullJob.Ask(out ANumber: integer; out AUrl, AError: string): boolean;
+var
+  Output: string;
+begin
+  Result := RunCli(FExe, Root, GitHubNewPullArgs(New), TGittanGitHubForge.CliEnv, Output,
+    AError, New.Body);
+  GitHubPullOfOutput(Output, ANumber, AUrl);
+  AError := Trim(AError);
+  if not Result and (AError = '') then
+    AError := 'gh could not do it.';
+end;
+
+class function TGittanGitHubForge.CanOpenPulls: boolean;
+begin
+  Result := True;
+end;
+
+class function TGittanGitHubForge.PullTemplates: TStringArray;
+begin
+  Result := ['.github/pull_request_template.md', '.github/pull_request_template.txt',
+    '.github/pull_request_template', 'pull_request_template.md',
+    'pull_request_template.txt', 'pull_request_template', 'docs/pull_request_template.md',
+    'docs/pull_request_template.txt', 'docs/pull_request_template'];
+end;
+
+function TGittanGitHubForge.PullRepoUrl(const ARoot: string; out AUrl, AError: string): boolean;
+begin
+  Result := RunGh(Cli, ARoot, ['browse', '--no-browser'], AUrl, AError);
+  AUrl := Trim(AUrl);
+  Result := Result and (RemoteRepoPath(AUrl) <> '');
+end;
+
+function TGittanGitHubForge.NewPullJob(const ARoot: string;
+  const ANew: TGittanNewPull): TGittanNewPullJob;
+begin
+  Result := TGitHubNewPullJob.Create(Cli, ARoot, ANew);
 end;
 
 function TGittanGitHubForge.PullJob(const ARoot, ABranch, ALogin: string): TGittanPullRequestJob;

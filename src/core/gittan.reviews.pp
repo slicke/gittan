@@ -167,6 +167,12 @@ function LinkFilePaths(const AMarkdown: string; AExists: TGittanPathTest): strin
   so does whatever anyone writes. }
 function TameMarkdown(const AMarkdown: string): string;
 
+{** AMarkdown with its line breaks kept, as a forge draws a comment and a
+  pull request's description, where Markdown would run the lines of a
+  paragraph together: a line followed by another gets the two spaces that
+  break it. Code stays as it is. }
+function CommentBreaks(const AMarkdown: string): string;
+
 {** The path and the line (0 for none) of a link LinkFilePaths made;
   false for any other address. }
 function FileOfLink(const ALink: string; out APath: string; out ALine: integer): boolean;
@@ -1777,6 +1783,21 @@ begin
     Result := AMarkdown
   else
     Result := Result + Copy(AMarkdown, From, MaxInt);
+end;
+
+function CommentBreaks(const AMarkdown: string): string;
+var
+  Lines: TStringArray;
+  Fences: TFences;
+  i: integer;
+begin
+  Lines := AMarkdown.Split([#10]);
+  Fences := Default(TFences);
+  for i := 0 to High(Lines) do
+    if not (FencedLine(Lines[i], Fences) or Fences.Code) and (Trim(Lines[i]) <> '') and
+      (i < High(Lines)) and (Trim(Lines[i + 1]) <> '') then
+      Lines[i] := TrimRight(Lines[i]) + '  ';
+  Result := string.Join(#10, Lines);
 end;
 
 function LinkFilePaths(const AMarkdown: string; AExists: TGittanPathTest): string;

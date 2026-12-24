@@ -287,6 +287,12 @@ end;
 
 procedure TRepoFrame.AbandonPullAction;
 begin
+  if FNewPullJob <> nil then
+  begin
+    FNewPullJob.Stop(False);
+    FBlameZombies.Add(FNewPullJob);
+    FNewPullJob := nil;
+  end;
   if FPullActionJob = nil then
     Exit;
   FPullActionJob.Stop(False);
@@ -309,20 +315,23 @@ end;
 { ---------------------------------------------------------------------------
   A new pull request
   ---------------------------------------------------------------------------
-  Branch > Create Pull Request... and the status bar's item open the
-  forge's page for a new pull request from the current branch (a
-  wtNewPull target): GitHub's compare page, the form unfolded. A branch
-  not on a remote yet is offered the push first (push -u to the remote
+  Branch > Create Pull Request... and the status bar's item ask for the
+  title, the description and the branch to go into (gittan.newpulldlg)
+  and have the forge open the pull request in a thread
+  (TGittanNewPullJob, from its NewPullJob). The dialog's Continue on
+  GitHub, and a forge that cannot open one (CanOpenPulls), open the
+  forge's page for it instead (a wtNewPull target): GitHub's compare
+  page, the form unfolded. A branch not on a remote yet is offered the push first (push -u to the remote
   RemoteFor gives), and a branch with commits not pushed the same (Push
-  and Open, Open Anyway); the page opens when the push worked. A push
-  that worked otherwise offers the page in its banner, for a branch
+  and Open, Open Anyway); the dialog opens when the push worked. A push
+  that worked otherwise offers it in its banner, for a branch
   other than the default one that has no pull request. }
 
 { Not for the default branch, a branch with an open pull request (one
   merged or closed may be followed by another; another branch's among
   the open ones the forge listed, FPulls, by its name on its remote),
   the current branch before its first commit, during a merge or rebase,
-  or while a push or a commit runs. }
+  or while a push, a commit or another new pull request runs. }
 function TRepoFrame.CanCreatePull(const ABranch: string): boolean;
 var
   Remote, Default, RemoteBranch: string;
@@ -330,6 +339,7 @@ var
 begin
   Result := Assigned(FForge) and (FRepo.Root <> '') and (ABranch <> '') and
     (FOperation = '') and (FRemoteJob = nil) and (FCommitJob = nil) and
+    (FNewPullJob = nil) and
     not ((ABranch = FBranch) and FHasPull and (FPull.State = prOpen)) and
     not ((ABranch = FBranch) and (FSnapHead = ''));
   if Result and (FDefaultBranch <> '') and
@@ -439,7 +449,7 @@ end;
 { The branch as its upstream names it on its remote, in the repository
   the remote's push URL holds, which is a fork when it is not the
   forge's own. A remote pushed to on no host of the forge's (the forge
-  found by another remote) gives no page, but a note. }
+  found by another remote) gives no dialog, but a note. }
 procedure TRepoFrame.OpenNewPull(const ABranch: string);
 var
   Remote, RemoteBranch, Url, Err: string;
@@ -466,19 +476,232 @@ begin
   end
   else
     Url := '';
-  OpenOnForge(NewPullTarget(RemoteBranch, Url));
+  if FForge.CanOpenPulls then
+    AskNewPull(ABranch, RemoteBranch, Url)
+  else
+    OpenOnForge(NewPullTarget(RemoteBranch, Url));
+end;
+
+{ The dialog a push was asked for, once RemoteJobDone has ended. }
+procedure TRepoFrame.OpenPushedPull(Data: PtrInt);
+begin
+  if CanCreatePull(FPushedBranch) then
+    OpenNewPull(FPushedBranch);
+end;
+
+{ The text a pull request starts with, from the tree of ACommit, the
+  branch it goes into, as the forge reads it. }
+function TRepoFrame.PullTemplateAt(const ACommit: string): string;
+const
+  MaxTemplate = 65536;
+var
+  Path, Folder, Listed, Output, Err: string;
+  Entries: TGittanTreeEntries;
+  i: integer;
+begin
+  Result := '';
+  Listed := #0;
+  Entries := nil;
+  for Path in FForge.PullTemplates do
+  begin
+    Folder := Copy(Path, 1, Path.LastIndexOf('/'));
+    if Folder <> Listed then
+    begin
+      Listed := Folder;
+      FRepo.TreeEntries(ACommit, Folder, Entries);
+    end;
+    for i := 0 to High(Entries) do
+      if (Entries[i].Kind = tkFile) and (Entries[i].Size <= MaxTemplate) and
+        SameText(Entries[i].Name, Copy(Path, Path.LastIndexOf('/') + 2, MaxInt)) and
+        RunGitIn(FRepo.Root, ['cat-file', 'blob', Entries[i].Id], Output, Err) then
+        Exit(AdjustLineBreaks(Output, tlbsLF));
+  end;
+end;
+
+{ What the dialog starts with: the branches of the remote that holds the
+  forge's repository in ABases, its default one to go into, and the
+  words of the branch's commit when it adds only one, else its name; the
+  template under them. }
+procedure TRepoFrame.FillNewPull(var ANew: TGittanNewPull; const ABranch: string;
+  ABases: TStrings);
+var
+  Names, Locals, Tracked: TStringList;
+  Item, Remote, Branch, Url, Output, Err, BaseRef, Body: string;
+  Commit: TGittanCommitLine;
+begin
+  Remote := '';
+  Names := TStringList.Create;
+  Locals := TStringList.Create;
+  Tracked := TStringList.Create;
+  try
+    FRepo.Remotes(Names);
+    for Item in Names do
+      if RunGitIn(FRepo.Root, ['remote', 'get-url', Item], Url, Err) and
+        SameText(RemoteRepoPath(Trim(Url)), RemoteRepoPath(ANew.RepoUrl)) then
+      begin
+        Remote := Item;
+        Break;
+      end;
+    if (Remote <> '') and FRepo.Branches(Locals, Tracked) then
+      for Item in Tracked do
+        if Item.StartsWith(Remote + '/') then
+          ABases.Add(Copy(Item, Length(Remote) + 2, MaxInt));
+  finally
+    Names.Free;
+    Locals.Free;
+    Tracked.Free;
+  end;
+  if SameText(ANew.HeadRepo, RemoteRepoPath(ANew.RepoUrl)) and
+    (ABases.IndexOf(ANew.HeadBranch) >= 0) then
+    ABases.Delete(ABases.IndexOf(ANew.HeadBranch));
+  if (Remote <> '') and RunGitIn(FRepo.Root, ['symbolic-ref', '--quiet',
+    'refs/remotes/' + Remote + '/HEAD'], Output, Err) then
+    ANew.BaseBranch := Copy(Trim(Output), Length('refs/remotes/' + Remote + '/') + 1, MaxInt)
+  else if (FDefaultBranch <> '') and FRepo.SplitRemoteRef(FDefaultBranch, Item, Branch) then
+    ANew.BaseBranch := Branch;
+  BaseRef := '';
+  if (Remote <> '') and (ANew.BaseBranch <> '') then
+    BaseRef := 'refs/remotes/' + Remote + '/' + ANew.BaseBranch;
+  if (BaseRef = '') or not FRepo.HasCommit(BaseRef) then
+    BaseRef := FDefaultBranch;
+  Body := '';
+  if (BaseRef <> '') and (FRepo.CountCommits(BaseRef, 'refs/heads/' + ABranch) = 1) and
+    FRepo.CommitDetails('refs/heads/' + ABranch, Commit, Body) then
+    ANew.Title := Commit.Subject
+  else
+    ANew.Title := PullTitleOfBranch(ABranch);
+  ANew.Body := PullBodyOf(Body, PullTemplateAt(BaseRef));
+end;
+
+{ The dialog, and what was picked in it. What was written is kept until
+  the pull request is open, unless nothing was changed. }
+procedure TRepoFrame.AskNewPull(const ABranch, ARemoteBranch, AHeadRepo: string);
+var
+  New, Start: TGittanNewPull;
+  Bases: TStringList;
+  Url, Err, Key, Root: string;
+  Choice: TGittanNewPullChoice;
+begin
+  Root := FRepo.Root;
+  if not FForge.PullRepoUrl(Root, Url, Err) then
+  begin
+    Err := Trim(Err);
+    if Pos(LineEnding, Err) > 0 then
+      Err := Copy(Err, 1, Pos(LineEnding, Err) - 1);
+    StatusNote(Format(rsForgeFailed, [FForge.CliName, Err]), True);
+    Exit;
+  end;
+  New := Default(TGittanNewPull);
+  New.RepoUrl := Url;
+  New.HeadRepo := AHeadRepo;
+  New.HeadBranch := ARemoteBranch;
+  Key := Root + #0 + ABranch;
+  Bases := TStringList.Create;
+  try
+    FillNewPull(New, ABranch, Bases);
+    if Key = FKeptPullKey then
+    begin
+      New.Title := FKeptPull.Title;
+      New.Body := FKeptPull.Body;
+      New.BaseBranch := FKeptPull.BaseBranch;
+      New.IsDraft := FKeptPull.IsDraft;
+    end;
+    Start := New;
+    Choice := EditNewPull(New, Bases, ForgeName, Root);
+  finally
+    Bases.Free;
+  end;
+  if (Choice = npCreate) or (New.Title <> Start.Title) or (New.Body <> Start.Body) or
+    (New.BaseBranch <> Start.BaseBranch) or (New.IsDraft <> Start.IsDraft) then
+  begin
+    FKeptPull := New;
+    FKeptPullKey := Key;
+  end;
+  { The watcher runs in the dialog's loop: the repository, the forge or
+    the branch's state may be another by now. }
+  if (Choice = npCancel) or (FRepo.Root <> Root) or not CanCreatePull(ABranch) then
+    Exit;
+  if Choice = npWeb then
+    OpenOnForge(NewPullTarget(ARemoteBranch, AHeadRepo))
+  else
+    StartNewPull(New, ABranch);
+end;
+
+procedure TRepoFrame.StartNewPull(const ANew: TGittanNewPull; const ABranch: string);
+begin
+  FNewPullJob := FForge.NewPullJob(FRepo.Root, ANew);
+  if FNewPullJob = nil then
+    Exit;
+  FNewPullBranch := ABranch;
+  FNewPullJob.OnDone := @NewPullDone;
+  FNewPullJob.Start;
+  FStatus.ShowBusy(Format(rsNewPullOpening, [ForgeName]));
+end;
+
+procedure TRepoFrame.NewPullDone(Sender: TObject);
+var
+  Job: TGittanNewPullJob;
+  Title: string;
+begin
+  Job := TGittanNewPullJob(Sender);
+  if Job <> FNewPullJob then
+    Exit;
+  FNewPullJob := nil;
+  FBlameZombies.Add(Job);
+  Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
+  FStatus.ShowMessage('', stNormal, 0);
+  MarkNews;
+  FBanner.DetailFont.Assign(Edit.Font);
+  if Job.Ok then
+  begin
+    FKeptPullKey := '';
+    FKeptPull := Default(TGittanNewPull);
+    FNewPullUrl := Job.Url;
+    if Job.Number > 0 then
+      Title := Format(rsNewPullCreated, [Job.Number])
+    else
+      Title := rsNewPullCreatedPlain;
+    if Job.Url <> '' then
+      FBanner.AddAction(Title, Job.New.Title, bkSuccess, BannerActionSeconds,
+        Format(rsNewPullView, [ForgeName]), @NewPullOpenClick)
+    else
+      BannerSuccess(Title, Job.New.Title);
+  end
+  else
+    FBanner.AddAction(Format(rsNewPullFailed, [ForgeName]), Job.Error, bkError, 0,
+      rsNewPullRetry, @NewPullRetryClick);
+  if FRepo.Root <> '' then
+    StartPullJob(True, True);
+end;
+
+procedure TRepoFrame.NewPullRetryClick(Sender: TObject);
+begin
+  if FNewPullBranch <> '' then
+    CreatePull(FNewPullBranch);
+end;
+
+procedure TRepoFrame.NewPullOpenClick(Sender: TObject);
+begin
+  if FNewPullUrl <> '' then
+    OpenURL(FNewPullUrl);
 end;
 
 { A push's success, with Create Pull Request by it when ABranch could
-  have one; the page itself when the push was asked for to open it. }
+  have one; the dialog itself when the push was asked for to open it,
+  unless another tab has come in front of the frame meanwhile. The
+  dialog waits for RemoteJobDone to end, which is the caller. }
 procedure TRepoFrame.PushedBanner(const ATitle, ABranch: string);
 begin
   if (FPullAfterPush <> '') and (FPullAfterPush = ABranch) then
   begin
     FPullAfterPush := '';
-    BannerSuccess(ATitle);
-    OpenNewPull(ABranch);
-    Exit;
+    if (FWindow = nil) or FWindow.IsActive(Self) then
+    begin
+      BannerSuccess(ATitle);
+      FPushedBranch := ABranch;
+      Application.QueueAsyncCall(@OpenPushedPull, 0);
+      Exit;
+    end;
   end;
   FPullAfterPush := '';
   if not CanCreatePull(ABranch) then

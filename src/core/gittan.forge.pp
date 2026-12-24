@@ -548,6 +548,41 @@ type
     property Error: string read FError;
   end;
 
+  {** A pull request to open: from HeadBranch, as its remote names it, in
+    HeadRepo ("owner/name", a fork when it is not the base's; empty when
+    not known), into BaseBranch of the repository at RepoUrl (its
+    address, from the forge's PullRepoUrl), with Title and Body, as a
+    draft when IsDraft. }
+  TGittanNewPull = record
+    RepoUrl, BaseBranch, HeadRepo, HeadBranch, Title, Body: string;
+    IsDraft: boolean;
+  end;
+
+  {** Opens the pull request New on the forge, in a thread since it goes
+    to the network. Ok says whether it went through, Number and Url
+    which it became (0 and '' when the forge's answer does not say),
+    Error the forge's or its tool's words when it did not. A forge
+    fills in Ask. }
+  TGittanNewPullJob = class(TGittanJob)
+  private
+    FRoot, FUrl: string;
+    FNew: TGittanNewPull;
+    FNumber: integer;
+    FOk: boolean;
+  protected
+    {** Opens it; false with the reason in AError. }
+    function Ask(out ANumber: integer; out AUrl, AError: string): boolean; virtual; abstract;
+    procedure Execute; override;
+    property Root: string read FRoot;
+  public
+    constructor Create(const ARoot: string; const ANew: TGittanNewPull);
+    property New: TGittanNewPull read FNew;
+    property Ok: boolean read FOk;
+    property Number: integer read FNumber;
+    property Url: string read FUrl;
+    property Error: string read FError;
+  end;
+
   {** An account the forge's tool is logged in to: Login on Host
     ("github.com"), Active for the one the tool uses on that host. }
   TGittanForgeAccount = record
@@ -655,9 +690,34 @@ type
       (the base). }
     function ActionJob(const ARoot, ARepo: string; ANumber: integer;
       AAction: TGittanPullAction; const AText: string): TGittanPullActionJob; virtual;
+    {** Whether the forge can open a pull request (NewPullJob gives a
+      job); without it Gittan opens the forge's page for one
+      (wtNewPull). }
+    class function CanOpenPulls: boolean; virtual;
+    {** Where a repository keeps the text a new pull request starts
+      with, paths from its root in the order they are looked for, their
+      case ignored; none in the base. }
+    class function PullTemplates: TStringArray; virtual;
+    {** The address of the repository a pull request from the clone at
+      ARoot goes to (the parent of a fork, when the tool says so); false
+      with the reason. False in the base. }
+    function PullRepoUrl(const ARoot: string; out AUrl, AError: string): boolean; virtual;
+    {** A job that opens ANew, see TGittanNewPullJob; ARoot is a folder
+      to run in. Not started; nil from a forge that cannot (the base). }
+    function NewPullJob(const ARoot: string; const ANew: TGittanNewPull): TGittanNewPullJob;
+      virtual;
   end;
   TGittanForgeClass = class of TGittanForge;
   TGittanForgeClasses = array of TGittanForgeClass;
+
+{** A title for a pull request from ABranch when no commit gives one: the
+  name after its last slash, its dashes and underscores as spaces and
+  its first letter a capital, "feature/dark-mode" as "Dark mode". }
+function PullTitleOfBranch(const ABranch: string): string;
+
+{** The text a new pull request starts with: the body of its commit, when
+  it has only one, over the repository's template; either may be empty. }
+function PullBodyOf(const ACommitBody, ATemplate: string): string;
 
 {** What AAction did, in a message: "Approved", "Requested changes on",
   "Commented on", "Merged", "Squashed and merged", "Rebased and merged",
@@ -2319,6 +2379,35 @@ begin
   Done;
 end;
 
+constructor TGittanNewPullJob.Create(const ARoot: string; const ANew: TGittanNewPull);
+begin
+  inherited Create(True);
+  FRoot := ARoot;
+  FNew := ANew;
+end;
+
+procedure TGittanNewPullJob.Execute;
+begin
+  FOk := Ask(FNumber, FUrl, FError);
+  Done;
+end;
+
+function PullTitleOfBranch(const ABranch: string): string;
+begin
+  Result := Copy(ABranch, ABranch.LastIndexOf('/') + 2, MaxInt);
+  Result := Trim(Result.Replace('-', ' ').Replace('_', ' '));
+  if Result <> '' then
+    Result[1] := UpCase(Result[1]);
+end;
+
+function PullBodyOf(const ACommitBody, ATemplate: string): string;
+begin
+  Result := Trim(ACommitBody);
+  if (Result <> '') and (Trim(ATemplate) <> '') then
+    Result := Result + #10#10;
+  Result := Result + Trim(ATemplate);
+end;
+
 function PullActionDone(AAction: TGittanPullAction): string;
 begin
   case AAction of
@@ -2546,6 +2635,29 @@ end;
 
 function TGittanForge.ActionJob(const ARoot, ARepo: string; ANumber: integer;
   AAction: TGittanPullAction; const AText: string): TGittanPullActionJob;
+begin
+  Result := nil;
+end;
+
+class function TGittanForge.CanOpenPulls: boolean;
+begin
+  Result := False;
+end;
+
+class function TGittanForge.PullTemplates: TStringArray;
+begin
+  Result := nil;
+end;
+
+function TGittanForge.PullRepoUrl(const ARoot: string; out AUrl, AError: string): boolean;
+begin
+  AUrl := '';
+  AError := '';
+  Result := False;
+end;
+
+function TGittanForge.NewPullJob(const ARoot: string;
+  const ANew: TGittanNewPull): TGittanNewPullJob;
 begin
   Result := nil;
 end;

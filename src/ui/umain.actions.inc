@@ -904,7 +904,7 @@ procedure TRepoFrame.ReFindForge;
 begin
   if FindForge then
   begin
-    { A push asked to open its page on a forge that is no longer it. }
+    { A push asked to go on to a pull request, on a forge that is no longer it. }
     FPullAfterPush := '';
     ForgetForgeAnswers;
   end;
