@@ -1074,6 +1074,8 @@ type
     FLinkColor: TColor;
     FSummaryBox: TScrollBox;
     FSummary: TGittanSummary;
+    { The README under a clean summary, see umain.mdpreview.inc. }
+    FReadme: TGittanMarkdownPreview;
     FWelcome: TGittanWelcome;
     { The rows at the top of the sidebar, the page about the repository
       and the job that reads its facts; see umain.repopage.inc. }
@@ -2377,6 +2379,9 @@ type
     function MarkdownPreviewPath: string;
     procedure UpdateMarkdownPreview;
     procedure HideMarkdownPreview;
+    procedure UpdateHomeReadme;
+    procedure LayoutHome;
+    procedure SummaryResize(Sender: TObject);
     function PreviewTogglePath: string;
     procedure UpdatePreviewToggle;
     procedure HeaderToggle(Sender: TObject);
@@ -5463,6 +5468,12 @@ begin
   FSummary.OnTrustClick := @SummaryTrustClick;
   FSummary.OnCommitStep := @SummaryCommitStep;
   FSummary.OnRowAction := @SummaryRowAction;
+  FReadme := TGittanMarkdownPreview.Create(Self);
+  FReadme.Visible := False;
+  FReadme.Parent := FSummaryBox;
+  FReadme.Align := alTop;
+  FReadme.OnOpenFile := @MdPreviewOpenFile;
+  FSummary.OnResize := @SummaryResize;
   { The branch list pops up over the form, under the branch. }
   FRevertUndo := TStringList.Create;
   FBranchNames := TStringList.Create;
@@ -6291,11 +6302,19 @@ begin
   end;
   FSummaryBox.Color := Edit.Colors.TextBG;
   if FDark then
+  begin
     FMdPreview.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
-      RGBToColor(62, 62, 62), FLinkColor, True)
+      RGBToColor(62, 62, 62), FLinkColor, True);
+    FReadme.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
+      RGBToColor(62, 62, 62), FLinkColor, True);
+  end
   else
+  begin
     FMdPreview.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(222, 222, 222), FLinkColor, False);
+    FReadme.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
+      RGBToColor(222, 222, 222), FLinkColor, False);
+  end;
   FSummary.LinkColor := FLinkColor;
   FSummary.WarnColor := P.Warning;
   if FDark then
@@ -8455,6 +8474,8 @@ begin
   ApplyBlame;
   if FMdPreview.Visible then
     FMdPreview.SetFontSize(EditorFontSize(Edit));
+  if FReadme.Visible then
+    FReadme.SetFontSize(EditorFontSize(Edit));
   if FTermView <> nil then
   begin
     FTermView.Font.Size := EditorFontSize(Edit);
@@ -9256,6 +9277,7 @@ begin
     FPullPage.Visible := True;
     FPullPage.FitHeight(FSummaryBox.ClientHeight);
   end;
+  UpdateHomeReadme;
   RebuildCompareMenu;
   FTerminalItem.Enabled := FRepo.Root <> '';
   UpdateBranchItems;
@@ -9637,6 +9659,7 @@ begin
     HideBoxPages;
     FSummary.Visible := FRepo.Root <> '';
   end;
+  UpdateHomeReadme;
   if FRepo.Root <> '' then
     SetNavRow(navHome)
   else
@@ -9656,6 +9679,7 @@ procedure TRepoFrame.HideBoxPages;
 begin
   FWelcome.Visible := False;
   FSummary.Visible := False;
+  FReadme.Visible := False;
   FRepoPage.Visible := False;
   FSubPage.Visible := False;
   if FCommandPage <> nil then
@@ -9867,7 +9891,7 @@ end;
 { The summary paints its own background; it must cover the scroll box. }
 procedure TRepoFrame.SummaryBoxResize(Sender: TObject);
 begin
-  FSummary.FitHeight(FSummaryBox.ClientHeight);
+  LayoutHome;
   FWelcome.FitHeight(FSummaryBox.ClientHeight);
   FRepoPage.FitHeight(FSummaryBox.ClientHeight);
   FSubPage.FitHeight(FSummaryBox.ClientHeight);

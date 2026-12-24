@@ -189,6 +189,9 @@ type
       (gittan.authorpictures: GitHub and Gravatar); on unless the user
       turns it off. }
     AuthorPictures: boolean;
+    {** Whether Home shows the repository's README under a clean working
+      tree; on unless the user turns it off. }
+    HomeReadme: boolean;
     {** What makes one of the user's pull requests need attention on the
       GitHub page (its filter and its order): changes asked for, checks
       failing; both on by default. }
@@ -688,6 +691,7 @@ begin
   AutoFetch := True;
   AutoFetchMinutes := DefaultAutoFetchMinutes;
   AuthorPictures := True;
+  HomeReadme := True;
   ChangesNeedAttention := True;
   ChecksNeedAttention := True;
   CommitOpen := True;
@@ -837,6 +841,7 @@ begin
   AutoFetchMinutes := EnsureRange(IntOf(O, 'autoFetchMinutes', DefaultAutoFetchMinutes),
     MinAutoFetchMinutes, MaxAutoFetchMinutes);
   AuthorPictures := BoolOf(O, 'authorPictures', True);
+  HomeReadme := BoolOf(O, 'homeReadme', True);
   O := ObjOf(FSettingsDoc, 'hosting');
   HostingEnabled := BoolOf(O, 'enabled', True);
   CloneSiblings := BoolOf(O, 'cloneSiblings', False);
@@ -929,6 +934,7 @@ begin
   O.Booleans['autoFetch'] := AutoFetch;
   O.Integers['autoFetchMinutes'] := AutoFetchMinutes;
   O.Booleans['authorPictures'] := AuthorPictures;
+  O.Booleans['homeReadme'] := HomeReadme;
   O := ChildOf(FSettingsDoc, 'hosting');
   O.Booleans['enabled'] := HostingEnabled;
   O.Booleans['cloneSiblings'] := CloneSiblings;

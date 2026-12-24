@@ -306,7 +306,9 @@ end;
   on top, mixed from Color and Font.Color, but shades code toward white,
   which a white page does not show, so code is shaded toward the text
   here. Images are no wider than the
-  column, but never stretched past their own size. The blocks a rich
+  column, but never stretched past their own size; one from the web,
+  which is never fetched, leaves no hole when it has no text to stand in
+  for it (alt="", a logo). The blocks a rich
   diff marks get a bar in the margin in the diff's colors (a table row
   and a list item a tint, since a row draws no border and an item's bar
   would fall between its bullet and its text), a deleted one struck
@@ -329,6 +331,7 @@ begin
     'pre, code { background: ' + Css(MixColor(FBack, FFore, 0.07)) + '; }' +
     'pre code { background: transparent; }' +
     'img { max-width: 100%; width: auto; }' +
+    'img[alt=""][src^="http"] { display: none; }' +
     '.' + RichAddedClass + ', .' + RichChangedClass + ', .' + RichDeletedClass +
     ' { padding-left: 9px; margin-left: -12px; }' +
     '.' + RichAddedClass + ' { border-left: 3px solid ' + Css(AddedColor) + '; }' +

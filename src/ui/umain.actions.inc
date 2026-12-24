@@ -666,6 +666,7 @@ begin
     V.AutoFetch := App.Settings.AutoFetch;
     V.AutoFetchMinutes := App.Settings.AutoFetchMinutes;
     V.AuthorPictures := App.Settings.AuthorPictures;
+    V.HomeReadme := App.Settings.HomeReadme;
     V.ColorBlind := App.Settings.ColorBlind;
     Forges := RegisteredForges;
     SetLength(V.ForgePaths, Length(Forges));
@@ -722,6 +723,7 @@ begin
       App.Settings.AutoFetch := V.AutoFetch;
       App.Settings.AutoFetchMinutes := V.AutoFetchMinutes;
       App.Settings.AuthorPictures := V.AuthorPictures;
+      App.Settings.HomeReadme := V.HomeReadme;
       App.Settings.ColorBlind := V.ColorBlind;
       ColorBlindTones := V.ColorBlind;
       App.Settings.AIEnabled := V.AIEnabled;
@@ -816,6 +818,7 @@ begin
     ApplyTheme;
   { In every tab, so none asks for a picture once that is turned off. }
   FGraph.AuthorPictures := App.Settings.AuthorPictures;
+  UpdateHomeReadme;
   FindAI;
   if not AIAvailable then
   begin

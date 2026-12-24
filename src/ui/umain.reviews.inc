@@ -291,6 +291,7 @@ begin
   FMapDiffKey := '';
   FReviewSegments.Clear;
   FSummary.SetNotes('', nil);
+  UpdateHomeReadme;
   CollectShownThreads;
   FileTree.Invalidate;
 end;
@@ -366,6 +367,7 @@ begin
     FMapDiffKey := '';
   FThreadsHead := Job.HeadOid;
   FSummary.SetNotes(Format(rsConversation, [Job.Number]), Job.Notes);
+  UpdateHomeReadme;
   UpdateStatus;
   { Said once for what was read, not at every poll: when the threads
     change, or when the read is cut short with the ones shown the same,

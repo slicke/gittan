@@ -185,3 +185,73 @@ begin
   else
     OpenFile(AFileName);
 end;
+
+{ ---------------------------------------------------------------------------
+  The README on Home
+  ---------------------------------------------------------------------------
+  While the summary has nothing to tell but that the tree is clean, the
+  repository's README stands under it (FReadme), scrolled by itself in
+  what the box has left, so the box does not have to. The page stays
+  loaded while it is hidden and keeps where it was scrolled to. }
+
+{ Shows the README, or takes it away: the summary has something to list,
+  another page has the box, the setting is off or there is none. Only
+  Home reads the file; ShowSummary calls this again. }
+procedure TRepoFrame.UpdateHomeReadme;
+const
+  { Laid out on the main thread. }
+  MaxReadme = 512 * 1024;
+  Bom = #$EF#$BB#$BF;
+var
+  Path: string;
+  Bytes: RawByteString;
+begin
+  if (FView <> gvSummary) and not FReadme.Visible then
+    Exit;
+  Path := '';
+  if (FView = gvSummary) and FSummary.Visible and App.Settings.HomeReadme and
+    FSummary.RoomForReadme then
+    Path := FindReadme(FRepo.Root);
+  if Path <> '' then
+  begin
+    Path := IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(Path);
+    { Neither an empty one nor UTF-16. }
+    if not ReadPlainFileBytes(Path, MaxReadme, Bytes) or (Trim(Bytes) = '') or
+      (Pos(#0, Bytes) > 0) then
+      Path := '';
+  end;
+  if Path <> '' then
+  begin
+    if Copy(Bytes, 1, Length(Bom)) = Bom then
+      Delete(Bytes, 1, Length(Bom));
+    FReadme.Root := FRepo.Root;
+    FReadme.SetFontSize(EditorFontSize(Edit));
+    FReadme.ShowFile(Path, Bytes);
+  end;
+  FReadme.Visible := Path <> '';
+  FSummary.MakeRoom := FReadme.Visible;
+  LayoutHome;
+end;
+
+{ The summary fills the box, or is as high as its content with the README
+  in the rest, which is never too low to read: the box scrolls then. }
+procedure TRepoFrame.LayoutHome;
+const
+  MinReadme = 240;
+begin
+  if not FReadme.Visible then
+  begin
+    FSummary.FitHeight(FSummaryBox.ClientHeight);
+    Exit;
+  end;
+  FSummary.FitHeight(0);
+  FReadme.Top := FSummary.Top + FSummary.Height;
+  FReadme.Height := Max(Scale96ToForm(MinReadme), FSummaryBox.ClientHeight - FSummary.Height);
+end;
+
+{ The summary's height follows its content, as a row that comes or goes. }
+procedure TRepoFrame.SummaryResize(Sender: TObject);
+begin
+  if FReadme.Visible then
+    LayoutHome;
+end;

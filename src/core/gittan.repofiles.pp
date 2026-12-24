@@ -54,6 +54,13 @@ function ReachedWithoutLink(const ARoot, ARelPath: string): boolean;
   is looked up, so a network path (//host/share) is never asked for. }
 function LiesInFolder(const ADir, APath: string): boolean;
 
+{** The README of the work tree ARoot, relative to it with "/"
+  separators: the Markdown file named README, whatever its case, at the
+  root, else in .github, else in docs; '' without one. README.md goes
+  before the other Markdown extensions. A link, or a file in a folder
+  that is one, is passed over: a repository can commit one to any file. }
+function FindReadme(const ARoot: string): string;
+
 {** The gitignore patterns that would hide APath, a path relative to the
   root with "/" separators: the file itself anchored at the root
   ("/dir/name.ext"), every file with its extension ("*.ext", when it has
@@ -146,6 +153,49 @@ begin
     Exit(False);
   Dir := IncludeTrailingPathDelimiter(ExpandFileName(ADir));
   Result := SameFileName(Copy(ExpandFileName(APath), 1, Length(Dir)), Dir);
+end;
+
+function FindReadme(const ARoot: string): string;
+const
+  Folders: array[0..2] of string = ('', '.github/', 'docs/');
+  Exts: array[0..4] of string = ('.md', '.markdown', '.mdown', '.mkd', '.mkdn');
+var
+  Info: TSearchRec;
+  Base, Ext: string;
+  i, j, Best: integer;
+begin
+  Result := '';
+  if ARoot = '' then
+    Exit;
+  for i := 0 to High(Folders) do
+  begin
+    Best := MaxInt;
+    Base := IncludeTrailingPathDelimiter(ARoot) + SetDirSeparators(Folders[i]);
+    if FindFirst(Base + '*', faAnyFile, Info) = 0 then
+    try
+      repeat
+        if Info.Attr and faDirectory <> 0 then
+          Continue;
+        Ext := LowerCase(ExtractFileExt(Info.Name));
+        if LowerCase(ChangeFileExt(Info.Name, '')) <> 'readme' then
+          Continue;
+        for j := 0 to High(Exts) do
+          { Two that differ in case alone: the first by name, so the
+            pick does not follow the order of the folder. }
+          if (Ext = Exts[j]) and ((j < Best) or
+            ((j = Best) and (Folders[i] + Info.Name < Result))) and
+            ReachedWithoutLink(ARoot, Folders[i] + Info.Name) then
+          begin
+            Best := j;
+            Result := Folders[i] + Info.Name;
+          end;
+      until FindNext(Info) <> 0;
+    finally
+      FindClose(Info);
+    end;
+    if Result <> '' then
+      Exit;
+  end;
 end;
 
 function ReachedWithoutLink(const ARoot, ARelPath: string): boolean;

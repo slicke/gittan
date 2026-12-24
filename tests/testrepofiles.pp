@@ -27,6 +27,7 @@ type
     procedure TestListSkipsFileLinks;
     procedure TestNoWriteThroughLink;
     procedure TestLiesInFolder;
+    procedure TestFindReadme;
     procedure TestPatterns;
     procedure TestIsRepoFile;
     procedure TestAddMakesFile;
@@ -224,6 +225,30 @@ begin
   finally
     L.Free;
   end;
+end;
+
+procedure TRepoFilesTest.TestFindReadme;
+begin
+  AssertEquals('no repository', '', FindReadme(''));
+  AssertEquals('none', '', FindReadme(FDir));
+  Touch('src/README.md');
+  Touch('README.txt');
+  Touch('README-dev.md');
+  AssertEquals('only a Markdown README, not in any folder', '', FindReadme(FDir));
+  Touch('docs/README.md');
+  AssertEquals('docs/README.md', FindReadme(FDir));
+  Touch('.github/README.md');
+  AssertEquals('.github before docs', '.github/README.md', FindReadme(FDir));
+  Touch('readme.markdown');
+  AssertEquals('the root first, whatever the case', 'readme.markdown', FindReadme(FDir));
+  Touch('Readme.md');
+  AssertEquals('.md before the others', 'Readme.md', FindReadme(FDir));
+  {$IFDEF UNIX}
+  DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'Readme.md');
+  AssertEquals(0, fpSymlink('docs/README.md',
+    PChar(IncludeTrailingPathDelimiter(FDir) + 'README.md')));
+  AssertEquals('no link', 'readme.markdown', FindReadme(FDir));
+  {$ENDIF}
 end;
 
 procedure TRepoFilesTest.TestPatterns;
