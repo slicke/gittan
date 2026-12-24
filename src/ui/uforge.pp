@@ -1753,7 +1753,7 @@ var
   Words: string;
 begin
   if not ActsNow or not PullActionFits(PullRequestOf(APull), AAction, FLogin) or
-    not AskPullAction(PullRequestOf(APull), AAction, Words) then
+    not AskPullAction(PullRequestOf(APull), AAction, '', Words) then
     Exit;
   FActionJob := FForge.ActionJob(GetUserDir, APull.Repo, APull.Number, AAction, Words);
   if FActionJob = nil then
@@ -1778,8 +1778,11 @@ begin
   { In the banner, as a repository's page has it: what was done, or
     the forge's words. }
   if Job.Ok then
+  begin
+    PullActionSent(Job.Repo, Job.Number, Job.Action);
     FBanner.Add(Format(rsPullActionDone, [PullActionDone(Job.Action), Job.Number]), '',
-      bkSuccess, BannerSeconds)
+      bkSuccess, BannerSeconds);
+  end
   else
     FBanner.Add(Format(rsPullActionFailed, [ForgeName]), Job.Error, bkError);
   { The lists as they are now. }

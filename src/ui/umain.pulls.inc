@@ -247,7 +247,7 @@ procedure TRepoFrame.StartPullAction(const APull: TGittanPullRequest;
 var
   Words: string;
 begin
-  if not CanPullAction(APull, AAction) or not AskPullAction(APull, AAction, Words) then
+  if not CanPullAction(APull, AAction) or not AskPullAction(APull, AAction, FRepo.Root, Words) then
     Exit;
   { The watcher runs in the dialog's loop, and a remote changed meanwhile
     takes the forge away (ReFindForge). }
@@ -274,7 +274,10 @@ begin
   FStatus.ShowMessage('', stNormal, 0);
   MarkNews;
   if Job.Ok then
-    BannerSuccess(Format(rsPullActionDone, [gittan.forge.PullActionDone(Job.Action), Job.Number]))
+  begin
+    PullActionSent(Job.Repo, Job.Number, Job.Action);
+    BannerSuccess(Format(rsPullActionDone, [gittan.forge.PullActionDone(Job.Action), Job.Number]));
+  end
   else
     BannerError(Format(rsPullActionFailed, [ForgeName]), Job.Error);
   { The pull request as it is now: the page, the chip and the summary

@@ -36,7 +36,7 @@ uses
   gittan.app, gittan.smooth, gittan.searchbox, gittan.commitgraph, gittan.notice, gittan.dockprogress, gittan.osnotify, gittan.banner, gittan.pofile, gittan.binaryview, gittan.commitjob, gittan.ai, gittan.remotejob, gittan.askpass, gittan.mdpreview,
   gittan.rebase, gittan.worktrees, gittan.gitflow, gittan.repolist, gittan.rebasedlg, gittan.cleandlg, gittan.absorbdlg, gittan.patchdlg, gittan.filespage, gittan.pullpage, gittan.clonedlg,
   gittan.remotesdlg, gittan.submoduledlg, gittan.identitydlg, gittan.coauthorsdlg, gittan.merge, gittan.mergeview,
-  gittan.notedlg, gittan.newpulldlg, gittan.issuelinks,
+  gittan.notedlg, gittan.newpulldlg, gittan.reviewdlg, gittan.issuelinks,
   ATSynEdit_Gaps, md5;
 
 type
@@ -3223,9 +3223,15 @@ type
 {** Asks what AAction on APull needs before it runs: the words of a
   review (a request for changes and a comment must have some, an
   approval may), or whether to merge it, naming the method and the
-  base branch. False when the user backed out. }
+  base branch. ARoot is the repository's folder, '' without one. False
+  when the user backed out. The last words written are kept, for the
+  same action on the same pull request, until PullActionSent. }
 function AskPullAction(const APull: TGittanPullRequest; AAction: TGittanPullAction;
-  out AWords: string): boolean;
+  const ARoot: string; out AWords: string): boolean;
+
+{** AAction went through on pull request ANumber of ARepo: the words
+  AskPullAction kept for it are forgotten. }
+procedure PullActionSent(const ARepo: string; ANumber: integer; AAction: TGittanPullAction);
 
 const
   {** The tags of a pull request card's menu (FillPullCardMenu): compare
@@ -4746,6 +4752,9 @@ resourcestring
   rsPullSquash = 'Squash and Merge...';
   rsPullRebaseMerge = 'Rebase and Merge...';
   rsPullReady = 'Mark Ready for Review';
+  rsPullApproveButton = 'Approve';
+  rsPullRequestChangesButton = 'Request Changes';
+  rsPullCommentButton = 'Comment';
   rsPullApproveTitle = 'Approve #%d';
   rsPullApprovePrompt = 'A comment with the approval (optional)';
   rsPullRequestChangesTitle = 'Request Changes on #%d';
@@ -5027,10 +5036,29 @@ const
   { Matches beyond this are not counted; the find bar says "10000+". }
   MaxMatches = 10000;
 
-function AskPullAction(const APull: TGittanPullRequest; AAction: TGittanPullAction;
-  out AWords: string): boolean;
 var
-  Title, Prompt, Ask: string;
+  { The words of a review not sent, and what they were for
+    (PullWordsKey). }
+  KeptWords, KeptWordsKey: string;
+
+function PullWordsKey(const ARepo: string; ANumber: integer;
+  AAction: TGittanPullAction): string;
+begin
+  Result := Format('%s#%d#%d', [ARepo, ANumber, Ord(AAction)]);
+end;
+
+procedure PullActionSent(const ARepo: string; ANumber: integer; AAction: TGittanPullAction);
+begin
+  if KeptWordsKey <> PullWordsKey(ARepo, ANumber, AAction) then
+    Exit;
+  KeptWords := '';
+  KeptWordsKey := '';
+end;
+
+function AskPullAction(const APull: TGittanPullRequest; AAction: TGittanPullAction;
+  const ARoot: string; out AWords: string): boolean;
+var
+  Title, Prompt, Button, Ask, Key: string;
 begin
   Result := False;
   AWords := '';
@@ -5041,23 +5069,31 @@ begin
       begin
         Title := Format(rsPullApproveTitle, [APull.Number]);
         Prompt := rsPullApprovePrompt;
+        Button := rsPullApproveButton;
       end;
       plRequestChanges:
       begin
         Title := Format(rsPullRequestChangesTitle, [APull.Number]);
         Prompt := rsPullRequestChangesPrompt;
+        Button := rsPullRequestChangesButton;
       end;
       else
       begin
         Title := Format(rsPullCommentTitle, [APull.Number]);
         Prompt := rsPullCommentPrompt;
+        Button := rsPullCommentButton;
       end;
     end;
-    repeat
-      if not AskText(Title, Prompt, AWords, nil, '', '', AAction = plApprove) then
-        Exit;
-      AWords := Trim(AWords);
-    until (AWords <> '') or (AAction = plApprove);
+    Key := PullWordsKey(APull.Repo, APull.Number, AAction);
+    if Key = KeptWordsKey then
+      AWords := KeptWords;
+    Result := EditReview(Title, Prompt, Button, ARoot, AAction = plApprove, AWords);
+    if (AWords <> '') or (Key = KeptWordsKey) then
+    begin
+      KeptWords := AWords;
+      KeptWordsKey := Key;
+    end;
+    Exit;
   end
   else if PullActionMerges(AAction) then
   begin

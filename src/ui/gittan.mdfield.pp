@@ -5,7 +5,8 @@ unit gittan.mdfield;
   Preview the same text drawn as the forge will draw it
   (TGittanMarkdownPreview), a line break in the text a line break there
   (CommentBreaks). Cmd+Shift+V (Ctrl+Shift+V elsewhere), View > Preview's
-  shortcut, goes between the two once the form's OnShortCut is
+  shortcut, goes between the two, and Cmd+Return (Ctrl+Return), since
+  Return makes a line, is OnSubmit, once the form's OnShortCut is
   FormShortCut. }
 
 {$mode objfpc}{$H+}
@@ -23,6 +24,7 @@ type
   private
     FMemo: TMemo;
     FPreview: TGittanMarkdownPreview;
+    FOnSubmit: TNotifyEvent;
     function GetMarkdown: string;
     procedure SetMarkdown(const AText: string);
     function GetRoot: string;
@@ -33,16 +35,19 @@ type
     procedure DoChange; override;
   public
     constructor Create(AOwner: TComponent); override;
-    {** Takes View > Preview's shortcut, for the form's OnShortCut. }
+    {** Takes View > Preview's shortcut and Cmd+Return, for the form's
+      OnShortCut. }
     procedure FormShortCut(var Msg: TLMKey; var Handled: boolean);
     property Memo: TMemo read FMemo;
     {** The text, its lines ended by LF, without the blank ends. }
     property Markdown: string read GetMarkdown write SetMarkdown;
     {** The repository's folder, which the text's relative images are
-      read from; nothing outside it is. }
+      read from; nothing outside it is, and nothing at all without one. }
     property Root: string read GetRoot write SetRoot;
     {** Whether the text is drawn rather than written. }
     property Previewing: boolean read GetPreviewing write SetPreviewing;
+    {** Cmd+Return, Ctrl+Return elsewhere. }
+    property OnSubmit: TNotifyEvent read FOnSubmit write FOnSubmit;
   end;
 
 implementation
@@ -118,10 +123,11 @@ end;
 
 { The page is drawn as it is shown: the appearance may have changed, and
   the text has. The name is of no file, only the place the relative
-  images are looked for from. }
+  images are looked for from; without a repository a folder that is not
+  there, since a page may read what is in its own. }
 procedure TGittanMarkdownField.DoChange;
 var
-  Source: string;
+  Source, Folder: string;
   Dark: boolean;
 begin
   inherited DoChange;
@@ -137,17 +143,28 @@ begin
   Source := Markdown;
   if Source = '' then
     Source := '*' + rsMdNothing + '*';
-  FPreview.ShowFile(IncludeTrailingPathDelimiter(Root) + 'preview.md', CommentBreaks(Source));
+  Folder := Root;
+  if Folder = '' then
+    Folder := IncludeTrailingPathDelimiter(GetTempDir) + 'gittan-no-repository';
+  FPreview.ShowFile(IncludeTrailingPathDelimiter(Folder) + 'preview.md', CommentBreaks(Source));
 end;
 
 procedure TGittanMarkdownField.FormShortCut(var Msg: TLMKey; var Handled: boolean);
+const
+  Command = {$IFDEF DARWIN}ssMeta{$ELSE}ssCtrl{$ENDIF};
+var
+  Shift: TShiftState;
 begin
-  if (Msg.CharCode = VK_V) and
-    (KeyDataToShiftState(Msg.KeyData) * [ssShift, ssAlt, ssCtrl, ssMeta] =
-    [ssShift, {$IFDEF DARWIN}ssMeta{$ELSE}ssCtrl{$ENDIF}]) then
+  Shift := KeyDataToShiftState(Msg.KeyData) * [ssShift, ssAlt, ssCtrl, ssMeta];
+  if (Msg.CharCode = VK_V) and (Shift = [ssShift, Command]) then
   begin
     Previewing := not Previewing;
     Handled := True;
+  end
+  else if (Msg.CharCode = VK_RETURN) and (Shift = [Command]) and Assigned(FOnSubmit) then
+  begin
+    Handled := True;
+    FOnSubmit(Self);
   end;
 end;
 

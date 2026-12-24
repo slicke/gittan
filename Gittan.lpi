@@ -213,6 +213,10 @@ if TargetOS='darwin' then CustomOptions += ' -k-rpath -k@loader_path';"/>
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>
+        <Filename Value="src/ui/gittan.reviewdlg.pp"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
         <Filename Value="src/ui/gittan.remotesdlg.pp"/>
         <IsPartOfProject Value="True"/>
       </Unit>

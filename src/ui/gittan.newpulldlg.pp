@@ -30,7 +30,7 @@ function EditNewPull(var ANew: TGittanNewPull; ABases: TStrings;
 implementation
 
 uses
-  Graphics, LCLType;
+  Graphics;
 
 resourcestring
   rsPullTitle = 'Create Pull Request';
@@ -62,7 +62,7 @@ type
     function Button(AParent: TWinControl; const ACaption: string; AResult: TModalResult;
       AAlign: TAlign): TButton;
     procedure Check(Sender: TObject);
-    procedure BodyKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
+    procedure Submit(Sender: TObject);
   protected
     procedure DoShow; override;
   public
@@ -138,7 +138,7 @@ begin
   FBody.BorderSpacing.Left := Scale96ToForm(Margin);
   FBody.BorderSpacing.Right := Scale96ToForm(Margin);
   FBody.BorderSpacing.Bottom := Scale96ToForm(8);
-  FBody.Memo.OnKeyDown := @BodyKeyDown;
+  FBody.OnSubmit := @Submit;
   OnShortCut := @FBody.FormShortCut;
   FBody.Parent := Self;
 
@@ -200,16 +200,10 @@ begin
   FCreate.Enabled := (Trim(FTitle.Text) <> '') and (Trim(FBase.Text) <> '');
 end;
 
-{ Return makes a line in the description, so Cmd+Return (Ctrl+Return
-  elsewhere) creates. }
-procedure TNewPullForm.BodyKeyDown(Sender: TObject; var Key: word; Shift: TShiftState);
+procedure TNewPullForm.Submit(Sender: TObject);
 begin
-  if (Key = VK_RETURN) and (Shift * [ssCtrl, ssMeta] <> []) then
-  begin
-    Key := 0;
-    if FCreate.Enabled then
-      ModalResult := mrOK;
-  end;
+  if FCreate.Enabled then
+    ModalResult := mrOK;
 end;
 
 function EditNewPull(var ANew: TGittanNewPull; ABases: TStrings;
