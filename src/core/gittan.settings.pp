@@ -68,6 +68,10 @@ type
 
   { TGittanSettings }
 
+  {** What the user answered when a repository's pages wanted something
+    from the web, as an image: nothing yet, yes or no. }
+  TGittanWebAnswer = (waNone, waAllowed, waDenied);
+
   TGittanSettings = class
   private
     FRecent: TStringList;
@@ -318,6 +322,13 @@ type
     function IssueRegexTrusted(const ARoot, ARegex: string): boolean;
     {** Trusts ARegex for ARoot; another expression asks again. }
     procedure TrustIssueRegex(const ARoot, ARegex: string);
+    {** Whether the pages of the repository at ARoot may show what they
+      name on the web. It is for what is only shown, as images; anything
+      that runs or sends needs a question of its own. }
+    function WebContentOf(const ARoot: string): TGittanWebAnswer;
+    {** Keeps the answer for ARoot; waNone forgets it, so it is asked
+      again. }
+    procedure SetWebContent(const ARoot: string; AAnswer: TGittanWebAnswer);
     {** The commit message being written in the repository at ARoot,
       kept until it is committed, one per repository (commitDrafts in
       state.json, by root), so every tab's draft outlasts a quit; ''
@@ -1415,6 +1426,28 @@ begin
   if ARegex = '' then
     Exit;
   ChildOf(FStateDoc, 'trustIssues').Strings[ARoot] := SHA256Print(SHA256String(ARegex));
+end;
+
+function TGittanSettings.WebContentOf(const ARoot: string): TGittanWebAnswer;
+begin
+  case StrOf(ObjOf(FStateDoc, 'webContent'), ARoot) of
+    'allow': Result := waAllowed;
+    'deny': Result := waDenied;
+    else
+      Result := waNone;
+  end;
+end;
+
+procedure TGittanSettings.SetWebContent(const ARoot: string; AAnswer: TGittanWebAnswer);
+begin
+  if ARoot = '' then
+    Exit;
+  case AAnswer of
+    waAllowed: ChildOf(FStateDoc, 'webContent').Strings[ARoot] := 'allow';
+    waDenied: ChildOf(FStateDoc, 'webContent').Strings[ARoot] := 'deny';
+    else
+      DropKey(ObjOf(FStateDoc, 'webContent'), ARoot);
+  end;
 end;
 
 function TGittanSettings.CommitDraftFor(const ARoot: string): string;

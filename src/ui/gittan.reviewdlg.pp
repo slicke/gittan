@@ -13,11 +13,12 @@ uses
 {** Asks for the words of a review under ATitle, APrompt saying which,
   starting with AWords; AOkCaption names the button, which is off while
   there are none unless AOptional. ARoot is the repository's folder, for
-  the preview's images ('' without one). True when the button was
+  the preview's images ('' without one), and AWebImages whether it
+  fetches those of the web. True when the button was
   pressed; AWords has the text as it was left either way, so the caller
   can keep it. }
-function EditReview(const ATitle, APrompt, AOkCaption, ARoot: string; AOptional: boolean;
-  var AWords: string): boolean;
+function EditReview(const ATitle, APrompt, AOkCaption, ARoot: string;
+  AWebImages, AOptional: boolean; var AWords: string): boolean;
 
 implementation
 
@@ -133,14 +134,15 @@ begin
     ModalResult := mrOK;
 end;
 
-function EditReview(const ATitle, APrompt, AOkCaption, ARoot: string; AOptional: boolean;
-  var AWords: string): boolean;
+function EditReview(const ATitle, APrompt, AOkCaption, ARoot: string;
+  AWebImages, AOptional: boolean; var AWords: string): boolean;
 var
   F: TReviewForm;
 begin
   F := TReviewForm.CreateFor(Screen.ActiveForm, ATitle, APrompt, AOkCaption, AOptional);
   try
     F.FField.Root := ARoot;
+    F.FField.FetchImages := AWebImages;
     F.FField.Markdown := AWords;
     F.Check(nil);
     Result := F.ShowModal = mrOK;

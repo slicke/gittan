@@ -610,7 +610,8 @@ begin
       New.IsDraft := FKeptPull.IsDraft;
     end;
     Start := New;
-    Choice := EditNewPull(New, Bases, ForgeName, Root);
+    Choice := EditNewPull(New, Bases, ForgeName, Root,
+      App.Settings.WebContentOf(Root) <> waDenied);
   finally
     Bases.Free;
   end;

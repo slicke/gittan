@@ -358,6 +358,11 @@ type
       about, so a snapshot does not ask again. }
     FIssuesOffered: string;
     FIssueTrackerItem: TMenuItem;
+    { Repository > Allow Web Content; the folders the banner asked about
+      since the repository opened, and the one it asks about now. }
+    FWebItem: TMenuItem;
+    FWebOffered: TStringList;
+    FWebAsked: string;
     FForgeItems: array of TMenuItem;
     FForgeCaptions: array of string;
     { The AI features (umain.ai.inc, gittan.ai), shown only once the
@@ -2380,6 +2385,14 @@ type
     procedure UpdateMarkdownPreview;
     procedure HideMarkdownPreview;
     procedure UpdateHomeReadme;
+    function WebScope(const APath: string): string;
+    procedure BeforeWebPage(APage: TGittanMarkdownPreview; const APath: string);
+    procedure AfterWebPage(APage: TGittanMarkdownPreview; const APath: string);
+    procedure AnswerWeb(const AScope: string; AAnswer: TGittanWebAnswer);
+    procedure WebAllowClick(Sender: TObject);
+    procedure WebDenyClick(Sender: TObject);
+    procedure MenuWebContentClick(Sender: TObject);
+    procedure UpdateWebItem;
     procedure LayoutHome;
     procedure SummaryResize(Sender: TObject);
     function PreviewTogglePath: string;
@@ -3909,6 +3922,12 @@ resourcestring
   rsRepoIssuesUntrustedDetail = 'Its expression is used to link issues in commit messages once you allow it, ' +
     'since an expression from a clone could make Gittan hang.';
   rsRepoIssuesUse = 'Use It';
+  rsWebItem = 'Allow &Web Content';
+  rsWebAsk = 'This repository shows images from the web';
+  rsWebAskFile = 'This file shows images from the web';
+  rsWebAskMore = '%s and %d more';
+  rsWebAllow = 'Allow';
+  rsWebDeny = 'Don''t Allow';
   rsIssueTrackerFailed = 'Could not save the issue tracker';
   rsIssueNoAddress = 'No address is set for issue %s: Repository > Issue Tracker...';
   rsIssueNeedsRegex = 'An expression for the ids needs the regular expression that finds ' +
@@ -5092,7 +5111,8 @@ begin
     Key := PullWordsKey(APull.Repo, APull.Number, AAction);
     if Key = KeptWordsKey then
       AWords := KeptWords;
-    Result := EditReview(Title, Prompt, Button, ARoot, AAction = plApprove, AWords);
+    Result := EditReview(Title, Prompt, Button, ARoot,
+      App.Settings.WebContentOf(ARoot) <> waDenied, AAction = plApprove, AWords);
     if (AWords <> '') or (Key = KeptWordsKey) then
     begin
       KeptWords := AWords;
@@ -5430,7 +5450,6 @@ begin
   FMdPreview.Width := EditorPanel.ClientWidth div 2;
   FMdPreview.Visible := False;
   FMdPreview.OnOpenFile := @MdPreviewOpenFile;
-  FMdPreview.FetchImages := True;
   FMdSplitter := TSplitter.Create(Self);
   FMdSplitter.Parent := EditorPanel;
   FMdSplitter.Align := alRight;
@@ -5474,9 +5493,9 @@ begin
   FReadme.Parent := FSummaryBox;
   FReadme.Align := alTop;
   FReadme.OnOpenFile := @MdPreviewOpenFile;
-  FReadme.FetchImages := True;
   FSummary.OnResize := @SummaryResize;
   { The branch list pops up over the form, under the branch. }
+  FWebOffered := TStringList.Create;
   FRevertUndo := TStringList.Create;
   FBranchNames := TStringList.Create;
   FBranchRefs := TStringList.Create;
@@ -5924,6 +5943,7 @@ begin
   FreeAndNil(FLeftOut);
   FreeAndNil(FRawChangeLines);
   FRevertUndo.Free;
+  FWebOffered.Free;
   FBranchNames.Free;
   FBranchRefs.Free;
   FGoneToDelete.Free;
@@ -7082,6 +7102,8 @@ begin
   Sub.Add(NewLine);
   FSubAddItem := AddItem(Sub, rsSubAddItem, 0, @MenuSubAddClick);
   FIssueTrackerItem := AddItem(RepoMenu, rsIssueTrackerItem, 0, @MenuIssueTrackerClick);
+  FWebItem := AddItem(RepoMenu, rsWebItem, 0, @MenuWebContentClick);
+  UpdateWebItem;
   UpdateRemoteItems;
   RepoMenu.Add(NewLine);
   FCleanItem := AddItem(RepoMenu, rsCleanItem, 0, @MenuCleanClick);
@@ -8861,6 +8883,8 @@ begin
     FBanner.ClearAllButExtensions
   else
     FBanner.Clear;
+  FWebOffered.Clear;
+  FWebAsked := '';
   FLfsChecked := '';
   FLfsShown := '';
   FCatchUpShown := '';
@@ -9282,6 +9306,7 @@ begin
   UpdateHomeReadme;
   RebuildCompareMenu;
   FTerminalItem.Enabled := FRepo.Root <> '';
+  UpdateWebItem;
   UpdateBranchItems;
   UpdateStashItems;
   CheckLfs;

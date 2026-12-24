@@ -91,6 +91,9 @@ type
     procedure ShowChange(const AFileName, AOld, ANew: string);
     {** Forgets the text, so the next ShowFile draws it again. }
     procedure Clear;
+    {** The hosts the page's images would be fetched from, each once, in
+      the page's order. }
+    function WebHosts: TStringArray;
     {** The palette: the background, the text, quotes and rules, and
       links. ADark picks the page's color scheme. }
     procedure SetColors(ABack, AText, ADim, ALink: TColor; ADark: boolean);
@@ -101,7 +104,9 @@ type
     {** The repository's folder. A page reads images and style sheets
       below it and below its own folder, and nothing else. }
     property Root: string read FRoot write FRoot;
-    {** Whether images are fetched from the web. }
+    {** Whether images are fetched from the web. Turned on or off the page
+      shown is drawn again with them or without, so one of another
+      repository is to be loaded first. }
     property FetchImages: boolean read FFetchImages write SetFetchImages;
     property OnOpenFile: TGittanOpenFileEvent read FOnOpenFile write FOnOpenFile;
   end;
@@ -123,7 +128,7 @@ implementation
 uses
   LCLIntf, URIParser, Math, BGRABitmap, BGRABitmapTypes, BGRASVG, BGRACanvas2D,
   InkMarkdown, gittan.forge, gittan.imagediff, gittan.richdiff, gittan.theme, gittan.git,
-  gittan.repofiles, gittan.svgguard, gittan.textfile, gittan.reviews;
+  gittan.repofiles, gittan.http, gittan.svgguard, gittan.textfile, gittan.reviews;
 
 resourcestring
   rsCannotReadSvg = 'The SVG cannot be read.';
@@ -703,11 +708,64 @@ begin
 end;
 
 procedure TGittanMarkdownPreview.SetFetchImages(AValue: boolean);
+var
+  Uses_: TStringList;
+  i, Y: integer;
 begin
   if FFetchImages = AValue then
     Exit;
   FFetchImages := AValue;
-  ApplyStyle;
+  Uses_ := TStringList.Create;
+  try
+    if not AValue then
+    begin
+      Uses_.Assign(FWebUses);
+      ForgetWebImages;
+    end;
+    { The style sheet set reads the page again, which asks for the
+      images; a rich diff has the sheet in it. }
+    ApplyStyle;
+    if FCompare and (FFileName <> '') and not IsSvgPath(FFileName) then
+    begin
+      Y := ScrollY;
+      ShowRichDiff;
+      ScrollTo(Y);
+    end;
+    { LazInk keeps those it has drawn. }
+    for i := 0 to Uses_.Count - 1 do
+      ResourceChanged(Copy(Uses_[i], Pos(#9, Uses_[i]) + 1, MaxInt));
+  finally
+    Uses_.Free;
+  end;
+end;
+
+function TGittanMarkdownPreview.WebHosts: TStringArray;
+var
+  Images: TInkNodeArray;
+  Hosts: TStringList;
+  Url, Host, Path: string;
+  Secure: boolean;
+  i, Port: integer;
+begin
+  Result := nil;
+  if Document = nil then
+    Exit;
+  Hosts := TStringList.Create;
+  try
+    Images := Document.GetElementsByTagName('img');
+    for i := 0 to High(Images) do
+    begin
+      Url := PictureSource(Images[i]);
+      if Url = '' then
+        Url := ResolveURL(Images[i].GetAttribute('src'));
+      if MayFetchImage(Url) and SplitUrl(Url, Secure, Host, Port, Path) and
+        (Hosts.IndexOf(Host) < 0) then
+        Hosts.Add(LowerCase(Host));
+    end;
+    Result := Hosts.ToStringArray;
+  finally
+    Hosts.Free;
+  end;
 end;
 
 { Another page: what was fetched for this one goes, and what is still on

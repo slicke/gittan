@@ -31,6 +31,8 @@ type
     procedure SetRoot(const AFolder: string);
     function GetPreviewing: boolean;
     procedure SetPreviewing(AValue: boolean);
+    function GetFetchImages: boolean;
+    procedure SetFetchImages(AValue: boolean);
   protected
     procedure DoChange; override;
   public
@@ -44,6 +46,8 @@ type
     {** The repository's folder, which the text's relative images are
       read from; nothing outside it is, and nothing at all without one. }
     property Root: string read GetRoot write SetRoot;
+    {** Whether the preview fetches the images of the web. }
+    property FetchImages: boolean read GetFetchImages write SetFetchImages;
     {** Whether the text is drawn rather than written. }
     property Previewing: boolean read GetPreviewing write SetPreviewing;
     {** Cmd+Return, Ctrl+Return elsewhere. }
@@ -77,7 +81,6 @@ begin
   Sheet.Caption := rsMdPreview;
   FPreview := TGittanMarkdownPreview.Create(Self);
   FPreview.Align := alClient;
-  FPreview.FetchImages := True;
   FPreview.Parent := Sheet;
   ActivePageIndex := 0;
 end;
@@ -100,6 +103,16 @@ end;
 procedure TGittanMarkdownField.SetRoot(const AFolder: string);
 begin
   FPreview.Root := AFolder;
+end;
+
+function TGittanMarkdownField.GetFetchImages: boolean;
+begin
+  Result := FPreview.FetchImages;
+end;
+
+procedure TGittanMarkdownField.SetFetchImages(AValue: boolean);
+begin
+  FPreview.FetchImages := AValue;
 end;
 
 function TGittanMarkdownField.GetPreviewing: boolean;

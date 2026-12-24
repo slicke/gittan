@@ -25,7 +25,7 @@ type
   description's preview reads its images from. ANew has the fields as they were left, whatever the
   answer, so the caller can keep what was written. }
 function EditNewPull(var ANew: TGittanNewPull; ABases: TStrings;
-  const AForgeName, ARoot: string): TGittanNewPullChoice;
+  const AForgeName, ARoot: string; AWebImages: boolean): TGittanNewPullChoice;
 
 implementation
 
@@ -207,13 +207,14 @@ begin
 end;
 
 function EditNewPull(var ANew: TGittanNewPull; ABases: TStrings;
-  const AForgeName, ARoot: string): TGittanNewPullChoice;
+  const AForgeName, ARoot: string; AWebImages: boolean): TGittanNewPullChoice;
 var
   F: TNewPullForm;
 begin
   F := TNewPullForm.CreateFor(Screen.ActiveForm, ANew, ABases, AForgeName);
   try
     F.FBody.Root := ARoot;
+    F.FBody.FetchImages := AWebImages;
     case F.ShowModal of
       mrOK: Result := npCreate;
       mrRetry: Result := npWeb;
