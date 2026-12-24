@@ -629,6 +629,29 @@ type
     property Error: string read FError;
   end;
 
+  {** Asks the forge, in a thread since it goes to the network, which
+    commit pull request Number of Repo ("owner/name") was at when the
+    user last reviewed it: Reviewed, '' when they have not, and Head,
+    where it is now. Error says why it could not be told. A forge fills
+    in Ask. }
+  TGittanReviewedJob = class(TGittanJob)
+  private
+    FRoot, FRepo, FReviewed, FHead: string;
+    FNumber: integer;
+  protected
+    {** The two commits; false with the reason in AError. }
+    function Ask(out AReviewed, AHead, AError: string): boolean; virtual; abstract;
+    procedure Execute; override;
+    property Root: string read FRoot;
+  public
+    constructor Create(const ARoot, ARepo: string; ANumber: integer);
+    property Repo: string read FRepo;
+    property Number: integer read FNumber;
+    property Reviewed: string read FReviewed;
+    property Head: string read FHead;
+    property Error: string read FError;
+  end;
+
   {** An account the forge's tool is logged in to: Login on Host
     ("github.com"), Active for the one the tool uses on that host. }
   TGittanForgeAccount = record
@@ -765,6 +788,14 @@ type
       TGittanRerunJob. Not started; nil from a forge without. }
     function RerunJob(const ARoot, ARepo: string; const ARuns: TStringArray): TGittanRerunJob;
       virtual;
+    {** Whether the forge knows the commit a review was made of
+      (ReviewedJob gives a job); the base does not. }
+    class function KnowsReviewed: boolean; virtual;
+    {** A job for the commit the user last reviewed of pull request
+      ANumber of ARepo, see TGittanReviewedJob. Not started; nil from a
+      forge that does not know (the base). }
+    function ReviewedJob(const ARoot, ARepo: string; ANumber: integer): TGittanReviewedJob;
+      virtual;
   end;
   TGittanForgeClass = class of TGittanForge;
   TGittanForgeClasses = array of TGittanForgeClass;
@@ -826,6 +857,11 @@ function SearchPulls(const APulls: TGittanForgePulls; const AText: string): TGit
   or needs no review and none is asked of anyone. }
 function PullNext(const APull: TGittanForgePull; ASection: TGittanForgeSection;
   AIgnored: TStrings = nil): TGittanPullNext;
+
+{** Whether ALogin, the login the forge knows the user as ('' when not
+  known), has reviewed APull, so what changed since can be asked for;
+  never for a pull request of their own. }
+function ReviewedBy(const APull: TGittanPullRequest; const ALogin: string): boolean;
 
 {** Adds AClass to the forges Gittan knows; a forge's unit calls it in
   its initialization. }
@@ -2479,6 +2515,20 @@ begin
   Done;
 end;
 
+constructor TGittanReviewedJob.Create(const ARoot, ARepo: string; ANumber: integer);
+begin
+  inherited Create(True);
+  FRoot := ARoot;
+  FRepo := ARepo;
+  FNumber := ANumber;
+end;
+
+procedure TGittanReviewedJob.Execute;
+begin
+  Ask(FReviewed, FHead, FError);
+  Done;
+end;
+
 function PullTitleOfBranch(const ABranch: string): string;
 begin
   Result := Copy(ABranch, ABranch.LastIndexOf('/') + 2, MaxInt);
@@ -2763,6 +2813,29 @@ function TGittanForge.RerunJob(const ARoot, ARepo: string;
   const ARuns: TStringArray): TGittanRerunJob;
 begin
   Result := nil;
+end;
+
+class function TGittanForge.KnowsReviewed: boolean;
+begin
+  Result := False;
+end;
+
+function TGittanForge.ReviewedJob(const ARoot, ARepo: string;
+  ANumber: integer): TGittanReviewedJob;
+begin
+  Result := nil;
+end;
+
+function ReviewedBy(const APull: TGittanPullRequest; const ALogin: string): boolean;
+var
+  i: integer;
+begin
+  Result := False;
+  if (ALogin = '') or SameText(APull.Author, ALogin) then
+    Exit;
+  for i := 0 to High(APull.Reviews) do
+    if SameText(APull.Reviews[i].Login, ALogin) and (APull.Reviews[i].Verdict <> rvNone) then
+      Exit(True);
 end;
 
 function ActiveAccountsKey(const AAccounts: TGittanForgeAccounts): string;

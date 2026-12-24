@@ -56,6 +56,9 @@ type
       FSubmodulesNotRedone: string;
     FOk, FDiverged, FRejected, FStale, FUnseen, FSubmodules, FNoVerify, FAsk: boolean;
     FHeadRef: string;
+    FReviewed, FSinceRange: string;
+    FSince: TGittanPullSince;
+    FSinceConflicts: TStringArray;
     FRefs: TStringArray;
     FOnOutput: TNotifyEvent;
     FLock: TRTLCriticalSection;
@@ -161,6 +164,15 @@ type
     property Unseen: boolean read FUnseen;
     {** Where a pull request fetch put the pull request's head. }
     property HeadRef: string read FHeadRef;
+    {** The commit of the pull request the user reviewed, for a pull
+      request fetch that is to tell what is new since then; set before
+      Start, empty for none. It is fetched too, and Since, SinceRange and
+      SinceConflicts are what TGittanRepo.PullSince found (psFailed when
+      the remote no longer has the commit). }
+    property Reviewed: string read FReviewed write FReviewed;
+    property Since: TGittanPullSince read FSince;
+    property SinceRange: string read FSinceRange;
+    property SinceConflicts: TStringArray read FSinceConflicts;
     {** git's reason, when not Ok. }
     property Error: string read FError;
     {** For a pull that was done: why the submodules it moved could not be
@@ -505,8 +517,15 @@ begin
             FSubmodulesNotRedone := Repo.SubmodulesNotRedone;
           end;
         rkSubmoduleAdd: FOk := Repo.AddSubmodule(FArg, FPath, FBranch);
-        rkFetchPull: FOk := Repo.FetchPullRequest(FRemote, StrToIntDef(FArg, 0), FPullRef,
-            FBranch, FHeadRef);
+        rkFetchPull:
+          begin
+            FOk := Repo.FetchPullRequest(FRemote, StrToIntDef(FArg, 0), FPullRef,
+              FBranch, FHeadRef);
+            if FOk and (FReviewed <> '') and
+              Repo.FetchReviewed(FRemote, StrToIntDef(FArg, 0), FReviewed) then
+              FSince := Repo.PullSince(FRemote + '/' + FBranch, FHeadRef, FReviewed,
+                FSinceRange, FSinceConflicts);
+          end;
         rkLfsFetch: FOk := Repo.LfsDownload(FArg, FRefs);
         rkLfsPull: FOk := Repo.LfsPull;
         rkLfsInstall: FOk := Repo.LfsInstall;

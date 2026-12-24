@@ -322,6 +322,11 @@ type
   TGittanCommitOption = (coSignOff, coNoVerify, coNoOperation);
   TGittanCommitOptions = set of TGittanCommitOption;
 
+  {** What TGittanRepo.PullSince found: a range that holds what is new;
+    one that holds what the base branch brought too, which this git
+    cannot leave out; nothing new; or git could not tell. }
+  TGittanPullSince = (psFailed, psNothing, psRange, psWithBase);
+
   {** One opened repository. Open finds the work tree root for a folder, and
     the other calls run inside that root. }
   TGittanRepo = class
@@ -395,6 +400,10 @@ type
     function IndexTarget(out ATarget: string): boolean;
     function CopyIndex(const ATarget: string): boolean;
     function CommitTree(const ATree, AParent, AMessage: string; out AId: string): boolean;
+    { Merges ATheirs into AOurs in memory: how many files conflict, their
+      paths in APaths and the merged tree in ATree; -1 when git cannot. }
+    function MergeTree(const AOurs, ATheirs: string; out ATree: string;
+      out APaths: TStringArray): integer;
     function WholeTreeActive: boolean;
     function RebaseFilesFolder: string;
     procedure CleanRebaseFiles;
@@ -1136,6 +1145,23 @@ type
       or APullRef nothing runs and Error says which was missing. }
     function FetchPullRequest(const ARemote: string; ANumber: integer;
       const APullRef, ABaseRef: string; out AHeadRef: string): boolean;
+    {** Fetches AOid, the commit the user reviewed of pull request
+      ANumber, from ARemote when it is not here, and keeps it at
+      refs/gittan/pr/N-reviewed: after a force push no other ref leads to
+      it. False when the remote no longer has it. }
+    function FetchReviewed(const ARemote: string; ANumber: integer;
+      const AOid: string): boolean;
+    {** What a pull request into ABaseRef gained from AReviewed, the
+      commit reviewed, to AHead, in ARange (a..b), without what only came
+      from the base branch. While the branch still leaves the base where
+      it did, that is the one commit against the other, rewritten or not.
+      After a rebase or a merge of the base, the reviewed changes are
+      first merged in memory with the base the head stands on
+      (`merge-tree --write-tree`), and that is what the head is compared
+      with; the files where the two did not fit are in AConflicts, with
+      the conflict's markers on the old side. }
+    function PullSince(const ABaseRef, AHead, AReviewed: string; out ARange: string;
+      out AConflicts: TStringArray): TGittanPullSince;
     {** Records the work tree as it is now, untracked files included, in
       a commit of its own (parent HEAD when there is one, no branch points
       at it), and returns its id: a Base to compare against later, with
@@ -4775,6 +4801,50 @@ begin
   end;
   Result := (FRoot <> '') and RunRemote(['fetch', '--no-tags', '-q', ARemote, ABaseRef, '+' + APullRef + ':' +
     AHeadRef]);
+end;
+
+function TGittanRepo.FetchReviewed(const ARemote: string; ANumber: integer;
+  const AOid: string): boolean;
+var
+  Ref, Output: string;
+begin
+  Ref := 'refs/gittan/pr/' + IntToStr(ANumber) + '-reviewed';
+  if (FRoot = '') or (AOid = '') or (AOid[1] = '-') then
+    Exit(False);
+  if HasCommit(AOid) then
+    Exit(RunGit(FRoot, ['update-ref', Ref, AOid], Output));
+  Result := (ARemote <> '') and RunRemote(['fetch', '--no-tags', '-q', ARemote,
+    '+' + AOid + ':' + Ref]);
+end;
+
+function TGittanRepo.PullSince(const ABaseRef, AHead, AReviewed: string;
+  out ARange: string; out AConflicts: TStringArray): TGittanPullSince;
+var
+  Output, OldFork, NewFork, Tree, Replayed: string;
+begin
+  ARange := '';
+  AConflicts := nil;
+  Result := psFailed;
+  if (FRoot = '') or not HasCommit(AHead) or not HasCommit(AReviewed) then
+    Exit;
+  Replayed := AReviewed;
+  if not RunGit(FRoot, ['merge-base', ABaseRef, AReviewed], OldFork) or
+    not RunGit(FRoot, ['merge-base', ABaseRef, AHead], NewFork) then
+    Exit;
+  OldFork := Trim(OldFork);
+  NewFork := Trim(NewFork);
+  Result := psRange;
+  if OldFork <> NewFork then
+  begin
+    if MergeTree(NewFork, AReviewed, Tree, AConflicts) < 0 then
+      { git before 2.38: what the base brought shows among the rest. }
+      Result := psWithBase
+    else if not CommitTree(Tree, NewFork, 'Pull request as reviewed', Replayed) then
+      Exit(psFailed);
+  end;
+  if RunGit(FRoot, ['diff', '--quiet', Replayed, AHead, '--'], Output) then
+    Exit(psNothing);
+  ARange := Replayed + '..' + AHead;
 end;
 
 function TGittanRepo.TakeSnapshot(out AId: string): boolean;
@@ -13027,19 +13097,23 @@ end;
   (--name-only names a path once, --no-messages leaves out the
   messages). A real failure starts with git's message, never with an id
   and a NUL. }
-function TGittanRepo.MergeConflicts(const ARef: string; out APaths: TStringArray;
-  const AHead: string): integer;
+function TGittanRepo.MergeTree(const AOurs, ATheirs: string; out ATree: string;
+  out APaths: TStringArray): integer;
 var
   Output, Err: string;
   Fields: TStringArray;
   i: integer;
 begin
   APaths := nil;
-  if (FRoot = '') or (ARef = '') or (AHead = '') or not GitHasMergeTree then
+  ATree := '';
+  if (FRoot = '') or (AOurs = '') or (ATheirs = '') or not GitHasMergeTree then
     Exit(-1);
   if RunGitIn(FRoot, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z',
-    AHead, ARef], Output, Err) then
+    AOurs, ATheirs], Output, Err) then
+  begin
+    ATree := Trim(Output.Split([#0])[0]);
     Exit(0);
+  end;
   Fields := Err.Split([#0]);
   if (Length(Fields) < 2) or not (Length(Fields[0]) in [40, 64]) then
     Exit(-1);
@@ -13055,9 +13129,18 @@ begin
       SetLength(APaths, Length(APaths) + 1);
       APaths[High(APaths)] := Fields[i];
     end;
+  ATree := Fields[0];
   Result := Length(APaths);
   if Result = 0 then
     Result := -1;
+end;
+
+function TGittanRepo.MergeConflicts(const ARef: string; out APaths: TStringArray;
+  const AHead: string): integer;
+var
+  Tree: string;
+begin
+  Result := MergeTree(AHead, ARef, Tree, APaths);
 end;
 
 function TGittanRepo.NotOnRemotes: integer;

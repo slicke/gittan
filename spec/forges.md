@@ -67,6 +67,11 @@ Three more are for the checks that fail; without them (the base) the panel has n
 - `function ChecksJob(const ARoot, ARepo: string; ANumber: integer): TGittanChecksJob` – a job that reads the failing checks of a pull request with their logs; fill in `Ask`. A check whose log cannot be read has the reason in its own `Error`; the job's is for the checks themselves. Pass each log through `CleanCheckLog` (`gittan.checklogs`), and leave `Run` empty for a check the forge cannot run again.
 - `function RerunJob(const ARoot, ARepo: string; const ARuns: TStringArray): TGittanRerunJob` – a job that runs the failed jobs of these runs again; fill in `Ask`.
 
+Two more are for Show Changes Since My Review, which is not offered without them:
+
+- `class function KnowsReviewed: boolean` – whether `ReviewedJob` gives a job.
+- `function ReviewedJob(const ARoot, ARepo: string; ANumber: integer): TGittanReviewedJob` – a job for the commit the pull request was at when the user last reviewed it, and its head now; fill in `Ask`. The remote must serve that commit by its id, since a force push leaves no ref to it.
+
 A job takes what it needs from the forge (the tool's path, the name) when it is made, never the forge itself: the settings may change, and the forge be freed, while it runs.
 
 ## The jobs

@@ -100,6 +100,7 @@ type
       caption follows when another tab makes it change. }
     FActiveName: string;
     FForgeClonePull: TGittanPullRequest;
+    FForgeCloneSince: boolean;
     { The forges' active accounts at the last look (CheckAccounts), and
       the timer that looks now and then besides the window's activation,
       for a switch in a terminal while Gittan is in front. }
@@ -189,7 +190,7 @@ type
     procedure RunInTerminal(const ACommand: string); override;
     function HasFrameFor(const ARepo: string): boolean; override;
     function ComparePullRequest(const APull: TGittanPullRequest;
-      const AClone: string): boolean; override;
+      const AClone: string; ASince: boolean = False): boolean; override;
     procedure HideForgeView; override;
     {** A new, empty frame, shown. }
     function NewFrame: TRepoFrame;
@@ -686,7 +687,7 @@ end;
   compares with it; else its clone opens (in the frame that has it, the
   shown one while empty, or a new one) and compares once open. }
 function TGittanWindow.ComparePullRequest(const APull: TGittanPullRequest;
-  const AClone: string): boolean;
+  const AClone: string; ASince: boolean): boolean;
 var
   i: integer;
 begin
@@ -695,12 +696,16 @@ begin
     if Frames[i].HasRemoteFor(APull.Repo) then
     begin
       ActivateFrame(Frames[i]);
-      Frames[i].ComparePull(APull);
+      if ASince then
+        Frames[i].ComparePullSince(APull)
+      else
+        Frames[i].ComparePull(APull);
       Exit;
     end;
   if AClone <> '' then
   begin
     FForgeClonePull := APull;
+    FForgeCloneSince := ASince;
     OpenRepository(AClone, @ForgeCloneOpened);
     Exit;
   end;
@@ -713,7 +718,11 @@ var
   Target: TRepoFrame;
 begin
   Target := TRepoFrame(Sender);
-  if Target.HasRemoteFor(FForgeClonePull.Repo) then
+  if not Target.HasRemoteFor(FForgeClonePull.Repo) then
+    Exit;
+  if FForgeCloneSince then
+    Target.ComparePullSince(FForgeClonePull)
+  else
     Target.ComparePull(FForgeClonePull);
 end;
 

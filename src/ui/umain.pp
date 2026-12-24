@@ -155,9 +155,9 @@ type
     NoteInfo, NoteInfoLine, NoteError, NoteErrorLine: TColor;
   end;
 
-  {** What a pull request's menu offers besides: the logs of its failing
-    checks. }
-  TPullOffer = (pfChecks);
+  {** What a pull request's menu offers besides: what changed since the
+    user's review, the logs of its failing checks. }
+  TPullOffer = (pfSince, pfChecks);
   TPullOffers = set of TPullOffer;
 
   TRepoFrame = class;
@@ -243,9 +243,10 @@ type
     {** A pull request picked in the forge view: compares with it in the
       frame that has a remote for its repository, showing that frame,
       else opens AClone (its local clone, '' for none) and compares
-      there once it is open; False when it can do neither. }
+      there once it is open; ASince compares only what is new since the
+      user's review. False when it can do neither. }
     function ComparePullRequest(const APull: TGittanPullRequest;
-      const AClone: string): boolean; virtual; abstract;
+      const AClone: string; ASince: boolean = False): boolean; virtual; abstract;
     {** Hides the forge view, giving the frame under it the window back. }
     procedure HideForgeView; virtual; abstract;
     {** The frame that has the repository at ARoot open, nil for none
@@ -695,6 +696,17 @@ type
     FKeptPull: TGittanNewPull;
     FKeptPullKey, FNewPullBranch, FNewPullUrl: string;
     FPullRange: string;
+    { FPullRange holds what the pull request gained since the user's
+      review of it (umain.pulls.inc): the job that asks the forge for the
+      commit reviewed, unasked for when FReviewedQuiet; the pull request
+      it, or the comparison, is of; the commit the fetch is to compare
+      with ('' for the whole pull request) and the one the banner
+      offers. }
+    FPullSince: boolean;
+    FReviewedJob: TGittanReviewedJob;
+    FReviewedQuiet: boolean;
+    FComparedPull: TGittanPullRequest;
+    FSinceOid, FSinceOffer: string;
     { The Checks view of the panel (umain.checks.inc), the pull request
       whose checks it shows (FChecksOwn: the current branch's, whichever
       that is), what they were read for (ChecksKey), the number of the
@@ -1819,6 +1831,12 @@ type
       runs. }
     function PullActsNow: boolean;
     function PullOffers(const APull: TGittanPullRequest): TPullOffers;
+    procedure AskReviewed(const APull: TGittanPullRequest; AQuiet: boolean);
+    procedure OfferSince;
+    procedure ReviewedJobDone(Sender: TObject);
+    procedure StartSince(const AReviewed: string);
+    procedure SinceOfferClick(Sender: TObject);
+    procedure AbandonReviewedJob;
     function HasChecks: boolean;
     procedure UpdateBottomTabs;
     procedure MenuChecksClick(Sender: TObject);
@@ -3262,6 +3280,8 @@ type
     {** Fetches APull and compares with it, as Compare With > Pull
       Requests does; also for a pull request of the forge view. }
     procedure ComparePull(const APull: TGittanPullRequest);
+    {** Compares APull with what it was when the user last reviewed it. }
+    procedure ComparePullSince(const APull: TGittanPullRequest);
     {** File > Open Repository..., Settings... and About Gittan, which the
       forge view's menu runs here too, since they need no repository;
       and the settings at their Hosting page, for the forge view's note
@@ -3290,13 +3310,14 @@ procedure PullActionSent(const ARepo: string; ANumber: integer; AAction: TGittan
 
 const
   {** The tags of a pull request card's menu (FillPullCardMenu): compare
-    with it, open it on the forge, copy its link, show its failing checks,
-    and pcAct plus an
+    with it, open it on the forge, copy its link, compare what is new
+    since the user's review, show its failing checks, and pcAct plus an
     action's Ord. }
   pcCompare = 1;
   pcOpen = 2;
   pcCopy = 3;
-  pcChecks = 4;
+  pcSince = 4;
+  pcChecks = 5;
   pcAct = 10;
 
 resourcestring
@@ -3314,7 +3335,8 @@ resourcestring
   for a draft, Mark Ready, as PullActionFits allows for AViewer, the
   user's login on the forge ('' when not known), whose own pull request
   has Comment alone of the reviews; each item's OnClick is AOnClick,
-  its Tag one of the pc tags. AOffers adds Show Failing Checks. }
+  its Tag one of the pc tags. AOffers adds Show Changes Since My Review
+  and Show Failing Checks. }
 procedure FillPullCardMenu(AMenu: TPopupMenu; const APull: TGittanPullRequest;
   const AForgeName, AViewer: string; AActs: boolean; AOnClick: TNotifyEvent;
   AOffers: TPullOffers = []);
@@ -4806,7 +4828,20 @@ resourcestring
   rsPullHintPendingOne = '1 check pending';
   rsPullHintOpen = 'Click to compare with it or open it on %s';
   rsComparePull = 'Compare With This Pull Request';
+  rsComparePullSince = 'Show Changes Since My Review';
   rsShowChecks = 'Show Failing Checks';
+  rsVsPullSince = 'PR #%d since your review';
+  rsSinceAsking = 'Asking %s what you reviewed…';
+  rsSinceOffer = '#%d has changed since your review';
+  rsSinceShow = 'Show Only What Is New';
+  rsSinceNotReviewed = 'You have not reviewed #%d';
+  rsSinceNothing = 'Nothing new in #%d since your review';
+  rsSinceNothingDetail = 'Its commits are others, but what they change is the same.';
+  rsSinceGone = 'The commit you reviewed is no longer on %s';
+  rsSinceGoneDetail = 'The whole pull request is shown.';
+  rsSinceWithBase = 'What came from the base branch is shown too';
+  rsSinceWithBaseDetail = 'Leaving it out needs git 2.38 or later.';
+  rsSinceConflicts = 'What you reviewed conflicts with the new base in some files, whose old side shows the conflict:';
   rsCompareWorkingTree = 'Compare With the Working Tree';
   rsOpenPullOnForge = 'Open on %s';
   rsCopyPullLink = 'Copy Link';
@@ -5954,6 +5989,7 @@ begin
   AbandonPullJob;
   AbandonPullAction;
   ForgetChecks;
+  AbandonReviewedJob;
   AbandonReviewJob;
   AbandonSubmoduleJobs;
   AbandonBlameJobs;
@@ -8912,6 +8948,9 @@ begin
   ClearRevertUndo;
   UpdateDiscardItems;
   FPullRange := '';
+  FPullSince := False;
+  FSinceOid := '';
+  AbandonReviewedJob;
   ForgetChecks;
   KeepPullSubPending;
   FPullSubPending := '';

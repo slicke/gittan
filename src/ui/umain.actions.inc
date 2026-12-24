@@ -921,6 +921,7 @@ begin
   AbandonPullJob;
   AbandonPullAction;
   ForgetChecks;
+  AbandonReviewedJob;
   FPullKey := '';
   FHasPull := False;
   FPulls := nil;
@@ -3538,6 +3539,9 @@ procedure TRepoFrame.ComparePull(const APull: TGittanPullRequest);
 begin
   if FRepo.Root = '' then
     Exit;
+  AbandonReviewedJob;
+  FSinceOid := '';
+  FComparedPull := APull;
   StartPullFetch(APull.Number, FRepo.RemoteFor(APull.Repo), APull.BaseRef);
 end;
 
@@ -3569,6 +3573,7 @@ begin
     ARemote);
   FRemoteJob.Branch := ABaseRef;
   FRemoteJob.PullRef := FForge.PullRef(ANumber);
+  FRemoteJob.Reviewed := FSinceOid;
   FRemoteJob.OnDone := @RemoteJobDone;
   FRemoteJob.OnOutput := @RemoteJobOutput;
   HoldWatcher;
@@ -3586,9 +3591,26 @@ begin
     ShowRemoteFailure(AJob, False);
     Exit;
   end;
-  FPullRange := AJob.Remote + '/' + AJob.Branch + '...' + AJob.HeadRef;
+  if (AJob.Reviewed <> '') and (AJob.Since = psNothing) then
+  begin
+    BannerInfo(Format(rsSinceNothing, [StrToIntDef(AJob.Arg, 0)]), rsSinceNothingDetail);
+    Exit;
+  end;
   FPullNumber := StrToIntDef(AJob.Arg, 0);
+  FPullSince := AJob.Since in [psRange, psWithBase];
+  if FPullSince then
+    FPullRange := AJob.SinceRange
+  else
+    FPullRange := AJob.Remote + '/' + AJob.Branch + '...' + AJob.HeadRef;
   SetBase(FPullRange);
+  if AJob.Reviewed = '' then
+    OfferSince
+  else if AJob.Since = psFailed then
+    BannerInfo(Format(rsSinceGone, [ForgeName]), rsSinceGoneDetail)
+  else if AJob.Since = psWithBase then
+    BannerInfo(rsSinceWithBase, rsSinceWithBaseDetail)
+  else if Length(AJob.SinceConflicts) > 0 then
+    BannerInfo(rsSinceConflicts, string.Join(LineEnding, AJob.SinceConflicts));
 end;
 
 { The rows of the list a click on the status bar's pull request drops
@@ -3599,7 +3621,8 @@ const
   paOpen = 3;
   paCopy = 4;
   paList = 5;
-  paChecks = 6;
+  paSince = 6;
+  paChecks = 7;
   { The actions on the forge, paAct + Ord(TGittanPullAction). }
   paAct = 10;
 
@@ -3635,7 +3658,9 @@ begin
   end;
   FPullPopup.Clear;
   FPullPopup.AddHeader(Format(rsPullHintTitle, [FPull.Number, FPull.Title]));
-  AddAction(paCompare, rsComparePull, Detail, Comparing);
+  AddAction(paCompare, rsComparePull, Detail, Comparing and not FPullSince);
+  if pfSince in PullOffers(FPull) then
+    AddAction(paSince, rsComparePullSince, '', Comparing and FPullSince);
   AddAction(paWorkingTree, rsCompareWorkingTree, '', (FRepo.Base = '') and
     not FRepo.WholeTree);
   if pfChecks in PullOffers(FPull) then
@@ -3682,8 +3707,9 @@ begin
   case Picked of
     paCompare:
       if not ((FPullRange <> '') and (FRepo.Base = FPullRange) and
-        (FPullNumber = FPull.Number)) then
+        (FPullNumber = FPull.Number) and not FPullSince) then
         ComparePull(FPull);
+    paSince: ComparePullSince(FPull);
     paChecks: ShowChecks(FPull);
     paWorkingTree: SetBase('');
     paOpen: MenuOpenPullClick(Sender);
@@ -3821,6 +3847,8 @@ begin
   else if (FRepo.Base = FBlameRange) and FRepo.IsRange then
     Result := Format(rsVsBase, [Format(rsCommit,
       [Copy(FRepo.Base, Pos('..', FRepo.Base) + 2, 7)])])
+  else if (FRepo.Base = FPullRange) and FRepo.IsRange and FPullSince then
+    Result := Format(rsVsPullSince, [FPullNumber])
   else if (FRepo.Base = FPullRange) and FRepo.IsRange then
     Result := Format(rsVsBase, [Format(rsVsPull, [FPullNumber])])
   else if (FRepo.Base = FStashRange) and (StashOfBase >= 0) then

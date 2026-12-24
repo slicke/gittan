@@ -41,6 +41,8 @@ type
     procedure TestFileOfUrl;
     procedure TestForge;
     procedure TestFailedChecks;
+    procedure TestReviewed;
+    procedure TestReviewedBy;
   end;
 
 implementation
@@ -675,6 +677,56 @@ begin
   AssertEquals('34', Job);
   AssertFalse(GitHubJobOfUrl('https://github.com/o/r/actions/runs/12', RunId, Job));
   AssertEquals('', RunId);
+end;
+
+procedure TGitHubTest.TestReviewed;
+var
+  Reviewed, Head: string;
+
+  function Answer(const AReviews: string): string;
+  begin
+    Result := '{"data":{"viewer":{"login":"me"},"repository":{"pullRequest":{' +
+      '"headRefOid":"ccc","reviews":{"nodes":[' + AReviews + ']}}}}}';
+  end;
+
+  function Review(const ALogin, AState, ABody, AOid, AReplyTo: string): string;
+  begin
+    Result := '{"state":"' + AState + '","body":"' + ABody + '","author":{"login":"' +
+      ALogin + '"},"commit":{"oid":"' + AOid + '"},"comments":{"nodes":[{"replyTo":' +
+      AReplyTo + '}]}}';
+  end;
+
+begin
+  AssertTrue(ParseReviewed(Answer(Review('me', 'APPROVED', '', 'aaa', 'null') + ',' +
+    Review('Me', 'COMMENTED', '', 'bbb', 'null') + ',' +
+    { A reply in a thread, a review not sent and another's. }
+    Review('me', 'COMMENTED', '', 'ccc', '{"id":"X"}') + ',' +
+    Review('me', 'PENDING', 'soon', 'ccc', 'null') + ',' +
+    Review('other', 'APPROVED', '', 'ccc', 'null')), Reviewed, Head));
+  AssertEquals('bbb', Reviewed);
+  AssertEquals('ccc', Head);
+  AssertTrue(ParseReviewed(Answer(''), Reviewed, Head));
+  AssertEquals('', Reviewed);
+  AssertFalse(ParseReviewed('{"data":{"viewer":{"login":"me"},"repository":null}}',
+    Reviewed, Head));
+  AssertFalse(ParseReviewed('no', Reviewed, Head));
+end;
+
+procedure TGitHubTest.TestReviewedBy;
+var
+  Pull: TGittanPullRequest;
+begin
+  Pull := Default(TGittanPullRequest);
+  Pull.Author := 'anna';
+  AssertFalse(ReviewedBy(Pull, 'me'));
+  SetLength(Pull.Reviews, 1);
+  Pull.Reviews[0].Login := 'Me';
+  Pull.Reviews[0].Verdict := rvCommented;
+  AssertTrue(ReviewedBy(Pull, 'me'));
+  AssertFalse(ReviewedBy(Pull, ''));
+  AssertFalse(ReviewedBy(Pull, 'bob'));
+  Pull.Author := 'me';
+  AssertFalse('their own', ReviewedBy(Pull, 'me'));
 end;
 
 procedure TGitHubTest.TestFileOfUrl;

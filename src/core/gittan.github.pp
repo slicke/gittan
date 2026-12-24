@@ -67,6 +67,14 @@ const
     'isResolved isOutdated path line startLine originalLine diffSide subjectType ' +
     'comments(first:100){totalCount nodes{author{login} body createdAt url}}}}}}}';
 
+  {** The GraphQL query for the commits the user's reviews of a pull
+    request were made of (ParseReviewed). }
+  ReviewedQuery =
+    'query($owner:String!,$name:String!,$number:Int!){viewer{login} ' +
+    'repository(owner:$owner,name:$name){pullRequest(number:$number){' +
+    'headRefOid reviews(last:100){nodes{state body author{login} commit{oid} ' +
+    'comments(first:20){nodes{replyTo{id}}}}}}}}';
+
   {** The failing checks whose logs are read, the first ones. }
   MaxCheckLogs = 10;
 
@@ -78,6 +86,12 @@ function ParseFailedChecks(const AJson: string; out ALogs: TGittanCheckLogs): bo
   https://github.com/o/r/actions/runs/1/job/2; false for another
   address. }
 function GitHubJobOfUrl(const AUrl: string; out ARun, AJob: string): boolean;
+{** Reads the answer to ReviewedQuery: the commit of the viewer's latest
+  review ('' for none) and the head. A review not sent yet is none, and
+  neither is a reply in a thread, which GitHub keeps as a review with no
+  words whose every comment answers another: it says nothing of how much
+  its author has read. }
+function ParseReviewed(const AJson: string; out AReviewed, AHead: string): boolean;
 
 {** Reads the object gh pr view --json prints. }
 function ParsePullRequest(const AJson: string; out APull: TGittanPullRequest): boolean;
@@ -229,6 +243,9 @@ type
     function ChecksJob(const ARoot, ARepo: string; ANumber: integer): TGittanChecksJob;
       override;
     function RerunJob(const ARoot, ARepo: string; const ARuns: TStringArray): TGittanRerunJob;
+      override;
+    class function KnowsReviewed: boolean; override;
+    function ReviewedJob(const ARoot, ARepo: string; ANumber: integer): TGittanReviewedJob;
       override;
   end;
 
@@ -1350,6 +1367,16 @@ type
     constructor Create(const AExe, ARoot, ARepo: string; const ARuns: TStringArray);
   end;
 
+  { gh api graphql with ReviewedQuery. }
+  TGitHubReviewedJob = class(TGittanReviewedJob)
+  private
+    FExe: string;
+  protected
+    function Ask(out AReviewed, AHead, AError: string): boolean; override;
+  public
+    constructor Create(const AExe, ARoot, ARepo: string; ANumber: integer);
+  end;
+
   { gh api graphql with ReviewThreadsQuery, a page of 100 threads at a
     time, at most twenty pages. }
   TGitHubReviewJob = class(TGittanReviewJob)
@@ -2037,7 +2064,7 @@ begin
 end;
 
 { ---------------------------------------------------------------------------
-  The checks that fail
+  The checks that fail, and what was reviewed
   --------------------------------------------------------------------------- }
 
 function GitHubJobOfUrl(const AUrl: string; out ARun, AJob: string): boolean;
@@ -2103,6 +2130,74 @@ begin
       if ALogs[n].Url = '' then
         ALogs[n].Url := StrOf(Check, 'targetUrl');
       GitHubJobOfUrl(ALogs[n].Url, ALogs[n].Run, ALogs[n].Job);
+    end;
+  finally
+    Data.Free;
+  end;
+end;
+
+function ParseReviewed(const AJson: string; out AReviewed, AHead: string): boolean;
+var
+  Data, Pull, Nodes: TJSONData;
+  Review: TJSONObject;
+  Login: string;
+  i: integer;
+
+  { Words, a verdict or a comment that starts a thread. }
+  function Reviews(AReview: TJSONObject): boolean;
+  var
+    Comments: TJSONData;
+    j: integer;
+  begin
+    if StrOf(AReview, 'state') = 'PENDING' then
+      Exit(False);
+    Result := (StrOf(AReview, 'state') <> 'COMMENTED') or
+      (Trim(StrOf(AReview, 'body')) <> '');
+    if Result then
+      Exit;
+    Comments := Dig(AReview, ['comments', 'nodes']);
+    if (Comments = nil) or (Comments.JSONType <> jtArray) or (Comments.Count = 0) then
+      Exit(True);
+    for j := 0 to Comments.Count - 1 do
+      if NestedString(TJSONObject(Comments.Items[j]), 'replyTo', 'id') = '' then
+        Exit(True);
+  end;
+
+begin
+  AReviewed := '';
+  AHead := '';
+  Result := False;
+  Data := nil;
+  try
+    try
+      Data := GetJSON(AJson);
+    except
+      on E: Exception do
+        Exit;
+    end;
+    Pull := Dig(Data, ['data', 'viewer']);
+    if (Pull = nil) or (Pull.JSONType <> jtObject) then
+      Exit;
+    Login := StrOf(TJSONObject(Pull), 'login');
+    Pull := Dig(Data, ['data', 'repository', 'pullRequest']);
+    if (Pull = nil) or (Pull.JSONType <> jtObject) then
+      Exit;
+    AHead := StrOf(TJSONObject(Pull), 'headRefOid');
+    Result := (Login <> '') and (AHead <> '');
+    Nodes := Dig(Pull, ['reviews', 'nodes']);
+    if not Result or (Nodes = nil) or (Nodes.JSONType <> jtArray) then
+      Exit;
+    for i := Nodes.Count - 1 downto 0 do
+    begin
+      if Nodes.Items[i].JSONType <> jtObject then
+        Continue;
+      Review := TJSONObject(Nodes.Items[i]);
+      if SameText(NestedString(Review, 'author', 'login'), Login) and Reviews(Review) then
+      begin
+        AReviewed := NestedString(Review, 'commit', 'oid');
+        if AReviewed <> '' then
+          Exit;
+      end;
     end;
   finally
     Data.Free;
@@ -2204,6 +2299,33 @@ begin
   Result := (AError = '') and (Length(Runs) > 0);
 end;
 
+constructor TGitHubReviewedJob.Create(const AExe, ARoot, ARepo: string; ANumber: integer);
+begin
+  inherited Create(ARoot, ARepo, ANumber);
+  FExe := AExe;
+end;
+
+function TGitHubReviewedJob.Ask(out AReviewed, AHead, AError: string): boolean;
+var
+  Output: string;
+  p: integer;
+begin
+  AReviewed := '';
+  AHead := '';
+  p := Pos('/', Repo);
+  Result := RunGh(FExe, Root, ['api', 'graphql', '-f', 'owner=' + Copy(Repo, 1, p - 1),
+    '-f', 'name=' + Copy(Repo, p + 1, MaxInt), '-F', 'number=' + IntToStr(Number),
+    '-f', 'query=' + ReviewedQuery], Output, AError);
+  AError := Trim(AError);
+  if Result then
+  begin
+    AError := '';
+    Result := ParseReviewed(Output, AReviewed, AHead);
+  end;
+  if not Result and (AError = '') then
+    AError := 'Could not read the reviews gh fetched.';
+end;
+
 class function TGittanGitHubForge.HasCheckLogs: boolean;
 begin
   Result := True;
@@ -2219,6 +2341,17 @@ function TGittanGitHubForge.RerunJob(const ARoot, ARepo: string;
   const ARuns: TStringArray): TGittanRerunJob;
 begin
   Result := TGitHubRerunJob.Create(Cli, ARoot, ARepo, ARuns);
+end;
+
+class function TGittanGitHubForge.KnowsReviewed: boolean;
+begin
+  Result := True;
+end;
+
+function TGittanGitHubForge.ReviewedJob(const ARoot, ARepo: string;
+  ANumber: integer): TGittanReviewedJob;
+begin
+  Result := TGitHubReviewedJob.Create(Cli, ARoot, ARepo, ANumber);
 end;
 
 function TGittanGitHubForge.PullJob(const ARoot, ABranch, ALogin: string): TGittanPullRequestJob;

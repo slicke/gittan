@@ -22,6 +22,10 @@ Hover a change and press **Put into Its Commit**: Gittan finds which commit of y
 
 A change you have read and accepted gets **Reviewed**: it turns into plain code for the rest of the session, so the diff shrinks to what you have not looked at yet. The file and git are not touched. A long review is worked through like a checklist, and the counter in the corner counts down.
 
+## Only what is new since your review
+
+A pull request you have reviewed comes back rebased, force-pushed and amended. **Show Changes Since My Review** shows what its author changed since then and nothing else: Gittan puts the version you reviewed on the new base in memory and compares with that, so what the rebase brought along stays out.
+
 ## A merge preview before you merge
 
 The row that says the branch is behind main also says whether merging main would go through: "merges cleanly", or "conflicts in 3 files" with their names, computed in memory before you press Merge or Rebase. Nothing is touched to find out.

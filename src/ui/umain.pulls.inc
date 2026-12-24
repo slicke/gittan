@@ -156,6 +156,8 @@ procedure FillPullCardMenu(AMenu: TPopupMenu; const APull: TGittanPullRequest;
 begin
   AMenu.Items.Clear;
   Add(rsComparePull, pcCompare);
+  if pfSince in AOffers then
+    Add(rsComparePullSince, pcSince);
   if pfChecks in AOffers then
     Add(rsShowChecks, pcChecks);
   if APull.Url <> '' then
@@ -224,6 +226,7 @@ var
 begin
   case (Sender as TMenuItem).Tag of
     pcCompare: ComparePull(FActionPull);
+    pcSince: ComparePullSince(FActionPull);
     pcChecks: ShowChecks(FActionPull);
     pcOpen: if FActionPull.Url <> '' then
         OpenURL(FActionPull.Url);
@@ -237,8 +240,109 @@ end;
 function TRepoFrame.PullOffers(const APull: TGittanPullRequest): TPullOffers;
 begin
   Result := [];
+  if not Assigned(FForge) then
+    Exit;
+  if FForge.KnowsReviewed and ReviewedBy(APull, FPullLogin) then
+    Include(Result, pfSince);
   if HasChecks and (APull.ChecksFailed > 0) then
     Include(Result, pfChecks);
+end;
+
+{ ---------------------------------------------------------------------------
+  What changed since my review
+  ---------------------------------------------------------------------------
+  Show Changes Since My Review compares a pull request with what it was
+  when the user last reviewed it. The forge says which commit that was
+  (TGittanReviewedJob, from its ReviewedJob); the fetch of the pull
+  request then fetches it too (FSinceOid, the remote job's Reviewed) and
+  finds what is new since, without what a rebase or a merge brought from
+  the base branch (TGittanRepo.PullSince), and PullFetchDone compares
+  with that: FPullRange, with FPullSince set. A pull request compared as
+  a whole that the user has reviewed asks the forge too, quietly, and a
+  banner offers the comparison when the head is another (OfferSince). }
+procedure TRepoFrame.ComparePullSince(const APull: TGittanPullRequest);
+begin
+  if (FRepo.Root = '') or not Assigned(FForge) then
+    Exit;
+  AskReviewed(APull, False);
+  if FReviewedJob <> nil then
+    FStatus.ShowBusy(Format(rsSinceAsking, [ForgeName]));
+end;
+
+procedure TRepoFrame.AskReviewed(const APull: TGittanPullRequest; AQuiet: boolean);
+begin
+  AbandonReviewedJob;
+  FComparedPull := APull;
+  FReviewedQuiet := AQuiet;
+  FReviewedJob := FForge.ReviewedJob(FRepo.Root, APull.Repo, APull.Number);
+  if FReviewedJob = nil then
+    Exit;
+  FReviewedJob.OnDone := @ReviewedJobDone;
+  FReviewedJob.Start;
+end;
+
+procedure TRepoFrame.OfferSince;
+begin
+  if Assigned(FForge) and FForge.KnowsReviewed and (FComparedPull.Number = FPullNumber) and
+    ReviewedBy(FComparedPull, FPullLogin) then
+    AskReviewed(FComparedPull, True);
+end;
+
+procedure TRepoFrame.ReviewedJobDone(Sender: TObject);
+var
+  Job: TGittanReviewedJob;
+begin
+  Job := TGittanReviewedJob(Sender);
+  if Job <> FReviewedJob then
+    Exit;
+  FReviewedJob := nil;
+  FBlameZombies.Add(Job);
+  Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
+  if FReviewedQuiet then
+  begin
+    if (Job.Error <> '') or (Job.Reviewed = '') or (Job.Reviewed = Job.Head) or
+      (FRepo.Base <> FPullRange) or FPullSince or (FPullNumber <> Job.Number) then
+      Exit;
+    FSinceOffer := Job.Reviewed;
+    MarkNews;
+    FBanner.AddAction(Format(rsSinceOffer, [Job.Number]), '', bkInfo, BannerActionSeconds,
+      rsSinceShow, @SinceOfferClick);
+    Exit;
+  end;
+  FStatus.ShowMessage('', stNormal, 0);
+  if Job.Error <> '' then
+    BannerError(Format(rsPullActionFailed, [ForgeName]), Job.Error)
+  else if Job.Reviewed = '' then
+    BannerInfo(Format(rsSinceNotReviewed, [Job.Number]))
+  else if Job.Reviewed = Job.Head then
+    BannerInfo(Format(rsSinceNothing, [Job.Number]))
+  else
+    StartSince(Job.Reviewed);
+end;
+
+procedure TRepoFrame.StartSince(const AReviewed: string);
+begin
+  FSinceOid := AReviewed;
+  StartPullFetch(FComparedPull.Number, FRepo.RemoteFor(FComparedPull.Repo),
+    FComparedPull.BaseRef);
+end;
+
+{ The banner may still stand when another pull request is compared. }
+procedure TRepoFrame.SinceOfferClick(Sender: TObject);
+begin
+  if (FSinceOffer <> '') and (FRepo.Base = FPullRange) and FRepo.IsRange and
+    (FComparedPull.Number = FPullNumber) then
+    StartSince(FSinceOffer);
+end;
+
+procedure TRepoFrame.AbandonReviewedJob;
+begin
+  FSinceOffer := '';
+  if FReviewedJob = nil then
+    Exit;
+  FReviewedJob.Stop(False);
+  FBlameZombies.Add(FReviewedJob);
+  FReviewedJob := nil;
 end;
 
 function TRepoFrame.PullActsNow: boolean;

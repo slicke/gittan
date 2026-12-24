@@ -9,6 +9,7 @@
 - The Markdown and HTML preview and the README on Home show images from the web once you allow it for the repository. A banner asks the first time a page has any, and names the servers; Repository > Allow Web Content changes the answer. The images are fetched over https in the background each time the page is opened, and drawn as they come. A `<picture>` shows its image for the dark or the light appearance, and an image is as wide as its `width` says. The preview of a pull request's description and of a review shows them too, unless you said no for the repository.
 - An image in a pull request's conversation or in a review comment is a link that opens it in the browser, where it was only its description.
 - View > Failing Checks, and Show Failing Checks in a pull request's menu, show the logs of the checks that fail in the panel under the editor, one check at a time and ending at the error. Cmd-click (Ctrl-click elsewhere) a file and line in the log to open the file there. Re-run Failed has GitHub run the failed jobs again, and Open Log opens the check's page in the browser.
+- Show Changes Since My Review in a pull request's menu shows only what is new since you last reviewed it, also after a rebase or a force push, without what came from the branch it goes into. When you compare with a pull request that has changed since your review, a banner offers the same. After a rebase this needs git 2.38 or later; an older git shows the base branch's changes too, and says so.
 
 ### Changed
 

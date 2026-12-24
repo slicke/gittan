@@ -74,6 +74,8 @@ type
     procedure TestLfsDownload;
     procedure TestLastFetch;
     procedure TestFetchPullRequest;
+    procedure TestPullSince;
+    procedure TestFetchReviewed;
     procedure TestDefaultBranchAndMergeBase;
     procedure TestAheadBehind;
     procedure TestCommitIdAndCount;
@@ -1582,6 +1584,112 @@ begin
   end
   else
     Fail('could not make a bare repository');
+end;
+
+{ What came since a review: the new commits, the same after an amend,
+  only the pull request's own part after a rebase, and nothing when a
+  rebase is all there was. }
+procedure TGitRepoTest.TestPullSince;
+var
+  Main, Reviewed, Amended, Range: string;
+  Conflicts: TStringArray;
+
+  function Changed: string;
+  begin
+    Result := Trim(Git(['diff', '--name-only', Range]));
+  end;
+
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Main := FRepo.Branch;
+  Git(['checkout', '-q', '-b', 'side']);
+  WriteFile('side.txt', 'one'#10);
+  Commit('side');
+  Reviewed := Trim(Git(['rev-parse', 'HEAD']));
+  AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts) = psNothing);
+  AssertEquals('', Range);
+
+  WriteFile('new.txt', 'new'#10);
+  Git(['add', '-A']);
+  Git(['commit', '-q', '--amend', '-m', 'side, amended']);
+  Amended := Trim(Git(['rev-parse', 'HEAD']));
+  AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts) = psRange);
+  AssertEquals(Reviewed + '..side', Range);
+  AssertEquals('new.txt', Changed);
+
+  Git(['checkout', '-q', Main]);
+  WriteFile('base.txt', 'base'#10);
+  Commit('base');
+  Git(['checkout', '-q', 'side']);
+  Git(['rebase', '-q', Main]);
+  if GitHasMergeTree then
+  begin
+    AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts) = psRange);
+    AssertEquals('without the base''s', 'new.txt', Changed);
+    AssertEquals(0, Length(Conflicts));
+    AssertTrue('a rebase alone', FRepo.PullSince(Main, 'side', Amended, Range,
+      Conflicts) = psNothing);
+
+    { The base wrote the same file: its conflict is told. }
+    Git(['checkout', '-q', Main]);
+    WriteFile('side.txt', 'other'#10);
+    Commit('clash');
+    Git(['checkout', '-q', '-B', 'side', Main]);
+    WriteFile('side.txt', 'both'#10);
+    Commit('side again');
+    AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts) = psRange);
+    AssertEquals(1, Length(Conflicts));
+    AssertEquals('side.txt', Conflicts[0]);
+    AssertEquals('side.txt', Changed);
+  end
+  else
+  begin
+    AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts) = psWithBase);
+    AssertTrue(Pos('base.txt', Changed) > 0);
+  end;
+  AssertTrue(FRepo.PullSince(Main, 'side', 'no-such', Range, Conflicts) = psFailed);
+end;
+
+{ A commit a force push left behind, fetched by its id. }
+procedure TGitRepoTest.TestFetchReviewed;
+var
+  Remote, Clone, Old, Output: string;
+  Code: integer;
+  Repo: TGittanRepo;
+begin
+  MakeHistory;
+  Remote := FDir + '-remote';
+  Clone := FDir + '-clone';
+  Repo := TGittanRepo.Create;
+  try
+    AssertEquals(0, RunCommandIndir(FDir, 'git', ['init', '-q', '--bare', Remote], Output,
+      Code, [poStderrToOutPut]));
+    RunCommandIndir(Remote, 'git', ['config', 'uploadpack.allowAnySHA1InWant', 'true'],
+      Output, Code, [poStderrToOutPut]);
+    Git(['remote', 'add', 'origin', Remote]);
+    Git(['push', '-q', 'origin', 'HEAD:refs/heads/main']);
+    WriteFile('a.txt', 'reviewed'#10);
+    Commit('reviewed');
+    Old := Trim(Git(['rev-parse', 'HEAD']));
+    Git(['push', '-q', 'origin', 'HEAD:refs/pull/7/head']);
+    Git(['push', '-q', '-f', 'origin', 'HEAD^:refs/pull/7/head']);
+    AssertEquals(0, RunCommandIndir(FDir, 'git', ['clone', '-q', '--no-local', '--branch',
+      'main', Remote, Clone], Output, Code, [poStderrToOutPut]));
+    AssertTrue(Repo.Open(Clone));
+    AssertFalse(Repo.HasCommit(Old));
+    AssertTrue(Repo.FetchReviewed('origin', 7, Old));
+    AssertTrue(Repo.HasCommit('refs/gittan/pr/7-reviewed'));
+    AssertTrue('here already', Repo.FetchReviewed('', 7, Old));
+    AssertFalse(Repo.FetchReviewed('origin', 7, StringOfChar('1', Length(Old))));
+    AssertFalse(Repo.FetchReviewed('origin', 7, ''));
+  finally
+    Repo.Free;
+    RemoveTree(Remote);
+    RemoveTree(Clone);
+  end;
 end;
 
 { A bare repository as the remote; the test's branch is pushed to it. }

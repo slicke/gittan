@@ -435,7 +435,9 @@ begin
   for i := 0 to High(FOldNum) do
     if (FOldNum[i] > 0) and (FOldNum[i] <= High(ByOld)) then
       ByOld[FOldNum[i]] := i;
-  LeftOk := Exact or ((FMergeBase <> '') and (FRepo.Base = FMergeBase) and
+  { The old side of what changed since a review is not the pull
+    request's own. }
+  LeftOk := (Exact and not FPullSince) or ((FMergeBase <> '') and (FRepo.Base = FMergeBase) and
     not FRepo.WholeTree);
   for t := 0 to High(FShown) do
   begin

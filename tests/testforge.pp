@@ -1032,6 +1032,8 @@ begin
     AssertFalse(Forge.HasCheckLogs);
     AssertNull(Forge.ChecksJob('', 'o/r', 1));
     AssertNull(Forge.RerunJob('', 'o/r', ['1']));
+    AssertFalse(Forge.KnowsReviewed);
+    AssertNull(Forge.ReviewedJob('', 'o/r', 1));
   finally
     Forge.Free;
   end;
