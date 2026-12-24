@@ -16,7 +16,10 @@ unit gittan.mdpreview;
 
   The page takes its colors from the form, as the image view does, and
   keeps its scroll position when the same file is shown again, so it
-  follows an edit without jumping to the top. Relative images and links
+  follows an edit without jumping to the top. With FetchImages set the
+  images of the web are fetched, a few at a time, and drawn as they come
+  (gittan.webimages); without it their text stands for them. An image in
+  a <picture> is the source for the color scheme shown. Relative images and links
   are resolved against the file's folder; a link to another local file
   goes to OnOpenFile, one to the web to the browser, and one to a
   heading of the page scrolls there. }
@@ -26,7 +29,7 @@ unit gittan.mdpreview;
 interface
 
 uses
-  Classes, SysUtils, Controls, Graphics, InkPage;
+  Classes, SysUtils, Controls, Graphics, InkPage, InkDom, gittan.job, gittan.webimages;
 
 type
   {** A local file a link points at, by its full path. }
@@ -42,6 +45,25 @@ type
     FBack, FFore, FDim, FLink: TColor;
     FDark: boolean;
     FOnOpenFile: TGittanOpenFileEvent;
+    { The images of the web by their address: those that came (their
+      bytes in FWebData), those that did not, the ones waiting and the
+      jobs that fetch. FWebUses holds "address<TAB>the page's own" for
+      the images to draw again when one comes. }
+    FFetchImages: boolean;
+    FWebUrls, FWebFailed, FWebQueue, FWebUses: TStringList;
+    FWebData: array of RawByteString;
+    FWebBytes: int64;
+    FWebFailedAt: QWord;
+    FWebJobs: TList;
+    FWebDone: TGittanJobReaper;
+    procedure ForgetWebImages;
+    procedure RetryWebImages;
+    procedure StartWebJobs;
+    procedure WebImageDone(Sender: TObject);
+    function PictureSource(AImage: TInkNode): string;
+    function ShownSource(const AUrl: string): string;
+    function WebResource(const AUrl, AShown: string; ADest: TStream): boolean;
+    procedure SetFetchImages(AValue: boolean);
     procedure ApplyStyle;
     procedure Show(const AFileName, AText, AOldText: string; ACompare: boolean);
     procedure Load;
@@ -55,6 +77,7 @@ type
       var Handled: boolean);
   public
     constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
     {** Shows AText, the text of the file AFileName (a full path, which
       places its relative links and images), as Markdown, HTML or SVG by
       its extension. The same text again does nothing; the same file
@@ -78,6 +101,8 @@ type
     {** The repository's folder. A page reads images and style sheets
       below it and below its own folder, and nothing else. }
     property Root: string read FRoot write FRoot;
+    {** Whether images are fetched from the web. }
+    property FetchImages: boolean read FFetchImages write SetFetchImages;
     property OnOpenFile: TGittanOpenFileEvent read FOnOpenFile write FOnOpenFile;
   end;
 
@@ -97,7 +122,7 @@ implementation
 
 uses
   LCLIntf, URIParser, Math, BGRABitmap, BGRABitmapTypes, BGRASVG, BGRACanvas2D,
-  InkMarkdown, gittan.imagediff, gittan.richdiff, gittan.theme, gittan.git,
+  InkMarkdown, gittan.forge, gittan.imagediff, gittan.richdiff, gittan.theme, gittan.git,
   gittan.repofiles, gittan.svgguard, gittan.textfile, gittan.reviews;
 
 resourcestring
@@ -114,6 +139,13 @@ const
     longer side, a whole number of times its size. }
   SvgMinSide = 256;
   SvgMaxZoom = 8;
+  { Images of the web: how many are fetched at a time and for one page,
+    their bytes together, and how long after a failure the page asks
+    again when it is shown. }
+  WebImagesAtOnce = 4;
+  MaxWebImages = 200;
+  MaxWebBytes = 100 * 1024 * 1024;
+  WebRetryMs = 60 * 1000;
 
 function IsMarkdownPath(const APath: string): boolean;
 var
@@ -292,13 +324,34 @@ begin
     own repository, not something from the web. }
   MarkdownRawHTML := True;
   KeepHistory := False;
-  ImageFit := iifWidth;
   OnLinkActivate := @PageLinkActivate;
   OnResource := @PageResource;
   FBack := clWindow;
   FFore := clWindowText;
   FDim := clGrayText;
   FLink := clHighlight;
+  FWebUrls := TStringList.Create;
+  FWebUrls.CaseSensitive := True;
+  FWebFailed := TStringList.Create;
+  FWebFailed.CaseSensitive := True;
+  FWebQueue := TStringList.Create;
+  FWebQueue.CaseSensitive := True;
+  FWebUses := TStringList.Create;
+  FWebUses.CaseSensitive := True;
+  FWebJobs := TList.Create;
+  FWebDone := TGittanJobReaper.Create;
+end;
+
+destructor TGittanMarkdownPreview.Destroy;
+begin
+  ForgetWebImages;
+  FreeAndNil(FWebDone);
+  FreeAndNil(FWebJobs);
+  FreeAndNil(FWebUses);
+  FreeAndNil(FWebQueue);
+  FreeAndNil(FWebFailed);
+  FreeAndNil(FWebUrls);
+  inherited Destroy;
 end;
 
 { The page's own sheet: the body in the editor's colors, with room at
@@ -306,8 +359,9 @@ end;
   on top, mixed from Color and Font.Color, but shades code toward white,
   which a white page does not show, so code is shaded toward the text
   here. Images are no wider than the
-  column, but never stretched past their own size; one from the web,
-  which is never fetched, leaves no hole when it has no text to stand in
+  column, but never stretched past their own size or the width the page
+  gives them; one from the web,
+  while those are not fetched, leaves no hole when it has no text to stand in
   for it (alt="", a logo). The blocks a rich
   diff marks get a bar in the margin in the diff's colors (a table row
   and a list item a tint, since a row draws no border and an item's bar
@@ -315,11 +369,15 @@ end;
   through. }
 procedure TGittanMarkdownPreview.ApplyStyle;
 var
+  Unfetched: string;
   AddedColor, ChangedColor, DeletedColor: TColor;
 begin
   ChangedColor := DiffTones(FDark).Changed;
   AddedColor := DiffTones(FDark).Added;
   DeletedColor := DiffTones(FDark).Deleted;
+  Unfetched := '';
+  if not FFetchImages then
+    Unfetched := 'img[alt=""][src^="http"] { display: none; }';
   Color := FBack;
   Font.Color := FFore;
   StyleSheet.Text :=
@@ -330,8 +388,9 @@ begin
     'a { color: ' + Css(FLink) + '; }' +
     'pre, code { background: ' + Css(MixColor(FBack, FFore, 0.07)) + '; }' +
     'pre code { background: transparent; }' +
-    'img { max-width: 100%; width: auto; }' +
-    'img[alt=""][src^="http"] { display: none; }' +
+    'img { max-width: 100%; }' +
+    'img[width] { height: auto; }' +
+    Unfetched +
     '.' + RichAddedClass + ', .' + RichChangedClass + ', .' + RichDeletedClass +
     ' { padding-left: 9px; margin-left: -12px; }' +
     '.' + RichAddedClass + ' { border-left: 3px solid ' + Css(AddedColor) + '; }' +
@@ -367,8 +426,13 @@ var
 begin
   if (AFileName = FFileName) and (AText = FText) and (ACompare = FCompare) and
     (AOldText = FOldText) then
+  begin
+    RetryWebImages;
     Exit;
+  end;
   Same := AFileName = FFileName;
+  if not Same then
+    ForgetWebImages;
   Y := ScrollY;
   FFileName := AFileName;
   FText := AText;
@@ -540,8 +604,9 @@ end;
 procedure TGittanMarkdownPreview.PageResource(Sender: TObject; const URL: string;
   Destination: TStream; var Handled: boolean);
 var
-  Path: string;
+  Path, Shown: string;
   Lines: TStringList;
+  F: TFileStream;
 begin
   if Copy(URL, 1, Length(SvgScheme)) = SvgScheme then
   begin
@@ -551,7 +616,13 @@ begin
       Handled := RenderSvg(FText, FSvgZoom * GetCanvasScaleFactor, Destination);
     Exit;
   end;
-  if not URIToFilename(URL, Path) then
+  Shown := ShownSource(URL);
+  if IsWebUrl(Shown) then
+  begin
+    Handled := FFetchImages and WebResource(URL, Shown, Destination);
+    Exit;
+  end;
+  if not URIToFilename(Shown, Path) then
     Exit;
   if not MayRead(Path) then
   begin
@@ -563,7 +634,21 @@ begin
   if not IsSvgPath(Path) then
   begin
     if IsImagePath(Path) and not PageReadsImage(Path) then
-      Handled := RenderImage(Path, Destination);
+      Handled := RenderImage(Path, Destination)
+    else if Shown <> URL then
+    try
+      { LazInk would open the <img>'s own. }
+      F := TFileStream.Create(Path, fmOpenRead or fmShareDenyWrite);
+      try
+        Destination.CopyFrom(F, 0);
+        Handled := True;
+      finally
+        F.Free;
+      end;
+    except
+      on EStreamError do
+        Handled := False;
+    end;
     Exit;
   end;
   Lines := TStringList.Create;
@@ -586,8 +671,11 @@ end;
 procedure TGittanMarkdownPreview.SetColors(ABack, AText, ADim, ALink: TColor;
   ADark: boolean);
 var
-  Y: integer;
+  Y, i: integer;
+  Scheme: boolean;
+  Images: TInkNodeArray;
 begin
+  Scheme := FDark <> ADark;
   FBack := ABack;
   FFore := AText;
   FDim := ADim;
@@ -604,6 +692,217 @@ begin
     ShowRichDiff;
     ScrollTo(Y);
   end;
+  { A <picture> has another source for the other scheme. }
+  if Scheme and (Document <> nil) then
+  begin
+    Images := Document.GetElementsByTagName('img');
+    for i := 0 to High(Images) do
+      if (Images[i].Parent <> nil) and Images[i].Parent.IsElement('picture') then
+        ResourceChanged(ResolveURL(Images[i].GetAttribute('src')));
+  end;
+end;
+
+procedure TGittanMarkdownPreview.SetFetchImages(AValue: boolean);
+begin
+  if FFetchImages = AValue then
+    Exit;
+  FFetchImages := AValue;
+  ApplyStyle;
+end;
+
+{ Another page: what was fetched for this one goes, and what is still on
+  its way is given up. }
+procedure TGittanMarkdownPreview.ForgetWebImages;
+var
+  i: integer;
+begin
+  for i := 0 to FWebJobs.Count - 1 do
+  begin
+    TGittanWebImageJob(FWebJobs[i]).Stop;
+    FWebDone.Add(TGittanWebImageJob(FWebJobs[i]));
+  end;
+  FWebJobs.Clear;
+  FWebUrls.Clear;
+  FWebData := nil;
+  FWebBytes := 0;
+  FWebFailed.Clear;
+  FWebQueue.Clear;
+  FWebUses.Clear;
+end;
+
+{ The page is shown again a while after an image did not come, as the
+  network was away: those are asked for once more. }
+procedure TGittanMarkdownPreview.RetryWebImages;
+begin
+  if (FWebFailed.Count = 0) or (GetTickCount64 - FWebFailedAt < WebRetryMs) then
+    Exit;
+  FWebQueue.AddStrings(FWebFailed);
+  FWebFailed.Clear;
+  StartWebJobs;
+end;
+
+procedure TGittanMarkdownPreview.StartWebJobs;
+var
+  Job: TGittanWebImageJob;
+begin
+  FWebDone.FreeFinished(False);
+  while (FWebQueue.Count > 0) and (FWebJobs.Count < WebImagesAtOnce) do
+  begin
+    Job := TGittanWebImageJob.Create(FWebQueue[0]);
+    FWebQueue.Delete(0);
+    FWebJobs.Add(Job);
+    Job.OnDone := @WebImageDone;
+    Job.Start;
+  end;
+end;
+
+{ An image came: every one of the page's that shows it is drawn again. }
+procedure TGittanMarkdownPreview.WebImageDone(Sender: TObject);
+var
+  Job: TGittanWebImageJob;
+  Uses_: TStringList;
+  i: integer;
+begin
+  Job := Sender as TGittanWebImageJob;
+  if FWebJobs.Remove(Job) < 0 then
+    Exit;
+  FWebDone.Add(Job);
+  if (Job.Bytes = '') or (FWebBytes + Length(Job.Bytes) > MaxWebBytes) then
+  begin
+    FWebFailed.Add(Job.Url);
+    FWebFailedAt := GetTickCount64;
+  end
+  else
+  begin
+    FWebUrls.Add(Job.Url);
+    SetLength(FWebData, FWebUrls.Count);
+    FWebData[High(FWebData)] := Job.Bytes;
+    Inc(FWebBytes, Length(Job.Bytes));
+    { Drawing asks for the images again, which may add to the list. }
+    Uses_ := TStringList.Create;
+    try
+      Uses_.Assign(FWebUses);
+      for i := 0 to Uses_.Count - 1 do
+        if Copy(Uses_[i], 1, Length(Job.Url) + 1) = Job.Url + #9 then
+          ResourceChanged(Copy(Uses_[i], Length(Job.Url) + 2, MaxInt));
+    finally
+      Uses_.Free;
+    end;
+  end;
+  StartWebJobs;
+end;
+
+{ The image at AShown in ADest, when it has come; else it is asked for,
+  and AUrl, what the page calls it, drawn again as it does. An SVG, and
+  a format whose size is not known before it is decoded, is handed over
+  as a PNG. }
+function TGittanMarkdownPreview.WebResource(const AUrl, AShown: string;
+  ADest: TStream): boolean;
+var
+  Data: RawByteString;
+  Bmp: TBGRABitmap;
+  i, W, H: integer;
+begin
+  Result := False;
+  if not MayFetchImage(AShown) then
+    Exit;
+  if FWebUses.IndexOf(AShown + #9 + AUrl) < 0 then
+    FWebUses.Add(AShown + #9 + AUrl);
+  i := FWebUrls.IndexOf(AShown);
+  if i < 0 then
+  begin
+    if (FWebFailed.IndexOf(AShown) >= 0) or (FWebQueue.IndexOf(AShown) >= 0) or
+      (FWebUrls.Count + FWebFailed.Count + FWebQueue.Count + FWebJobs.Count >= MaxWebImages) then
+      Exit;
+    for i := 0 to FWebJobs.Count - 1 do
+      if TGittanWebImageJob(FWebJobs[i]).Url = AShown then
+        Exit;
+    FWebQueue.Add(AShown);
+    StartWebJobs;
+    Exit;
+  end;
+  Data := FWebData[i];
+  if PictureSize(Data, W, H) then
+    Result := not ImageTooLarge(W, H)
+  else if (Copy(Data, 1, 3) = 'GIF') and (Length(Data) >= 10) then
+    Result := not ImageTooLarge(Ord(Data[7]) + Ord(Data[8]) shl 8,
+      Ord(Data[9]) + Ord(Data[10]) shl 8)
+  else if Pos('<svg', Copy(Data, 1, 4096)) > 0 then
+    Exit(RenderSvg(Data, 1, ADest))
+  else
+  begin
+    Bmp := DecodeImage(Data);
+    if Bmp <> nil then
+    try
+      Bmp.SaveToStreamAsPng(ADest);
+      Exit(True);
+    finally
+      Bmp.Free;
+    end;
+  end;
+  if Result then
+    ADest.WriteBuffer(Data[1], Length(Data));
+end;
+
+{ The address of the <source> of AImage's <picture> made for the color
+  scheme shown; '' without one. LazInk draws the <img> alone. }
+function TGittanMarkdownPreview.PictureSource(AImage: TInkNode): string;
+const
+  Schemes: array[boolean] of string = ('light', 'dark');
+var
+  Node: TInkNode;
+  Media: string;
+  p: integer;
+begin
+  Result := '';
+  if (AImage.Parent = nil) or not AImage.Parent.IsElement('picture') then
+    Exit;
+  Node := AImage.Parent.FirstElementChild;
+  while Node <> nil do
+  begin
+    Media := LowerCase(StringReplace(Node.GetAttribute('media'), ' ', '', [rfReplaceAll]));
+    if Node.IsElement('source') and
+      (Media = '(prefers-color-scheme:' + Schemes[FDark] + ')') then
+    begin
+      { The first of "a.png 1x, a@2x.png 2x". }
+      Result := Trim(Node.GetAttribute('srcset'));
+      p := 1;
+      while (p <= Length(Result)) and (Result[p] > ' ') do
+        Inc(p);
+      SetLength(Result, p - 1);
+      while (Result <> '') and (Result[Length(Result)] = ',') do
+        SetLength(Result, Length(Result) - 1);
+      if Result <> '' then
+        Exit(ResolveURL(Result));
+    end;
+    Node := Node.NextElementSibling;
+  end;
+end;
+
+{ What to draw for AUrl, an image's: the source of its <picture>, else
+  itself; '' for an address on the web that is no image's. }
+function TGittanMarkdownPreview.ShownSource(const AUrl: string): string;
+var
+  Images: TInkNodeArray;
+  i: integer;
+begin
+  if Document <> nil then
+  begin
+    Images := Document.GetElementsByTagName('img');
+    for i := 0 to High(Images) do
+      if ResolveURL(Images[i].GetAttribute('src')) = AUrl then
+      begin
+        Result := PictureSource(Images[i]);
+        if Result = '' then
+          Result := AUrl;
+        Exit;
+      end;
+  end;
+  { No image, as a style sheet: never fetched. }
+  if IsWebUrl(AUrl) then
+    Result := ''
+  else
+    Result := AUrl;
 end;
 
 { The page takes the size as it loads, so a page shown is loaded again

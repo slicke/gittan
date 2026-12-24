@@ -5430,6 +5430,7 @@ begin
   FMdPreview.Width := EditorPanel.ClientWidth div 2;
   FMdPreview.Visible := False;
   FMdPreview.OnOpenFile := @MdPreviewOpenFile;
+  FMdPreview.FetchImages := True;
   FMdSplitter := TSplitter.Create(Self);
   FMdSplitter.Parent := EditorPanel;
   FMdSplitter.Align := alRight;
@@ -5473,6 +5474,7 @@ begin
   FReadme.Parent := FSummaryBox;
   FReadme.Align := alTop;
   FReadme.OnOpenFile := @MdPreviewOpenFile;
+  FReadme.FetchImages := True;
   FSummary.OnResize := @SummaryResize;
   { The branch list pops up over the form, under the branch. }
   FRevertUndo := TStringList.Create;
