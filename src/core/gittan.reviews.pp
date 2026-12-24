@@ -115,7 +115,9 @@ type
 
 {** A comment's body as a card shows it, cut at its <details> blocks,
   the HTML a bot writes in it (CodeRabbit's, say) made Markdown or taken
-  out: HTML comments go, an <img> becomes its alt text, an <a href> a
+  out: HTML comments go, an image of the web, as HTML or Markdown,
+  becomes a link to it named by its alt text, for a card draws none, and
+  any other <img>, or one in a link, its alt text; an <a href> becomes a
   Markdown link, and the block tags (p, div, table, lists, headings and
   the like) go with a line break or a blank line in their place; a
   heading is bold, as a card has no room for a big one, and a badge, an
@@ -1030,13 +1032,62 @@ begin
   end;
 end;
 
+{ A Markdown link to the image AUrl named AAlt; '' for an address that is
+  not of the web. }
+function ImageLink(const AAlt, AUrl: string): string;
+var
+  Url: string;
+begin
+  Url := LowerCase(AUrl);
+  if (Copy(Url, 1, 8) <> 'https://') and (Copy(Url, 1, 7) <> 'http://') then
+    Exit('');
+  Url := AUrl;
+  if LastDelimiter(' ()', Url) > 0 then
+    Url := '<' + Url + '>';
+  Result := '[' + StringReplace(StringReplace(AAlt, '[', '\[', [rfReplaceAll]), ']', '\]',
+    [rfReplaceAll]) + '](' + Url + ')';
+end;
+
+{ Whether the ! at AAt of AText begins a Markdown image of the web that
+  is in no link, "![alt](https://...)", so that it is a link without the
+  !. ANamed says whether it has an alt text. }
+function WebImageAt(const AText: string; AAt: integer; out ANamed: boolean): boolean;
+var
+  i, Close: integer;
+  Dest: string;
+begin
+  Result := False;
+  ANamed := False;
+  if (Copy(AText, AAt, 2) <> '![') or (AAt > 1) and (AText[AAt - 1] = '\') then
+    Exit;
+  Close := Pos('](', AText, AAt);
+  if Close = 0 then
+    Exit;
+  Dest := LowerCase(TrimLeft(Copy(AText, Close + 2, 16)));
+  if Copy(Dest, 1, 1) = '<' then
+    Delete(Dest, 1, 1);
+  if (Copy(Dest, 1, 8) <> 'https://') and (Copy(Dest, 1, 7) <> 'http://') then
+    Exit;
+  { A [ before it that nothing closed: a link around the image. }
+  i := AAt - 1;
+  while (i > 0) and not (AText[i] in ['[', ']']) do
+    Dec(i);
+  if (i > 0) and (AText[i] = '[') then
+    Exit;
+  ANamed := Trim(Copy(AText, AAt + 2, Close - AAt - 2)) <> '';
+  Result := True;
+end;
+
 function CommentParts(const ABody: string): TGittanCommentParts;
+const
+  { What an image without an alt text is called. }
+  NoAlt = 'Image';
 var
   Lines: TStringList;
   Out, Summary, Href, Tag, Name, S, Inner: string;
   Fences: TFences;
   i, p, q, Depth, Ticks, Span: integer;
-  InComment, InSummary, InText, Closing, InBadge, AfterPicture: boolean;
+  InComment, InSummary, InText, Closing, InBadge, AfterPicture, Named: boolean;
   { The parts of the <details> blocks open, innermost last. }
   Open: array of integer;
 
@@ -1332,6 +1383,16 @@ begin
           p := q;
           Continue;
         end;
+        if (S[p] = '!') and not InSummary and (Href = '') and WebImageAt(S, p, Named) then
+        begin
+          if Named then
+            Emit('[')
+          else
+            Emit('[' + NoAlt);
+          Inc(p, 2);
+          AfterPicture := False;
+          Continue;
+        end;
         if S[p] <> '<' then
         begin
           if not (AfterPicture and (S[p] = ' ') and JustOpened) then
@@ -1406,7 +1467,12 @@ begin
           else
             InBadge := CutSub(Out) or InBadge;
           AfterPicture := True;
-          Emit(TagAttr(Tag, 'alt'));
+          Inner := '';
+          if not InSummary and not InBadge and (Href = '') and (TagAttr(Tag, 'alt') <> '') then
+            Inner := ImageLink(TagAttr(Tag, 'alt'), TagAttr(Tag, 'src'));
+          if Inner = '' then
+            Inner := TagAttr(Tag, 'alt');
+          Emit(Inner);
         end
         else if ((Name = 'sub') or (Name = 'sup')) and Closing and InBadge then
           InBadge := False

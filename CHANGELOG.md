@@ -6,7 +6,8 @@
 
 - Branch > Create Pull Request... asks for the title, the description, the branch to go into and whether it is a draft, and creates the pull request on GitHub without leaving Gittan. A branch with one commit starts with that commit's message, and the repository's pull request template is filled in. The description is Markdown, and Preview (Cmd+Shift+V on macOS, Ctrl+Shift+V elsewhere) shows it drawn. If GitHub refuses it, what you wrote is still there when you try again. Continue on GitHub in the dialog opens the web page as before.
 - Home shows the repository's README under "Working tree clean" while there are no changes to list: the Markdown README at the root, else in `.github` or `docs`. Links to files in the repository open in Gittan. Settings > Tools > Show the README on Home turns it off.
-- The Markdown and HTML preview and the README on Home show images from the web. They are fetched over https in the background each time the page is opened, and drawn as they come. A `<picture>` shows its image for the dark or the light appearance, and an image is as wide as its `width` says.
+- The Markdown and HTML preview and the README on Home show images from the web. They are fetched over https in the background each time the page is opened, and drawn as they come. A `<picture>` shows its image for the dark or the light appearance, and an image is as wide as its `width` says. The preview of a pull request's description and of a review shows them too.
+- An image in a pull request's conversation or in a review comment is a link that opens it in the browser, where it was only its description.
 
 ### Changed
 

@@ -77,6 +77,7 @@ begin
   Sheet.Caption := rsMdPreview;
   FPreview := TGittanMarkdownPreview.Create(Self);
   FPreview.Align := alClient;
+  FPreview.FetchImages := True;
   FPreview.Parent := Sheet;
   ActivePageIndex := 0;
 end;

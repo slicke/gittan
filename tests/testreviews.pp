@@ -32,6 +32,7 @@ type
     procedure TestCommentMarkdownCode;
     procedure TestCommentParts;
     procedure TestCommentBadge;
+    procedure TestCommentImages;
     procedure TestSplitQuotes;
     procedure TestQuotedCode;
     procedure TestQuoteInList;
@@ -304,6 +305,31 @@ begin
     CommentMarkdown('Write `<details>` here'));
   AssertEquals('a suggestion stays', '```suggestion' + NL + 'x := 1;' + NL + '```',
     CommentMarkdown('```suggestion'#10'x := 1;'#10'```'));
+end;
+
+{ An image of the web is a link to it; one in a link, a badge and one
+  that is not of the web are their text. }
+procedure TReviewsTest.TestCommentImages;
+begin
+  AssertEquals('as GitHub pastes one', 'See [Shot](https://x.y/a) here',
+    CommentMarkdown('See <img width="900" alt="Shot" src="https://x.y/a" /> here'));
+  AssertEquals('Markdown', 'See [Shot](https://x.y/a.png) here',
+    CommentMarkdown('See ![Shot](https://x.y/a.png) here'));
+  AssertEquals('two on a line', '[a](https://x.y/a) [b](https://x.y/b)',
+    CommentMarkdown('![a](https://x.y/a) ![b](https://x.y/b)'));
+  AssertEquals('without an alt text', '[Image](https://x.y/a.png)',
+    CommentMarkdown('![](https://x.y/a.png)'));
+  AssertEquals('brackets and blanks', '[a \[1\]](<https://x.y/a (1).png>)',
+    CommentMarkdown('<img alt="a [1]" src="https://x.y/a (1).png">'));
+  AssertEquals('in a Markdown link', '[![b](https://x.y/b)](https://x.y)',
+    CommentMarkdown('[![b](https://x.y/b)](https://x.y)'));
+  AssertEquals('in an HTML link', '[b](https://x.y)',
+    CommentMarkdown('<a href="https://x.y"><img alt="b" src="https://x.y/b"></a>'));
+  AssertEquals('a badge', 'A Major ', CommentMarkdown('A <sub><img alt="Major" src="https://x.y/b"></sub> x')
+    .Substring(0, 8));
+  AssertEquals('not of the web', 'l ![l](docs/l.png)',
+    CommentMarkdown('<img alt="l" src="docs/l.png"> ![l](docs/l.png)'));
+  AssertEquals('in code', '`![a](https://x.y/a)`', CommentMarkdown('`![a](https://x.y/a)`'));
 end;
 
 { A badge is text of the size around it, without the blanks before it; a
