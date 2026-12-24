@@ -29,6 +29,10 @@ type
     procedure TestOtherSequences;
     procedure TestReturnTabBackspace;
     procedure TestPaletteRGB;
+    procedure TestTextRange;
+    procedure TestCharacters;
+    procedure TestWrapAt;
+    procedure TestWordAt;
   end;
 
 implementation
@@ -235,6 +239,61 @@ begin
   AssertEquals($FF8700, TermPaletteRGB(208));
   AssertEquals($080808, TermPaletteRGB(232));
   AssertEquals($EEEEEE, TermPaletteRGB(255));
+end;
+
+procedure TTerminalTest.TestTextRange;
+begin
+  FTerminal.Append(#27'[31mone'#27'[0m two'#10'three'#10'four');
+  AssertEquals('ne tw', FTerminal.TextRange(0, 2, 0, 7));
+  AssertEquals('two'#10'three'#10'fo', FTerminal.TextRange(0, 5, 2, 3));
+  AssertEquals(FTerminal.PlainText, FTerminal.TextRange(0, 1, 2, 5));
+  AssertEquals('', FTerminal.TextRange(0, 3, 0, 3));
+  AssertEquals('', FTerminal.TextRange(1, 1, 3, 1));
+end;
+
+procedure TTerminalTest.TestCharacters;
+const
+  { An accent of its own, a warning sign with its variation selector
+    and a family of two joined. }
+  Accent = 'e'#$CC#$81;
+  Warning = #$E2#$9A#$A0#$EF#$B8#$8F;
+  Family = #$F0#$9F#$91#$A9#$E2#$80#$8D#$F0#$9F#$91#$A7;
+begin
+  AssertEquals(4, TermCharNext(Accent + 'x', 1));
+  AssertEquals(1, TermCharStart(Accent + 'x', 3));
+  AssertEquals(7, TermCharNext(Warning + 'x', 1));
+  AssertEquals(12, TermCharNext(Family + 'x', 1));
+  AssertEquals(1, TermCharStart(Family + 'x', 9));
+  AssertEquals(12, TermCharStart(Family + 'x', 12));
+  AssertEquals(2, TermCharNext('a', 1));
+  AssertEquals(2, TermCharNext('a', 2));
+  AssertEquals(2, TermCharStart('a', 9));
+  AssertEquals(1, TermCharStart('', 1));
+end;
+
+procedure TTerminalTest.TestWrapAt;
+begin
+  { Room for all of it. }
+  AssertEquals(8, TermWrapAt('one two', 1, 8));
+  { In a word: before it; at a space: after the spaces. }
+  AssertEquals(5, TermWrapAt('one two', 1, 7));
+  AssertEquals(6, TermWrapAt('one  two', 1, 4));
+  { A word longer than the row is broken, under an indent too. }
+  AssertEquals(5, TermWrapAt('abcdefgh', 1, 5));
+  AssertEquals(6, TermWrapAt('  abcdefgh', 1, 6));
+  AssertEquals(9, TermWrapAt('one abcdefgh', 5, 9));
+end;
+
+procedure TTerminalTest.TestWordAt;
+var
+  A, B: integer;
+begin
+  TermWordAt('in (src/ö.ts:12:3) x', 8, A, B);
+  AssertEquals('src/ö.ts:12:3', Copy('in (src/ö.ts:12:3) x', A, B - A));
+  TermWordAt('in (a)', 4, A, B);
+  AssertEquals('(', Copy('in (a)', A, B - A));
+  TermWordAt('ab', 3, A, B);
+  AssertEquals('at the end', 0, B - A);
 end;
 
 initialization

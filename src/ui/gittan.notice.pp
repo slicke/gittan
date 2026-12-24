@@ -6,7 +6,8 @@ unit gittan.notice;
   runs, or why a push or a commit failed, drawn by a TGittanConsole
   with the colors the hook asks for. Like the popup list and the commit graph
   it is a child of the form, placed over whatever the form shows; unlike
-  them it takes no focus, so a commit message being typed goes on, and
+  them it takes no focus until its text is clicked, to select in it, so a
+  commit message being typed goes on, and
   it stays when the application goes to the background, so a long hook
   is still in view on coming back.
 
@@ -90,6 +91,9 @@ type
     FOnButton: TGittanNoticeButtonEvent;
     FOnLink: TGittanNoticeLinkEvent;
     FHook: TGittanPopupHook;
+    { The text had the focus when Close hid the notice, and the user did
+      not close it. }
+    FTextFocus: boolean;
     procedure SetCloseHot(AValue: boolean);
     procedure SetHotButton(AValue: integer);
     procedure SetTitle(const AValue: string);
@@ -296,7 +300,7 @@ begin
   FAccent := AAccent;
   FBad := ABad;
   Color := ABack;
-  FConsole.SetColors(ABack, AText, ALine);
+  FConsole.SetColors(ABack, AText, ALine, MixColor(AAccent, ABack, 0.65));
   StylePage;
   Invalidate;
 end;
@@ -378,8 +382,10 @@ end;
 
 procedure TGittanNotice.Outside;
 begin
-  if not FSticky then
-    Close;
+  if FSticky then
+    Exit;
+  Close;
+  FTextFocus := False;
 end;
 
 function TGittanNotice.GetDetailFont: TFont;
@@ -696,7 +702,16 @@ end;
 
 procedure TGittanNotice.Popup(const ATitle, ADetail: string; ABusy: boolean;
   AKind: TGittanNoticeKind);
+var
+  GoesOn: boolean;
 begin
+  { The report of the work a busy notice was up for, which is closed as
+    the work ends: what the user selected in its text stays selected, and
+    with the focus. In any other notice nothing is. }
+  GoesOn := FBusy and not ABusy and not FMarkdown;
+  if not Visible and not GoesOn then
+    FConsole.ClearSelection;
+  GoesOn := GoesOn and FTextFocus;
   { One already up for the same work keeps its edge. }
   if not (Visible and FBusy and ABusy) or FFinishing then
   begin
@@ -713,6 +728,8 @@ begin
   FConsole.Text := ADetail;
   FConsole.FollowEnd := ABusy;
   Reveal;
+  if GoesOn and (FConsole.SelectedText <> '') and FConsole.CanFocus then
+    FConsole.SetFocus;
 end;
 
 procedure TGittanNotice.PopupMarkdown(const ATitle, AMarkdown, APlain: string);
@@ -734,6 +751,9 @@ end;
 { What Popup and PopupMarkdown share once the text is set. }
 procedure TGittanNotice.Reveal;
 begin
+  { For Close, when a click in the text has taken the focus by then. }
+  if not FHook.Owns(Screen.ActiveControl) then
+    FHook.SaveFocus;
   FButtons := nil;
   FHotButton := -1;
   FCloseHot := False;
@@ -767,6 +787,9 @@ begin
   if not Visible then
     Exit;
   FHook.Hook(False);
+  FTextFocus := Screen.ActiveControl = FConsole;
+  if FHook.Owns(Screen.ActiveControl) then
+    FHook.RestoreFocus;
   FTimer.Enabled := False;
   FFrameTimer.Enabled := False;
   FFinishing := False;
@@ -780,8 +803,8 @@ begin
 end;
 
 { In the middle of the parent, as wide as it allows up to BusyWidth or
-  ReportWidth, as high as the icon, the title, the detail lines and the
-  buttons need; the console under the title scrolls the lines that do
+  ReportWidth, as high as the icon, the title, the rows of the detail and the
+  buttons need; the console under the title scrolls those that do
   not fit. }
 procedure TGittanNotice.Place;
 var
@@ -799,8 +822,7 @@ begin
   Canvas.Font.Style := [fsBold];
   Canvas.Font.Size := Max(Font.Size, 13) + 1;
   TitleHeight := Canvas.TextHeight('Xg');
-  Canvas.Font := FConsole.Font;
-  LineHeight := Max(1, Canvas.TextHeight('Xg'));
+  LineHeight := FConsole.LineHeight;
   H := 2 * Px(Pad) + TitleHeight;
   if HasMark then
     Inc(H, MarkSize + Px(Gap));
@@ -822,7 +844,9 @@ begin
   end
   else
   begin
-    FShown := Max(0, Min(Min(FConsole.LineCount, MaxShown), Room div LineHeight));
+    { At the width it gets, which says how many rows a long line takes. }
+    FConsole.Width := W - Px(Pad) - Px(Pad) div 2;
+    FShown := Max(0, Min(Min(FConsole.RowCount, MaxShown), Room div LineHeight));
     if FShown > 0 then
       Inc(H, Px(Gap) + FShown * LineHeight);
   end;
@@ -899,7 +923,10 @@ begin
   if Button <> mbLeft then
     Exit;
   if PtInRect(FCloseRect, Point(X, Y)) then
-    Close
+  begin
+    Close;
+    FTextFocus := False;
+  end
   else
   begin
     Index := ButtonAt(X, Y);

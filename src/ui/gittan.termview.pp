@@ -257,7 +257,7 @@ const
 constructor TGittanTermView.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
-  ControlStyle := ControlStyle + [csOpaque];
+  ControlStyle := ControlStyle + [csOpaque, csTripleClicks];
   TabStop := True;
   FScreen := TGittanTermScreen.Create(80, 24);
   FTimer := TTimer.Create(Self);

@@ -91,6 +91,10 @@ type
     property Lines[AIndex: integer]: TGittanTermLine read GetLine; default;
     {** The lines' text with #10 between them, no sequences. }
     function PlainText: string;
+    {** The text from byte AFrom of line ALine up to, not with, byte ATo
+      of line ALast, the lines between them whole, #10 between them;
+      '' when that is not in the text. }
+    function TextRange(ALine, AFrom, ALast, ATo: integer): string;
   end;
 
 {** The style of text no sequence has touched. }
@@ -103,6 +107,26 @@ procedure ApplyTermSgr(var AStyle: TGittanTermStyle; const AParams: string);
 
 {** AText as a terminal shows it, without its escape sequences. }
 function TerminalPlainText(const AText: string): string;
+
+{** Where the character that byte APos of AText is in starts. A
+  combining mark, a variation selector, a skin tone and what a
+  zero-width joiner joins belong to the character before them. }
+function TermCharStart(const AText: string; APos: integer): integer;
+
+{** Where the character after the one at APos starts; past the end after
+  the last. }
+function TermCharNext(const AText: string; APos: integer): integer;
+
+{** Where the next row starts when the row from AStart has room up to,
+  not with, byte AEnd: after the last space, so a word stays whole, or at
+  AEnd in a word longer than the row. The spaces at the break stay on
+  the row they end. }
+function TermWrapAt(const AText: string; AStart, AEnd: integer): integer;
+
+{** The word around byte APos, from AFrom up to, not with, ATo, as a
+  double click takes it: a path is one word. On what is no part of a
+  word, that character alone. }
+procedure TermWordAt(const AText: string; APos: integer; out AFrom, ATo: integer);
 
 {** The $RRGGBB of xterm palette color AIndex from 16 to 255, the cube
   and the grays; the first 16 are the view's to choose. }
@@ -532,6 +556,117 @@ begin
       Result := Result + #10;
     Result := Result + FLines[i].Text;
   end;
+end;
+
+function TGittanTerminal.TextRange(ALine, AFrom, ALast, ATo: integer): string;
+var
+  i: integer;
+begin
+  Result := '';
+  if (ALine < 0) or (ALast >= FCount) or (ALine > ALast) then
+    Exit;
+  if ALine = ALast then
+    Exit(Copy(FLines[ALine].Text, AFrom, ATo - AFrom));
+  Result := Copy(FLines[ALine].Text, AFrom, MaxInt);
+  for i := ALine + 1 to ALast - 1 do
+    Result := Result + #10 + FLines[i].Text;
+  Result := Result + #10 + Copy(FLines[ALast].Text, 1, ATo - 1);
+end;
+
+{ Byte APos is no start of a character: inside a code point, or the
+  start of one that belongs to the one before. }
+function InsideChar(const AText: string; APos: integer): boolean;
+
+  function At(AIndex: integer; const ABytes: string): boolean;
+  begin
+    Result := (AIndex > 0) and (AIndex + Length(ABytes) - 1 <= Length(AText)) and
+      (CompareByte(AText[AIndex], ABytes[1], Length(ABytes)) = 0);
+  end;
+
+  function Next(AOffset: integer): char;
+  begin
+    Result := #0;
+    if APos + AOffset <= Length(AText) then
+      Result := AText[APos + AOffset];
+  end;
+
+begin
+  case AText[APos] of
+    #$80..#$BF: Result := True;
+    { U+0300 to U+036F. }
+    #$CC: Result := True;
+    #$CD: Result := Next(1) <= #$AF;
+    { U+FE00 to U+FE0F. }
+    #$EF: Result := (Next(1) = #$B8) and (Next(2) <= #$8F);
+    { The joiner, U+200D. }
+    #$E2: Result := At(APos, #$E2#$80#$8D);
+    { U+1F3FB to U+1F3FF. }
+    #$F0: Result := (Next(1) = #$9F) and (Next(2) = #$8F) and (Next(3) >= #$BB);
+    else
+      Result := False;
+  end;
+  if not Result and (AText[APos] >= #$C0) then
+    Result := At(APos - 3, #$E2#$80#$8D);
+end;
+
+function TermCharStart(const AText: string; APos: integer): integer;
+begin
+  if APos > Length(AText) then
+    Exit(Length(AText) + 1);
+  Result := Max(1, APos);
+  while (Result > 1) and InsideChar(AText, Result) do
+    Dec(Result);
+end;
+
+function TermCharNext(const AText: string; APos: integer): integer;
+begin
+  Result := Min(APos, Length(AText)) + 1;
+  while (Result <= Length(AText)) and InsideChar(AText, Result) do
+    Inc(Result);
+end;
+
+function TermWrapAt(const AText: string; AStart, AEnd: integer): integer;
+var
+  i, First: integer;
+begin
+  if AEnd > Length(AText) then
+    Exit(Length(AText) + 1);
+  Result := AEnd;
+  if AText[AEnd] <> ' ' then
+  begin
+    { Not at the indent, which would leave a row of nothing. }
+    First := AStart;
+    while (First < AEnd) and (AText[First] = ' ') do
+      Inc(First);
+    i := AEnd - 1;
+    while (i > First) and (AText[i] <> ' ') do
+      Dec(i);
+    if i > First then
+      Result := i + 1;
+    Exit;
+  end;
+  while (Result <= Length(AText)) and (AText[Result] = ' ') do
+    Inc(Result);
+end;
+
+procedure TermWordAt(const AText: string; APos: integer; out AFrom, ATo: integer);
+const
+  Breaks = [' ', #9, '(', ')', '[', ']', '{', '}', '<', '>', '"', '''', '`', ',',
+    ';', '|', '&', '='];
+begin
+  AFrom := TermCharStart(AText, APos);
+  ATo := AFrom;
+  if AFrom > Length(AText) then
+    Exit;
+  if AText[AFrom] in Breaks then
+  begin
+    ATo := TermCharNext(AText, AFrom);
+    Exit;
+  end;
+  while (AFrom > 1) and not (AText[AFrom - 1] in Breaks) do
+    Dec(AFrom);
+  while (ATo <= Length(AText)) and not (AText[ATo] in Breaks) do
+    Inc(ATo);
 end;
 
 end.

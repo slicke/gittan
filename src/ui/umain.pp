@@ -33,7 +33,7 @@ uses
   gittan.forge, gittan.lfslocks, gittan.askdlg,
   gittan.discard, gittan.keep, gittan.leaveout, gittan.compose, gittan.composedlg, gittan.absorb, gittan.hoverpills, gittan.submodules, gittan.reviews, gittan.imagediff, gittan.graph,
   fpjson, gittan.ext.engine, gittan.ext.registry, gittan.ext.api, gittan.ext.loader,
-  gittan.app, gittan.smooth, gittan.searchbox, gittan.commitgraph, gittan.notice, gittan.dockprogress, gittan.osnotify, gittan.banner, gittan.pofile, gittan.binaryview, gittan.commitjob, gittan.ai, gittan.remotejob, gittan.askpass, gittan.mdpreview,
+  gittan.app, gittan.smooth, gittan.searchbox, gittan.commitgraph, gittan.notice, gittan.console, gittan.dockprogress, gittan.osnotify, gittan.banner, gittan.pofile, gittan.binaryview, gittan.commitjob, gittan.ai, gittan.remotejob, gittan.askpass, gittan.mdpreview,
   gittan.rebase, gittan.worktrees, gittan.gitflow, gittan.repolist, gittan.rebasedlg, gittan.cleandlg, gittan.absorbdlg, gittan.patchdlg, gittan.filespage, gittan.pullpage, gittan.clonedlg,
   gittan.remotesdlg, gittan.submoduledlg, gittan.identitydlg, gittan.coauthorsdlg, gittan.merge, gittan.mergeview,
   gittan.notedlg, gittan.newpulldlg, gittan.reviewdlg, gittan.issuelinks,
@@ -6356,7 +6356,7 @@ begin
       FLinkColor, P.Added, P.Deleted);
     FCommandPage.SetCardColor(RGBToColor(40, 40, 41));
     FCommandPage.Console.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
-      RGBToColor(62, 62, 62));
+      RGBToColor(62, 62, 62), Edit.Colors.TextSelBG);
     FFilesPage.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
       RGBToColor(150, 150, 150), RGBToColor(50, 50, 51), RGBToColor(62, 62, 62),
       FLinkColor, P.Deleted);
@@ -6390,7 +6390,7 @@ begin
       FLinkColor, P.Added, P.Deleted);
     FCommandPage.SetCardColor(RGBToColor(245, 245, 246));
     FCommandPage.Console.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
-      RGBToColor(222, 222, 222));
+      RGBToColor(222, 222, 222), Edit.Colors.TextSelBG);
     FFilesPage.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(110, 110, 110), RGBToColor(235, 235, 235), RGBToColor(222, 222, 222),
       FLinkColor, P.Deleted);
@@ -7472,6 +7472,14 @@ begin
       eaCopy: TGittanTermView(C).CopySelection;
       eaPaste: TGittanTermView(C).PasteClipboard;
       eaSelectAll: TGittanTermView(C).SelectAll;
+    end;
+    Exit;
+  end;
+  if C is TGittanConsole then
+  begin
+    case AAction of
+      eaCopy: TGittanConsole(C).CopySelection;
+      eaSelectAll: TGittanConsole(C).SelectAll;
     end;
     Exit;
   end;

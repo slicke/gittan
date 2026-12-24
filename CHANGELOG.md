@@ -12,6 +12,11 @@
 ### Changed
 
 - Approve, Request Changes and Comment on a pull request ask for the text in a field of several lines with a Markdown preview, instead of a single line. Cmd+Return (Ctrl+Return elsewhere) sends it. If it cannot be sent, or you cancel, the text is there the next time you do the same on that pull request.
+- The output of a commit or push hook, and of a command on the Commands page, can be selected and copied: drag, double click a word or a path, triple click a line, then Cmd+C (Ctrl+C elsewhere), or right click for Copy, Copy All and Select All, also while it runs. A line too long for the panel goes on in the next row, where it was cut.
+
+### Fixed
+
+- A triple click in the terminal selects the line.
 
 ## 2.0 (build-150, 2026-12-23)
 
