@@ -77,12 +77,25 @@ begin
   Result := False;
 end;
 
-{ AArgs run in the background, with AEnv added to the environment. }
+{ AArgs run in the background, with AEnv in the environment in place of
+  what it had by those names: of two GIT_ASKPASS the first counts, and VS
+  Code's terminal sets one, so git asked there and the test waited. }
 function TAskpassTest.Started(const AArgs: array of string;
   const AEnv: array of string): TProcess;
 var
   i: integer;
   Line: string;
+
+  function Replaced(const ALine: string): boolean;
+  var
+    Added: string;
+  begin
+    for Added in AEnv do
+      if Copy(ALine, 1, Pos('=', ALine)) = Copy(Added, 1, Pos('=', Added)) then
+        Exit(True);
+    Result := False;
+  end;
+
 begin
   Result := TProcess.Create(nil);
   Result.Executable := AArgs[0];
@@ -93,7 +106,8 @@ begin
     GIT_CONFIG_KEY_0 and GIT_CONFIG_VALUE_0 the submodule tests add, and
     git refused a count without its value). }
   for Line in EnvironmentStrings do
-    Result.Environment.Add(Line);
+    if not Replaced(Line) then
+      Result.Environment.Add(Line);
   for i := 0 to High(AEnv) do
     Result.Environment.Add(AEnv[i]);
   Result.Options := [poUsePipes];
