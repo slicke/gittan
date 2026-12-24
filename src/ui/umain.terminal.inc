@@ -8,9 +8,11 @@
   shell while hidden; a shell that ends (exit) hides it, and the next
   show starts another.
 
-  The panel has two more views: the Git Log (gittan.cmdlogview), the
-  commands Gittan ran in this repository, and Search
-  (gittan.searchview), a text looked for in every file of it. A strip
+  The panel has three more views: the Git Log (gittan.cmdlogview), the
+  commands Gittan ran in this repository, Search
+  (gittan.searchview), a text looked for in every file of it, and Checks
+  (gittan.checksview, umain.checks.inc), the logs of a pull request's
+  failing checks. A strip
   of tabs over them (gittan.paneltabs) picks one; View > Git Log shows
   the panel with that one, as View > Terminal does with the terminal,
   and Edit > Find in Repository with the search. }
@@ -19,6 +21,8 @@ const
   BottomTerminal = 0;
   BottomCmdLog = 1;
   BottomSearch = 2;
+  { Last, as it goes with the forge. }
+  BottomChecks = 3;
   { The hits a search lists. }
   SearchLimit = 2000;
   { The longest selection taken as the text to search for. }
@@ -105,6 +109,8 @@ begin
   FPanelPopup.Add(rsBottomCmdLog, '', BottomShown(BottomCmdLog), BottomCmdLog);
   FPanelPopup.Add(rsBottomSearch, ShortcutLabel(ShortCut(VK_F, [ssModifier, ssAlt, ssShift])),
     BottomShown(BottomSearch), BottomSearch);
+  if HasChecks then
+    FPanelPopup.Add(rsBottomChecks, '', BottomShown(BottomChecks), BottomChecks);
   FPanelPopup.Popup(AScreenRect);
 end;
 
@@ -122,7 +128,8 @@ end;
 function TRepoFrame.BottomFocused: boolean;
 begin
   Result := TermFocused or (BottomShown(BottomCmdLog) and FCmdLogView.Focused) or
-    (BottomShown(BottomSearch) and FSearchView.HasFocus);
+    (BottomShown(BottomSearch) and FSearchView.HasFocus) or
+    (BottomShown(BottomChecks) and FChecksView.HasFocus);
 end;
 
 procedure TRepoFrame.BottomTabPick(Sender: TObject);
@@ -172,7 +179,8 @@ begin
       Exit;
     { The editor takes the focus only from the panel: a shell that
       ends while the user types elsewhere leaves them there. }
-    HadFocus := FTermView.Focused or FCmdLogView.Focused or FSearchView.HasFocus;
+    HadFocus := FTermView.Focused or FCmdLogView.Focused or FSearchView.HasFocus or
+      FChecksView.HasFocus;
     FBottomPanel.Visible := False;
     FTermSplitter.Visible := False;
     FStatus.SetPanel(False);
@@ -192,7 +200,7 @@ begin
     FBottomTabs := TGittanPanelTabs.Create(Self);
     FBottomTabs.Parent := FBottomPanel;
     FBottomTabs.Align := alTop;
-    FBottomTabs.SetTabs([rsBottomTerminal, rsBottomCmdLog, rsBottomSearch]);
+    UpdateBottomTabs;
     FBottomTabs.OnPick := @BottomTabPick;
     FBottomTabs.OnClose := @BottomTabClose;
     FTermView := TGittanTermView.Create(Self);
@@ -221,6 +229,17 @@ begin
     FSearchView.OnAsk := @SearchAskAgent;
     FSearchView.Font.Assign(Edit.Font);
     FSearchView.Font.Size := EditorFontSize(Edit);
+    FChecksView := TGittanChecksView.Create(Self);
+    FChecksView.Visible := False;
+    FChecksView.Parent := FBottomPanel;
+    FChecksView.Align := alClient;
+    FChecksView.OnRerun := @ChecksRerun;
+    FChecksView.OnOpenUrl := @ChecksOpenUrl;
+    FChecksView.OnLeave := @SearchLeave;
+    FChecksView.OnLink := @CheckLinkClick;
+    FChecksView.OnLinkCheck := @CheckLinkCheck;
+    FChecksView.Font.Assign(Edit.Font);
+    FChecksView.Font.Size := EditorFontSize(Edit);
     FTermSplitter := TSplitter.Create(Self);
     FTermSplitter.Visible := False;
     FTermSplitter.Parent := EditorPanel;
@@ -237,6 +256,7 @@ begin
   FTermView.Visible := FBottomTab = BottomTerminal;
   FCmdLogView.Visible := FBottomTab = BottomCmdLog;
   FSearchView.Visible := FBottomTab = BottomSearch;
+  FChecksView.Visible := FBottomTab = BottomChecks;
   if not FBottomPanel.Visible then
   begin
     { Under everything else at the bottom, the timelapse bar included:
@@ -263,6 +283,12 @@ begin
   if FBottomTab = BottomSearch then
   begin
     FSearchView.Activate;
+    Exit;
+  end;
+  if FBottomTab = BottomChecks then
+  begin
+    ReadChecks;
+    FChecksView.Activate;
     Exit;
   end;
   if not FTermView.Running then
@@ -677,6 +703,8 @@ begin
   FTermView.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont, P.Line, Edit.Colors.TextSelBG);
   FCmdLogView.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont, P.Dim, P.Hover, P.Deleted,
     P.Line);
+  FChecksView.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont, P.Dim, P.Hover, P.Deleted,
+    P.Line, Edit.Colors.TextSelBG, P.Accent);
   FSearchView.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont, P.Dim, P.Hover,
     MixColor(Edit.Colors.TextBG, P.Warning, 0.45), P.Deleted, P.Line, P.Line, P.Accent);
   if FDark then

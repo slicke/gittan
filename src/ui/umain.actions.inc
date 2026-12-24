@@ -553,6 +553,7 @@ begin
       FTermView.Font.Assign(Zoomed);
       FCmdLogView.Font.Assign(Zoomed);
       FSearchView.Font.Assign(Zoomed);
+      FChecksView.Font.Assign(Zoomed);
     finally
       Zoomed.Free;
     end;
@@ -919,6 +920,7 @@ procedure TRepoFrame.ForgetForgeAnswers;
 begin
   AbandonPullJob;
   AbandonPullAction;
+  ForgetChecks;
   FPullKey := '';
   FHasPull := False;
   FPulls := nil;
@@ -969,6 +971,7 @@ begin
     shows. }
   if FPullsItem <> nil then
     FPullsItem.Visible := Assigned(FForge);
+  UpdateBottomTabs;
   if FNewPullItem <> nil then
     FNewPullItem.Visible := Assigned(FForge);
   if FSideNav <> nil then
@@ -3453,6 +3456,7 @@ begin
   UpdateStatus;
   RebuildPullMenu;
   UpdatePullPage;
+  FollowChecks;
   { The review comments follow at the same pace. }
   StartReviewJob(True);
   { Ask again later, more often while checks run; not when gh failed
@@ -3595,6 +3599,7 @@ const
   paOpen = 3;
   paCopy = 4;
   paList = 5;
+  paChecks = 6;
   { The actions on the forge, paAct + Ord(TGittanPullAction). }
   paAct = 10;
 
@@ -3633,6 +3638,8 @@ begin
   AddAction(paCompare, rsComparePull, Detail, Comparing);
   AddAction(paWorkingTree, rsCompareWorkingTree, '', (FRepo.Base = '') and
     not FRepo.WholeTree);
+  if pfChecks in PullOffers(FPull) then
+    AddAction(paChecks, rsShowChecks, '');
   if FPull.Url <> '' then
   begin
     AddAction(paOpen, Format(rsOpenPullOnForge, [ForgeName]), '');
@@ -3677,6 +3684,7 @@ begin
       if not ((FPullRange <> '') and (FRepo.Base = FPullRange) and
         (FPullNumber = FPull.Number)) then
         ComparePull(FPull);
+    paChecks: ShowChecks(FPull);
     paWorkingTree: SetBase('');
     paOpen: MenuOpenPullClick(Sender);
     paCopy: MenuCopyPullUrlClick(Sender);

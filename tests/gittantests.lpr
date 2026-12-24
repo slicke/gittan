@@ -23,7 +23,7 @@ uses
   testlfslocks, testworktrees, testgitflow, testrepolist, testpickaxe, testlastcommits, testnavhistory, testtimelapse, testundo, testmerge, testtabnames,
   testextperm, testextfs, testextmodules, testextquickjs, testextengine, testextloader, testextapi, testextviews,
   testissuelinks, testabsorb, testbatch, testrepoconfig, testsigning, testtrustkeys, testauthorpictures,
-  testwebimages;
+  testwebimages, testchecklogs;
 
 { Every git the tests start reads this file as the user's config and no
   system config, so what the developer has set (signed commits, a hooks

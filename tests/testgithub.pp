@@ -11,6 +11,7 @@ interface
 
 uses
   Classes, SysUtils, DateUtils, fpcunit, testregistry, gittan.forge, gittan.github,
+  gittan.checklogs,
   testgit, testhelpers;
 
 type
@@ -39,6 +40,7 @@ type
     procedure TestNewPullUrl;
     procedure TestFileOfUrl;
     procedure TestForge;
+    procedure TestFailedChecks;
   end;
 
 implementation
@@ -642,6 +644,37 @@ begin
   finally
     Forge.Free;
   end;
+end;
+
+procedure TGitHubTest.TestFailedChecks;
+var
+  Logs: TGittanCheckLogs;
+  RunId, Job: string;
+begin
+  AssertTrue(ParseFailedChecks('{"statusCheckRollup":[' +
+    '{"__typename":"CheckRun","name":"Lint","status":"COMPLETED","conclusion":"SUCCESS",' +
+    '"detailsUrl":"https://github.com/o/r/actions/runs/1/job/2"},' +
+    '{"__typename":"CheckRun","name":"Build","status":"COMPLETED","conclusion":"FAILURE",' +
+    '"detailsUrl":"https://github.com/o/r/actions/runs/1/job/3"},' +
+    '{"__typename":"CheckRun","name":"Slow","status":"IN_PROGRESS","conclusion":""},' +
+    '{"__typename":"StatusContext","context":"ci/other","state":"ERROR",' +
+    '"targetUrl":"https://ci.example.org/9"}]}', Logs));
+  AssertEquals(2, Length(Logs));
+  AssertEquals('Build', Logs[0].Name);
+  AssertEquals('1', Logs[0].Run);
+  AssertEquals('3', Logs[0].Job);
+  AssertEquals('ci/other', Logs[1].Name);
+  AssertEquals('https://ci.example.org/9', Logs[1].Url);
+  AssertEquals('', Logs[1].Run);
+  AssertTrue(ParseFailedChecks('{"statusCheckRollup":[]}', Logs));
+  AssertEquals(0, Length(Logs));
+  AssertFalse(ParseFailedChecks('{"statusCheckRollup":null}', Logs));
+  AssertFalse(ParseFailedChecks('gh: no', Logs));
+  AssertTrue(GitHubJobOfUrl('https://ghe.example.org/o/r/actions/runs/12/job/34?pr=5', RunId, Job));
+  AssertEquals('12', RunId);
+  AssertEquals('34', Job);
+  AssertFalse(GitHubJobOfUrl('https://github.com/o/r/actions/runs/12', RunId, Job));
+  AssertEquals('', RunId);
 end;
 
 procedure TGitHubTest.TestFileOfUrl;

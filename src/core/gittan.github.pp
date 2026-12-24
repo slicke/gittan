@@ -19,7 +19,7 @@ unit gittan.github;
 interface
 
 uses
-  Classes, SysUtils, gittan.forge, gittan.reviews, gittan.textfile;
+  Classes, SysUtils, gittan.forge, gittan.reviews, gittan.textfile, gittan.checklogs;
 
 const
   {** The fields asked of gh pr view and gh pr list, the ones
@@ -66,6 +66,18 @@ const
     'pageInfo{hasNextPage endCursor} nodes{' +
     'isResolved isOutdated path line startLine originalLine diffSide subjectType ' +
     'comments(first:100){totalCount nodes{author{login} body createdAt url}}}}}}}';
+
+  {** The failing checks whose logs are read, the first ones. }
+  MaxCheckLogs = 10;
+
+{** Reads the failing checks of what gh pr view --json statusCheckRollup
+  prints, with their pages, and the run and the job of those GitHub
+  Actions ran (GitHubJobOfUrl). }
+function ParseFailedChecks(const AJson: string; out ALogs: TGittanCheckLogs): boolean;
+{** The run and the job of the page of a GitHub Actions job,
+  https://github.com/o/r/actions/runs/1/job/2; false for another
+  address. }
+function GitHubJobOfUrl(const AUrl: string; out ARun, AJob: string): boolean;
 
 {** Reads the object gh pr view --json prints. }
 function ParsePullRequest(const AJson: string; out APull: TGittanPullRequest): boolean;
@@ -212,6 +224,11 @@ type
     {** gh browse --no-browser with no target: gh's default repository. }
     function PullRepoUrl(const ARoot: string; out AUrl, AError: string): boolean; override;
     function NewPullJob(const ARoot: string; const ANew: TGittanNewPull): TGittanNewPullJob;
+      override;
+    class function HasCheckLogs: boolean; override;
+    function ChecksJob(const ARoot, ARepo: string; ANumber: integer): TGittanChecksJob;
+      override;
+    function RerunJob(const ARoot, ARepo: string; const ARuns: TStringArray): TGittanRerunJob;
       override;
   end;
 
@@ -1311,6 +1328,28 @@ type
     constructor Create(const AExe, ARoot: string; const ANew: TGittanNewPull);
   end;
 
+  { gh pr view for the checks, then gh run view --log-failed for each
+    failing one. }
+  TGitHubChecksJob = class(TGittanChecksJob)
+  private
+    FExe: string;
+    procedure ReadLog(var ACheck: TGittanCheckLog);
+  protected
+    function Ask(out ALogs: TGittanCheckLogs; out AError: string): boolean; override;
+  public
+    constructor Create(const AExe, ARoot, ARepo: string; ANumber: integer);
+  end;
+
+  { gh run rerun --failed for each run. }
+  TGitHubRerunJob = class(TGittanRerunJob)
+  private
+    FExe: string;
+  protected
+    function Ask(out AError: string): boolean; override;
+  public
+    constructor Create(const AExe, ARoot, ARepo: string; const ARuns: TStringArray);
+  end;
+
   { gh api graphql with ReviewThreadsQuery, a page of 100 threads at a
     time, at most twenty pages. }
   TGitHubReviewJob = class(TGittanReviewJob)
@@ -1995,6 +2034,191 @@ function TGittanGitHubForge.NewPullJob(const ARoot: string;
   const ANew: TGittanNewPull): TGittanNewPullJob;
 begin
   Result := TGitHubNewPullJob.Create(Cli, ARoot, ANew);
+end;
+
+{ ---------------------------------------------------------------------------
+  The checks that fail
+  --------------------------------------------------------------------------- }
+
+function GitHubJobOfUrl(const AUrl: string; out ARun, AJob: string): boolean;
+
+  function NumberAfter(const AMark: string; AFrom: integer): string;
+  var
+    p: integer;
+  begin
+    Result := '';
+    p := Pos(AMark, AUrl, AFrom);
+    if p = 0 then
+      Exit;
+    Inc(p, Length(AMark));
+    while (p <= Length(AUrl)) and (AUrl[p] in ['0'..'9']) do
+    begin
+      Result := Result + AUrl[p];
+      Inc(p);
+    end;
+  end;
+
+begin
+  ARun := NumberAfter('/actions/runs/', 1);
+  AJob := '';
+  if ARun <> '' then
+    AJob := NumberAfter('/job/', Pos('/actions/runs/', AUrl));
+  Result := AJob <> '';
+  if not Result then
+    ARun := '';
+end;
+
+function ParseFailedChecks(const AJson: string; out ALogs: TGittanCheckLogs): boolean;
+var
+  Data, Checks: TJSONData;
+  Check: TJSONObject;
+  i, n: integer;
+begin
+  ALogs := nil;
+  Result := False;
+  Data := nil;
+  try
+    try
+      Data := GetJSON(AJson);
+    except
+      on E: Exception do
+        Exit;
+    end;
+    Checks := Dig(Data, ['statusCheckRollup']);
+    if (Checks = nil) or (Checks.JSONType <> jtArray) then
+      Exit;
+    Result := True;
+    for i := 0 to Checks.Count - 1 do
+    begin
+      if Checks.Items[i].JSONType <> jtObject then
+        Continue;
+      Check := TJSONObject(Checks.Items[i]);
+      if CheckStateOf(Check) <> chkFailed then
+        Continue;
+      n := Length(ALogs);
+      SetLength(ALogs, n + 1);
+      ALogs[n] := Default(TGittanCheckLog);
+      ALogs[n].Name := CheckNameOf(Check);
+      ALogs[n].Url := StrOf(Check, 'detailsUrl');
+      if ALogs[n].Url = '' then
+        ALogs[n].Url := StrOf(Check, 'targetUrl');
+      GitHubJobOfUrl(ALogs[n].Url, ALogs[n].Run, ALogs[n].Job);
+    end;
+  finally
+    Data.Free;
+  end;
+end;
+
+constructor TGitHubChecksJob.Create(const AExe, ARoot, ARepo: string; ANumber: integer);
+begin
+  inherited Create(ARoot, ARepo, ANumber);
+  FExe := AExe;
+end;
+
+{ gh reads a failed step's log once the whole run has ended; a job that
+  has failed while others of its run still go has its log at the API,
+  where a newer gh wants to be told that escape sequences are fine. }
+procedure TGitHubChecksJob.ReadLog(var ACheck: TGittanCheckLog);
+var
+  Output, Err, Path: string;
+  Got: boolean;
+begin
+  Got := RunGh(FExe, Root, ['run', 'view', '--repo', Repo, '--job', ACheck.Job,
+    '--log-failed'], Output, Err) and (Trim(Output) <> '');
+  if not Got and not Terminated then
+  begin
+    Path := 'repos/' + Repo + '/actions/jobs/' + ACheck.Job + '/logs';
+    Got := RunGh(FExe, Root, ['api', Path, '--allow-escape-sequences'], Output, Err);
+    if not Got and (Pos('unknown flag', Err) > 0) and not Terminated then
+      Got := RunGh(FExe, Root, ['api', Path], Output, Err);
+    Got := Got and (Trim(Output) <> '');
+  end;
+  if Got then
+    ACheck.Log := CleanCheckLog(Output)
+  else
+  begin
+    ACheck.Error := Trim(Err);
+    if ACheck.Error = '' then
+      ACheck.Error := 'gh gave no log for it.';
+  end;
+end;
+
+function TGitHubChecksJob.Ask(out ALogs: TGittanCheckLogs; out AError: string): boolean;
+var
+  Output: string;
+  i, Read: integer;
+begin
+  ALogs := nil;
+  AError := '';
+  Result := RunGh(FExe, Root, ['pr', 'view', IntToStr(Number), '--repo', Repo, '--json',
+    'statusCheckRollup'], Output, AError);
+  if not Result then
+  begin
+    AError := Trim(AError);
+    if AError = '' then
+      AError := 'gh could not list the checks.';
+    Exit;
+  end;
+  AError := '';
+  Result := ParseFailedChecks(Output, ALogs);
+  if not Result then
+    AError := 'Could not read the checks gh listed.';
+  Read := 0;
+  for i := 0 to High(ALogs) do
+  begin
+    if Terminated then
+      Exit;
+    if ALogs[i].Job = '' then
+      Continue;
+    Inc(Read);
+    if Read > MaxCheckLogs then
+      ALogs[i].Error := 'Only the logs of the first ' + IntToStr(MaxCheckLogs) +
+        ' failing checks are read.'
+    else
+      ReadLog(ALogs[i]);
+  end;
+end;
+
+constructor TGitHubRerunJob.Create(const AExe, ARoot, ARepo: string;
+  const ARuns: TStringArray);
+begin
+  inherited Create(ARoot, ARepo, ARuns);
+  FExe := AExe;
+end;
+
+function TGitHubRerunJob.Ask(out AError: string): boolean;
+var
+  Run, Output, Err: string;
+begin
+  AError := '';
+  for Run in Runs do
+    if not RunGh(FExe, Root, ['run', 'rerun', Run, '--failed', '--repo', Repo], Output, Err) then
+    begin
+      Err := Trim(Err);
+      if Err = '' then
+        Err := 'gh could not do it.';
+      if AError <> '' then
+        AError := AError + LineEnding;
+      AError := AError + Err;
+    end;
+  Result := (AError = '') and (Length(Runs) > 0);
+end;
+
+class function TGittanGitHubForge.HasCheckLogs: boolean;
+begin
+  Result := True;
+end;
+
+function TGittanGitHubForge.ChecksJob(const ARoot, ARepo: string;
+  ANumber: integer): TGittanChecksJob;
+begin
+  Result := TGitHubChecksJob.Create(Cli, ARoot, ARepo, ANumber);
+end;
+
+function TGittanGitHubForge.RerunJob(const ARoot, ARepo: string;
+  const ARuns: TStringArray): TGittanRerunJob;
+begin
+  Result := TGitHubRerunJob.Create(Cli, ARoot, ARepo, ARuns);
 end;
 
 function TGittanGitHubForge.PullJob(const ARoot, ABranch, ALogin: string): TGittanPullRequestJob;

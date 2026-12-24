@@ -18,7 +18,7 @@ unit gittan.forge;
 interface
 
 uses
-  Classes, SysUtils, gittan.job, gittan.reviews;
+  Classes, SysUtils, gittan.job, gittan.reviews, gittan.checklogs;
 
 const
   {** A pull request unchanged this many days is stale (IsStale). }
@@ -583,6 +583,52 @@ type
     property Error: string read FError;
   end;
 
+  {** Reads the failing checks of pull request Number of Repo
+    ("owner/name") with their logs, in a thread since it goes to the
+    network. Logs holds them, a check whose log could not be read with
+    the reason in its own Error; Error says why the checks themselves
+    could not. A forge fills in Ask. }
+  TGittanChecksJob = class(TGittanJob)
+  private
+    FRoot, FRepo: string;
+    FNumber: integer;
+    FLogs: TGittanCheckLogs;
+  protected
+    {** The failing checks; false with the reason in AError. It gives up
+      early once the job is Terminated. }
+    function Ask(out ALogs: TGittanCheckLogs; out AError: string): boolean; virtual; abstract;
+    procedure Execute; override;
+    property Root: string read FRoot;
+  public
+    constructor Create(const ARoot, ARepo: string; ANumber: integer);
+    property Repo: string read FRepo;
+    property Number: integer read FNumber;
+    property Logs: TGittanCheckLogs read FLogs;
+    property Error: string read FError;
+  end;
+
+  {** Has the forge run the failed jobs of Runs (CheckRuns) of Repo
+    again, in a thread since it goes to the network. Ok says whether it
+    took every one, Error the forge's or its tool's words when it did
+    not. A forge fills in Ask. }
+  TGittanRerunJob = class(TGittanJob)
+  private
+    FRoot, FRepo: string;
+    FRuns: TStringArray;
+    FOk: boolean;
+  protected
+    {** Runs them again; false with the reason in AError. }
+    function Ask(out AError: string): boolean; virtual; abstract;
+    procedure Execute; override;
+    property Root: string read FRoot;
+  public
+    constructor Create(const ARoot, ARepo: string; const ARuns: TStringArray);
+    property Repo: string read FRepo;
+    property Runs: TStringArray read FRuns;
+    property Ok: boolean read FOk;
+    property Error: string read FError;
+  end;
+
   {** An account the forge's tool is logged in to: Login on Host
     ("github.com"), Active for the one the tool uses on that host. }
   TGittanForgeAccount = record
@@ -705,6 +751,19 @@ type
     {** A job that opens ANew, see TGittanNewPullJob; ARoot is a folder
       to run in. Not started; nil from a forge that cannot (the base). }
     function NewPullJob(const ARoot: string; const ANew: TGittanNewPull): TGittanNewPullJob;
+      virtual;
+    {** Whether the forge gives the logs of the checks that fail
+      (ChecksJob gives a job) and runs them again (RerunJob); the base
+      does not. }
+    class function HasCheckLogs: boolean; virtual;
+    {** A job for the failing checks of pull request ANumber of ARepo
+      ("owner/name"), see TGittanChecksJob; ARoot is a folder to run in.
+      Not started; nil from a forge without (the base). }
+    function ChecksJob(const ARoot, ARepo: string; ANumber: integer): TGittanChecksJob;
+      virtual;
+    {** A job that runs the failed jobs of ARuns again, see
+      TGittanRerunJob. Not started; nil from a forge without. }
+    function RerunJob(const ARoot, ARepo: string; const ARuns: TStringArray): TGittanRerunJob;
       virtual;
   end;
   TGittanForgeClass = class of TGittanForge;
@@ -2392,6 +2451,34 @@ begin
   Done;
 end;
 
+constructor TGittanChecksJob.Create(const ARoot, ARepo: string; ANumber: integer);
+begin
+  inherited Create(True);
+  FRoot := ARoot;
+  FRepo := ARepo;
+  FNumber := ANumber;
+end;
+
+procedure TGittanChecksJob.Execute;
+begin
+  Ask(FLogs, FError);
+  Done;
+end;
+
+constructor TGittanRerunJob.Create(const ARoot, ARepo: string; const ARuns: TStringArray);
+begin
+  inherited Create(True);
+  FRoot := ARoot;
+  FRepo := ARepo;
+  FRuns := Copy(ARuns);
+end;
+
+procedure TGittanRerunJob.Execute;
+begin
+  FOk := Ask(FError);
+  Done;
+end;
+
 function PullTitleOfBranch(const ABranch: string): string;
 begin
   Result := Copy(ABranch, ABranch.LastIndexOf('/') + 2, MaxInt);
@@ -2658,6 +2745,22 @@ end;
 
 function TGittanForge.NewPullJob(const ARoot: string;
   const ANew: TGittanNewPull): TGittanNewPullJob;
+begin
+  Result := nil;
+end;
+
+class function TGittanForge.HasCheckLogs: boolean;
+begin
+  Result := False;
+end;
+
+function TGittanForge.ChecksJob(const ARoot, ARepo: string; ANumber: integer): TGittanChecksJob;
+begin
+  Result := nil;
+end;
+
+function TGittanForge.RerunJob(const ARoot, ARepo: string;
+  const ARuns: TStringArray): TGittanRerunJob;
 begin
   Result := nil;
 end;

@@ -39,6 +39,7 @@ type
     procedure TestForgeFor;
     procedure TestSshAlias;
     procedure TestKeepForge;
+    procedure TestForgeWithout;
     procedure TestPictureFile;
     procedure TestPictureSize;
   end;
@@ -1020,6 +1021,22 @@ end;
 
 { A forge is kept while its class and its tool stay, else made again,
   and there is none without a class or a tool. }
+{ A forge that fills in none of the optional jobs offers none. }
+procedure TForgeTest.TestForgeWithout;
+var
+  Forge: TGittanForge;
+begin
+  Forge := nil;
+  AssertTrue(KeepForge(Forge, TExampleForge, '/usr/bin/ex'));
+  try
+    AssertFalse(Forge.HasCheckLogs);
+    AssertNull(Forge.ChecksJob('', 'o/r', 1));
+    AssertNull(Forge.RerunJob('', 'o/r', ['1']));
+  finally
+    Forge.Free;
+  end;
+end;
+
 procedure TForgeTest.TestKeepForge;
 var
   Forge, Same: TGittanForge;

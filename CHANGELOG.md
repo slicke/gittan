@@ -8,6 +8,7 @@
 - Home shows the repository's README under "Working tree clean" while there are no changes to list: the Markdown README at the root, else in `.github` or `docs`. Links to files in the repository open in Gittan. Settings > Tools > Show the README on Home turns it off.
 - The Markdown and HTML preview and the README on Home show images from the web once you allow it for the repository. A banner asks the first time a page has any, and names the servers; Repository > Allow Web Content changes the answer. The images are fetched over https in the background each time the page is opened, and drawn as they come. A `<picture>` shows its image for the dark or the light appearance, and an image is as wide as its `width` says. The preview of a pull request's description and of a review shows them too, unless you said no for the repository.
 - An image in a pull request's conversation or in a review comment is a link that opens it in the browser, where it was only its description.
+- View > Failing Checks, and Show Failing Checks in a pull request's menu, show the logs of the checks that fail in the panel under the editor, one check at a time and ending at the error. Cmd-click (Ctrl-click elsewhere) a file and line in the log to open the file there. Re-run Failed has GitHub run the failed jobs again, and Open Log opens the check's page in the browser.
 
 ### Changed
 

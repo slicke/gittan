@@ -140,7 +140,8 @@ end;
   page and the chip follow. One action runs at a time. The forge view's
   cards have the same menu (FillPullCardMenu, PullCardAction). }
 procedure FillPullCardMenu(AMenu: TPopupMenu; const APull: TGittanPullRequest;
-  const AForgeName, AViewer: string; AActs: boolean; AOnClick: TNotifyEvent);
+  const AForgeName, AViewer: string; AActs: boolean; AOnClick: TNotifyEvent;
+  AOffers: TPullOffers);
 
   procedure Add(const ACaption: string; ATag: integer);
   begin
@@ -155,6 +156,8 @@ procedure FillPullCardMenu(AMenu: TPopupMenu; const APull: TGittanPullRequest;
 begin
   AMenu.Items.Clear;
   Add(rsComparePull, pcCompare);
+  if pfChecks in AOffers then
+    Add(rsShowChecks, pcChecks);
   if APull.Url <> '' then
   begin
     Add(Format(rsOpenPullOnForge, [AForgeName]), pcOpen);
@@ -211,7 +214,7 @@ begin
     Exit;
   FActionPull := APull;
   FillPullCardMenu(FPullCardPopup, APull, ForgeName, FPullLogin, PullActsNow,
-    @PullCardMenuClick);
+    @PullCardMenuClick, PullOffers(APull));
   FPullCardPopup.PopUp(AScreenPos.X, AScreenPos.Y);
 end;
 
@@ -221,6 +224,7 @@ var
 begin
   case (Sender as TMenuItem).Tag of
     pcCompare: ComparePull(FActionPull);
+    pcChecks: ShowChecks(FActionPull);
     pcOpen: if FActionPull.Url <> '' then
         OpenURL(FActionPull.Url);
     pcCopy: Clipboard.AsText := FActionPull.Url;
@@ -228,6 +232,13 @@ begin
       if PullCardAction((Sender as TMenuItem).Tag, Picked) then
         StartPullAction(FActionPull, Picked);
   end;
+end;
+
+function TRepoFrame.PullOffers(const APull: TGittanPullRequest): TPullOffers;
+begin
+  Result := [];
+  if HasChecks and (APull.ChecksFailed > 0) then
+    Include(Result, pfChecks);
 end;
 
 function TRepoFrame.PullActsNow: boolean;

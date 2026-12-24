@@ -61,6 +61,12 @@ Four more are for opening a pull request in Gittan; without them (the base) Crea
 - `function PullRepoUrl(const ARoot: string; out AUrl, AError: string): boolean` – the address of the repository a pull request from the clone goes to, the parent of a fork when the tool says so.
 - `function NewPullJob(const ARoot: string; const ANew: TGittanNewPull): TGittanNewPullJob` – a job that opens it; fill in `Ask` (the number and the address, or false with the tool's words).
 
+Three more are for the checks that fail; without them (the base) the panel has no Checks tab and the menus no Show Failing Checks:
+
+- `class function HasCheckLogs: boolean` – whether `ChecksJob` and `RerunJob` give jobs.
+- `function ChecksJob(const ARoot, ARepo: string; ANumber: integer): TGittanChecksJob` – a job that reads the failing checks of a pull request with their logs; fill in `Ask`. A check whose log cannot be read has the reason in its own `Error`; the job's is for the checks themselves. Pass each log through `CleanCheckLog` (`gittan.checklogs`), and leave `Run` empty for a check the forge cannot run again.
+- `function RerunJob(const ARoot, ARepo: string; const ARuns: TStringArray): TGittanRerunJob` – a job that runs the failed jobs of these runs again; fill in `Ask`.
+
 A job takes what it needs from the forge (the tool's path, the name) when it is made, never the forge itself: the settings may change, and the forge be freed, while it runs.
 
 ## The jobs

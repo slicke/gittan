@@ -21,7 +21,7 @@ uses
   gittan.sidenav, gittan.repoinfo, gittan.repopage, gittan.subpage,
   gittan.repocommands, gittan.repoconfig, gittan.project, gittan.commandpage, gittan.projectpage, gittan.job,
   gittan.termview, gittan.termscreen, gittan.termlinks, gittan.cmdlogview, gittan.paneltabs,
-  gittan.searchview, gittan.reposearch,
+  gittan.searchview, gittan.reposearch, gittan.checklogs, gittan.checksview,
   gittan.settingsdlg, gittan.findbar, gittan.worddiff, gittan.symbols, gittan.symbolbar,
   {$IFDEF LCLCocoa}gittan.memohint,{$ENDIF}
   {$IFDEF OWNBAR}gittan.owntitlebar,{$ENDIF}
@@ -154,6 +154,11 @@ type
     Pill, PillText: TColor;
     NoteInfo, NoteInfoLine, NoteError, NoteErrorLine: TColor;
   end;
+
+  {** What a pull request's menu offers besides: the logs of its failing
+    checks. }
+  TPullOffer = (pfChecks);
+  TPullOffers = set of TPullOffer;
 
   TRepoFrame = class;
 
@@ -690,6 +695,21 @@ type
     FKeptPull: TGittanNewPull;
     FKeptPullKey, FNewPullBranch, FNewPullUrl: string;
     FPullRange: string;
+    { The Checks view of the panel (umain.checks.inc), the pull request
+      whose checks it shows (FChecksOwn: the current branch's, whichever
+      that is), what they were read for (ChecksKey), the number of the
+      one whose logs it holds, the jobs, and the files the names in a
+      log were found to stand for ('' for none), two lists side by
+      side. }
+    FChecksView: TGittanChecksView;
+    FChecksItem: TMenuItem;
+    FChecksPull: TGittanPullRequest;
+    FChecksOwn: boolean;
+    FChecksKey: string;
+    FChecksShown, FRerunNumber: integer;
+    FChecksJob: TGittanChecksJob;
+    FRerunJob: TGittanRerunJob;
+    FCheckFiles, FCheckPaths: TStringList;
     { What the last pull could not do with the submodules after it
       (TGittanRepo.SubmodulePending), for the banner's Update, and what
       an update of that left, for the notice's Update Again. }
@@ -1798,6 +1818,23 @@ type
       the frame goes: the forge acts, a repository is open and no action
       runs. }
     function PullActsNow: boolean;
+    function PullOffers(const APull: TGittanPullRequest): TPullOffers;
+    function HasChecks: boolean;
+    procedure UpdateBottomTabs;
+    procedure MenuChecksClick(Sender: TObject);
+    procedure ShowChecks(const APull: TGittanPullRequest);
+    function ChecksKey: string;
+    procedure ReadChecks;
+    procedure ChecksJobDone(Sender: TObject);
+    procedure FollowChecks;
+    procedure AbandonChecksJob;
+    procedure ForgetChecks;
+    procedure ChecksRerun(Sender: TObject);
+    procedure ChecksRerunDone(Sender: TObject);
+    procedure ChecksOpenUrl(Sender: TObject; const AUrl: string);
+    function CheckLinkFile(const AName: string): string;
+    function CheckLinkCheck(Sender: TObject; const ALink: TGittanTermLink): boolean;
+    procedure CheckLinkClick(Sender: TObject; const ALink: TGittanTermLink);
     {** Whether AAction can be done to APull now: PullActsNow, and the
       pull request fits it (PullActionFits). }
     function CanPullAction(const APull: TGittanPullRequest; AAction: TGittanPullAction): boolean;
@@ -3253,11 +3290,13 @@ procedure PullActionSent(const ARepo: string; ANumber: integer; AAction: TGittan
 
 const
   {** The tags of a pull request card's menu (FillPullCardMenu): compare
-    with it, open it on the forge, copy its link, and pcAct plus an
+    with it, open it on the forge, copy its link, show its failing checks,
+    and pcAct plus an
     action's Ord. }
   pcCompare = 1;
   pcOpen = 2;
   pcCopy = 3;
+  pcChecks = 4;
   pcAct = 10;
 
 resourcestring
@@ -3275,9 +3314,10 @@ resourcestring
   for a draft, Mark Ready, as PullActionFits allows for AViewer, the
   user's login on the forge ('' when not known), whose own pull request
   has Comment alone of the reviews; each item's OnClick is AOnClick,
-  its Tag one of the pc tags. }
+  its Tag one of the pc tags. AOffers adds Show Failing Checks. }
 procedure FillPullCardMenu(AMenu: TPopupMenu; const APull: TGittanPullRequest;
-  const AForgeName, AViewer: string; AActs: boolean; AOnClick: TNotifyEvent);
+  const AForgeName, AViewer: string; AActs: boolean; AOnClick: TNotifyEvent;
+  AOffers: TPullOffers = []);
 {** Fills AMenu with the ways to merge APull alone, for the menu of a
   card's Merge button: the same items, tags and conditions as in
   FillPullCardMenu; empty when it cannot be merged now. }
@@ -3375,8 +3415,10 @@ resourcestring
   rsBottomTerminal = 'Terminal';
   rsBottomCmdLog = 'Git Log';
   rsBottomSearch = 'Search';
+  rsBottomChecks = 'Checks';
+  rsChecksMenu = 'Failing Chec&ks';
   rsSearchMenu = 'Find in &Repository...';
-  rsPanelHint = 'Panel: the terminal, the Git Log and Search';
+  rsPanelHint = 'Panel: the terminal, the Git Log, Search and Checks';
   rsPanelClickHint = 'Click to show or hide it';
   rsPanelMenuHint = 'Pick what the panel shows';
   rsNavProject = 'Project';
@@ -4764,6 +4806,7 @@ resourcestring
   rsPullHintPendingOne = '1 check pending';
   rsPullHintOpen = 'Click to compare with it or open it on %s';
   rsComparePull = 'Compare With This Pull Request';
+  rsShowChecks = 'Show Failing Checks';
   rsCompareWorkingTree = 'Compare With the Working Tree';
   rsOpenPullOnForge = 'Open on %s';
   rsCopyPullLink = 'Copy Link';
@@ -5256,6 +5299,9 @@ begin
   FNavHistory := TGittanNavHistory.Create;
   FUndoHistory := TGittanUndoHistory.Create;
   FLeftRemoteJobs := TFPList.Create;
+  FCheckFiles := TStringList.Create;
+  FCheckFiles.CaseSensitive := True;
+  FCheckPaths := TStringList.Create;
   FPullSubRoots := TStringList.Create;
   FPullSubRoots.CaseSensitive := True;
   FPullSubSaved := TStringList.Create;
@@ -5907,6 +5953,7 @@ begin
     a review, the blame's the next blame) for the wait to wait on. }
   AbandonPullJob;
   AbandonPullAction;
+  ForgetChecks;
   AbandonReviewJob;
   AbandonSubmoduleJobs;
   AbandonBlameJobs;
@@ -5932,6 +5979,8 @@ begin
   FreeAndNil(FNavHistory);
   FreeAndNil(FUndoHistory);
   FreeAndNil(FPullSubSaved);
+  FreeAndNil(FCheckFiles);
+  FreeAndNil(FCheckPaths);
   FreeAndNil(FLeftRemoteJobs);
   FreeAndNil(FPullSubTitles);
   FreeAndNil(FPullSubDetails);
@@ -7247,6 +7296,8 @@ begin
     dead key on many layouts. }
   AddItem(ViewMenu, rsTerminalMenu, ShortCut(VK_J, [ssModifier]), @MenuTerminalClick);
   AddItem(ViewMenu, rsCmdLogMenu, 0, @MenuCmdLogClick);
+  FChecksItem := AddItem(ViewMenu, rsChecksMenu, 0, @MenuChecksClick);
+  FChecksItem.Visible := HasChecks;
   ViewMenu.Add(NewLine);
   FCompareMenu := AddItem(ViewMenu, rsCompareWith, 0, nil);
   RebuildCompareMenu;
@@ -8513,6 +8564,7 @@ begin
     FTermView.Font.Size := EditorFontSize(Edit);
     FCmdLogView.Font.Size := EditorFontSize(Edit);
     FSearchView.Font.Size := EditorFontSize(Edit);
+    FChecksView.Font.Size := EditorFontSize(Edit);
   end;
   ShowZoomStatus;
 end;
@@ -8860,6 +8912,7 @@ begin
   ClearRevertUndo;
   UpdateDiscardItems;
   FPullRange := '';
+  ForgetChecks;
   KeepPullSubPending;
   FPullSubPending := '';
   FMarkHash := '';
@@ -10792,6 +10845,7 @@ const
 {$I umain.clone.inc}
 {$I umain.files.inc}
 {$I umain.pulls.inc}
+{$I umain.checks.inc}
 {$I umain.commit.inc}
 {$I umain.ai.inc}
 {$I umain.remote.inc}

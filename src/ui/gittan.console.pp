@@ -23,14 +23,19 @@ unit gittan.console;
   that has the same there. Copying is the owner's Edit menu's
   (CopySelection, SelectAll) and the menu's of a right click, which
   works also while the program runs. It takes the focus when it is
-  clicked, not before. }
+  clicked, not before.
+
+  With OnLink set, a file's name, a commit's id and an address in the
+  text (gittan.termlinks) are underlined under the mouse when
+  OnLinkCheck says they lead somewhere, and a click with Cmd (Ctrl
+  elsewhere) hands them to OnLink, as in the terminal. }
 
 {$mode objfpc}{$H+}
 
 interface
 
 uses
-  Classes, SysUtils, Types, Controls, Graphics, Menus, gittan.terminal;
+  Classes, SysUtils, Types, Controls, Graphics, Menus, gittan.terminal, gittan.termlinks;
 
 type
   { TGittanConsole }
@@ -62,6 +67,16 @@ type
     FHasSel, FSelecting, FSelWords, FSelLines: boolean;
     FMenu: TPopupMenu;
     FCopyItem: TMenuItem;
+    { The link under the mouse, on line FHoverLine, the place in the text
+      it was last looked for at, and whether the button went down on it. }
+    FHoverLink: TGittanTermLink;
+    FHoverLine: integer;
+    FHoverAt: TTextPoint;
+    FLinkDown: boolean;
+    FOnLink: TGittanTermLinkEvent;
+    FOnLinkCheck: TGittanTermLinkCheck;
+    procedure UpdateHover(X, Y: integer; AShift: TShiftState);
+    procedure ClearHover;
     procedure MenuPopup(Sender: TObject);
     procedure MenuCopyClick(Sender: TObject);
     procedure MenuCopyAllClick(Sender: TObject);
@@ -91,6 +106,7 @@ type
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: integer); override;
     procedure MouseMove(Shift: TShiftState; X, Y: integer); override;
     procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: integer); override;
+    procedure MouseLeave; override;
     function DoMouseWheel(Shift: TShiftState; WheelDelta: integer;
       MousePos: TPoint): boolean; override;
   public
@@ -123,6 +139,11 @@ type
     procedure ClearSelection;
     property TopRow: integer read CurrentTop;
     property FollowEnd: boolean read FFollowEnd write SetFollowEnd;
+    {** A click with Cmd (Ctrl elsewhere) on a link; without it no link is
+      looked for. }
+    property OnLink: TGittanTermLinkEvent read FOnLink write FOnLink;
+    {** Asked before a link is underlined; with none, every link counts. }
+    property OnLinkCheck: TGittanTermLinkCheck read FOnLinkCheck write FOnLinkCheck;
     property Font;
   end;
 
@@ -146,6 +167,7 @@ resourcestring
 const
   ScrollBarWidth = 4;
   BarGap = 8;
+  LinkModifier = {$ifdef darwin}ssMeta{$else}ssCtrl{$endif};
 
   { The 16 colors of VS Code's terminal, $RRGGBB. }
   DarkPalette: array[0..15] of longint = ($000000, $CD3131, $0DBC79, $E5E510,
@@ -201,6 +223,7 @@ begin
   Item(rsConsoleSelectAll, @MenuSelectAllClick);
   PopupMenu := FMenu;
   Cursor := crIBeam;
+  FHoverLine := -1;
   SetColors(clWindow, clWindowText, clBtnShadow, clHighlight);
 end;
 
@@ -242,6 +265,7 @@ var
   Last: TTextPoint;
 begin
   Was := SelectedText;
+  ClearHover;
   FText := AValue;
   FTerminal.Clear;
   FTerminal.Append(AValue);
@@ -633,6 +657,77 @@ begin
   SelectAll;
 end;
 
+{ Underlines the link at X, Y, looked for anew only at another place in
+  the text, and shows the hand while a click would open it. }
+procedure TGittanConsole.UpdateHover(X, Y: integer; AShift: TShiftState);
+var
+  P: TTextPoint;
+  Link: TGittanTermLink;
+  Found: boolean;
+  Row, Line: integer;
+begin
+  if not Assigned(FOnLink) then
+    Exit;
+  Row := CurrentTop + Y div LineHeight;
+  Found := (X >= 0) and (Y >= 0) and (X < TextRight) and (Row < RowCount);
+  if Found then
+  begin
+    P := PointAt(X, Y, False);
+    { Past the row's end, no character is under the mouse. }
+    Found := P.Pos < FRows[Row].Start + FRows[Row].Len;
+  end;
+  if not Found then
+  begin
+    ClearHover;
+    Exit;
+  end;
+  if (P.Line <> FHoverAt.Line) or (P.Pos <> FHoverAt.Pos) then
+  begin
+    FHoverAt := P;
+    Found := TermLinkAt(FTerminal[P.Line].Text, P.Pos, Link);
+    if Found and Assigned(FOnLinkCheck) then
+    begin
+      Found := FOnLinkCheck(Self, Link);
+      if not Found and (Link.Fallback = tlFile) then
+      begin
+        Link.Kind := tlFile;
+        Link.Fallback := tlNone;
+        Found := FOnLinkCheck(Self, Link);
+      end;
+    end;
+    Line := -1;
+    if Found then
+      Line := P.Line;
+    if (Line <> FHoverLine) or (Found and (Link.Start <> FHoverLink.Start)) then
+      Invalidate;
+    FHoverLine := Line;
+    if Found then
+      FHoverLink := Link;
+  end;
+  if (FHoverLine >= 0) and (LinkModifier in AShift) then
+    Cursor := crHandPoint
+  else
+    Cursor := crIBeam;
+end;
+
+procedure TGittanConsole.ClearHover;
+begin
+  FHoverAt.Line := -1;
+  FLinkDown := False;
+  if Cursor <> crIBeam then
+    Cursor := crIBeam;
+  if FHoverLine < 0 then
+    Exit;
+  FHoverLine := -1;
+  Invalidate;
+end;
+
+procedure TGittanConsole.MouseLeave;
+begin
+  inherited MouseLeave;
+  ClearHover;
+end;
+
 procedure TGittanConsole.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: integer);
 var
   Extend: boolean;
@@ -642,6 +737,13 @@ begin
     Exit;
   if CanFocus then
     SetFocus;
+  if LinkModifier in Shift then
+  begin
+    UpdateHover(X, Y, Shift);
+    FLinkDown := FHoverLine >= 0;
+    if FLinkDown then
+      Exit;
+  end;
   { The rows stand still while the mouse selects, also when more is
     written. }
   FTop := CurrentTop;
@@ -665,7 +767,10 @@ var
 begin
   inherited MouseMove(Shift, X, Y);
   if not FSelecting then
+  begin
+    UpdateHover(X, Y, Shift);
     Exit;
+  end;
   { Dragged past the top or the bottom: the rows scroll along. }
   if Y < 0 then
     ScrollTo(FTop - 1)
@@ -682,6 +787,18 @@ end;
 procedure TGittanConsole.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: integer);
 begin
   inherited MouseUp(Button, Shift, X, Y);
+  if (Button = mbLeft) and FLinkDown then
+  begin
+    UpdateHover(X, Y, Shift);
+    { Still on it as the button comes up. }
+    if FLinkDown and (FHoverLine >= 0) then
+    begin
+      FLinkDown := False;
+      FOnLink(Self, FHoverLink);
+    end;
+    FLinkDown := False;
+    Exit;
+  end;
   if (Button <> mbLeft) or not FSelecting then
     Exit;
   FSelecting := False;
@@ -801,6 +918,19 @@ begin
       end;
       if Pass = 0 then
         PaintSelection;
+    end;
+    if (FHoverLine >= 0) and (Row.Line = FHoverLine) then
+    begin
+      First := Max(FHoverLink.Start, Row.Start);
+      Last := Min(FHoverLink.Start + FHoverLink.Len, Row.Start + Row.Len);
+      if Last > First then
+      begin
+        Canvas.Pen.Style := psSolid;
+        Canvas.Pen.Color := FFore;
+        W := WidthTo(MeasureCanvas(Font), Line, Row.Start, First);
+        Canvas.Line(W, Y + LH - 1, WidthTo(MeasureCanvas(Font), Line, Row.Start, Last),
+          Y + LH - 1);
+      end;
     end;
   end;
 
