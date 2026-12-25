@@ -721,6 +721,12 @@ begin
   AssertEquals('- a  '#10'- b', CommentBreaks('- a'#10'- b'));
   AssertEquals('a code fence', '```pascal'#10'a'#10'b'#10'```'#10#10'x  '#10'y',
     CommentBreaks('```pascal'#10'a'#10'b'#10'```'#10#10'x'#10'y'));
+  AssertEquals('a code span over lines', '`a'#10'b` c  '#10'd',
+    CommentBreaks('`a'#10'b` c'#10'd'));
+  AssertEquals('two ticks', 'x ``a`'#10'b`` `c`  '#10'd',
+    CommentBreaks('x ``a`'#10'b`` `c`'#10'd'));
+  AssertEquals('a tick alone', 'a ` b  '#10'c', CommentBreaks('a ` b'#10'c'));
+  AssertEquals('an escaped one', '\`a  '#10'b`', CommentBreaks('\`a'#10'b`'));
 end;
 
 procedure TReviewsTest.TestTameMarkdown;

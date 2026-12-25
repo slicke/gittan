@@ -81,6 +81,7 @@ begin
   Sheet.Caption := rsMdPreview;
   FPreview := TGittanMarkdownPreview.Create(Self);
   FPreview.Align := alClient;
+  FPreview.LocalFiles := False;
   FPreview.Parent := Sheet;
   ActivePageIndex := 0;
 end;
@@ -102,6 +103,7 @@ end;
 
 procedure TGittanMarkdownField.SetRoot(const AFolder: string);
 begin
+  FPreview.LocalFiles := AFolder <> '';
   FPreview.Root := AFolder;
 end;
 
@@ -137,8 +139,8 @@ end;
 
 { The page is drawn as it is shown: the appearance may have changed, and
   the text has. The name is of no file, only the place the relative
-  images are looked for from; without a repository a folder that is not
-  there, since a page may read what is in its own. }
+  images are looked for from; without a repository the page reads none
+  (LocalFiles). }
 procedure TGittanMarkdownField.DoChange;
 var
   Source, Folder: string;
@@ -159,7 +161,7 @@ begin
     Source := '*' + rsMdNothing + '*';
   Folder := Root;
   if Folder = '' then
-    Folder := IncludeTrailingPathDelimiter(GetTempDir) + 'gittan-no-repository';
+    Folder := GetTempDir;
   FPreview.ShowFile(IncludeTrailingPathDelimiter(Folder) + 'preview.md', CommentBreaks(Source));
 end;
 

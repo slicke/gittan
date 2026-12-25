@@ -956,6 +956,8 @@ end;
 
 procedure TForgeTest.TestRemoteRepoPath;
 begin
+  AssertEquals('ghe.example.org/o/r', HostedRepo('o/r', 'https://ghe.example.org/o/r/pull/1'));
+  AssertEquals('no address', 'o/r', HostedRepo('o/r', ''));
   AssertEquals('slicke/gittan', RemoteRepoPath('https://github.com/slicke/gittan.git'));
   AssertEquals('slicke/gittan', RemoteRepoPath('https://user:token@github.com/slicke/gittan/'));
   AssertEquals('slicke/gittan', RemoteRepoPath('git@github.com:slicke/gittan.git'));

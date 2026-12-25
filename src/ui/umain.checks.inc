@@ -8,8 +8,9 @@
   (TGittanChecksJob, from the forge's ChecksJob). Show Failing Checks in
   the status bar's pull request list and in a card's menu picks the pull
   request; View > Failing Checks and the panel's tab show the current
-  branch's. The view follows the pull request job: when the head or the
-  number of failing checks is another (ChecksKey), it is read again.
+  branch's. The view follows the pull request job: when the head, the
+  number of failing checks or the run of one is another (ChecksKey), it is
+  read again.
   Re-run Failed has the forge run the failed jobs again
   (TGittanRerunJob). The tab is there only while the forge gives logs
   (HasCheckLogs, UpdateBottomTabs). See spec/github.md. }
@@ -77,7 +78,8 @@ end;
 function TRepoFrame.ChecksKey: string;
 begin
   Result := FChecksPull.Repo + '#' + IntToStr(FChecksPull.Number) + #0 + FChecksPull.HeadOid +
-    #0 + IntToStr(FChecksPull.ChecksFailed) + #0 + IntToStr(FChecksPull.ChecksPending);
+    #0 + IntToStr(FChecksPull.ChecksFailed) + #0 + IntToStr(FChecksPull.ChecksPending) +
+    #0 + FChecksPull.FailedRuns;
 end;
 
 { Reads the checks of FChecksPull, the branch's own pull request when
@@ -115,7 +117,8 @@ begin
     again. }
   if (Length(FChecksView.Logs) = 0) or (FChecksShown <> FChecksPull.Number) then
     FChecksView.SetNote(Title, Format(rsChecksReading, [ForgeName]));
-  FChecksJob := FForge.ChecksJob(FRepo.Root, FChecksPull.Repo, FChecksPull.Number);
+  FChecksJob := FForge.ChecksJob(FRepo.Root, HostedRepo(FChecksPull.Repo, FChecksPull.Url),
+    FChecksPull.Number);
   if FChecksJob = nil then
     Exit;
   FChecksJob.OnDone := @ChecksJobDone;
@@ -139,6 +142,7 @@ begin
   FCheckFiles.Clear;
   FCheckPaths.Clear;
   FChecksShown := Job.Number;
+  FChecksHead := Job.Head;
   if Job.Error <> '' then
   begin
     { The tab, or the item, asks again. }
@@ -206,6 +210,7 @@ begin
   FChecksOwn := False;
   FChecksKey := '';
   FChecksShown := 0;
+  FChecksHead := '';
   FCheckFiles.Clear;
   FCheckPaths.Clear;
   if FChecksView <> nil then
@@ -219,7 +224,8 @@ procedure TRepoFrame.ChecksRerun(Sender: TObject);
 begin
   if (FRerunJob <> nil) or not HasChecks or (FRepo.Root = '') then
     Exit;
-  FRerunJob := FForge.RerunJob(FRepo.Root, FChecksPull.Repo, CheckRuns(FChecksView.Logs));
+  FRerunJob := FForge.RerunJob(FRepo.Root, HostedRepo(FChecksPull.Repo, FChecksPull.Url),
+    CheckRuns(FChecksView.Logs));
   if FRerunJob = nil then
     Exit;
   FChecksView.CanRerun := False;
@@ -317,7 +323,7 @@ begin
         if (Path = '') or not ShowWorkFile(Path) then
           Exit;
         ShowFileLine(Path, ALink.Line);
-        if (ALink.Line > 0) and (FChecksPull.HeadOid <> FSnapHead) then
+        if (ALink.Line > 0) and (FChecksHead <> FSnapHead) then
           StatusNote(rsChecksOtherCommit);
       end;
     tlCommit:

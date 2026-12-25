@@ -1853,17 +1853,69 @@ end;
 
 function CommentBreaks(const AMarkdown: string): string;
 var
-  Lines: TStringArray;
+  Lines: TStringList;
   Fences: TFences;
-  i: integer;
+  Line, S: string;
+  i, p, q, Ticks, Span: integer;
 begin
-  Lines := AMarkdown.Split([#10]);
+  Result := '';
   Fences := Default(TFences);
-  for i := 0 to High(Lines) do
-    if not (FencedLine(Lines[i], Fences) or Fences.Code) and (Trim(Lines[i]) <> '') and
-      (i < High(Lines)) and (Trim(Lines[i + 1]) <> '') then
-      Lines[i] := TrimRight(Lines[i]) + '  ';
-  Result := string.Join(#10, Lines);
+  { The ticks of a code span the line before left open: a break in it
+    would be spaces in the code. }
+  Span := 0;
+  Lines := TStringList.Create;
+  try
+    for Line in AMarkdown.Split([#10]) do
+      Lines.Add(Line);
+    for i := 0 to Lines.Count - 1 do
+    begin
+      S := Lines[i];
+      if FencedLine(S, Fences) or Fences.Code or (Trim(S) = '') then
+        Span := 0
+      else
+      begin
+        p := 1;
+        if Span > 0 then
+        begin
+          q := TicksFrom(S, 1, Span);
+          if q = 0 then
+            p := Length(S) + 1
+          else
+          begin
+            p := q + Span;
+            Span := 0;
+          end;
+        end;
+        while p <= Length(S) do
+          case S[p] of
+            '\': Inc(p, 2);
+            '`':
+            begin
+              Ticks := RunAt(S, p);
+              q := SpanEnd(S, p, Ticks);
+              if q > 0 then
+                p := q + Ticks
+              else if EndsLater(Lines, i, Ticks, Fences) then
+              begin
+                Span := Ticks;
+                p := Length(S) + 1;
+              end
+              else
+                Inc(p, Ticks);
+            end;
+            else
+              Inc(p);
+          end;
+        if (Span = 0) and (i < Lines.Count - 1) and (Trim(Lines[i + 1]) <> '') then
+          S := TrimRight(S) + '  ';
+      end;
+      if i > 0 then
+        Result := Result + #10;
+      Result := Result + S;
+    end;
+  finally
+    Lines.Free;
+  end;
 end;
 
 function LinkFilePaths(const AMarkdown: string; AExists: TGittanPathTest): string;

@@ -67,6 +67,8 @@ Three more are for the checks that fail; without them (the base) the panel has n
 - `function ChecksJob(const ARoot, ARepo: string; ANumber: integer): TGittanChecksJob` – a job that reads the failing checks of a pull request with their logs; fill in `Ask`. A check whose log cannot be read has the reason in its own `Error`; the job's is for the checks themselves. Pass each log through `CleanCheckLog` (`gittan.checklogs`), and leave `Run` empty for a check the forge cannot run again.
 - `function RerunJob(const ARoot, ARepo: string; const ARuns: TStringArray): TGittanRerunJob` – a job that runs the failed jobs of these runs again; fill in `Ask`.
 
+In `ChecksJob` and `RerunJob`, and in `ReviewedJob` below, `ARepo` may have the host in front (`HostedRepo`: "host/owner/name"), since a pull request need not be on the host the clone's tool would pick. `ChecksJob`'s `Ask` also gives the head the checks ran on, asked for together with them.
+
 Two more are for Show Changes Since My Review, which is not offered without them:
 
 - `class function KnowsReviewed: boolean` – whether `ReviewedJob` gives a job.

@@ -3540,12 +3540,12 @@ begin
   if FRepo.Root = '' then
     Exit;
   AbandonReviewedJob;
-  FSinceOid := '';
-  FComparedPull := APull;
-  StartPullFetch(APull.Number, FRepo.RemoteFor(APull.Repo), APull.BaseRef);
+  StartPullFetch(APull, '');
 end;
 
-procedure TRepoFrame.StartPullFetch(ANumber: integer; const ARemote, ABaseRef: string);
+{ AReviewed is the commit to tell what is new since, '' for the whole
+  pull request. }
+procedure TRepoFrame.StartPullFetch(const APull: TGittanPullRequest; const AReviewed: string);
 begin
   if (FRepo.Root = '') or not Assigned(FForge) or (FRemoteJob <> nil) or
     (FCommitJob <> nil) or FComposing then
@@ -3560,34 +3560,38 @@ begin
     end;
     FPendingRemote := True;
     FPendingKind := rkFetchPull;
-    FPendingArg := IntToStr(ANumber);
-    FPendingRemoteName := ARemote;
-    FPendingBranch := ABaseRef;
+    FPendingPull := APull;
+    FPendingReviewed := AReviewed;
     FStatus.ShowBusy(rsWaitingForFetch, HintFetch);
     Exit;
   end;
   FNoticeHook := False;
   FRemoteHead := '';
   FRemoteAhead := FAhead;
-  FRemoteJob := TGittanRemoteJob.Create(FRepo.Root, rkFetchPull, pmAuto, IntToStr(ANumber),
-    ARemote);
-  FRemoteJob.Branch := ABaseRef;
-  FRemoteJob.PullRef := FForge.PullRef(ANumber);
-  FRemoteJob.Reviewed := FSinceOid;
+  FComparedPull := APull;
+  FRemoteJob := TGittanRemoteJob.Create(FRepo.Root, rkFetchPull, pmAuto,
+    IntToStr(APull.Number), FRepo.RemoteFor(APull.Repo));
+  FRemoteJob.Branch := APull.BaseRef;
+  FRemoteJob.PullRef := FForge.PullRef(APull.Number);
+  FRemoteJob.Reviewed := AReviewed;
   FRemoteJob.OnDone := @RemoteJobDone;
   FRemoteJob.OnOutput := @RemoteJobOutput;
   HoldWatcher;
   FRemoteJob.Start;
-  FStatus.ShowBusy(Format(rsFetchingPull, [ANumber]), HintFetch);
+  FStatus.ShowBusy(Format(rsFetchingPull, [APull.Number]), HintFetch);
   FNoticeTimer.Enabled := True;
   UpdateRemoteItems;
   UpdateCommitState;
 end;
 
 procedure TRepoFrame.PullFetchDone(AJob: TGittanRemoteJob);
+var
+  Asked: boolean;
 begin
   if not AJob.Ok then
   begin
+    FRetryPull := FComparedPull;
+    FRetryReviewed := AJob.Reviewed;
     ShowRemoteFailure(AJob, False);
     Exit;
   end;
@@ -3602,9 +3606,15 @@ begin
     FPullRange := AJob.SinceRange
   else
     FPullRange := AJob.Remote + '/' + AJob.Branch + '...' + AJob.HeadRef;
+  { A lookup asked for since this fetch began is newer than it. }
+  Asked := (FReviewedJob <> nil) and not FReviewedQuiet and (FReviewedBase = CompareKey);
   SetBase(FPullRange);
-  if AJob.Reviewed = '' then
+  if Asked then
+    FReviewedBase := CompareKey
+  else if AJob.Reviewed = '' then
     OfferSince
+  else if (AJob.Since = psFailed) and (AJob.SinceError <> '') then
+    BannerError(rsSinceFailed, rsSinceGoneDetail + LineEnding + AJob.SinceError)
   else if AJob.Since = psFailed then
     BannerInfo(Format(rsSinceGone, [ForgeName]), rsSinceGoneDetail)
   else if AJob.Since = psWithBase then

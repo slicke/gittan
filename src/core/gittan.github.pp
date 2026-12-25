@@ -67,31 +67,57 @@ const
     'isResolved isOutdated path line startLine originalLine diffSide subjectType ' +
     'comments(first:100){totalCount nodes{author{login} body createdAt url}}}}}}}';
 
-  {** The GraphQL query for the commits the user's reviews of a pull
-    request were made of (ParseReviewed). }
+  {** The GraphQL query for one page of the reviews of a pull request, the
+    latest first, with the commits they were made of (ParseReviewed);
+    $before is the cursor of the page after, left out for the first. }
   ReviewedQuery =
-    'query($owner:String!,$name:String!,$number:Int!){viewer{login} ' +
+    'query($owner:String!,$name:String!,$number:Int!,$before:String){viewer{login} ' +
     'repository(owner:$owner,name:$name){pullRequest(number:$number){' +
-    'headRefOid reviews(last:100){nodes{state body author{login} commit{oid} ' +
-    'comments(first:20){nodes{replyTo{id}}}}}}}}';
+    'headRefOid reviews(last:100,before:$before){pageInfo{hasPreviousPage startCursor} ' +
+    'nodes{id state body author{login} commit{oid} ' +
+    'comments(first:20){pageInfo{hasNextPage endCursor} nodes{replyTo{id}}}}}}}}';
+  {** The one for the comments of the review $id after $after
+    (ParseReviewComments). }
+  ReviewCommentsQuery =
+    'query($id:ID!,$after:String){node(id:$id){... on PullRequestReview{' +
+    'comments(first:100,after:$after){pageInfo{hasNextPage endCursor} ' +
+    'nodes{replyTo{id}}}}}}';
 
   {** The failing checks whose logs are read, the first ones. }
   MaxCheckLogs = 10;
 
+type
+  {** One page of the answer to ReviewedQuery: Head the commit at the head
+    of the pull request, Reviewed that of the viewer's latest review on
+    the page, '' for none. Before is the cursor of the page before while
+    there is one. While Unsure is not '', it is the id of a later review
+    of theirs that is replies as far as the page has its comments, which
+    go on after UnsureAfter, and UnsureOid the commit it was made of. }
+  TGittanReviewedPage = record
+    Reviewed, Head, Before, Unsure, UnsureOid, UnsureAfter: string;
+  end;
+
 {** Reads the failing checks of what gh pr view --json statusCheckRollup
   prints, with their pages, and the run and the job of those GitHub
-  Actions ran (GitHubJobOfUrl). }
-function ParseFailedChecks(const AJson: string; out ALogs: TGittanCheckLogs): boolean;
+  Actions ran (GitHubJobOfUrl); AHead is its headRefOid. }
+function ParseFailedChecks(const AJson: string; out ALogs: TGittanCheckLogs;
+  out AHead: string): boolean;
 {** The run and the job of the page of a GitHub Actions job,
   https://github.com/o/r/actions/runs/1/job/2; false for another
   address. }
 function GitHubJobOfUrl(const AUrl: string; out ARun, AJob: string): boolean;
-{** Reads the answer to ReviewedQuery: the commit of the viewer's latest
-  review ('' for none) and the head. A review not sent yet is none, and
-  neither is a reply in a thread, which GitHub keeps as a review with no
-  words whose every comment answers another: it says nothing of how much
-  its author has read. }
-function ParseReviewed(const AJson: string; out AReviewed, AHead: string): boolean;
+{** Reads a page of the answer to ReviewedQuery. A review not sent yet is
+  none, and neither is a reply in a thread, which GitHub keeps as a
+  review with no words whose every comment answers another: it says
+  nothing of how much its author has read. ASkip are the ids of those
+  found to be only replies (Unsure). }
+function ParseReviewed(const AJson: string; const ASkip: array of string;
+  out APage: TGittanReviewedPage): boolean;
+{** Reads the answer to ReviewCommentsQuery: whether a comment starts a
+  thread (AStarts), and the cursor its comments go on after, '' at the
+  end. }
+function ParseReviewComments(const AJson: string; out AStarts: boolean;
+  out AAfter: string): boolean;
 
 {** Reads the object gh pr view --json prints. }
 function ParsePullRequest(const AJson: string; out APull: TGittanPullRequest): boolean;
@@ -451,6 +477,30 @@ begin
   Result := RunCli(AExe, ADir, AArgs, TGittanGitHubForge.CliEnv, AOutput, AError);
 end;
 
+{ Splits "host/owner/name" (HostedRepo) into the host and "owner/name";
+  AHost is '' for one without. }
+procedure SplitHosted(const ARepo: string; out AHost, APath: string);
+var
+  p: integer;
+begin
+  AHost := '';
+  APath := ARepo;
+  p := Pos('/', ARepo);
+  if Pos('/', ARepo, p + 1) = 0 then
+    Exit;
+  AHost := Copy(ARepo, 1, p - 1);
+  APath := Copy(ARepo, p + 1, MaxInt);
+end;
+
+{ The arguments of gh api on AHost, gh's own choice for ''. }
+function ApiArgs(const AHost: string; const AArgs: TStringArray): TStringArray;
+begin
+  Result := ['api'];
+  if AHost <> '' then
+    Result := Concat(Result, ['--hostname', AHost]);
+  Result := Concat(Result, AArgs);
+end;
+
 { ---------------------------------------------------------------------------
   Reading JSON
   --------------------------------------------------------------------------- }
@@ -606,6 +656,32 @@ begin
   end;
 end;
 
+{ Which of AChecks, a statusCheckRollup, failed and when, sorted, as gh
+  promises no order. Each attempt has a job, so an address, of its own. }
+function FailedRunsOf(AChecks: TJSONData): string;
+var
+  Runs: TStringList;
+  Check: TJSONObject;
+  i: integer;
+begin
+  Runs := TStringList.Create;
+  try
+    for i := 0 to AChecks.Count - 1 do
+      if AChecks.Items[i].JSONType = jtObject then
+      begin
+        Check := TJSONObject(AChecks.Items[i]);
+        if CheckStateOf(Check) = chkFailed then
+          Runs.Add(CheckNameOf(Check) + #9 + StrOf(Check, 'detailsUrl') +
+            StrOf(Check, 'targetUrl') + #9 + StrOf(Check, 'startedAt') + #9 +
+            StrOf(Check, 'completedAt'));
+      end;
+    Runs.Sort;
+    Result := string.Join(#10, Runs.ToStringArray);
+  finally
+    Runs.Free;
+  end;
+end;
+
 function ReadPull(AObject: TJSONObject; out APull: TGittanPullRequest): boolean;
 var
   Checks, Labels, Reviews, Reviewer, Requests: TJSONData;
@@ -629,9 +705,12 @@ begin
   APull.Author := NestedString(AObject, 'author', 'login');
   Checks := AObject.Find('statusCheckRollup');
   if (Checks <> nil) and (Checks.JSONType = jtArray) then
+  begin
     for i := 0 to Checks.Count - 1 do
       if Checks.Items[i].JSONType = jtObject then
         CountCheck(TJSONObject(Checks.Items[i]), APull);
+    APull.FailedRuns := FailedRunsOf(Checks);
+  end;
   APull.Created := TimeOf(AObject, 'createdAt');
   APull.Updated := TimeOf(AObject, 'updatedAt');
   APull.Additions := IntOf(AObject, 'additions');
@@ -1352,7 +1431,7 @@ type
     FExe: string;
     procedure ReadLog(var ACheck: TGittanCheckLog);
   protected
-    function Ask(out ALogs: TGittanCheckLogs; out AError: string): boolean; override;
+    function Ask(out ALogs: TGittanCheckLogs; out AHead, AError: string): boolean; override;
   public
     constructor Create(const AExe, ARoot, ARepo: string; ANumber: integer);
   end;
@@ -1371,6 +1450,8 @@ type
   TGitHubReviewedJob = class(TGittanReviewedJob)
   private
     FExe: string;
+    function OnlyReplies(const AId, AAfter: string; out AOnly: boolean;
+      out AError: string): boolean;
   protected
     function Ask(out AReviewed, AHead, AError: string): boolean; override;
   public
@@ -2095,13 +2176,15 @@ begin
     ARun := '';
 end;
 
-function ParseFailedChecks(const AJson: string; out ALogs: TGittanCheckLogs): boolean;
+function ParseFailedChecks(const AJson: string; out ALogs: TGittanCheckLogs;
+  out AHead: string): boolean;
 var
   Data, Checks: TJSONData;
   Check: TJSONObject;
   i, n: integer;
 begin
   ALogs := nil;
+  AHead := '';
   Result := False;
   Data := nil;
   try
@@ -2115,6 +2198,7 @@ begin
     if (Checks = nil) or (Checks.JSONType <> jtArray) then
       Exit;
     Result := True;
+    AHead := StrOf(TJSONObject(Data), 'headRefOid');
     for i := 0 to Checks.Count - 1 do
     begin
       if Checks.Items[i].JSONType <> jtObject then
@@ -2136,36 +2220,53 @@ begin
   end;
 end;
 
-function ParseReviewed(const AJson: string; out AReviewed, AHead: string): boolean;
+{ Whether one of ANodes, the comments of a review, starts a thread. }
+function StartsThread(ANodes: TJSONData): boolean;
 var
-  Data, Pull, Nodes: TJSONData;
-  Review: TJSONObject;
-  Login: string;
   i: integer;
-
-  { Words, a verdict or a comment that starts a thread. }
-  function Reviews(AReview: TJSONObject): boolean;
-  var
-    Comments: TJSONData;
-    j: integer;
-  begin
-    if StrOf(AReview, 'state') = 'PENDING' then
-      Exit(False);
-    Result := (StrOf(AReview, 'state') <> 'COMMENTED') or
-      (Trim(StrOf(AReview, 'body')) <> '');
-    if Result then
-      Exit;
-    Comments := Dig(AReview, ['comments', 'nodes']);
-    if (Comments = nil) or (Comments.JSONType <> jtArray) or (Comments.Count = 0) then
-      Exit(True);
-    for j := 0 to Comments.Count - 1 do
-      if NestedString(TJSONObject(Comments.Items[j]), 'replyTo', 'id') = '' then
+begin
+  Result := False;
+  if (ANodes <> nil) and (ANodes.JSONType = jtArray) then
+    for i := 0 to ANodes.Count - 1 do
+      if (ANodes.Items[i].JSONType = jtObject) and
+        (NestedString(TJSONObject(ANodes.Items[i]), 'replyTo', 'id') = '') then
         Exit(True);
+end;
+
+{ The cursor at ACursor of AConnection's pageInfo, '' unless AMore is true
+  there. }
+function PageCursor(AConnection: TJSONData; const AMore, ACursor: string): string;
+var
+  Info: TJSONData;
+begin
+  Result := '';
+  Info := Dig(AConnection, ['pageInfo']);
+  if (Info <> nil) and (Info.JSONType = jtObject) and
+    TJSONObject(Info).Get(AMore, False) then
+    Result := StrOf(TJSONObject(Info), ACursor);
+end;
+
+function ParseReviewed(const AJson: string; const ASkip: array of string;
+  out APage: TGittanReviewedPage): boolean;
+var
+  Data, Pull, Nodes, Comments: TJSONData;
+  Review: TJSONObject;
+  Login, After: string;
+  i: integer;
+  Is_: boolean;
+
+  function Skipped(const AId: string): boolean;
+  var
+    Id: string;
+  begin
+    for Id in ASkip do
+      if (Id <> '') and (Id = AId) then
+        Exit(True);
+    Result := False;
   end;
 
 begin
-  AReviewed := '';
-  AHead := '';
+  APage := Default(TGittanReviewedPage);
   Result := False;
   Data := nil;
   try
@@ -2182,23 +2283,69 @@ begin
     Pull := Dig(Data, ['data', 'repository', 'pullRequest']);
     if (Pull = nil) or (Pull.JSONType <> jtObject) then
       Exit;
-    AHead := StrOf(TJSONObject(Pull), 'headRefOid');
-    Result := (Login <> '') and (AHead <> '');
+    APage.Head := StrOf(TJSONObject(Pull), 'headRefOid');
+    Result := (Login <> '') and (APage.Head <> '');
     Nodes := Dig(Pull, ['reviews', 'nodes']);
     if not Result or (Nodes = nil) or (Nodes.JSONType <> jtArray) then
       Exit;
+    APage.Before := PageCursor(Dig(Pull, ['reviews']), 'hasPreviousPage', 'startCursor');
     for i := Nodes.Count - 1 downto 0 do
     begin
       if Nodes.Items[i].JSONType <> jtObject then
         Continue;
       Review := TJSONObject(Nodes.Items[i]);
-      if SameText(NestedString(Review, 'author', 'login'), Login) and Reviews(Review) then
+      if not SameText(NestedString(Review, 'author', 'login'), Login) or
+        (StrOf(Review, 'state') = 'PENDING') or
+        (NestedString(Review, 'commit', 'oid') = '') or Skipped(StrOf(Review, 'id')) then
+        Continue;
+      { Words, a verdict or a comment that starts a thread. }
+      Is_ := (StrOf(Review, 'state') <> 'COMMENTED') or (Trim(StrOf(Review, 'body')) <> '');
+      if not Is_ then
       begin
-        AReviewed := NestedString(Review, 'commit', 'oid');
-        if AReviewed <> '' then
-          Exit;
+        Comments := Dig(Review, ['comments', 'nodes']);
+        Is_ := (Comments = nil) or (Comments.JSONType <> jtArray) or (Comments.Count = 0) or
+          StartsThread(Comments);
+      end;
+      if Is_ then
+      begin
+        APage.Reviewed := NestedString(Review, 'commit', 'oid');
+        Exit;
+      end;
+      After := PageCursor(Dig(Review, ['comments']), 'hasNextPage', 'endCursor');
+      if (After <> '') and (APage.Unsure = '') then
+      begin
+        APage.Unsure := StrOf(Review, 'id');
+        APage.UnsureOid := NestedString(Review, 'commit', 'oid');
+        APage.UnsureAfter := After;
       end;
     end;
+  finally
+    Data.Free;
+  end;
+end;
+
+function ParseReviewComments(const AJson: string; out AStarts: boolean;
+  out AAfter: string): boolean;
+var
+  Data, Comments: TJSONData;
+begin
+  AStarts := False;
+  AAfter := '';
+  Result := False;
+  Data := nil;
+  try
+    try
+      Data := GetJSON(AJson);
+    except
+      on E: Exception do
+        Exit;
+    end;
+    Comments := Dig(Data, ['data', 'node', 'comments']);
+    Result := (Comments <> nil) and (Comments.JSONType = jtObject);
+    if not Result then
+      Exit;
+    AStarts := StartsThread(Dig(Comments, ['nodes']));
+    AAfter := PageCursor(Comments, 'hasNextPage', 'endCursor');
   finally
     Data.Free;
   end;
@@ -2215,17 +2362,18 @@ end;
   where a newer gh wants to be told that escape sequences are fine. }
 procedure TGitHubChecksJob.ReadLog(var ACheck: TGittanCheckLog);
 var
-  Output, Err, Path: string;
+  Output, Err, Host, Path: string;
   Got: boolean;
 begin
   Got := RunGh(FExe, Root, ['run', 'view', '--repo', Repo, '--job', ACheck.Job,
     '--log-failed'], Output, Err) and (Trim(Output) <> '');
   if not Got and not Terminated then
   begin
-    Path := 'repos/' + Repo + '/actions/jobs/' + ACheck.Job + '/logs';
-    Got := RunGh(FExe, Root, ['api', Path, '--allow-escape-sequences'], Output, Err);
+    SplitHosted(Repo, Host, Path);
+    Path := 'repos/' + Path + '/actions/jobs/' + ACheck.Job + '/logs';
+    Got := RunGh(FExe, Root, ApiArgs(Host, [Path, '--allow-escape-sequences']), Output, Err);
     if not Got and (Pos('unknown flag', Err) > 0) and not Terminated then
-      Got := RunGh(FExe, Root, ['api', Path], Output, Err);
+      Got := RunGh(FExe, Root, ApiArgs(Host, [Path]), Output, Err);
     Got := Got and (Trim(Output) <> '');
   end;
   if Got then
@@ -2238,15 +2386,16 @@ begin
   end;
 end;
 
-function TGitHubChecksJob.Ask(out ALogs: TGittanCheckLogs; out AError: string): boolean;
+function TGitHubChecksJob.Ask(out ALogs: TGittanCheckLogs; out AHead, AError: string): boolean;
 var
   Output: string;
   i, Read: integer;
 begin
   ALogs := nil;
+  AHead := '';
   AError := '';
   Result := RunGh(FExe, Root, ['pr', 'view', IntToStr(Number), '--repo', Repo, '--json',
-    'statusCheckRollup'], Output, AError);
+    'statusCheckRollup,headRefOid'], Output, AError);
   if not Result then
   begin
     AError := Trim(AError);
@@ -2255,7 +2404,7 @@ begin
     Exit;
   end;
   AError := '';
-  Result := ParseFailedChecks(Output, ALogs);
+  Result := ParseFailedChecks(Output, ALogs, AHead);
   if not Result then
     AError := 'Could not read the checks gh listed.';
   Read := 0;
@@ -2305,24 +2454,75 @@ begin
   FExe := AExe;
 end;
 
+{ Whether every comment of the review AId after AAfter answers another. }
+function TGitHubReviewedJob.OnlyReplies(const AId, AAfter: string; out AOnly: boolean;
+  out AError: string): boolean;
+var
+  Host, Path, Output, After: string;
+  Starts: boolean;
+begin
+  AOnly := True;
+  After := AAfter;
+  SplitHosted(Repo, Host, Path);
+  repeat
+    Result := RunGh(FExe, Root, ApiArgs(Host, ['graphql', '-f', 'id=' + AId,
+      '-f', 'after=' + After, '-f', 'query=' + ReviewCommentsQuery]), Output, AError) and
+      ParseReviewComments(Output, Starts, After);
+    if Result then
+      AOnly := not Starts;
+  until not Result or not AOnly or (After = '') or Terminated;
+end;
+
+{ Page by page from the latest review, until one is the user's. }
 function TGitHubReviewedJob.Ask(out AReviewed, AHead, AError: string): boolean;
 var
-  Output: string;
+  Output, Host, Path, Before: string;
+  Args, Skip: TStringArray;
+  Page: TGittanReviewedPage;
+  Only: boolean;
   p: integer;
 begin
   AReviewed := '';
   AHead := '';
-  p := Pos('/', Repo);
-  Result := RunGh(FExe, Root, ['api', 'graphql', '-f', 'owner=' + Copy(Repo, 1, p - 1),
-    '-f', 'name=' + Copy(Repo, p + 1, MaxInt), '-F', 'number=' + IntToStr(Number),
-    '-f', 'query=' + ReviewedQuery], Output, AError);
+  Before := '';
+  SplitHosted(Repo, Host, Path);
+  p := Pos('/', Path);
+  repeat
+    Args := ApiArgs(Host, ['graphql', '-f', 'owner=' + Copy(Path, 1, p - 1),
+      '-f', 'name=' + Copy(Path, p + 1, MaxInt), '-F', 'number=' + IntToStr(Number),
+      '-f', 'query=' + ReviewedQuery]);
+    if Before <> '' then
+      Args := Concat(Args, ['-f', 'before=' + Before]);
+    Skip := nil;
+    Result := RunGh(FExe, Root, Args, Output, AError) and ParseReviewed(Output, Skip, Page);
+    while Result and (Page.Unsure <> '') and not Terminated do
+    begin
+      Result := OnlyReplies(Page.Unsure, Page.UnsureAfter, Only, AError);
+      if not Result then
+        Break;
+      if not Only then
+      begin
+        { It came after the page's Reviewed. }
+        Page.Reviewed := Page.UnsureOid;
+        Break;
+      end;
+      Skip := Concat(Skip, [Page.Unsure]);
+      Result := ParseReviewed(Output, Skip, Page);
+    end;
+    if not Result then
+      Break;
+    if AHead = '' then
+      AHead := Page.Head;
+    AReviewed := Page.Reviewed;
+    { A cursor that stands still would go on for good. }
+    if Page.Before = Before then
+      Break;
+    Before := Page.Before;
+  until (AReviewed <> '') or (Before = '') or Terminated;
   AError := Trim(AError);
   if Result then
-  begin
-    AError := '';
-    Result := ParseReviewed(Output, AReviewed, AHead);
-  end;
-  if not Result and (AError = '') then
+    AError := ''
+  else if AError = '' then
     AError := 'Could not read the reviews gh fetched.';
 end;
 

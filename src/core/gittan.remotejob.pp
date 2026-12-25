@@ -56,7 +56,7 @@ type
       FSubmodulesNotRedone: string;
     FOk, FDiverged, FRejected, FStale, FUnseen, FSubmodules, FNoVerify, FAsk: boolean;
     FHeadRef: string;
-    FReviewed, FSinceRange: string;
+    FReviewed, FSinceRange, FSinceError: string;
     FSince: TGittanPullSince;
     FSinceConflicts: TStringArray;
     FRefs: TStringArray;
@@ -167,11 +167,13 @@ type
     {** The commit of the pull request the user reviewed, for a pull
       request fetch that is to tell what is new since then; set before
       Start, empty for none. It is fetched too, and Since, SinceRange and
-      SinceConflicts are what TGittanRepo.PullSince found (psFailed when
-      the remote no longer has the commit). }
+      SinceConflicts are what TGittanRepo.PullSince found. psFailed with
+      no SinceError: the remote no longer has the commit; with one, git's
+      reason. }
     property Reviewed: string read FReviewed write FReviewed;
     property Since: TGittanPullSince read FSince;
     property SinceRange: string read FSinceRange;
+    property SinceError: string read FSinceError;
     property SinceConflicts: TStringArray read FSinceConflicts;
     {** git's reason, when not Ok. }
     property Error: string read FError;
@@ -523,8 +525,16 @@ begin
               FBranch, FHeadRef);
             if FOk and (FReviewed <> '') and
               Repo.FetchReviewed(FRemote, StrToIntDef(FArg, 0), FReviewed) then
+            begin
               FSince := Repo.PullSince(FRemote + '/' + FBranch, FHeadRef, FReviewed,
                 FSinceRange, FSinceConflicts);
+              if FSince = psFailed then
+              begin
+                FSinceError := Repo.Error;
+                if FSinceError = '' then
+                  FSinceError := 'git could not compare the two commits.';
+              end;
+            end;
           end;
         rkLfsFetch: FOk := Repo.LfsDownload(FArg, FRefs);
         rkLfsPull: FOk := Repo.LfsPull;

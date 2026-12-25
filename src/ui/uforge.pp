@@ -1764,10 +1764,15 @@ end;
 
 procedure TForgeView.StartAction(const APull: TGittanForgePull; AAction: TGittanPullAction);
 var
-  Words: string;
+  Words, Root: string;
 begin
+  { The clone's folder has the images the words may show, and the answer
+    whether those of the web are fetched. }
+  Root := APull.Clone;
+  if (Root <> '') and not DirectoryExists(Root) then
+    Root := '';
   if not ActsNow or not PullActionFits(PullRequestOf(APull), AAction, FLogin) or
-    not AskPullAction(PullRequestOf(APull), AAction, '', Words) then
+    not AskPullAction(PullRequestOf(APull), AAction, Root, Words) then
     Exit;
   FActionJob := FForge.ActionJob(GetUserDir, APull.Repo, APull.Number, AAction, Words);
   if FActionJob = nil then
@@ -1793,7 +1798,7 @@ begin
     the forge's words. }
   if Job.Ok then
   begin
-    PullActionSent(Job.Repo, Job.Number, Job.Action);
+    PullActionSent(Job.Repo, Job.Number, Job.Action, Job.Text);
     FBanner.Add(Format(rsPullActionDone, [PullActionDone(Job.Action), Job.Number]), '',
       bkSuccess, BannerSeconds);
   end

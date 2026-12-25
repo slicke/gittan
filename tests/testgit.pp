@@ -27,6 +27,7 @@ type
     function FindStat(const AStats: TGittanFileStats; const APath: string): TGittanFileStat;
     function Joined(AList: TStrings): string;
     procedure Collect(const AText: string);
+    function GiveUp: boolean;
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -307,6 +308,11 @@ begin
       Exit(AStats[i]);
   Fail('not in the stats: ' + APath);
   Result := Default(TGittanFileStat);
+end;
+
+function TGitRepoTest.GiveUp: boolean;
+begin
+  Result := True;
 end;
 
 function TGitRepoTest.Joined(AList: TStrings): string;
@@ -1591,7 +1597,7 @@ end;
   rebase is all there was. }
 procedure TGitRepoTest.TestPullSince;
 var
-  Main, Reviewed, Amended, Range: string;
+  Main, Reviewed, Amended, Range, Tree: string;
   Conflicts: TStringArray;
 
   function Changed: string;
@@ -1617,7 +1623,7 @@ begin
   Git(['commit', '-q', '--amend', '-m', 'side, amended']);
   Amended := Trim(Git(['rev-parse', 'HEAD']));
   AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts) = psRange);
-  AssertEquals(Reviewed + '..side', Range);
+  AssertEquals('the head by its id, as the ref may move', Reviewed + '..' + Amended, Range);
   AssertEquals('new.txt', Changed);
 
   Git(['checkout', '-q', Main]);
@@ -1632,6 +1638,21 @@ begin
     AssertEquals(0, Length(Conflicts));
     AssertTrue('a rebase alone', FRepo.PullSince(Main, 'side', Amended, Range,
       Conflicts) = psNothing);
+    FRepo.Cancel := @GiveUp;
+    AssertTrue('given up', FRepo.PullSince(Main, 'side', Reviewed, Range,
+      Conflicts) = psFailed);
+    AssertEquals('', Range);
+    FRepo.Cancel := nil;
+
+    { git that fails is not a git too old: a tree of the commit is gone. }
+    Tree := Trim(Git(['rev-parse', Reviewed + '^{tree}']));
+    Tree := FDir + PathDelim + '.git' + PathDelim + 'objects' + PathDelim +
+      Copy(Tree, 1, 2) + PathDelim + Copy(Tree, 3, MaxInt);
+    AssertTrue(RenameFile(Tree, Tree + '.away'));
+    AssertTrue('git failed', FRepo.PullSince(Main, 'side', Reviewed, Range,
+      Conflicts) = psFailed);
+    AssertTrue('and says why', FRepo.Error <> '');
+    AssertTrue(RenameFile(Tree + '.away', Tree));
 
     { The base wrote the same file: its conflict is told. }
     Git(['checkout', '-q', Main]);

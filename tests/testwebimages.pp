@@ -36,6 +36,9 @@ begin
   AssertFalse('an IPv4 address', MayFetchImage('https://192.168.1.1/a.png'));
   AssertFalse('an IPv4 address in hex', MayFetchImage('https://127.0.0.0x1/a.png'));
   AssertFalse('an IPv6 address', MayFetchImage('https://[::1]/a.png'));
+  AssertFalse('an address before a fragment',
+    MayFetchImage('https://127.0.0.1#.example.com/a.png'));
+  AssertFalse('a dot of another script', MayFetchImage('https://a.local。/a.png'));
   AssertFalse('a user before the host', MayFetchImage('https://example.com@localhost/a.png'));
 end;
 

@@ -74,6 +74,9 @@ type
       neutral), failed (or were cancelled, timed out, or need action)
       and are still running or queued. }
     ChecksPassed, ChecksFailed, ChecksPending: integer;
+    { Which runs of its checks failed, in a text that is another once one
+      has run again, whatever came of it; '' when none failed. }
+    FailedRuns: string;
     { When it was opened and last changed, in UTC (0 when the forge gave
       none), what it changes, and the names of its labels joined with
       ", ". }
@@ -584,8 +587,9 @@ type
   end;
 
   {** Reads the failing checks of pull request Number of Repo
-    ("owner/name") with their logs, in a thread since it goes to the
-    network. Logs holds them, a check whose log could not be read with
+    ("owner/name", or "host/owner/name" as HostedRepo gives it) with
+    their logs, in a thread since it goes to the network. Head is the
+    commit they ran on. Logs holds them, a check whose log could not be read with
     the reason in its own Error; Error says why the checks themselves
     could not. A forge fills in Ask. }
   TGittanChecksJob = class(TGittanJob)
@@ -593,10 +597,13 @@ type
     FRoot, FRepo: string;
     FNumber: integer;
     FLogs: TGittanCheckLogs;
+    FHead: string;
   protected
-    {** The failing checks; false with the reason in AError. It gives up
-      early once the job is Terminated. }
-    function Ask(out ALogs: TGittanCheckLogs; out AError: string): boolean; virtual; abstract;
+    {** The failing checks and the commit at the head they are of; false
+      with the reason in AError. It gives up early once the job is
+      Terminated. }
+    function Ask(out ALogs: TGittanCheckLogs; out AHead, AError: string): boolean;
+      virtual; abstract;
     procedure Execute; override;
     property Root: string read FRoot;
   public
@@ -604,11 +611,12 @@ type
     property Repo: string read FRepo;
     property Number: integer read FNumber;
     property Logs: TGittanCheckLogs read FLogs;
+    property Head: string read FHead;
     property Error: string read FError;
   end;
 
-  {** Has the forge run the failed jobs of Runs (CheckRuns) of Repo
-    again, in a thread since it goes to the network. Ok says whether it
+  {** Has the forge run the failed jobs of Runs (CheckRuns) of Repo (as
+    TGittanChecksJob has it) again, in a thread since it goes to the network. Ok says whether it
     took every one, Error the forge's or its tool's words when it did
     not. A forge fills in Ask. }
   TGittanRerunJob = class(TGittanJob)
@@ -630,7 +638,7 @@ type
   end;
 
   {** Asks the forge, in a thread since it goes to the network, which
-    commit pull request Number of Repo ("owner/name") was at when the
+    commit pull request Number of Repo (as TGittanChecksJob has it) was at when the
     user last reviewed it: Reviewed, '' when they have not, and Head,
     where it is now. Error says why it could not be told. A forge fills
     in Ask. }
@@ -780,19 +788,19 @@ type
       does not. }
     class function HasCheckLogs: boolean; virtual;
     {** A job for the failing checks of pull request ANumber of ARepo
-      ("owner/name"), see TGittanChecksJob; ARoot is a folder to run in.
+      ("owner/name", with the host in front as HostedRepo gives it), see TGittanChecksJob; ARoot is a folder to run in.
       Not started; nil from a forge without (the base). }
     function ChecksJob(const ARoot, ARepo: string; ANumber: integer): TGittanChecksJob;
       virtual;
-    {** A job that runs the failed jobs of ARuns again, see
-      TGittanRerunJob. Not started; nil from a forge without. }
+    {** A job that runs the failed jobs of ARuns again, ARepo as in
+      ChecksJob, see TGittanRerunJob. Not started; nil from a forge without. }
     function RerunJob(const ARoot, ARepo: string; const ARuns: TStringArray): TGittanRerunJob;
       virtual;
     {** Whether the forge knows the commit a review was made of
       (ReviewedJob gives a job); the base does not. }
     class function KnowsReviewed: boolean; virtual;
     {** A job for the commit the user last reviewed of pull request
-      ANumber of ARepo, see TGittanReviewedJob. Not started; nil from a
+      ANumber of ARepo (as in ChecksJob), see TGittanReviewedJob. Not started; nil from a
       forge that does not know (the base). }
     function ReviewedJob(const ARoot, ARepo: string; ANumber: integer): TGittanReviewedJob;
       virtual;
@@ -939,6 +947,10 @@ function RemoteHost(const AUrl: string): string;
   git@github.com:o/r and ssh://git@github.com:22/o/r/; empty where
   RemoteHost is. }
 function RemoteRepoPath(const AUrl: string): string;
+{** ARepo ("owner/name") with the host of AUrl, an address on its forge,
+  in front: "ghe.example.org/owner/name", so a tool logged in to several
+  hosts asks the right one; ARepo alone when AUrl names no host. }
+function HostedRepo(const ARepo, AUrl: string): string;
 
 implementation
 
@@ -1374,6 +1386,15 @@ begin
   if Colon > 0 then
     S := Copy(S, 1, Colon - 1);
   Result := LowerCase(S);
+end;
+
+function HostedRepo(const ARepo, AUrl: string): string;
+begin
+  Result := RemoteHost(AUrl);
+  if (Result = '') or (ARepo = '') then
+    Result := ARepo
+  else
+    Result := Result + '/' + ARepo;
 end;
 
 function RemoteRepoPath(const AUrl: string): string;
@@ -2497,7 +2518,7 @@ end;
 
 procedure TGittanChecksJob.Execute;
 begin
-  Ask(FLogs, FError);
+  Ask(FLogs, FHead, FError);
   Done;
 end;
 

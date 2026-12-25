@@ -689,35 +689,39 @@ type
     FNewPullItem, FNewPullPopItem: TMenuItem;
     FPullAfterPush, FPushedBranch: string;
     { The job opening a pull request on the forge; what was written for
-      the one of FKeptPullKey (the root and the branch) until it is
-      open, so neither a refusal nor Cancel loses it; the branch Try
-      Again asks for, and the address of the one opened last. }
+      each until it is open, so neither a refusal nor Cancel loses it, by
+      the root and the branch (KeptPullOf); the repository the job is of
+      and the branch, which Try Again asks for, and the address of the
+      one opened last. }
     FNewPullJob: TGittanNewPullJob;
-    FKeptPull: TGittanNewPull;
-    FKeptPullKey, FNewPullBranch, FNewPullUrl: string;
+    FKeptPulls: array of record
+      Key: string;
+      Pull: TGittanNewPull;
+    end;
+    FNewPullRoot, FNewPullBranch, FNewPullUrl: string;
     FPullRange: string;
     { FPullRange holds what the pull request gained since the user's
       review of it (umain.pulls.inc): the job that asks the forge for the
-      commit reviewed, unasked for when FReviewedQuiet; the pull request
-      it, or the comparison, is of; the commit the fetch is to compare
-      with ('' for the whole pull request) and the one the banner
-      offers. }
+      commit reviewed, unasked for when FReviewedQuiet, the pull request
+      it is of and what was compared with as it was asked (CompareKey);
+      the pull request fetched last, which the comparison is of; and the
+      commit the banner offers. }
     FPullSince: boolean;
     FReviewedJob: TGittanReviewedJob;
     FReviewedQuiet: boolean;
-    FComparedPull: TGittanPullRequest;
-    FSinceOid, FSinceOffer: string;
+    FReviewedPull, FComparedPull: TGittanPullRequest;
+    FReviewedBase, FSinceOffer: string;
     { The Checks view of the panel (umain.checks.inc), the pull request
       whose checks it shows (FChecksOwn: the current branch's, whichever
       that is), what they were read for (ChecksKey), the number of the
-      one whose logs it holds, the jobs, and the files the names in a
+      one whose logs it holds and the commit those are of, the jobs, and the files the names in a
       log were found to stand for ('' for none), two lists side by
       side. }
     FChecksView: TGittanChecksView;
     FChecksItem: TMenuItem;
     FChecksPull: TGittanPullRequest;
     FChecksOwn: boolean;
-    FChecksKey: string;
+    FChecksKey, FChecksHead: string;
     FChecksShown, FRerunNumber: integer;
     FChecksJob: TGittanChecksJob;
     FRerunJob: TGittanRerunJob;
@@ -1370,6 +1374,9 @@ type
     FBanner: TGittanBanner;
     { What a failure notice's first button runs again. }
     FRetryKind: TGittanRemoteKind;
+    { For rkFetchPull, the pull request and the commit reviewed. }
+    FRetryPull: TGittanPullRequest;
+    FRetryReviewed: string;
     FRetryMode: TGittanPullMode;
     FRetryArg, FRetryRemote: string;
     { A clone's folder and submodules, for Clone Again; a submodule's
@@ -1406,8 +1413,8 @@ type
       FRemoteJob so the rest of the form is never busy for it, the timer
       that looks once a minute whether one is due, and what StartRemote
       was asked meanwhile, run once it is done (FPendingRemote; for a
-      pull request's fetch, rkFetchPull, its number in FPendingArg and
-      its base in FPendingBranch; for a push or a pull, the checkout it
+      pull request's fetch, rkFetchPull, that one in FPendingPull and the
+      commit reviewed in FPendingReviewed; for a push or a pull, the checkout it
       was asked on in FPendingHead, as CheckoutId gives it). }
     FAutoFetchJob: TGittanRemoteJob;
     { Where the repository stands with Git LFS: the job reading it, the
@@ -1454,7 +1461,8 @@ type
     FAutoFetchFails: integer;
     FPendingKind: TGittanRemoteKind;
     FPendingMode: TGittanPullMode;
-    FPendingArg, FPendingRemoteName, FPendingBranch, FPendingHead: string;
+    FPendingArg, FPendingRemoteName, FPendingReviewed, FPendingHead: string;
+    FPendingPull: TGittanPullRequest;
     FPendingNoVerify: boolean;
     FPendingSubmodules: string;
     { The checkout (CheckoutId) the push or pull a banner offers after a
@@ -1811,7 +1819,7 @@ type
     procedure OpenNewPull(const ABranch: string);
     procedure OpenPushedPull(Data: PtrInt);
     procedure AskNewPull(const ABranch, ARemoteBranch, AHeadRepo: string);
-    procedure FillNewPull(var ANew: TGittanNewPull; const ABranch: string; ABases: TStrings);
+    function FillNewPull(var ANew: TGittanNewPull; const ABranch: string; ABases: TStrings): boolean;
     function PullTemplateAt(const ACommit: string): string;
     procedure StartNewPull(const ANew: TGittanNewPull; const ABranch: string);
     procedure NewPullDone(Sender: TObject);
@@ -1834,7 +1842,9 @@ type
     procedure AskReviewed(const APull: TGittanPullRequest; AQuiet: boolean);
     procedure OfferSince;
     procedure ReviewedJobDone(Sender: TObject);
-    procedure StartSince(const AReviewed: string);
+    function CompareKey: string;
+    function KeptPullOf(const AKey: string): integer;
+    procedure DropKeptPull(const AKey: string);
     procedure SinceOfferClick(Sender: TObject);
     procedure AbandonReviewedJob;
     function HasChecks: boolean;
@@ -2574,7 +2584,7 @@ type
     procedure MenuNewerCommitClick(Sender: TObject);
     procedure PullChipClick(const AScreenRect: TRect);
     procedure PullPopupPick(Sender: TObject; AIndex: integer);
-    procedure StartPullFetch(ANumber: integer; const ARemote, ABaseRef: string);
+    procedure StartPullFetch(const APull: TGittanPullRequest; const AReviewed: string);
     procedure PullFetchDone(AJob: TGittanRemoteJob);
     procedure SwitchBranch(const ABranch: string; ADetach: boolean = False;
       const ATrack: string = '');
@@ -3298,15 +3308,18 @@ type
 {** Asks what AAction on APull needs before it runs: the words of a
   review (a request for changes and a comment must have some, an
   approval may), or whether to merge it, naming the method and the
-  base branch. ARoot is the repository's folder, '' without one. False
+  base branch. ARoot is the repository's folder, '' without one, which
+  has no answer about the images of the web, so none are fetched. False
   when the user backed out. The last words written are kept, for the
   same action on the same pull request, until PullActionSent. }
 function AskPullAction(const APull: TGittanPullRequest; AAction: TGittanPullAction;
   const ARoot: string; out AWords: string): boolean;
 
-{** AAction went through on pull request ANumber of ARepo: the words
-  AskPullAction kept for it are forgotten. }
-procedure PullActionSent(const ARepo: string; ANumber: integer; AAction: TGittanPullAction);
+{** AAction went through on pull request ANumber of ARepo with AWords:
+  what AskPullAction kept for it is forgotten, unless other words were
+  written meanwhile, in another tab or the forge view. }
+procedure PullActionSent(const ARepo: string; ANumber: integer; AAction: TGittanPullAction;
+  const AWords: string);
 
 const
   {** The tags of a pull request card's menu (FillPullCardMenu): compare
@@ -4838,6 +4851,7 @@ resourcestring
   rsSinceNothing = 'Nothing new in #%d since your review';
   rsSinceNothingDetail = 'Its commits are others, but what they change is the same.';
   rsSinceGone = 'The commit you reviewed is no longer on %s';
+  rsSinceFailed = 'Could not tell what is new since your review';
   rsSinceGoneDetail = 'The whole pull request is shown.';
   rsSinceWithBase = 'What came from the base branch is shown too';
   rsSinceWithBaseDetail = 'Leaving it out needs git 2.38 or later.';
@@ -5139,9 +5153,11 @@ const
   MaxMatches = 10000;
 
 var
-  { The words of a review not sent, and what they were for
+  { The words of each review not sent, and what they were for
     (PullWordsKey). }
-  KeptWords, KeptWordsKey: string;
+  KeptWords: array of record
+    Key, Words: string;
+  end;
 
 function PullWordsKey(const ARepo: string; ANumber: integer;
   AAction: TGittanPullAction): string;
@@ -5149,12 +5165,44 @@ begin
   Result := Format('%s#%d#%d', [ARepo, ANumber, Ord(AAction)]);
 end;
 
-procedure PullActionSent(const ARepo: string; ANumber: integer; AAction: TGittanPullAction);
+function KeptWordsOf(const AKey: string): string;
+var
+  i: integer;
 begin
-  if KeptWordsKey <> PullWordsKey(ARepo, ANumber, AAction) then
+  Result := '';
+  for i := 0 to High(KeptWords) do
+    if KeptWords[i].Key = AKey then
+      Exit(KeptWords[i].Words);
+end;
+
+{ Keeps AWords for AKey, or nothing for ''. }
+procedure KeepWords(const AKey, AWords: string);
+var
+  i: integer;
+begin
+  i := 0;
+  while (i < Length(KeptWords)) and (KeptWords[i].Key <> AKey) do
+    Inc(i);
+  if AWords = '' then
+  begin
+    if i < Length(KeptWords) then
+      Delete(KeptWords, i, 1);
     Exit;
-  KeptWords := '';
-  KeptWordsKey := '';
+  end;
+  if i = Length(KeptWords) then
+    SetLength(KeptWords, i + 1);
+  KeptWords[i].Key := AKey;
+  KeptWords[i].Words := AWords;
+end;
+
+procedure PullActionSent(const ARepo: string; ANumber: integer; AAction: TGittanPullAction;
+  const AWords: string);
+var
+  Key: string;
+begin
+  Key := PullWordsKey(ARepo, ANumber, AAction);
+  if KeptWordsOf(Key) = AWords then
+    KeepWords(Key, '');
 end;
 
 function AskPullAction(const APull: TGittanPullRequest; AAction: TGittanPullAction;
@@ -5187,15 +5235,11 @@ begin
       end;
     end;
     Key := PullWordsKey(APull.Repo, APull.Number, AAction);
-    if Key = KeptWordsKey then
-      AWords := KeptWords;
+    AWords := KeptWordsOf(Key);
     Result := EditReview(Title, Prompt, Button, ARoot,
-      App.Settings.WebContentOf(ARoot) <> waDenied, AAction = plApprove, AWords);
-    if (AWords <> '') or (Key = KeptWordsKey) then
-    begin
-      KeptWords := AWords;
-      KeptWordsKey := Key;
-    end;
+      (ARoot <> '') and (App.Settings.WebContentOf(ARoot) <> waDenied),
+      AAction = plApprove, AWords);
+    KeepWords(Key, AWords);
     Exit;
   end
   else if PullActionMerges(AAction) then
@@ -8949,7 +8993,8 @@ begin
   UpdateDiscardItems;
   FPullRange := '';
   FPullSince := False;
-  FSinceOid := '';
+  { Try Again would ask of the one opened now. }
+  FBanner.CloseAction(@NewPullRetryClick);
   AbandonReviewedJob;
   ForgetChecks;
   KeepPullSubPending;

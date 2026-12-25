@@ -651,7 +651,16 @@ end;
 procedure TGitHubTest.TestFailedChecks;
 var
   Logs: TGittanCheckLogs;
-  RunId, Job: string;
+  RunId, Job, Head, Before: string;
+  Pull: TGittanPullRequest;
+
+  function PullOf(const AJob, ADone: string): string;
+  begin
+    Result := '{"number":1,"statusCheckRollup":[{"__typename":"CheckRun","name":"Build",' +
+      '"status":"COMPLETED","conclusion":"FAILURE","completedAt":"' + ADone +
+      '","detailsUrl":"https://github.com/o/r/actions/runs/1/job/' + AJob + '"}]}';
+  end;
+
 begin
   AssertTrue(ParseFailedChecks('{"statusCheckRollup":[' +
     '{"__typename":"CheckRun","name":"Lint","status":"COMPLETED","conclusion":"SUCCESS",' +
@@ -660,7 +669,7 @@ begin
     '"detailsUrl":"https://github.com/o/r/actions/runs/1/job/3"},' +
     '{"__typename":"CheckRun","name":"Slow","status":"IN_PROGRESS","conclusion":""},' +
     '{"__typename":"StatusContext","context":"ci/other","state":"ERROR",' +
-    '"targetUrl":"https://ci.example.org/9"}]}', Logs));
+    '"targetUrl":"https://ci.example.org/9"}]}', Logs, Head));
   AssertEquals(2, Length(Logs));
   AssertEquals('Build', Logs[0].Name);
   AssertEquals('1', Logs[0].Run);
@@ -668,20 +677,32 @@ begin
   AssertEquals('ci/other', Logs[1].Name);
   AssertEquals('https://ci.example.org/9', Logs[1].Url);
   AssertEquals('', Logs[1].Run);
-  AssertTrue(ParseFailedChecks('{"statusCheckRollup":[]}', Logs));
+  AssertEquals('', Head);
+  AssertTrue(ParseFailedChecks('{"headRefOid":"abc","statusCheckRollup":[]}', Logs, Head));
+  AssertEquals('abc', Head);
   AssertEquals(0, Length(Logs));
-  AssertFalse(ParseFailedChecks('{"statusCheckRollup":null}', Logs));
-  AssertFalse(ParseFailedChecks('gh: no', Logs));
+  AssertFalse(ParseFailedChecks('{"statusCheckRollup":null}', Logs, Head));
+  AssertFalse(ParseFailedChecks('gh: no', Logs, Head));
   AssertTrue(GitHubJobOfUrl('https://ghe.example.org/o/r/actions/runs/12/job/34?pr=5', RunId, Job));
   AssertEquals('12', RunId);
   AssertEquals('34', Job);
   AssertFalse(GitHubJobOfUrl('https://github.com/o/r/actions/runs/12', RunId, Job));
   AssertEquals('', RunId);
+  { A check that ran again and failed again is another failure. }
+  AssertTrue(ParsePullRequest(PullOf('3', '2026-12-25T01:00:00Z'), Pull));
+  Before := Pull.FailedRuns;
+  AssertTrue(Before <> '');
+  AssertTrue(ParsePullRequest(PullOf('3', '2026-12-25T01:00:00Z'), Pull));
+  AssertEquals('the same', Before, Pull.FailedRuns);
+  AssertTrue(ParsePullRequest(PullOf('4', '2026-12-25T01:09:00Z'), Pull));
+  AssertTrue('another attempt', Before <> Pull.FailedRuns);
 end;
 
 procedure TGitHubTest.TestReviewed;
 var
-  Reviewed, Head: string;
+  Page: TGittanReviewedPage;
+  Many, After: string;
+  Starts: boolean;
 
   function Answer(const AReviews: string): string;
   begin
@@ -702,14 +723,41 @@ begin
     { A reply in a thread, a review not sent and another's. }
     Review('me', 'COMMENTED', '', 'ccc', '{"id":"X"}') + ',' +
     Review('me', 'PENDING', 'soon', 'ccc', 'null') + ',' +
-    Review('other', 'APPROVED', '', 'ccc', 'null')), Reviewed, Head));
-  AssertEquals('bbb', Reviewed);
-  AssertEquals('ccc', Head);
-  AssertTrue(ParseReviewed(Answer(''), Reviewed, Head));
-  AssertEquals('', Reviewed);
+    Review('other', 'APPROVED', '', 'ccc', 'null')), [], Page));
+  AssertEquals('bbb', Page.Reviewed);
+  AssertEquals('ccc', Page.Head);
+  AssertTrue(ParseReviewed(Answer(''), [], Page));
+  AssertEquals('', Page.Reviewed);
   AssertFalse(ParseReviewed('{"data":{"viewer":{"login":"me"},"repository":null}}',
-    Reviewed, Head));
-  AssertFalse(ParseReviewed('no', Reviewed, Head));
+    [], Page));
+  AssertFalse(ParseReviewed('no', [], Page));
+
+  { A page before this one, and a review of more replies than it has. }
+  Many := '{"data":{"viewer":{"login":"me"},"repository":{"pullRequest":{' +
+    '"headRefOid":"ccc","reviews":{"pageInfo":{"hasPreviousPage":true,"startCursor":"P1"},' +
+    '"nodes":[' + Review('me', 'APPROVED', '', 'aaa', 'null') + ',{"id":"R9",' +
+    '"state":"COMMENTED","body":"","author":{"login":"me"},"commit":{"oid":"bbb"},' +
+    '"comments":{"pageInfo":{"hasNextPage":true,"endCursor":"C20"},' +
+    '"nodes":[{"replyTo":{"id":"X"}}]}}]}}}}}';
+  AssertTrue(ParseReviewed(Many, [], Page));
+  AssertEquals('P1', Page.Before);
+  AssertEquals('R9', Page.Unsure);
+  AssertEquals('bbb', Page.UnsureOid);
+  AssertEquals('C20', Page.UnsureAfter);
+  AssertTrue(ParseReviewed(Many, ['R9'], Page));
+  AssertEquals('', Page.Unsure);
+  AssertEquals('the one before it', 'aaa', Page.Reviewed);
+  AssertTrue(ParseReviewComments('{"data":{"node":{"comments":{"pageInfo":' +
+    '{"hasNextPage":true,"endCursor":"C120"},"nodes":[{"replyTo":{"id":"X"}}]}}}}',
+    Starts, After));
+  AssertFalse(Starts);
+  AssertEquals('C120', After);
+  AssertTrue(ParseReviewComments('{"data":{"node":{"comments":{"pageInfo":' +
+    '{"hasNextPage":false,"endCursor":"C121"},"nodes":[{"replyTo":null}]}}}}',
+    Starts, After));
+  AssertTrue(Starts);
+  AssertEquals('', After);
+  AssertFalse(ParseReviewComments('{"data":{"node":null}}', Starts, After));
 end;
 
 procedure TGitHubTest.TestReviewedBy;

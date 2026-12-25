@@ -399,11 +399,17 @@ type
     function IndexPath: string;
     function IndexTarget(out ATarget: string): boolean;
     function CopyIndex(const ATarget: string): boolean;
-    function CommitTree(const ATree, AParent, AMessage: string; out AId: string): boolean;
+    { RunGit that Cancel ends. }
+    function RunAsked(const AArgs: array of string; out AOutput: string): boolean;
+    { ACancellable: Cancel ends it. }
+    function CommitTree(const ATree, AParent, AMessage: string; out AId: string;
+      ACancellable: boolean = False): boolean;
     { Merges ATheirs into AOurs in memory: how many files conflict, their
-      paths in APaths and the merged tree in ATree; -1 when git cannot. }
+      paths in APaths and the merged tree in ATree; -1 when git cannot,
+      with its reason in AError, none for a git too old. ACancel ends it. }
     function MergeTree(const AOurs, ATheirs: string; out ATree: string;
-      out APaths: TStringArray): integer;
+      out APaths: TStringArray; out AError: string;
+      ACancel: TGittanCancelEvent = nil): integer;
     function WholeTreeActive: boolean;
     function RebaseFilesFolder: string;
     procedure CleanRebaseFiles;
@@ -1159,7 +1165,10 @@ type
       first merged in memory with the base the head stands on
       (`merge-tree --write-tree`), and that is what the head is compared
       with; the files where the two did not fit are in AConflicts, with
-      the conflict's markers on the old side. }
+      the conflict's markers on the old side. ARange names both commits
+      by their ids, so it stands when AHead, a ref, moves. Cancel ends
+      it, as it does a fetch; psFailed then, and when git failed, with
+      its reason in Error. }
     function PullSince(const ABaseRef, AHead, AReviewed: string; out ARange: string;
       out AConflicts: TStringArray): TGittanPullSince;
     {** Records the work tree as it is now, untracked files included, in
@@ -3714,6 +3723,15 @@ begin
     FError := Err;
 end;
 
+function TGittanRepo.RunAsked(const AArgs: array of string; out AOutput: string): boolean;
+var
+  Err: string;
+begin
+  Result := RunGitEnv(FRoot, AArgs, [], AOutput, Err, '', nil, FCancel);
+  if not Result then
+    FError := Err;
+end;
+
 function GitVersionOf(const AExe: string; out AVersion: string;
   out AMajor, AMinor: integer): boolean;
 var
@@ -4306,7 +4324,7 @@ end;
   commit-tree signs only with -S, whatever commit.gpgSign says. AParent
   may be empty. }
 function TGittanRepo.CommitTree(const ATree, AParent, AMessage: string;
-  out AId: string): boolean;
+  out AId: string; ACancellable: boolean): boolean;
 var
   Args: array of string;
 begin
@@ -4314,7 +4332,10 @@ begin
     ATree, '-m', AMessage];
   if AParent <> '' then
     Args := Concat(Args, ['-p', AParent]);
-  Result := RunGit(FRoot, Args, AId);
+  if ACancellable then
+    Result := RunAsked(Args, AId)
+  else
+    Result := RunGit(FRoot, Args, AId);
   AId := Trim(AId);
 end;
 
@@ -4820,31 +4841,49 @@ end;
 function TGittanRepo.PullSince(const ABaseRef, AHead, AReviewed: string;
   out ARange: string; out AConflicts: TStringArray): TGittanPullSince;
 var
-  Output, OldFork, NewFork, Tree, Replayed: string;
+  Output, Err, Head, OldFork, NewFork, Tree, Replayed: string;
+  Status: integer;
 begin
   ARange := '';
   AConflicts := nil;
+  FError := '';
   Result := psFailed;
-  if (FRoot = '') or not HasCommit(AHead) or not HasCommit(AReviewed) then
+  { The ref may move while this runs, or later: another Gittan fetches
+    the same pull request. }
+  if (FRoot = '') or (AHead = '') or not HasCommit(AReviewed) or
+    not RunAsked(['rev-parse', '--verify', '-q', AHead + '^{commit}'], Head) then
     Exit;
+  Head := Trim(Head);
   Replayed := AReviewed;
-  if not RunGit(FRoot, ['merge-base', ABaseRef, AReviewed], OldFork) or
-    not RunGit(FRoot, ['merge-base', ABaseRef, AHead], NewFork) then
+  if not RunAsked(['merge-base', ABaseRef, AReviewed], OldFork) or
+    not RunAsked(['merge-base', ABaseRef, Head], NewFork) then
     Exit;
   OldFork := Trim(OldFork);
   NewFork := Trim(NewFork);
   Result := psRange;
   if OldFork <> NewFork then
   begin
-    if MergeTree(NewFork, AReviewed, Tree, AConflicts) < 0 then
+    if not GitHasMergeTree then
       { git before 2.38: what the base brought shows among the rest. }
       Result := psWithBase
-    else if not CommitTree(Tree, NewFork, 'Pull request as reviewed', Replayed) then
+    else if MergeTree(NewFork, AReviewed, Tree, AConflicts, Err, FCancel) < 0 then
+    begin
+      FError := Err;
+      Exit(psFailed);
+    end
+    else if not CommitTree(Tree, NewFork, 'Pull request as reviewed', Replayed, True) then
       Exit(psFailed);
   end;
-  if RunGit(FRoot, ['diff', '--quiet', Replayed, AHead, '--'], Output) then
+  { 1 for a difference; anything else is git's failure. }
+  if not RunGitStatus(FRoot, ['diff', '--quiet', Replayed, Head, '--'], [], Output, Err,
+    '', nil, FCancel, '', Status) or not (LogStatus(True, Status) in [0, 1]) then
+  begin
+    FError := Trim(Err);
+    Exit(psFailed);
+  end;
+  if Status = 0 then
     Exit(psNothing);
-  ARange := Replayed + '..' + AHead;
+  ARange := Replayed + '..' + Head;
 end;
 
 function TGittanRepo.TakeSnapshot(out AId: string): boolean;
@@ -13098,7 +13137,7 @@ end;
   messages). A real failure starts with git's message, never with an id
   and a NUL. }
 function TGittanRepo.MergeTree(const AOurs, ATheirs: string; out ATree: string;
-  out APaths: TStringArray): integer;
+  out APaths: TStringArray; out AError: string; ACancel: TGittanCancelEvent): integer;
 var
   Output, Err: string;
   Fields: TStringArray;
@@ -13106,20 +13145,23 @@ var
 begin
   APaths := nil;
   ATree := '';
+  AError := '';
   if (FRoot = '') or (AOurs = '') or (ATheirs = '') or not GitHasMergeTree then
     Exit(-1);
-  if RunGitIn(FRoot, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z',
-    AOurs, ATheirs], Output, Err) then
+  if RunGitEnv(FRoot, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z',
+    AOurs, ATheirs], [], Output, Err, '', nil, ACancel) then
   begin
     ATree := Trim(Output.Split([#0])[0]);
     Exit(0);
   end;
   Fields := Err.Split([#0]);
+  AError := Trim(Err);
   if (Length(Fields) < 2) or not (Length(Fields[0]) in [40, 64]) then
     Exit(-1);
   for i := 1 to Length(Fields[0]) do
     if not (Fields[0][i] in ['0'..'9', 'a'..'f']) then
       Exit(-1);
+  AError := '';
   { Each entry ends with a NUL, so what follows the last one is not a
     path: nothing, or a line break and what git wrote on stderr, which
     RunGitEnv joins to the output of a failed call. }
@@ -13138,9 +13180,9 @@ end;
 function TGittanRepo.MergeConflicts(const ARef: string; out APaths: TStringArray;
   const AHead: string): integer;
 var
-  Tree: string;
+  Tree, Err: string;
 begin
-  Result := MergeTree(AHead, ARef, Tree, APaths);
+  Result := MergeTree(AHead, ARef, Tree, APaths, Err);
 end;
 
 function TGittanRepo.NotOnRemotes: integer;

@@ -254,7 +254,7 @@ end;
   Show Changes Since My Review compares a pull request with what it was
   when the user last reviewed it. The forge says which commit that was
   (TGittanReviewedJob, from its ReviewedJob); the fetch of the pull
-  request then fetches it too (FSinceOid, the remote job's Reviewed) and
+  request then fetches it too (the remote job's Reviewed) and
   finds what is new since, without what a rebase or a merge brought from
   the base branch (TGittanRepo.PullSince), and PullFetchDone compares
   with that: FPullRange, with FPullSince set. A pull request compared as
@@ -272,13 +272,21 @@ end;
 procedure TRepoFrame.AskReviewed(const APull: TGittanPullRequest; AQuiet: boolean);
 begin
   AbandonReviewedJob;
-  FComparedPull := APull;
+  FReviewedPull := APull;
   FReviewedQuiet := AQuiet;
-  FReviewedJob := FForge.ReviewedJob(FRepo.Root, APull.Repo, APull.Number);
+  FReviewedBase := CompareKey;
+  FReviewedJob := FForge.ReviewedJob(FRepo.Root, HostedRepo(APull.Repo, APull.Url),
+    APull.Number);
   if FReviewedJob = nil then
     Exit;
   FReviewedJob.OnDone := @ReviewedJobDone;
   FReviewedJob.Start;
+end;
+
+{ What is compared with now. }
+function TRepoFrame.CompareKey: string;
+begin
+  Result := FRepo.Base + #0 + BoolToStr(FRepo.WholeTree, '1', '0');
 end;
 
 procedure TRepoFrame.OfferSince;
@@ -310,6 +318,9 @@ begin
     Exit;
   end;
   FStatus.ShowMessage('', stNormal, 0);
+  { Something else was picked to compare with meanwhile. }
+  if FReviewedBase <> CompareKey then
+    Exit;
   if Job.Error <> '' then
     BannerError(Format(rsPullActionFailed, [ForgeName]), Job.Error)
   else if Job.Reviewed = '' then
@@ -317,14 +328,7 @@ begin
   else if Job.Reviewed = Job.Head then
     BannerInfo(Format(rsSinceNothing, [Job.Number]))
   else
-    StartSince(Job.Reviewed);
-end;
-
-procedure TRepoFrame.StartSince(const AReviewed: string);
-begin
-  FSinceOid := AReviewed;
-  StartPullFetch(FComparedPull.Number, FRepo.RemoteFor(FComparedPull.Repo),
-    FComparedPull.BaseRef);
+    StartPullFetch(FReviewedPull, Job.Reviewed);
 end;
 
 { The banner may still stand when another pull request is compared. }
@@ -332,7 +336,7 @@ procedure TRepoFrame.SinceOfferClick(Sender: TObject);
 begin
   if (FSinceOffer <> '') and (FRepo.Base = FPullRange) and FRepo.IsRange and
     (FComparedPull.Number = FPullNumber) then
-    StartSince(FSinceOffer);
+    StartPullFetch(FComparedPull, FSinceOffer);
 end;
 
 procedure TRepoFrame.AbandonReviewedJob;
@@ -390,7 +394,7 @@ begin
   MarkNews;
   if Job.Ok then
   begin
-    PullActionSent(Job.Repo, Job.Number, Job.Action);
+    PullActionSent(Job.Repo, Job.Number, Job.Action, Job.Text);
     BannerSuccess(Format(rsPullActionDone, [gittan.forge.PullActionDone(Job.Action), Job.Number]));
   end
   else
@@ -639,12 +643,12 @@ end;
 { What the dialog starts with: the branches of the remote that holds the
   forge's repository in ABases, its default one to go into, and the
   words of the branch's commit when it adds only one, else its name; the
-  template under them. }
-procedure TRepoFrame.FillNewPull(var ANew: TGittanNewPull; const ABranch: string;
-  ABases: TStrings);
+  template under them, when the repository has one, which is the answer. }
+function TRepoFrame.FillNewPull(var ANew: TGittanNewPull; const ABranch: string;
+  ABases: TStrings): boolean;
 var
   Names, Locals, Tracked: TStringList;
-  Item, Remote, Branch, Url, Output, Err, BaseRef, Body: string;
+  Item, Remote, Branch, Url, Output, Err, BaseRef, Body, Template: string;
   Commit: TGittanCommitLine;
 begin
   Remote := '';
@@ -688,7 +692,27 @@ begin
     ANew.Title := Commit.Subject
   else
     ANew.Title := PullTitleOfBranch(ABranch);
-  ANew.Body := PullBodyOf(Body, PullTemplateAt(BaseRef));
+  Template := PullTemplateAt(BaseRef);
+  ANew.Body := PullBodyOf(Body, Template);
+  Result := Trim(Template) <> '';
+end;
+
+{ The place of what was written for AKey, the root, #0 and the branch;
+  -1 for nothing. }
+function TRepoFrame.KeptPullOf(const AKey: string): integer;
+begin
+  Result := High(FKeptPulls);
+  while (Result >= 0) and (FKeptPulls[Result].Key <> AKey) do
+    Dec(Result);
+end;
+
+procedure TRepoFrame.DropKeptPull(const AKey: string);
+var
+  i: integer;
+begin
+  i := KeptPullOf(AKey);
+  if i >= 0 then
+    Delete(FKeptPulls, i, 1);
 end;
 
 { The dialog, and what was picked in it. What was written is kept until
@@ -699,6 +723,9 @@ var
   Bases: TStringList;
   Url, Err, Key, Root: string;
   Choice: TGittanNewPullChoice;
+  Web: TGittanWebAnswer;
+  Kept: integer;
+  Template: boolean;
 begin
   Root := FRepo.Root;
   if not FForge.PullRepoUrl(Root, Url, Err) then
@@ -716,25 +743,31 @@ begin
   Key := Root + #0 + ABranch;
   Bases := TStringList.Create;
   try
-    FillNewPull(New, ABranch, Bases);
-    if Key = FKeptPullKey then
+    Template := FillNewPull(New, ABranch, Bases);
+    Kept := KeptPullOf(Key);
+    if Kept >= 0 then
     begin
-      New.Title := FKeptPull.Title;
-      New.Body := FKeptPull.Body;
-      New.BaseBranch := FKeptPull.BaseBranch;
-      New.IsDraft := FKeptPull.IsDraft;
+      New.Title := FKeptPulls[Kept].Pull.Title;
+      New.Body := FKeptPulls[Kept].Pull.Body;
+      New.BaseBranch := FKeptPulls[Kept].Pull.BaseBranch;
+      New.IsDraft := FKeptPulls[Kept].Pull.IsDraft;
     end;
     Start := New;
+    { The repository's template is not the user's own text: its images
+      need the yes a page of the repository does. }
+    Web := App.Settings.WebContentOf(Root);
     Choice := EditNewPull(New, Bases, ForgeName, Root,
-      App.Settings.WebContentOf(Root) <> waDenied);
+      (Web = waAllowed) or (Web = waNone) and not Template);
   finally
     Bases.Free;
   end;
   if (Choice = npCreate) or (New.Title <> Start.Title) or (New.Body <> Start.Body) or
     (New.BaseBranch <> Start.BaseBranch) or (New.IsDraft <> Start.IsDraft) then
   begin
-    FKeptPull := New;
-    FKeptPullKey := Key;
+    DropKeptPull(Key);
+    SetLength(FKeptPulls, Length(FKeptPulls) + 1);
+    FKeptPulls[High(FKeptPulls)].Key := Key;
+    FKeptPulls[High(FKeptPulls)].Pull := New;
   end;
   { The watcher runs in the dialog's loop: the repository, the forge or
     the branch's state may be another by now. }
@@ -751,6 +784,7 @@ begin
   FNewPullJob := FForge.NewPullJob(FRepo.Root, ANew);
   if FNewPullJob = nil then
     Exit;
+  FNewPullRoot := FRepo.Root;
   FNewPullBranch := ABranch;
   FNewPullJob.OnDone := @NewPullDone;
   FNewPullJob.Start;
@@ -761,6 +795,7 @@ procedure TRepoFrame.NewPullDone(Sender: TObject);
 var
   Job: TGittanNewPullJob;
   Title: string;
+  Here: boolean;
 begin
   Job := TGittanNewPullJob(Sender);
   if Job <> FNewPullJob then
@@ -768,13 +803,14 @@ begin
   FNewPullJob := nil;
   FBlameZombies.Add(Job);
   Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
+  { Another repository may have been opened in the frame since. }
+  Here := FRepo.Root = FNewPullRoot;
   FStatus.ShowMessage('', stNormal, 0);
   MarkNews;
   FBanner.DetailFont.Assign(Edit.Font);
   if Job.Ok then
   begin
-    FKeptPullKey := '';
-    FKeptPull := Default(TGittanNewPull);
+    DropKeptPull(FNewPullRoot + #0 + FNewPullBranch);
     FNewPullUrl := Job.Url;
     if Job.Number > 0 then
       Title := Format(rsNewPullCreated, [Job.Number])
@@ -786,16 +822,19 @@ begin
     else
       BannerSuccess(Title, Job.New.Title);
   end
-  else
+  else if Here then
     FBanner.AddAction(Format(rsNewPullFailed, [ForgeName]), Job.Error, bkError, 0,
-      rsNewPullRetry, @NewPullRetryClick);
-  if FRepo.Root <> '' then
+      rsNewPullRetry, @NewPullRetryClick)
+  else
+    BannerError(Format(rsNewPullFailed, [ForgeName]), RemoteRepoPath(Job.New.RepoUrl) + ', ' +
+      FNewPullBranch + LineEnding + Job.Error);
+  if Here and (FRepo.Root <> '') then
     StartPullJob(True, True);
 end;
 
 procedure TRepoFrame.NewPullRetryClick(Sender: TObject);
 begin
-  if FNewPullBranch <> '' then
+  if (FNewPullBranch <> '') and (FNewPullRoot = FRepo.Root) then
     CreatePull(FNewPullBranch);
 end;
 

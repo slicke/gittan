@@ -3,7 +3,8 @@ unit gittan.checksview;
 {** The Checks view of the panel under the editor: the failing checks of
   a pull request, a chip each in a strip at the top, and the log of the
   one picked in a console under it (gittan.console), from its end, where
-  the error is.
+  the error is. The strip takes at most half of the view: more rows of
+  chips than that scroll with the wheel, and to the check picked.
 
   A chip picks a check with a click; with the focus in the log, Left and
   Right do, the arrows, Page Up, Page Down, Home and End scroll, and
@@ -40,11 +41,14 @@ type
     FChips: array of TRect;
     FTitleRect: TRect;
     FStrip: integer;
+    { The rows of chips: how many there are and fit, and the first in
+      view. }
+    FChipRows, FChipRoom, FChipTop: integer;
     FCanRerun: boolean;
     FBack, FText, FDim, FHover, FBad, FLine: TColor;
     FOnRerun, FOnLeave: TNotifyEvent;
     FOnOpenUrl: TGittanChecksUrlEvent;
-    procedure Arrange;
+    procedure Arrange(AReveal: boolean = False);
     procedure ShowPicked;
     procedure UpdateButtons;
     function ChipAt(X, Y: integer): integer;
@@ -64,6 +68,8 @@ type
     procedure FontChanged(Sender: TObject); override;
     procedure MouseMove(Shift: TShiftState; X, Y: integer); override;
     procedure MouseLeave; override;
+    function DoMouseWheel(Shift: TShiftState; WheelDelta: integer;
+      MousePos: TPoint): boolean; override;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: integer); override;
   public
     constructor Create(AOwner: TComponent); override;
@@ -212,7 +218,7 @@ begin
       else
         FConsole.Text := rsChecksNoPage;
   UpdateButtons;
-  Arrange;
+  Arrange(True);
   Invalidate;
 end;
 
@@ -224,11 +230,35 @@ begin
 end;
 
 { The title, then the chips, on as many rows as they need beside the
-  buttons; the log takes the rest. }
-procedure TGittanChecksView.Arrange;
+  buttons, but no more than leave the log half of the view; the log takes
+  the rest. The rows that do not fit scroll, right of the title as it
+  stays, and have no place while out of view. AReveal scrolls to the
+  check picked. }
+procedure TGittanChecksView.Arrange(AReveal: boolean);
 var
   C: TCanvas;
-  Right, X, Y, W, i: integer;
+  Right, X, Y, W, i, Step: integer;
+  Rows: array of integer;
+
+  procedure PlaceChips(ALeft: integer);
+  var
+    j, ChipWidth: integer;
+  begin
+    FChipRows := 1;
+    for j := 0 to High(FLogs) do
+    begin
+      ChipWidth := Min(C.TextWidth('✕ ' + FLogs[j].Name) + 2 * Px(ChipPad),
+        Max(Px(60), Right - ALeft));
+      if (X > ALeft) and (X + ChipWidth > Right) then
+      begin
+        X := ALeft;
+        Inc(FChipRows);
+      end;
+      Rows[j] := FChipRows - 1;
+      FChips[j] := Rect(X, 0, X + ChipWidth, Px(ChipHeight));
+      Inc(X, ChipWidth + Px(ChipGap));
+    end;
+  end;
 
   procedure Place(AButton: TGittanMainButton);
   var
@@ -256,19 +286,25 @@ begin
   if W > 0 then
     Inc(X, W + Px(Pad));
   SetLength(FChips, Length(FLogs));
-  for i := 0 to High(FLogs) do
+  SetLength(Rows, Length(FLogs));
+  Step := Px(ChipHeight) + Px(RowGap);
+  FChipRoom := Max(1, (ClientHeight div 2 - Y) div Step);
+  W := X;
+  PlaceChips(Px(Pad));
+  if FChipRows > FChipRoom then
   begin
-    W := Min(C.TextWidth('✕ ' + FLogs[i].Name) + 2 * Px(ChipPad),
-      Max(Px(60), Right - Px(Pad)));
-    if (X > Px(Pad)) and (X + W > Right) then
-    begin
-      X := Px(Pad);
-      Inc(Y, Px(ChipHeight) + Px(RowGap));
-    end;
-    FChips[i] := Rect(X, Y, X + W, Y + Px(ChipHeight));
-    Inc(X, W + Px(ChipGap));
+    X := W;
+    PlaceChips(W);
   end;
-  FStrip := Y + Px(ChipHeight) + Px(RowGap) + 1;
+  if AReveal and (FIndex >= 0) then
+    FChipTop := EnsureRange(FChipTop, Rows[FIndex] - FChipRoom + 1, Rows[FIndex]);
+  FChipTop := EnsureRange(FChipTop, 0, Max(0, FChipRows - FChipRoom));
+  for i := 0 to High(FChips) do
+    if (Rows[i] < FChipTop) or (Rows[i] >= FChipTop + FChipRoom) then
+      FChips[i] := Rect(0, 0, 0, 0)
+    else
+      FChips[i].Offset(0, Y + (Rows[i] - FChipTop) * Step);
+  FStrip := Y + (Min(FChipRows, FChipRoom) - 1) * Step + Px(ChipHeight) + Px(RowGap) + 1;
   FConsole.SetBounds(Px(Pad), FStrip + Px(4), Max(0, ClientWidth - Px(Pad) - Px(2)),
     Max(0, ClientHeight - FStrip - Px(4)));
 end;
@@ -277,7 +313,7 @@ procedure TGittanChecksView.Resize;
 begin
   inherited Resize;
   if Parent <> nil then
-    Arrange;
+    Arrange(True);
   Invalidate;
 end;
 
@@ -315,6 +351,8 @@ begin
   for i := 0 to High(FChips) do
   begin
     R := FChips[i];
+    if R.IsEmpty then
+      Continue;
     if (i = FIndex) or (i = FHot) then
     begin
       Canvas.Pen.Style := psClear;
@@ -333,6 +371,19 @@ begin
       Write(FLogs[i].Name, R.Left + Px(ChipPad) + Mark, FText)
     else
       Write(FLogs[i].Name, R.Left + Px(ChipPad) + Mark, FDim);
+  end;
+  { A thin bar at the right says which rows are in view. }
+  if FChipRows > FChipRoom then
+  begin
+    R := Rect(ClientWidth - Px(6), Px(2), ClientWidth - Px(2), FStrip - Px(2));
+    Mark := Max(Px(8), R.Height * FChipRoom div FChipRows);
+    Inc(R.Top, (R.Height - Mark) * FChipTop div (FChipRows - FChipRoom));
+    R.Bottom := R.Top + Mark;
+    Canvas.Pen.Style := psClear;
+    Canvas.Brush.Style := bsSolid;
+    Canvas.Brush.Color := FLine;
+    Canvas.RoundRect(R.Left, R.Top, R.Right + 1, R.Bottom + 1, Px(4), Px(4));
+    Canvas.Pen.Style := psSolid;
   end;
   Canvas.Pen.Color := FLine;
   Canvas.Line(0, FStrip, ClientWidth, FStrip);
@@ -383,6 +434,18 @@ procedure TGittanChecksView.MouseLeave;
 begin
   inherited MouseLeave;
   SetHot(-1);
+end;
+
+function TGittanChecksView.DoMouseWheel(Shift: TShiftState; WheelDelta: integer;
+  MousePos: TPoint): boolean;
+begin
+  Result := (FChipRows > FChipRoom) and (MousePos.Y < FStrip);
+  if not Result then
+    Exit(inherited DoMouseWheel(Shift, WheelDelta, MousePos));
+  Dec(FChipTop, Sign(WheelDelta));
+  Arrange;
+  SetHot(ChipAt(MousePos.X, MousePos.Y));
+  Invalidate;
 end;
 
 procedure TGittanChecksView.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: integer);

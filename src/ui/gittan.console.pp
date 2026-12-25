@@ -73,6 +73,9 @@ type
     FHoverLine: integer;
     FHoverAt: TTextPoint;
     FLinkDown: boolean;
+    { The link pressed, and its line. }
+    FDownLink: TGittanTermLink;
+    FDownLine: integer;
     FOnLink: TGittanTermLinkEvent;
     FOnLinkCheck: TGittanTermLinkCheck;
     procedure UpdateHover(X, Y: integer; AShift: TShiftState);
@@ -379,13 +382,31 @@ begin
     Dec(FRowCount);
 end;
 
+{ The first span of ALine that goes on past APos: they cover the text in
+  order, and a long line may have as many as characters. }
+function SpanFrom(const ALine: TGittanTermLine; APos: integer): integer;
+var
+  Last, Mid: integer;
+begin
+  Result := 0;
+  Last := Length(ALine.Spans);
+  while Result < Last do
+  begin
+    Mid := (Result + Last) div 2;
+    if ALine.Spans[Mid].Start + ALine.Spans[Mid].Len <= APos then
+      Result := Mid + 1
+    else
+      Last := Mid;
+  end;
+end;
+
 function TGittanConsole.WidthTo(ACanvas: TCanvas; const ALine: TGittanTermLine;
   AStart, APos: integer): integer;
 var
   i, First, Last: integer;
 begin
   Result := 0;
-  for i := 0 to High(ALine.Spans) do
+  for i := SpanFrom(ALine, AStart) to High(ALine.Spans) do
     with ALine.Spans[i] do
     begin
       if Start >= APos then
@@ -742,7 +763,11 @@ begin
     UpdateHover(X, Y, Shift);
     FLinkDown := FHoverLine >= 0;
     if FLinkDown then
+    begin
+      FDownLink := FHoverLink;
+      FDownLine := FHoverLine;
       Exit;
+    end;
   end;
   { The rows stand still while the mouse selects, also when more is
     written. }
@@ -790,11 +815,14 @@ begin
   if (Button = mbLeft) and FLinkDown then
   begin
     UpdateHover(X, Y, Shift);
-    { Still on it as the button comes up. }
-    if FLinkDown and (FHoverLine >= 0) then
+    { Still on it as the button comes up, not on another. }
+    if FLinkDown and (FHoverLine >= 0) and (FHoverLine = FDownLine) and
+      (FHoverLink.Start = FDownLink.Start) and (FHoverLink.Len = FDownLink.Len) and
+      (FHoverLink.Kind = FDownLink.Kind) and (FHoverLink.Target = FDownLink.Target) and
+      (FHoverLink.Line = FDownLink.Line) and (FHoverLink.Col = FDownLink.Col) then
     begin
       FLinkDown := False;
-      FOnLink(Self, FHoverLink);
+      FOnLink(Self, FDownLink);
     end;
     FLinkDown := False;
     Exit;
@@ -809,7 +837,7 @@ end;
 
 procedure TGittanConsole.Paint;
 var
-  LH, Count, InView, Right, X, Y, i, W, First, Last, BarTop, BarHeight, Pass: integer;
+  LH, Count, InView, Right, X, Y, i, j, W, First, Last, BarTop, BarHeight, Pass: integer;
   Row: TRow;
   Line: TGittanTermLine;
   Span: TGittanTermSpan;
@@ -871,8 +899,11 @@ begin
     for Pass := 0 to 1 do
     begin
       X := 0;
-      for Span in Line.Spans do
+      for j := SpanFrom(Line, Row.Start) to High(Line.Spans) do
       begin
+        Span := Line.Spans[j];
+        if Span.Start >= Row.Start + Row.Len then
+          Break;
         First := Max(Span.Start, Row.Start);
         Last := Min(Span.Start + Span.Len, Row.Start + Row.Len);
         if (Last <= First) or (X >= Right) then

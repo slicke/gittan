@@ -4,7 +4,8 @@ unit gittan.webimages;
   asked for one (MayFetchImage) and a job that fetches one
   (TGittanWebImageJob). A README comes with a cloned repository, so its
   addresses are a stranger's: only https is asked, and no host that is
-  one of this machine's or its network's by its name. No LCL; tested in
+  one of this machine's or its network's by its name, nor is a redirect
+  to one followed. No LCL; tested in
   tests/testwebimages.pp. }
 
 {$mode objfpc}{$H+}
@@ -20,12 +21,13 @@ const
 
 {** Whether an image may be fetched from AUrl: an https address of a host
   with a domain, so not localhost, a bare or a .local name, nor an IP
-  address. }
+  address. A host in other letters than ASCII's goes by its xn-- name. }
 function MayFetchImage(const AUrl: string): boolean;
 
 type
-  {** Fetches the image at Url. Bytes is empty when it did not come or is
-    over MaxWebImageBytes. }
+  {** Fetches the image at Url, by redirects MayFetchImage lets through
+    alone. Bytes is empty when it did not come or is over
+    MaxWebImageBytes, where the transfer ends. }
   TGittanWebImageJob = class(TGittanJob)
   private
     FUrl: string;
@@ -56,6 +58,10 @@ begin
     (Pos('@', Host) > 0) or (Pos(':', Host) > 0) then
     Exit;
   Host := LowerCase(Host);
+  { "127.0.0.1#.example.com" is another host to who fetches it. }
+  for i := 1 to Length(Host) do
+    if not (Host[i] in ['a'..'z', '0'..'9', '-', '_', '.']) then
+      Exit;
   if (Host <> '') and (Host[Length(Host)] = '.') then
     SetLength(Host, Length(Host) - 1);
   i := LastDelimiter('.', Host);
@@ -84,8 +90,9 @@ procedure TGittanWebImageJob.Execute;
 var
   Response: TGittanHttpResponse;
 begin
-  Response := HttpGet(FUrl, [], DefaultHttpTimeout, @Cancelled);
-  if HttpOk(Response) and (Length(Response.Body) <= MaxWebImageBytes) then
+  Response := HttpGetWithin(FUrl, [], @MayFetchImage, MaxWebImageBytes,
+    DefaultHttpTimeout, @Cancelled);
+  if HttpOk(Response) then
     FBytes := Response.Body;
   Done;
 end;
