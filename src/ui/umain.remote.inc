@@ -659,6 +659,8 @@ begin
   if Sender <> FRemoteJob then
     Exit;
   RemoteJobEnded(Sender);
+  if (FSinceReviewed <> '') and (FRemoteJob = nil) then
+    Application.QueueAsyncCall(@StartSinceAsync, 0);
   { An update of submodules that waited for this job (RunPendingSubmodules)
     runs once nothing else does, which may be a job started above. }
   if FPendingRemote and (FAutoFetchJob = nil) and (FRemoteJob = nil) and
@@ -1110,7 +1112,7 @@ begin
         else if FRetryKind = rkSubmoduleAdd then
           AddSubmoduleAsk(FRetryArg, FRetryPath, FRetryBranch)
         else if FRetryKind = rkFetchPull then
-          StartPullFetch(StrToIntDef(FRetryArg, 0), FRetryRemote, FRetryBranch)
+          StartPullFetch(FRetryPull, FRetryReviewed, FRetryBaseMoved)
         { An update of them with all in them, which looks first whether it
           would take the user from a commit: one may have been made since
           it failed. The rest of a pull's is looked at as it is done. }
@@ -1493,7 +1495,7 @@ begin
     Exit;
   end;
   if FPendingKind = rkFetchPull then
-    StartPullFetch(StrToIntDef(FPendingArg, 0), FPendingRemoteName, FPendingBranch)
+    StartPullFetch(FPendingPull, FPendingReviewed, FPendingBaseMoved)
   { Its question may have to be asked again, which cannot be done from
     the end of a job's thread. }
   else if (FPendingKind = rkSubmoduleUpdate) and (FPendingSubmodules = '') then

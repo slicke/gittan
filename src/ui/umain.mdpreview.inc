@@ -71,11 +71,13 @@ begin
     { The old side's share is of what is left. }
     ApplyLayout;
   end;
+  BeforeWebPage(FMdPreview, Path);
   FMdPreview.Root := FRepo.Root;
   if FView = gvChanges then
     FMdPreview.ShowChange(Path, Old, Md)
   else
     FMdPreview.ShowFile(Path, Md);
+  AfterWebPage(FMdPreview, Path);
 end;
 
 procedure TRepoFrame.HideMarkdownPreview;
@@ -184,4 +186,178 @@ begin
       PathDelim, '/', [rfReplaceAll]))
   else
     OpenFile(AFileName);
+end;
+
+{ ---------------------------------------------------------------------------
+  The README on Home
+  ---------------------------------------------------------------------------
+  While the summary has nothing to tell but that the tree is clean, the
+  repository's README stands under it (FReadme), scrolled by itself in
+  what the box has left, so the box does not have to. The page stays
+  loaded while it is hidden and keeps where it was scrolled to. }
+
+{ Shows the README, or takes it away: the summary has something to list,
+  another page has the box, the setting is off or there is none. Only
+  Home reads the file; ShowSummary calls this again. }
+procedure TRepoFrame.UpdateHomeReadme;
+const
+  { Laid out on the main thread. }
+  MaxReadme = 512 * 1024;
+  Bom = #$EF#$BB#$BF;
+var
+  Path: string;
+  Bytes: RawByteString;
+begin
+  if (FView <> gvSummary) and not FReadme.Visible then
+    Exit;
+  Path := '';
+  if (FView = gvSummary) and FSummary.Visible and App.Settings.HomeReadme and
+    FSummary.RoomForReadme then
+    Path := FindReadme(FRepo.Root);
+  if Path <> '' then
+  begin
+    Path := IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(Path);
+    { Neither an empty one nor UTF-16. }
+    if not ReadPlainFileBytes(Path, MaxReadme, Bytes) or (Trim(Bytes) = '') or
+      (Pos(#0, Bytes) > 0) then
+      Path := '';
+  end;
+  if Path <> '' then
+  begin
+    if Copy(Bytes, 1, Length(Bom)) = Bom then
+      Delete(Bytes, 1, Length(Bom));
+    BeforeWebPage(FReadme, Path);
+    FReadme.Root := FRepo.Root;
+    FReadme.SetFontSize(EditorFontSize(Edit));
+    FReadme.ShowFile(Path, Bytes);
+    AfterWebPage(FReadme, Path);
+  end;
+  FReadme.Visible := Path <> '';
+  FSummary.MakeRoom := FReadme.Visible;
+  LayoutHome;
+end;
+
+{ The summary fills the box, or is as high as its content with the README
+  in the rest, which is never too low to read: the box scrolls then. }
+procedure TRepoFrame.LayoutHome;
+const
+  MinReadme = 240;
+begin
+  if not FReadme.Visible then
+  begin
+    FSummary.FitHeight(FSummaryBox.ClientHeight);
+    Exit;
+  end;
+  FSummary.FitHeight(0);
+  FReadme.Top := FSummary.Top + FSummary.Height;
+  FReadme.Height := Max(Scale96ToForm(MinReadme), FSummaryBox.ClientHeight - FSummary.Height);
+end;
+
+{ The summary's height follows its content, as a row that comes or goes. }
+procedure TRepoFrame.SummaryResize(Sender: TObject);
+begin
+  if FReadme.Visible then
+    LayoutHome;
+end;
+
+{ ---------------------------------------------------------------------------
+  Images from the web
+  ---------------------------------------------------------------------------
+  A page of a repository names servers its author picked, which learn the
+  user's address and that the page was opened. So nothing is fetched
+  until the user has said yes for the repository, once: a banner asks as
+  a page with such images shows, and Repository > Allow Web Content
+  changes the answer (App.Settings.WebContentOf, in state.json). }
+
+{ What the answer for the file APath is kept for: the repository it is
+  in, else its folder, as a file opened by itself. }
+function TRepoFrame.WebScope(const APath: string): string;
+begin
+  if LiesInFolder(FRepo.Root, APath) then
+    Result := FRepo.Root
+  else
+    Result := ExtractFileDir(APath);
+end;
+
+{ Before APage loads the file APath: another file than the one it shows
+  starts without the web, since the answer for it may be another, and
+  the page shown is not to be read again under it. }
+procedure TRepoFrame.BeforeWebPage(APage: TGittanMarkdownPreview; const APath: string);
+begin
+  if APage.FileName <> APath then
+    APage.FetchImages := False;
+end;
+
+{ After it: with a yes the images are fetched, without an answer the
+  banner asks, once per opened repository. An earlier question goes, as
+  its Allow would answer this one. }
+procedure TRepoFrame.AfterWebPage(APage: TGittanMarkdownPreview; const APath: string);
+const
+  MaxNamed = 3;
+var
+  Scope, Names, Title: string;
+  Hosts: TStringArray;
+  Answer: TGittanWebAnswer;
+begin
+  Scope := WebScope(APath);
+  Answer := App.Settings.WebContentOf(Scope);
+  APage.FetchImages := Answer = waAllowed;
+  if (Answer <> waNone) or (FWebOffered.IndexOf(Scope) >= 0) then
+    Exit;
+  Hosts := APage.WebHosts;
+  if Length(Hosts) = 0 then
+    Exit;
+  Names := string.Join(', ', Copy(Hosts, 0, MaxNamed));
+  if Length(Hosts) > MaxNamed then
+    Names := Format(rsWebAskMore, [Names, Length(Hosts) - MaxNamed]);
+  Title := rsWebAsk;
+  if Scope <> FRepo.Root then
+    Title := rsWebAskFile;
+  FWebOffered.Add(Scope);
+  FBanner.CloseAction(@WebAllowClick);
+  FWebAsked := Scope;
+  FBanner.AddChoice(Title, Names, rsWebAllow, @WebAllowClick, rsWebDeny, @WebDenyClick);
+end;
+
+{ Keeps the answer, and draws what is shown with the images or without. }
+procedure TRepoFrame.AnswerWeb(const AScope: string; AAnswer: TGittanWebAnswer);
+begin
+  if AScope = '' then
+    Exit;
+  App.Settings.SetWebContent(AScope, AAnswer);
+  App.Settings.Save;
+  if AScope = FWebAsked then
+  begin
+    FBanner.CloseAction(@WebAllowClick);
+    FWebAsked := '';
+  end;
+  if FReadme.FileName <> '' then
+    AfterWebPage(FReadme, FReadme.FileName);
+  if FMdPreview.FileName <> '' then
+    AfterWebPage(FMdPreview, FMdPreview.FileName);
+  UpdateWebItem;
+end;
+
+procedure TRepoFrame.WebAllowClick(Sender: TObject);
+begin
+  AnswerWeb(FWebAsked, waAllowed);
+end;
+
+procedure TRepoFrame.WebDenyClick(Sender: TObject);
+begin
+  AnswerWeb(FWebAsked, waDenied);
+end;
+
+procedure TRepoFrame.MenuWebContentClick(Sender: TObject);
+begin
+  if App.Settings.WebContentOf(FRepo.Root) = waAllowed then
+    AnswerWeb(FRepo.Root, waDenied)
+  else
+    AnswerWeb(FRepo.Root, waAllowed);
+end;
+
+procedure TRepoFrame.UpdateWebItem;
+begin
+  FWebItem.Enabled := FRepo.Root <> '';
+  FWebItem.Checked := App.Settings.WebContentOf(FRepo.Root) = waAllowed;
 end;

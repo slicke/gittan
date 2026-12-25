@@ -15,4 +15,4 @@ make lexlib     # refresh lexlib/ from vendor/CudaText-lexers (every build does 
 make clean
 ```
 
-This machine has Lazarus 5.0 RC1 in `/Applications/lazarus` (lazbuild is not on PATH; the Makefile finds it) and FPC 3.2.4 in `/usr/local/bin`.
+This machine has Lazarus 5.0 RC2 in `/Applications/lazarus` (lazbuild is not on PATH; the Makefile finds it) and FPC 3.2.4 in `/usr/local/bin`.

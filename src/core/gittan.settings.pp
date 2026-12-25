@@ -68,6 +68,10 @@ type
 
   { TGittanSettings }
 
+  {** What the user answered when a repository's pages wanted something
+    from the web, as an image: nothing yet, yes or no. }
+  TGittanWebAnswer = (waNone, waAllowed, waDenied);
+
   TGittanSettings = class
   private
     FRecent: TStringList;
@@ -189,6 +193,9 @@ type
       (gittan.authorpictures: GitHub and Gravatar); on unless the user
       turns it off. }
     AuthorPictures: boolean;
+    {** Whether Home shows the repository's README under a clean working
+      tree; on unless the user turns it off. }
+    HomeReadme: boolean;
     {** What makes one of the user's pull requests need attention on the
       GitHub page (its filter and its order): changes asked for, checks
       failing; both on by default. }
@@ -315,6 +322,13 @@ type
     function IssueRegexTrusted(const ARoot, ARegex: string): boolean;
     {** Trusts ARegex for ARoot; another expression asks again. }
     procedure TrustIssueRegex(const ARoot, ARegex: string);
+    {** Whether the pages of the repository at ARoot may show what they
+      name on the web. It is for what is only shown, as images; anything
+      that runs or sends needs a question of its own. }
+    function WebContentOf(const ARoot: string): TGittanWebAnswer;
+    {** Keeps the answer for ARoot; waNone forgets it, so it is asked
+      again. }
+    procedure SetWebContent(const ARoot: string; AAnswer: TGittanWebAnswer);
     {** The commit message being written in the repository at ARoot,
       kept until it is committed, one per repository (commitDrafts in
       state.json, by root), so every tab's draft outlasts a quit; ''
@@ -688,6 +702,7 @@ begin
   AutoFetch := True;
   AutoFetchMinutes := DefaultAutoFetchMinutes;
   AuthorPictures := True;
+  HomeReadme := True;
   ChangesNeedAttention := True;
   ChecksNeedAttention := True;
   CommitOpen := True;
@@ -837,6 +852,7 @@ begin
   AutoFetchMinutes := EnsureRange(IntOf(O, 'autoFetchMinutes', DefaultAutoFetchMinutes),
     MinAutoFetchMinutes, MaxAutoFetchMinutes);
   AuthorPictures := BoolOf(O, 'authorPictures', True);
+  HomeReadme := BoolOf(O, 'homeReadme', True);
   O := ObjOf(FSettingsDoc, 'hosting');
   HostingEnabled := BoolOf(O, 'enabled', True);
   CloneSiblings := BoolOf(O, 'cloneSiblings', False);
@@ -929,6 +945,7 @@ begin
   O.Booleans['autoFetch'] := AutoFetch;
   O.Integers['autoFetchMinutes'] := AutoFetchMinutes;
   O.Booleans['authorPictures'] := AuthorPictures;
+  O.Booleans['homeReadme'] := HomeReadme;
   O := ChildOf(FSettingsDoc, 'hosting');
   O.Booleans['enabled'] := HostingEnabled;
   O.Booleans['cloneSiblings'] := CloneSiblings;
@@ -1409,6 +1426,28 @@ begin
   if ARegex = '' then
     Exit;
   ChildOf(FStateDoc, 'trustIssues').Strings[ARoot] := SHA256Print(SHA256String(ARegex));
+end;
+
+function TGittanSettings.WebContentOf(const ARoot: string): TGittanWebAnswer;
+begin
+  case StrOf(ObjOf(FStateDoc, 'webContent'), ARoot) of
+    'allow': Result := waAllowed;
+    'deny': Result := waDenied;
+    else
+      Result := waNone;
+  end;
+end;
+
+procedure TGittanSettings.SetWebContent(const ARoot: string; AAnswer: TGittanWebAnswer);
+begin
+  if ARoot = '' then
+    Exit;
+  case AAnswer of
+    waAllowed: ChildOf(FStateDoc, 'webContent').Strings[ARoot] := 'allow';
+    waDenied: ChildOf(FStateDoc, 'webContent').Strings[ARoot] := 'deny';
+    else
+      DropKey(ObjOf(FStateDoc, 'webContent'), ARoot);
+  end;
 end;
 
 function TGittanSettings.CommitDraftFor(const ARoot: string): string;

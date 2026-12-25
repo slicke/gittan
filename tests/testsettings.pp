@@ -40,6 +40,7 @@ type
     procedure TestExtValueList;
     procedure TestDefaultFontSize;
     procedure TestTrust;
+    procedure TestWebContent;
     procedure TestTwoProcesses;
     procedure TestProjectKinds;
     procedure TestForgeValues;
@@ -114,6 +115,7 @@ begin
     AssertFalse('all of the graph''s parents', S.GraphFirstParent);
     AssertFalse('the graph''s merges', S.GraphNoMerges);
     AssertTrue('the authors'' pictures', S.AuthorPictures);
+    AssertTrue('the README on Home', S.HomeReadme);
     AssertEquals('', S.CommitDraftFor('/a'));
     AssertEquals('no tab width picked', 0, S.TabSize);
     AssertEquals('', S.GitPath);
@@ -162,6 +164,7 @@ begin
     S.GraphFirstParent := True;
     S.GraphNoMerges := True;
     S.AuthorPictures := False;
+    S.HomeReadme := False;
     S.CommitOpen := False;
     S.SetCommitDraft('/tmp/a', 'Subject = x'#10#10'C:\new\nope\\'#10);
     S.SetCommitDraft('/tmp/b', 'another tab''s');
@@ -226,6 +229,7 @@ begin
     AssertTrue(S.GraphFirstParent);
     AssertTrue(S.GraphNoMerges);
     AssertFalse(S.AuthorPictures);
+    AssertFalse(S.HomeReadme);
     AssertFalse(S.CommitOpen);
     AssertEquals('Subject = x'#10#10'C:\new\nope\\'#10, S.CommitDraftFor('/tmp/a'));
     AssertEquals('one per repository', 'another tab''s', S.CommitDraftFor('/tmp/b'));
@@ -1053,6 +1057,34 @@ begin
     AssertFalse(S.CommandsTrusted('/tmp/a', 'abc'));
     AssertFalse('an empty hash trusts nothing', S.CommandsTrusted('/tmp/b', 'x'));
     AssertTrue('the expression trusted is kept', S.IssueRegexTrusted('/tmp/a', '#(\d+)'));
+  finally
+    S.Free;
+  end;
+end;
+
+procedure TSettingsTest.TestWebContent;
+var
+  S: TGittanSettings;
+begin
+  S := TGittanSettings.Create(FDir);
+  try
+    AssertTrue('not asked yet', S.WebContentOf('/tmp/a') = waNone);
+    S.SetWebContent('/tmp/a', waAllowed);
+    S.SetWebContent('/tmp/b', waDenied);
+    S.SetWebContent('/tmp/c', waAllowed);
+    S.SetWebContent('/tmp/c', waNone);
+    S.SetWebContent('', waAllowed);
+    AssertTrue('no repository', S.WebContentOf('') = waNone);
+    S.Save;
+  finally
+    S.Free;
+  end;
+  S := TGittanSettings.Create(FDir);
+  try
+    S.Load;
+    AssertTrue('a yes is kept', S.WebContentOf('/tmp/a') = waAllowed);
+    AssertTrue('and a no', S.WebContentOf('/tmp/b') = waDenied);
+    AssertTrue('one forgotten is asked again', S.WebContentOf('/tmp/c') = waNone);
   finally
     S.Free;
   end;

@@ -553,6 +553,7 @@ begin
       FTermView.Font.Assign(Zoomed);
       FCmdLogView.Font.Assign(Zoomed);
       FSearchView.Font.Assign(Zoomed);
+      FChecksView.Font.Assign(Zoomed);
     finally
       Zoomed.Free;
     end;
@@ -643,7 +644,7 @@ var
   OldTheme, OldTabSize: integer;
   V: TSettingsValues;
   Corner: TPoint;
-  Tools, ExtChanged: boolean;
+  Tools, ExtChanged, Readme: boolean;
   Forges: TGittanForgeClasses;
   i, j: integer;
   Info: TGittanExtInfo;
@@ -666,6 +667,7 @@ begin
     V.AutoFetch := App.Settings.AutoFetch;
     V.AutoFetchMinutes := App.Settings.AutoFetchMinutes;
     V.AuthorPictures := App.Settings.AuthorPictures;
+    V.HomeReadme := App.Settings.HomeReadme;
     V.ColorBlind := App.Settings.ColorBlind;
     Forges := RegisteredForges;
     SetLength(V.ForgePaths, Length(Forges));
@@ -722,6 +724,7 @@ begin
       App.Settings.AutoFetch := V.AutoFetch;
       App.Settings.AutoFetchMinutes := V.AutoFetchMinutes;
       App.Settings.AuthorPictures := V.AuthorPictures;
+      App.Settings.HomeReadme := V.HomeReadme;
       App.Settings.ColorBlind := V.ColorBlind;
       ColorBlindTones := V.ColorBlind;
       App.Settings.AIEnabled := V.AIEnabled;
@@ -781,10 +784,13 @@ begin
       { To disk at once, not at the window's close: an extension turned
         off or its permissions taken back holds for a Gittan started
         meanwhile, and Save merges with what another one wrote. }
+      Readme := App.Settings.HomeReadme;
       App.Settings.Save;
       { The merge may have taken another Gittan's switch for color
-        blindness, which the tabs and the forge view were not drawn with. }
-      if ColorBlindTones <> App.Settings.ColorBlind then
+        blindness, which the tabs and the forge view were not drawn with,
+        or its README on Home. }
+      if (ColorBlindTones <> App.Settings.ColorBlind) or
+        (Readme <> App.Settings.HomeReadme) then
       begin
         ColorBlindTones := App.Settings.ColorBlind;
         FWindow.SettingsChanged(F, V.Theme, V.TabSize, False);
@@ -816,6 +822,7 @@ begin
     ApplyTheme;
   { In every tab, so none asks for a picture once that is turned off. }
   FGraph.AuthorPictures := App.Settings.AuthorPictures;
+  UpdateHomeReadme;
   FindAI;
   if not AIAvailable then
   begin
@@ -904,7 +911,7 @@ procedure TRepoFrame.ReFindForge;
 begin
   if FindForge then
   begin
-    { A push asked to open its page on a forge that is no longer it. }
+    { A push asked to go on to a pull request, on a forge that is no longer it. }
     FPullAfterPush := '';
     ForgetForgeAnswers;
   end;
@@ -915,7 +922,11 @@ end;
 procedure TRepoFrame.ForgetForgeAnswers;
 begin
   AbandonPullJob;
+  { Not a pull request being opened: the forge may still do it, and only
+    its answer says so. }
   AbandonPullAction;
+  ForgetChecks;
+  AbandonReviewedJob;
   FPullKey := '';
   FHasPull := False;
   FPulls := nil;
@@ -966,6 +977,7 @@ begin
     shows. }
   if FPullsItem <> nil then
     FPullsItem.Visible := Assigned(FForge);
+  UpdateBottomTabs;
   if FNewPullItem <> nil then
     FNewPullItem.Visible := Assigned(FForge);
   if FSideNav <> nil then
@@ -3450,6 +3462,7 @@ begin
   UpdateStatus;
   RebuildPullMenu;
   UpdatePullPage;
+  FollowChecks;
   { The review comments follow at the same pace. }
   StartReviewJob(True);
   { Ask again later, more often while checks run; not when gh failed
@@ -3531,10 +3544,14 @@ procedure TRepoFrame.ComparePull(const APull: TGittanPullRequest);
 begin
   if FRepo.Root = '' then
     Exit;
-  StartPullFetch(APull.Number, FRepo.RemoteFor(APull.Repo), APull.BaseRef);
+  AbandonReviewedJob;
+  StartPullFetch(APull, '');
 end;
 
-procedure TRepoFrame.StartPullFetch(ANumber: integer; const ARemote, ABaseRef: string);
+{ AReviewed is the commit to tell what is new since, '' for the whole
+  pull request; ABaseMoved that its base branch is another since. }
+procedure TRepoFrame.StartPullFetch(const APull: TGittanPullRequest; const AReviewed: string;
+  ABaseMoved: boolean);
 begin
   if (FRepo.Root = '') or not Assigned(FForge) or (FRemoteJob <> nil) or
     (FCommitJob <> nil) or FComposing then
@@ -3549,39 +3566,73 @@ begin
     end;
     FPendingRemote := True;
     FPendingKind := rkFetchPull;
-    FPendingArg := IntToStr(ANumber);
-    FPendingRemoteName := ARemote;
-    FPendingBranch := ABaseRef;
+    FPendingPull := APull;
+    FPendingReviewed := AReviewed;
+    FPendingBaseMoved := ABaseMoved;
     FStatus.ShowBusy(rsWaitingForFetch, HintFetch);
     Exit;
   end;
   FNoticeHook := False;
   FRemoteHead := '';
   FRemoteAhead := FAhead;
-  FRemoteJob := TGittanRemoteJob.Create(FRepo.Root, rkFetchPull, pmAuto, IntToStr(ANumber),
-    ARemote);
-  FRemoteJob.Branch := ABaseRef;
-  FRemoteJob.PullRef := FForge.PullRef(ANumber);
+  FComparedPull := APull;
+  FRemoteJob := TGittanRemoteJob.Create(FRepo.Root, rkFetchPull, pmAuto,
+    IntToStr(APull.Number), FRepo.RemoteFor(APull.Repo));
+  FRemoteJob.Branch := APull.BaseRef;
+  FRemoteJob.PullRef := FForge.PullRef(APull.Number);
+  FRemoteJob.Reviewed := AReviewed;
+  FRemoteJob.BaseMoved := ABaseMoved;
   FRemoteJob.OnDone := @RemoteJobDone;
   FRemoteJob.OnOutput := @RemoteJobOutput;
   HoldWatcher;
   FRemoteJob.Start;
-  FStatus.ShowBusy(Format(rsFetchingPull, [ANumber]), HintFetch);
+  FStatus.ShowBusy(Format(rsFetchingPull, [APull.Number]), HintFetch);
   FNoticeTimer.Enabled := True;
   UpdateRemoteItems;
   UpdateCommitState;
 end;
 
 procedure TRepoFrame.PullFetchDone(AJob: TGittanRemoteJob);
+var
+  Asked: boolean;
 begin
   if not AJob.Ok then
   begin
+    FRetryPull := FComparedPull;
+    FRetryReviewed := AJob.Reviewed;
+    FRetryBaseMoved := AJob.BaseMoved;
     ShowRemoteFailure(AJob, False);
     Exit;
   end;
-  FPullRange := AJob.Remote + '/' + AJob.Branch + '...' + AJob.HeadRef;
+  if (AJob.Reviewed <> '') and (AJob.Since = psNothing) then
+  begin
+    BannerInfo(Format(rsSinceNothing, [StrToIntDef(AJob.Arg, 0)]), rsSinceNothingDetail);
+    Exit;
+  end;
   FPullNumber := StrToIntDef(AJob.Arg, 0);
+  FPullSince := AJob.Since in [psRange, psWithBase];
+  if FPullSince then
+    FPullRange := AJob.SinceRange
+  else
+    FPullRange := AJob.Remote + '/' + AJob.Branch + '...' + AJob.HeadRef;
+  { A lookup asked for since this fetch began is newer than it. }
+  Asked := ((FReviewedJob <> nil) and not FReviewedQuiet or (FSinceReviewed <> '')) and
+    (FReviewedBase = CompareKey);
   SetBase(FPullRange);
+  if Asked then
+    FReviewedBase := CompareKey
+  else if AJob.Reviewed = '' then
+    OfferSince
+  else if (AJob.Since = psFailed) and (AJob.SinceError <> '') then
+    BannerError(rsSinceFailed, rsSinceGoneDetail + LineEnding + AJob.SinceError)
+  else if AJob.Since = psFailed then
+    BannerInfo(Format(rsSinceGone, [ForgeName]), rsSinceGoneDetail)
+  else if (AJob.Since = psWithBase) and AJob.BaseMoved and GitHasMergeTree then
+    BannerInfo(rsSinceBaseMoved, rsSinceBaseMovedDetail)
+  else if AJob.Since = psWithBase then
+    BannerInfo(rsSinceWithBase, rsSinceWithBaseDetail)
+  else if Length(AJob.SinceConflicts) > 0 then
+    BannerInfo(rsSinceConflicts, string.Join(LineEnding, AJob.SinceConflicts));
 end;
 
 { The rows of the list a click on the status bar's pull request drops
@@ -3592,6 +3643,8 @@ const
   paOpen = 3;
   paCopy = 4;
   paList = 5;
+  paSince = 6;
+  paChecks = 7;
   { The actions on the forge, paAct + Ord(TGittanPullAction). }
   paAct = 10;
 
@@ -3627,9 +3680,13 @@ begin
   end;
   FPullPopup.Clear;
   FPullPopup.AddHeader(Format(rsPullHintTitle, [FPull.Number, FPull.Title]));
-  AddAction(paCompare, rsComparePull, Detail, Comparing);
+  AddAction(paCompare, rsComparePull, Detail, Comparing and not FPullSince);
+  if pfSince in PullOffers(FPull) then
+    AddAction(paSince, rsComparePullSince, '', Comparing and FPullSince);
   AddAction(paWorkingTree, rsCompareWorkingTree, '', (FRepo.Base = '') and
     not FRepo.WholeTree);
+  if pfChecks in PullOffers(FPull) then
+    AddAction(paChecks, rsShowChecks, '');
   if FPull.Url <> '' then
   begin
     AddAction(paOpen, Format(rsOpenPullOnForge, [ForgeName]), '');
@@ -3672,8 +3729,10 @@ begin
   case Picked of
     paCompare:
       if not ((FPullRange <> '') and (FRepo.Base = FPullRange) and
-        (FPullNumber = FPull.Number)) then
+        (FPullNumber = FPull.Number) and not FPullSince) then
         ComparePull(FPull);
+    paSince: ComparePullSince(FPull);
+    paChecks: ShowChecks(FPull);
     paWorkingTree: SetBase('');
     paOpen: MenuOpenPullClick(Sender);
     paCopy: MenuCopyPullUrlClick(Sender);
@@ -3810,6 +3869,8 @@ begin
   else if (FRepo.Base = FBlameRange) and FRepo.IsRange then
     Result := Format(rsVsBase, [Format(rsCommit,
       [Copy(FRepo.Base, Pos('..', FRepo.Base) + 2, 7)])])
+  else if (FRepo.Base = FPullRange) and FRepo.IsRange and FPullSince then
+    Result := Format(rsVsPullSince, [FPullNumber])
   else if (FRepo.Base = FPullRange) and FRepo.IsRange then
     Result := Format(rsVsBase, [Format(rsVsPull, [FPullNumber])])
   else if (FRepo.Base = FStashRange) and (StashOfBase >= 0) then

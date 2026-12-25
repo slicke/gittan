@@ -32,6 +32,7 @@ type
     procedure TestCommentMarkdownCode;
     procedure TestCommentParts;
     procedure TestCommentBadge;
+    procedure TestCommentImages;
     procedure TestSplitQuotes;
     procedure TestQuotedCode;
     procedure TestQuoteInList;
@@ -39,6 +40,7 @@ type
     procedure TestLinkFilePaths;
     procedure TestLinkFilePathsLeftAlone;
     procedure TestTameMarkdown;
+    procedure TestCommentBreaks;
     procedure TestFileOfLink;
   end;
 
@@ -303,6 +305,37 @@ begin
     CommentMarkdown('Write `<details>` here'));
   AssertEquals('a suggestion stays', '```suggestion' + NL + 'x := 1;' + NL + '```',
     CommentMarkdown('```suggestion'#10'x := 1;'#10'```'));
+end;
+
+{ An image of the web is a link to it; one in a link, a badge and one
+  that is not of the web are their text. }
+procedure TReviewsTest.TestCommentImages;
+begin
+  AssertEquals('as GitHub pastes one', 'See [Shot](https://x.y/a) here',
+    CommentMarkdown('See <img width="900" alt="Shot" src="https://x.y/a" /> here'));
+  AssertEquals('Markdown', 'See [Shot](https://x.y/a.png) here',
+    CommentMarkdown('See ![Shot](https://x.y/a.png) here'));
+  AssertEquals('two on a line', '[a](https://x.y/a) [b](https://x.y/b)',
+    CommentMarkdown('![a](https://x.y/a) ![b](https://x.y/b)'));
+  AssertEquals('without an alt text', '[Image](https://x.y/a.png)',
+    CommentMarkdown('![](https://x.y/a.png)'));
+  AssertEquals('brackets and blanks', '[a \[1\]](<https://x.y/a (1).png>)',
+    CommentMarkdown('<img alt="a [1]" src="https://x.y/a (1).png">'));
+  AssertEquals('in a Markdown link', '[![b](https://x.y/b)](https://x.y)',
+    CommentMarkdown('[![b](https://x.y/b)](https://x.y)'));
+  AssertEquals('in an HTML link', '[b](https://x.y)',
+    CommentMarkdown('<a href="https://x.y"><img alt="b" src="https://x.y/b"></a>'));
+  AssertEquals('a badge', 'A Major ', CommentMarkdown('A <sub><img alt="Major" src="https://x.y/b"></sub> x')
+    .Substring(0, 8));
+  AssertEquals('not of the web', 'l ![l](docs/l.png)',
+    CommentMarkdown('<img alt="l" src="docs/l.png"> ![l](docs/l.png)'));
+  AssertEquals('an HTML one in a Markdown link', '[CI](https://x.y/actions)',
+    CommentMarkdown('[<img alt="CI" src="https://x.y/ci.png">](https://x.y/actions)'));
+  AssertEquals('no image, and a link after it', '![literal] and [docs](https://x.y/docs)',
+    CommentMarkdown('![literal] and [docs](https://x.y/docs)'));
+  AssertEquals('brackets in the label', '[a \[b\]](https://x.y/a)',
+    StringReplace(CommentMarkdown('![a [b]](https://x.y/a)'), 'a [b]', 'a \[b\]', []));
+  AssertEquals('in code', '`![a](https://x.y/a)`', CommentMarkdown('`![a](https://x.y/a)`'));
 end;
 
 { A badge is text of the size around it, without the blanks before it; a
@@ -685,6 +718,23 @@ begin
     LinkFilePaths('- [ ] fix README.md, see [docs](https://a.b)', @IsFile));
   AssertEquals('an index', 'a[i] in [README.md](gittan-file:README.md)',
     LinkFilePaths('a[i] in README.md', @IsFile));
+end;
+
+procedure TReviewsTest.TestCommentBreaks;
+begin
+  AssertEquals('', CommentBreaks(''));
+  AssertEquals('One  '#10'two'#10#10'three'#10, CommentBreaks('One'#10'two'#10#10'three'#10));
+  AssertEquals('- a  '#10'- b', CommentBreaks('- a'#10'- b'));
+  AssertEquals('a code fence', '```pascal'#10'a'#10'b'#10'```'#10#10'x  '#10'y',
+    CommentBreaks('```pascal'#10'a'#10'b'#10'```'#10#10'x'#10'y'));
+  AssertEquals('a code span over lines', '`a'#10'b` c  '#10'd',
+    CommentBreaks('`a'#10'b` c'#10'd'));
+  AssertEquals('two ticks', 'x ``a`'#10'b`` `c`  '#10'd',
+    CommentBreaks('x ``a`'#10'b`` `c`'#10'd'));
+  AssertEquals('a tick alone', 'a ` b  '#10'c', CommentBreaks('a ` b'#10'c'));
+  AssertEquals('an escaped one', '\`a  '#10'b`', CommentBreaks('\`a'#10'b`'));
+  AssertEquals('a break already', 'a  '#10'b', CommentBreaks('a\'#10'b'));
+  AssertEquals('an escaped backslash', 'a\\  '#10'b', CommentBreaks('a\\'#10'b'));
 end;
 
 procedure TReviewsTest.TestTameMarkdown;

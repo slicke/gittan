@@ -21,7 +21,7 @@ uses
   gittan.sidenav, gittan.repoinfo, gittan.repopage, gittan.subpage,
   gittan.repocommands, gittan.repoconfig, gittan.project, gittan.commandpage, gittan.projectpage, gittan.job,
   gittan.termview, gittan.termscreen, gittan.termlinks, gittan.cmdlogview, gittan.paneltabs,
-  gittan.searchview, gittan.reposearch,
+  gittan.searchview, gittan.reposearch, gittan.checklogs, gittan.checksview,
   gittan.settingsdlg, gittan.findbar, gittan.worddiff, gittan.symbols, gittan.symbolbar,
   {$IFDEF LCLCocoa}gittan.memohint,{$ENDIF}
   {$IFDEF OWNBAR}gittan.owntitlebar,{$ENDIF}
@@ -33,10 +33,10 @@ uses
   gittan.forge, gittan.lfslocks, gittan.askdlg,
   gittan.discard, gittan.keep, gittan.leaveout, gittan.compose, gittan.composedlg, gittan.absorb, gittan.hoverpills, gittan.submodules, gittan.reviews, gittan.imagediff, gittan.graph,
   fpjson, gittan.ext.engine, gittan.ext.registry, gittan.ext.api, gittan.ext.loader,
-  gittan.app, gittan.smooth, gittan.searchbox, gittan.commitgraph, gittan.notice, gittan.dockprogress, gittan.osnotify, gittan.banner, gittan.pofile, gittan.binaryview, gittan.commitjob, gittan.ai, gittan.remotejob, gittan.askpass, gittan.mdpreview,
+  gittan.app, gittan.smooth, gittan.searchbox, gittan.commitgraph, gittan.notice, gittan.console, gittan.dockprogress, gittan.osnotify, gittan.banner, gittan.pofile, gittan.binaryview, gittan.commitjob, gittan.ai, gittan.remotejob, gittan.askpass, gittan.mdpreview,
   gittan.rebase, gittan.worktrees, gittan.gitflow, gittan.repolist, gittan.rebasedlg, gittan.cleandlg, gittan.absorbdlg, gittan.patchdlg, gittan.filespage, gittan.pullpage, gittan.clonedlg,
   gittan.remotesdlg, gittan.submoduledlg, gittan.identitydlg, gittan.coauthorsdlg, gittan.merge, gittan.mergeview,
-  gittan.notedlg, gittan.issuelinks,
+  gittan.notedlg, gittan.newpulldlg, gittan.reviewdlg, gittan.issuelinks,
   ATSynEdit_Gaps, md5;
 
 type
@@ -155,6 +155,11 @@ type
     NoteInfo, NoteInfoLine, NoteError, NoteErrorLine: TColor;
   end;
 
+  {** What a pull request's menu offers besides: what changed since the
+    user's review, the logs of its failing checks. }
+  TPullOffer = (pfSince, pfChecks);
+  TPullOffers = set of TPullOffer;
+
   TRepoFrame = class;
 
   {** What to call once a repository has opened, in the order asked. }
@@ -238,9 +243,10 @@ type
     {** A pull request picked in the forge view: compares with it in the
       frame that has a remote for its repository, showing that frame,
       else opens AClone (its local clone, '' for none) and compares
-      there once it is open; False when it can do neither. }
+      there once it is open; ASince compares only what is new since the
+      user's review. False when it can do neither. }
     function ComparePullRequest(const APull: TGittanPullRequest;
-      const AClone: string): boolean; virtual; abstract;
+      const AClone: string; ASince: boolean = False): boolean; virtual; abstract;
     {** Hides the forge view, giving the frame under it the window back. }
     procedure HideForgeView; virtual; abstract;
     {** The frame that has the repository at ARoot open, nil for none
@@ -358,6 +364,11 @@ type
       about, so a snapshot does not ask again. }
     FIssuesOffered: string;
     FIssueTrackerItem: TMenuItem;
+    { Repository > Allow Web Content; the folders the banner asked about
+      since the repository opened, and the one it asks about now. }
+    FWebItem: TMenuItem;
+    FWebOffered: TStringList;
+    FWebAsked: string;
     FForgeItems: array of TMenuItem;
     FForgeCaptions: array of string;
     { The AI features (umain.ai.inc, gittan.ai), shown only once the
@@ -673,11 +684,48 @@ type
     FPullMenu, FOpenPullItem, FCopyPullItem: TMenuItem;
     { Branch > Create Pull Request... and the status bar's item for it
       (umain.pulls.inc). FPullAfterPush names the branch whose push was
-      asked for first, which opens the forge's page when it worked;
+      asked for first, which goes on to the dialog when it worked;
       FPushedBranch the branch the banner after a push offers it for. }
     FNewPullItem, FNewPullPopItem: TMenuItem;
     FPullAfterPush, FPushedBranch: string;
+    { The job opening a pull request on the forge (what is written for it
+      is in KeptPulls), and the repository and the branch it is of. }
+    FNewPullJob: TGittanNewPullJob;
+    FNewPullRoot, FNewPullBranch: string;
     FPullRange: string;
+    { FPullRange holds what the pull request gained since the user's
+      review of it (umain.pulls.inc): the job that asks the forge for the
+      commit reviewed, unasked for when FReviewedQuiet, the pull request
+      it is of and what was compared with as it was asked (CompareKey);
+      the pull request fetched last, which the comparison is of; and the
+      commit the banner offers. }
+    FPullSince: boolean;
+    FReviewedJob: TGittanReviewedJob;
+    FReviewedQuiet: boolean;
+    FReviewedPull, FComparedPull: TGittanPullRequest;
+    FReviewedBase, FSinceOffer: string;
+    { The commit of a comparison asked for that waits for FRemoteJob
+      (StartSinceAsync); and, of it or of FSinceOffer, whether the base
+      branch is another since that review. }
+    FSinceReviewed: string;
+    FSinceBaseMoved: boolean;
+    { The Checks view of the panel (umain.checks.inc), the pull request
+      whose checks it shows (FChecksOwn: the current branch's, whichever
+      that is), what they were read for (ChecksKey), the number of the
+      one whose logs it holds and the commit those are of, the jobs, and the files the names in a
+      log were found to stand for ('' for none), two lists side by
+      side. }
+    FChecksView: TGittanChecksView;
+    FChecksItem: TMenuItem;
+    FChecksPull: TGittanPullRequest;
+    FChecksOwn: boolean;
+    FChecksKey, FChecksHead: string;
+    { A log could not be fetched: asked for again when the user does. }
+    FChecksMissing: boolean;
+    FChecksShown, FRerunNumber: integer;
+    FChecksJob: TGittanChecksJob;
+    FRerunJob: TGittanRerunJob;
+    FCheckFiles, FCheckPaths: TStringList;
     { What the last pull could not do with the submodules after it
       (TGittanRepo.SubmodulePending), for the banner's Update, and what
       an update of that left, for the notice's Update Again. }
@@ -1067,6 +1115,8 @@ type
     FLinkColor: TColor;
     FSummaryBox: TScrollBox;
     FSummary: TGittanSummary;
+    { The README under a clean summary, see umain.mdpreview.inc. }
+    FReadme: TGittanMarkdownPreview;
     FWelcome: TGittanWelcome;
     { The rows at the top of the sidebar, the page about the repository
       and the job that reads its facts; see umain.repopage.inc. }
@@ -1324,6 +1374,10 @@ type
     FBanner: TGittanBanner;
     { What a failure notice's first button runs again. }
     FRetryKind: TGittanRemoteKind;
+    { For rkFetchPull, the pull request and the commit reviewed. }
+    FRetryPull: TGittanPullRequest;
+    FRetryReviewed: string;
+    FRetryBaseMoved: boolean;
     FRetryMode: TGittanPullMode;
     FRetryArg, FRetryRemote: string;
     { A clone's folder and submodules, for Clone Again; a submodule's
@@ -1360,8 +1414,8 @@ type
       FRemoteJob so the rest of the form is never busy for it, the timer
       that looks once a minute whether one is due, and what StartRemote
       was asked meanwhile, run once it is done (FPendingRemote; for a
-      pull request's fetch, rkFetchPull, its number in FPendingArg and
-      its base in FPendingBranch; for a push or a pull, the checkout it
+      pull request's fetch, rkFetchPull, that one in FPendingPull and the
+      commit reviewed in FPendingReviewed; for a push or a pull, the checkout it
       was asked on in FPendingHead, as CheckoutId gives it). }
     FAutoFetchJob: TGittanRemoteJob;
     { Where the repository stands with Git LFS: the job reading it, the
@@ -1408,7 +1462,9 @@ type
     FAutoFetchFails: integer;
     FPendingKind: TGittanRemoteKind;
     FPendingMode: TGittanPullMode;
-    FPendingArg, FPendingRemoteName, FPendingBranch, FPendingHead: string;
+    FPendingBaseMoved: boolean;
+    FPendingArg, FPendingRemoteName, FPendingReviewed, FPendingHead: string;
+    FPendingPull: TGittanPullRequest;
     FPendingNoVerify: boolean;
     FPendingSubmodules: string;
     { The checkout (CheckoutId) the push or pull a banner offers after a
@@ -1763,6 +1819,14 @@ type
     function CanCreatePull(const ABranch: string): boolean;
     procedure CreatePull(const ABranch: string);
     procedure OpenNewPull(const ABranch: string);
+    procedure OpenPushedPull(Data: PtrInt);
+    procedure AskNewPull(const ABranch, ARemoteBranch, AHeadRepo: string);
+    function FillNewPull(var ANew: TGittanNewPull; const ABranch: string; ABases: TStrings): boolean;
+    function PullTemplateAt(const ACommit: string): string;
+    procedure StartNewPull(const ANew: TGittanNewPull; const ABranch: string);
+    procedure NewPullDone(Sender: TObject);
+    procedure NewPullRetryClick(Sender: TObject);
+    procedure NewPullOpenClick(Sender: TObject);
     procedure PushedBanner(const ATitle, ABranch: string);
     procedure MenuNewPullClick(Sender: TObject);
     procedure NewPullBannerClick(Sender: TObject);
@@ -1776,6 +1840,34 @@ type
       the frame goes: the forge acts, a repository is open and no action
       runs. }
     function PullActsNow: boolean;
+    function PullOffers(const APull: TGittanPullRequest): TPullOffers;
+    procedure AskReviewed(const APull: TGittanPullRequest; AQuiet: boolean);
+    procedure OfferSince;
+    procedure StartSinceAsync(Data: PtrInt);
+    procedure ReviewedJobDone(Sender: TObject);
+    function CompareKey: string;
+    function KeptPullOf(const AKey: string): integer;
+    procedure DropKeptPull(const AKey: string);
+    procedure SinceOfferClick(Sender: TObject);
+    procedure AbandonReviewedJob;
+    function HasChecks: boolean;
+    procedure UpdateBottomTabs;
+    procedure MenuChecksClick(Sender: TObject);
+    procedure ShowChecks(const APull: TGittanPullRequest);
+    function ChecksKey: string;
+    procedure ReadChecks(AAsked: boolean = False);
+    procedure OwnChecks;
+    procedure RefreshChecks;
+    procedure ChecksJobDone(Sender: TObject);
+    procedure FollowChecks;
+    procedure AbandonChecksJob;
+    procedure ForgetChecks;
+    procedure ChecksRerun(Sender: TObject);
+    procedure ChecksRerunDone(Sender: TObject);
+    procedure ChecksOpenUrl(Sender: TObject; const AUrl: string);
+    function CheckLinkFile(const AName: string): string;
+    function CheckLinkCheck(Sender: TObject; const ALink: TGittanTermLink): boolean;
+    procedure CheckLinkClick(Sender: TObject; const ALink: TGittanTermLink);
     {** Whether AAction can be done to APull now: PullActsNow, and the
       pull request fits it (PullActionFits). }
     function CanPullAction(const APull: TGittanPullRequest; AAction: TGittanPullAction): boolean;
@@ -1786,6 +1878,7 @@ type
     procedure StartPullAction(const APull: TGittanPullRequest; AAction: TGittanPullAction);
     procedure PullActionDone(Sender: TObject);
     procedure AbandonPullAction;
+    procedure AbandonNewPull;
     procedure SummaryReviewClick(Sender: TObject; const AScreenRect: TRect);
     procedure ReviewPopupPick(Sender: TObject; AIndex: integer);
     procedure PullPageWorkingTree(Sender: TObject);
@@ -2362,6 +2455,17 @@ type
     function MarkdownPreviewPath: string;
     procedure UpdateMarkdownPreview;
     procedure HideMarkdownPreview;
+    procedure UpdateHomeReadme;
+    function WebScope(const APath: string): string;
+    procedure BeforeWebPage(APage: TGittanMarkdownPreview; const APath: string);
+    procedure AfterWebPage(APage: TGittanMarkdownPreview; const APath: string);
+    procedure AnswerWeb(const AScope: string; AAnswer: TGittanWebAnswer);
+    procedure WebAllowClick(Sender: TObject);
+    procedure WebDenyClick(Sender: TObject);
+    procedure MenuWebContentClick(Sender: TObject);
+    procedure UpdateWebItem;
+    procedure LayoutHome;
+    procedure SummaryResize(Sender: TObject);
     function PreviewTogglePath: string;
     procedure UpdatePreviewToggle;
     procedure HeaderToggle(Sender: TObject);
@@ -2486,7 +2590,8 @@ type
     procedure MenuNewerCommitClick(Sender: TObject);
     procedure PullChipClick(const AScreenRect: TRect);
     procedure PullPopupPick(Sender: TObject; AIndex: integer);
-    procedure StartPullFetch(ANumber: integer; const ARemote, ABaseRef: string);
+    procedure StartPullFetch(const APull: TGittanPullRequest; const AReviewed: string;
+      ABaseMoved: boolean = False);
     procedure PullFetchDone(AJob: TGittanRemoteJob);
     procedure SwitchBranch(const ABranch: string; ADetach: boolean = False;
       const ATrack: string = '');
@@ -3192,6 +3297,8 @@ type
     {** Fetches APull and compares with it, as Compare With > Pull
       Requests does; also for a pull request of the forge view. }
     procedure ComparePull(const APull: TGittanPullRequest);
+    {** Compares APull with what it was when the user last reviewed it. }
+    procedure ComparePullSince(const APull: TGittanPullRequest);
     {** File > Open Repository..., Settings... and About Gittan, which the
       forge view's menu runs here too, since they need no repository;
       and the settings at their Hosting page, for the forge view's note
@@ -3208,17 +3315,30 @@ type
 {** Asks what AAction on APull needs before it runs: the words of a
   review (a request for changes and a comment must have some, an
   approval may), or whether to merge it, naming the method and the
-  base branch. False when the user backed out. }
+  base branch. ARoot is the repository's folder, '' without one, which
+  has no answer about the images of the web, so none are fetched. False
+  when the user backed out. The last words written are kept, for the
+  same action on the same pull request, until PullActionSent. }
 function AskPullAction(const APull: TGittanPullRequest; AAction: TGittanPullAction;
-  out AWords: string): boolean;
+  const ARoot: string; out AWords: string): boolean;
+
+{** AAction went through on pull request ANumber of ARepo, as HostedRepo
+  gives it, with AWords:
+  what AskPullAction kept for it is forgotten, unless other words were
+  written meanwhile, in another tab or the forge view. }
+procedure PullActionSent(const ARepo: string; ANumber: integer; AAction: TGittanPullAction;
+  const AWords: string);
 
 const
   {** The tags of a pull request card's menu (FillPullCardMenu): compare
-    with it, open it on the forge, copy its link, and pcAct plus an
+    with it, open it on the forge, copy its link, compare what is new
+    since the user's review, show its failing checks, and pcAct plus an
     action's Ord. }
   pcCompare = 1;
   pcOpen = 2;
   pcCopy = 3;
+  pcSince = 4;
+  pcChecks = 5;
   pcAct = 10;
 
 resourcestring
@@ -3236,9 +3356,11 @@ resourcestring
   for a draft, Mark Ready, as PullActionFits allows for AViewer, the
   user's login on the forge ('' when not known), whose own pull request
   has Comment alone of the reviews; each item's OnClick is AOnClick,
-  its Tag one of the pc tags. }
+  its Tag one of the pc tags. AOffers adds Show Changes Since My Review
+  and Show Failing Checks. }
 procedure FillPullCardMenu(AMenu: TPopupMenu; const APull: TGittanPullRequest;
-  const AForgeName, AViewer: string; AActs: boolean; AOnClick: TNotifyEvent);
+  const AForgeName, AViewer: string; AActs: boolean; AOnClick: TNotifyEvent;
+  AOffers: TPullOffers = []);
 {** Fills AMenu with the ways to merge APull alone, for the menu of a
   card's Merge button: the same items, tags and conditions as in
   FillPullCardMenu; empty when it cannot be merged now. }
@@ -3336,8 +3458,10 @@ resourcestring
   rsBottomTerminal = 'Terminal';
   rsBottomCmdLog = 'Git Log';
   rsBottomSearch = 'Search';
+  rsBottomChecks = 'Checks';
+  rsChecksMenu = 'Failing Chec&ks';
   rsSearchMenu = 'Find in &Repository...';
-  rsPanelHint = 'Panel: the terminal, the Git Log and Search';
+  rsPanelHint = 'Panel: the terminal, the Git Log, Search and Checks';
   rsPanelClickHint = 'Click to show or hide it';
   rsPanelMenuHint = 'Pick what the panel shows';
   rsNavProject = 'Project';
@@ -3883,6 +4007,12 @@ resourcestring
   rsRepoIssuesUntrustedDetail = 'Its expression is used to link issues in commit messages once you allow it, ' +
     'since an expression from a clone could make Gittan hang.';
   rsRepoIssuesUse = 'Use It';
+  rsWebItem = 'Allow &Web Content';
+  rsWebAsk = 'This repository shows images from the web';
+  rsWebAskFile = 'This file shows images from the web';
+  rsWebAskMore = '%s and %d more';
+  rsWebAllow = 'Allow';
+  rsWebDeny = 'Don''t Allow';
   rsIssueTrackerFailed = 'Could not save the issue tracker';
   rsIssueNoAddress = 'No address is set for issue %s: Repository > Issue Tracker...';
   rsIssueNeedsRegex = 'An expression for the ids needs the regular expression that finds ' +
@@ -4719,6 +4849,24 @@ resourcestring
   rsPullHintPendingOne = '1 check pending';
   rsPullHintOpen = 'Click to compare with it or open it on %s';
   rsComparePull = 'Compare With This Pull Request';
+  rsComparePullSince = 'Show Changes Since My Review';
+  rsShowChecks = 'Show Failing Checks';
+  rsVsPullSince = 'PR #%d since your review';
+  rsSinceAsking = 'Asking %s what you reviewed…';
+  rsSinceOffer = '#%d has changed since your review';
+  rsSinceShow = 'Show Only What Is New';
+  rsSinceNotReviewed = 'You have not reviewed #%d';
+  rsSinceNothing = 'Nothing new in #%d since your review';
+  rsSinceNothingDetail = 'Its commits are others, but what they change is the same.';
+  rsSinceGone = 'The commit you reviewed is no longer on %s';
+  rsSinceFailed = 'Could not tell what is new since your review';
+  rsSinceGoneDetail = 'The whole pull request is shown.';
+  rsSinceWithBase = 'What came from the base branch is shown too';
+  rsSinceWithBaseDetail = 'Leaving it out needs git 2.38 or later.';
+  rsSinceBaseMoved = 'What came from the base branch may be shown too';
+  rsSinceBaseMovedDetail = 'The base branch was changed or rewritten after your review, and this clone does not know what it was then.';
+  rsSinceBusy = 'Gittan is busy with something else: ask for what is new since your review again when it is done';
+  rsSinceConflicts = 'What you reviewed conflicts with the new base in some files, whose old side shows the conflict:';
   rsCompareWorkingTree = 'Compare With the Working Tree';
   rsOpenPullOnForge = 'Open on %s';
   rsCopyPullLink = 'Copy Link';
@@ -4731,6 +4879,9 @@ resourcestring
   rsPullSquash = 'Squash and Merge...';
   rsPullRebaseMerge = 'Rebase and Merge...';
   rsPullReady = 'Mark Ready for Review';
+  rsPullApproveButton = 'Approve';
+  rsPullRequestChangesButton = 'Request Changes';
+  rsPullCommentButton = 'Comment';
   rsPullApproveTitle = 'Approve #%d';
   rsPullApprovePrompt = 'A comment with the approval (optional)';
   rsPullRequestChangesTitle = 'Request Changes on #%d';
@@ -4862,6 +5013,12 @@ const
     'request holds them?';
   rsPushAndOpen = 'Push and Open';
   rsOpenAnyway = 'Open Anyway';
+  rsNewPullOpening = 'Creating the pull request on %s…';
+  rsNewPullCreated = 'Created pull request #%d';
+  rsNewPullCreatedPlain = 'Created the pull request';
+  rsNewPullFailed = 'Could not create the pull request on %s';
+  rsNewPullRetry = 'Try Again';
+  rsNewPullView = 'Open on %s';
   rsNewPullNoRemote = 'The repository has no remote to push %s to';
   rsNewPullHasOne = '%s already has pull request #%d';
   rsNewPullOtherHost = 'The remote %s is not on %s';
@@ -5006,10 +5163,71 @@ const
   { Matches beyond this are not counted; the find bar says "10000+". }
   MaxMatches = 10000;
 
-function AskPullAction(const APull: TGittanPullRequest; AAction: TGittanPullAction;
-  out AWords: string): boolean;
 var
-  Title, Prompt, Ask: string;
+  { The words of each review not sent, and what they were for
+    (PullWordsKey). }
+  KeptWords: array of record
+    Key, Words: string;
+  end;
+  { What was written for each pull request until it is open, so neither a
+    refusal, Cancel nor the tab's closing loses it (KeptPullOf). }
+  KeptPulls: array of record
+    Key: string;
+    Pull: TGittanNewPull;
+    { It began with words that may not be the user's (FillNewPull). }
+    Foreign: boolean;
+  end;
+
+function PullWordsKey(const ARepo: string; ANumber: integer;
+  AAction: TGittanPullAction): string;
+begin
+  Result := Format('%s#%d#%d', [ARepo, ANumber, Ord(AAction)]);
+end;
+
+function KeptWordsOf(const AKey: string): string;
+var
+  i: integer;
+begin
+  Result := '';
+  for i := 0 to High(KeptWords) do
+    if KeptWords[i].Key = AKey then
+      Exit(KeptWords[i].Words);
+end;
+
+{ Keeps AWords for AKey, or nothing for ''. }
+procedure KeepWords(const AKey, AWords: string);
+var
+  i: integer;
+begin
+  i := 0;
+  while (i < Length(KeptWords)) and (KeptWords[i].Key <> AKey) do
+    Inc(i);
+  if AWords = '' then
+  begin
+    if i < Length(KeptWords) then
+      Delete(KeptWords, i, 1);
+    Exit;
+  end;
+  if i = Length(KeptWords) then
+    SetLength(KeptWords, i + 1);
+  KeptWords[i].Key := AKey;
+  KeptWords[i].Words := AWords;
+end;
+
+procedure PullActionSent(const ARepo: string; ANumber: integer; AAction: TGittanPullAction;
+  const AWords: string);
+var
+  Key: string;
+begin
+  Key := PullWordsKey(ARepo, ANumber, AAction);
+  if KeptWordsOf(Key) = AWords then
+    KeepWords(Key, '');
+end;
+
+function AskPullAction(const APull: TGittanPullRequest; AAction: TGittanPullAction;
+  const ARoot: string; out AWords: string): boolean;
+var
+  Title, Prompt, Button, Ask, Key: string;
 begin
   Result := False;
   AWords := '';
@@ -5020,23 +5238,28 @@ begin
       begin
         Title := Format(rsPullApproveTitle, [APull.Number]);
         Prompt := rsPullApprovePrompt;
+        Button := rsPullApproveButton;
       end;
       plRequestChanges:
       begin
         Title := Format(rsPullRequestChangesTitle, [APull.Number]);
         Prompt := rsPullRequestChangesPrompt;
+        Button := rsPullRequestChangesButton;
       end;
       else
       begin
         Title := Format(rsPullCommentTitle, [APull.Number]);
         Prompt := rsPullCommentPrompt;
+        Button := rsPullCommentButton;
       end;
     end;
-    repeat
-      if not AskText(Title, Prompt, AWords, nil, '', '', AAction = plApprove) then
-        Exit;
-      AWords := Trim(AWords);
-    until (AWords <> '') or (AAction = plApprove);
+    Key := PullWordsKey(HostedRepo(APull.Repo, APull.Url), APull.Number, AAction);
+    AWords := KeptWordsOf(Key);
+    Result := EditReview(Title, Prompt, Button, ARoot,
+      (ARoot <> '') and (App.Settings.WebContentOf(ARoot) <> waDenied),
+      AAction = plApprove, AWords);
+    KeepWords(Key, AWords);
+    Exit;
   end
   else if PullActionMerges(AAction) then
   begin
@@ -5174,6 +5397,9 @@ begin
   FNavHistory := TGittanNavHistory.Create;
   FUndoHistory := TGittanUndoHistory.Create;
   FLeftRemoteJobs := TFPList.Create;
+  FCheckFiles := TStringList.Create;
+  FCheckFiles.CaseSensitive := True;
+  FCheckPaths := TStringList.Create;
   FPullSubRoots := TStringList.Create;
   FPullSubRoots.CaseSensitive := True;
   FPullSubSaved := TStringList.Create;
@@ -5406,7 +5632,14 @@ begin
   FSummary.OnTrustClick := @SummaryTrustClick;
   FSummary.OnCommitStep := @SummaryCommitStep;
   FSummary.OnRowAction := @SummaryRowAction;
+  FReadme := TGittanMarkdownPreview.Create(Self);
+  FReadme.Visible := False;
+  FReadme.Parent := FSummaryBox;
+  FReadme.Align := alTop;
+  FReadme.OnOpenFile := @MdPreviewOpenFile;
+  FSummary.OnResize := @SummaryResize;
   { The branch list pops up over the form, under the branch. }
+  FWebOffered := TStringList.Create;
   FRevertUndo := TStringList.Create;
   FBranchNames := TStringList.Create;
   FBranchRefs := TStringList.Create;
@@ -5818,6 +6051,9 @@ begin
     a review, the blame's the next blame) for the wait to wait on. }
   AbandonPullJob;
   AbandonPullAction;
+  AbandonNewPull;
+  ForgetChecks;
+  AbandonReviewedJob;
   AbandonReviewJob;
   AbandonSubmoduleJobs;
   AbandonBlameJobs;
@@ -5843,6 +6079,8 @@ begin
   FreeAndNil(FNavHistory);
   FreeAndNil(FUndoHistory);
   FreeAndNil(FPullSubSaved);
+  FreeAndNil(FCheckFiles);
+  FreeAndNil(FCheckPaths);
   FreeAndNil(FLeftRemoteJobs);
   FreeAndNil(FPullSubTitles);
   FreeAndNil(FPullSubDetails);
@@ -5854,6 +6092,7 @@ begin
   FreeAndNil(FLeftOut);
   FreeAndNil(FRawChangeLines);
   FRevertUndo.Free;
+  FWebOffered.Free;
   FBranchNames.Free;
   FBranchRefs.Free;
   FGoneToDelete.Free;
@@ -6234,11 +6473,19 @@ begin
   end;
   FSummaryBox.Color := Edit.Colors.TextBG;
   if FDark then
+  begin
     FMdPreview.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
-      RGBToColor(62, 62, 62), FLinkColor, True)
+      RGBToColor(62, 62, 62), FLinkColor, True);
+    FReadme.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
+      RGBToColor(62, 62, 62), FLinkColor, True);
+  end
   else
+  begin
     FMdPreview.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(222, 222, 222), FLinkColor, False);
+    FReadme.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
+      RGBToColor(222, 222, 222), FLinkColor, False);
+  end;
   FSummary.LinkColor := FLinkColor;
   FSummary.WarnColor := P.Warning;
   if FDark then
@@ -6258,7 +6505,7 @@ begin
       FLinkColor, P.Added, P.Deleted);
     FCommandPage.SetCardColor(RGBToColor(40, 40, 41));
     FCommandPage.Console.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
-      RGBToColor(62, 62, 62));
+      RGBToColor(62, 62, 62), Edit.Colors.TextSelBG);
     FFilesPage.SetColors(Edit.Colors.TextBG, Edit.Colors.TextFont,
       RGBToColor(150, 150, 150), RGBToColor(50, 50, 51), RGBToColor(62, 62, 62),
       FLinkColor, P.Deleted);
@@ -6292,7 +6539,7 @@ begin
       FLinkColor, P.Added, P.Deleted);
     FCommandPage.SetCardColor(RGBToColor(245, 245, 246));
     FCommandPage.Console.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
-      RGBToColor(222, 222, 222));
+      RGBToColor(222, 222, 222), Edit.Colors.TextSelBG);
     FFilesPage.SetColors(Edit.Colors.TextBG, RGBToColor(30, 30, 30),
       RGBToColor(110, 110, 110), RGBToColor(235, 235, 235), RGBToColor(222, 222, 222),
       FLinkColor, P.Deleted);
@@ -7004,6 +7251,8 @@ begin
   Sub.Add(NewLine);
   FSubAddItem := AddItem(Sub, rsSubAddItem, 0, @MenuSubAddClick);
   FIssueTrackerItem := AddItem(RepoMenu, rsIssueTrackerItem, 0, @MenuIssueTrackerClick);
+  FWebItem := AddItem(RepoMenu, rsWebItem, 0, @MenuWebContentClick);
+  UpdateWebItem;
   UpdateRemoteItems;
   RepoMenu.Add(NewLine);
   FCleanItem := AddItem(RepoMenu, rsCleanItem, 0, @MenuCleanClick);
@@ -7147,6 +7396,8 @@ begin
     dead key on many layouts. }
   AddItem(ViewMenu, rsTerminalMenu, ShortCut(VK_J, [ssModifier]), @MenuTerminalClick);
   AddItem(ViewMenu, rsCmdLogMenu, 0, @MenuCmdLogClick);
+  FChecksItem := AddItem(ViewMenu, rsChecksMenu, 0, @MenuChecksClick);
+  FChecksItem.Visible := HasChecks;
   ViewMenu.Add(NewLine);
   FCompareMenu := AddItem(ViewMenu, rsCompareWith, 0, nil);
   RebuildCompareMenu;
@@ -7372,6 +7623,14 @@ begin
       eaCopy: TGittanTermView(C).CopySelection;
       eaPaste: TGittanTermView(C).PasteClipboard;
       eaSelectAll: TGittanTermView(C).SelectAll;
+    end;
+    Exit;
+  end;
+  if C is TGittanConsole then
+  begin
+    case AAction of
+      eaCopy: TGittanConsole(C).CopySelection;
+      eaSelectAll: TGittanConsole(C).SelectAll;
     end;
     Exit;
   end;
@@ -8398,11 +8657,14 @@ begin
   ApplyBlame;
   if FMdPreview.Visible then
     FMdPreview.SetFontSize(EditorFontSize(Edit));
+  if FReadme.Visible then
+    FReadme.SetFontSize(EditorFontSize(Edit));
   if FTermView <> nil then
   begin
     FTermView.Font.Size := EditorFontSize(Edit);
     FCmdLogView.Font.Size := EditorFontSize(Edit);
     FSearchView.Font.Size := EditorFontSize(Edit);
+    FChecksView.Font.Size := EditorFontSize(Edit);
   end;
   ShowZoomStatus;
 end;
@@ -8750,6 +9012,11 @@ begin
   ClearRevertUndo;
   UpdateDiscardItems;
   FPullRange := '';
+  FPullSince := False;
+  { Try Again would ask of the one opened now. }
+  FBanner.CloseAction(@NewPullRetryClick);
+  AbandonReviewedJob;
+  ForgetChecks;
   KeepPullSubPending;
   FPullSubPending := '';
   FMarkHash := '';
@@ -8781,6 +9048,8 @@ begin
     FBanner.ClearAllButExtensions
   else
     FBanner.Clear;
+  FWebOffered.Clear;
+  FWebAsked := '';
   FLfsChecked := '';
   FLfsShown := '';
   FCatchUpShown := '';
@@ -9199,8 +9468,10 @@ begin
     FPullPage.Visible := True;
     FPullPage.FitHeight(FSummaryBox.ClientHeight);
   end;
+  UpdateHomeReadme;
   RebuildCompareMenu;
   FTerminalItem.Enabled := FRepo.Root <> '';
+  UpdateWebItem;
   UpdateBranchItems;
   UpdateStashItems;
   CheckLfs;
@@ -9366,6 +9637,8 @@ begin
     calls this with nil, in every tab). }
   if Sender <> nil then
     StartAutoFetch(True);
+  if Sender <> nil then
+    RefreshChecks;
   if FRepo.Root <> '' then
   begin
     StartSubmoduleJobs;
@@ -9580,6 +9853,7 @@ begin
     HideBoxPages;
     FSummary.Visible := FRepo.Root <> '';
   end;
+  UpdateHomeReadme;
   if FRepo.Root <> '' then
     SetNavRow(navHome)
   else
@@ -9599,6 +9873,7 @@ procedure TRepoFrame.HideBoxPages;
 begin
   FWelcome.Visible := False;
   FSummary.Visible := False;
+  FReadme.Visible := False;
   FRepoPage.Visible := False;
   FSubPage.Visible := False;
   if FCommandPage <> nil then
@@ -9810,7 +10085,7 @@ end;
 { The summary paints its own background; it must cover the scroll box. }
 procedure TRepoFrame.SummaryBoxResize(Sender: TObject);
 begin
-  FSummary.FitHeight(FSummaryBox.ClientHeight);
+  LayoutHome;
   FWelcome.FitHeight(FSummaryBox.ClientHeight);
   FRepoPage.FitHeight(FSummaryBox.ClientHeight);
   FSubPage.FitHeight(FSummaryBox.ClientHeight);
@@ -10676,6 +10951,7 @@ const
 {$I umain.clone.inc}
 {$I umain.files.inc}
 {$I umain.pulls.inc}
+{$I umain.checks.inc}
 {$I umain.commit.inc}
 {$I umain.ai.inc}
 {$I umain.remote.inc}

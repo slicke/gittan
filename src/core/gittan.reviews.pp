@@ -115,7 +115,9 @@ type
 
 {** A comment's body as a card shows it, cut at its <details> blocks,
   the HTML a bot writes in it (CodeRabbit's, say) made Markdown or taken
-  out: HTML comments go, an <img> becomes its alt text, an <a href> a
+  out: HTML comments go, an image of the web, as HTML or Markdown,
+  becomes a link to it named by its alt text, for a card draws none, and
+  any other <img>, or one in a link, its alt text; an <a href> becomes a
   Markdown link, and the block tags (p, div, table, lists, headings and
   the like) go with a line break or a blank line in their place; a
   heading is bold, as a card has no room for a big one, and a badge, an
@@ -166,6 +168,12 @@ function LinkFilePaths(const AMarkdown: string; AExists: TGittanPathTest): strin
   a file of one such word took minutes. Code fences stay as they are, and
   so does whatever anyone writes. }
 function TameMarkdown(const AMarkdown: string): string;
+
+{** AMarkdown with its line breaks kept, as a forge draws a comment and a
+  pull request's description, where Markdown would run the lines of a
+  paragraph together: a line followed by another gets the two spaces that
+  break it. Code stays as it is. }
+function CommentBreaks(const AMarkdown: string): string;
 
 {** The path and the line (0 for none) of a link LinkFilePaths made;
   false for any other address. }
@@ -1024,13 +1032,75 @@ begin
   end;
 end;
 
+{ A Markdown link to the image AUrl named AAlt; '' for an address that is
+  not of the web. }
+function ImageLink(const AAlt, AUrl: string): string;
+var
+  Url: string;
+begin
+  Url := LowerCase(AUrl);
+  if (Copy(Url, 1, 8) <> 'https://') and (Copy(Url, 1, 7) <> 'http://') then
+    Exit('');
+  Url := AUrl;
+  if LastDelimiter(' ()', Url) > 0 then
+    Url := '<' + Url + '>';
+  Result := '[' + StringReplace(StringReplace(AAlt, '[', '\[', [rfReplaceAll]), ']', '\]',
+    [rfReplaceAll]) + '](' + Url + ')';
+end;
+
+{ Whether the ! at AAt of AText begins a Markdown image of the web that
+  is in no link, "![alt](https://...)", so that it is a link without the
+  !. ANamed says whether it has an alt text. }
+function WebImageAt(const AText: string; AAt: integer; out ANamed: boolean): boolean;
+var
+  i, Close, Depth: integer;
+  Dest: string;
+begin
+  Result := False;
+  ANamed := False;
+  if (Copy(AText, AAt, 2) <> '![') or (AAt > 1) and (AText[AAt - 1] = '\') then
+    Exit;
+  { The label's own ], past the pairs in it and what is escaped. }
+  Close := AAt + 2;
+  Depth := 1;
+  while Close <= Length(AText) do
+  begin
+    case AText[Close] of
+      '\': Inc(Close);
+      '[': Inc(Depth);
+      ']': Dec(Depth);
+    end;
+    if Depth = 0 then
+      Break;
+    Inc(Close);
+  end;
+  if Copy(AText, Close, 2) <> '](' then
+    Exit;
+  Dest := LowerCase(TrimLeft(Copy(AText, Close + 2, 16)));
+  if Copy(Dest, 1, 1) = '<' then
+    Delete(Dest, 1, 1);
+  if (Copy(Dest, 1, 8) <> 'https://') and (Copy(Dest, 1, 7) <> 'http://') then
+    Exit;
+  { A [ before it that nothing closed: a link around the image. }
+  i := AAt - 1;
+  while (i > 0) and not (AText[i] in ['[', ']']) do
+    Dec(i);
+  if (i > 0) and (AText[i] = '[') then
+    Exit;
+  ANamed := Trim(Copy(AText, AAt + 2, Close - AAt - 2)) <> '';
+  Result := True;
+end;
+
 function CommentParts(const ABody: string): TGittanCommentParts;
+const
+  { What an image without an alt text is called. }
+  NoAlt = 'Image';
 var
   Lines: TStringList;
   Out, Summary, Href, Tag, Name, S, Inner: string;
   Fences: TFences;
   i, p, q, Depth, Ticks, Span: integer;
-  InComment, InSummary, InText, Closing, InBadge, AfterPicture: boolean;
+  InComment, InSummary, InText, Closing, InBadge, AfterPicture, Named: boolean;
   { The parts of the <details> blocks open, innermost last. }
   Open: array of integer;
 
@@ -1066,6 +1136,25 @@ var
     while (n > 0) and (T[n] = '*') do
       Dec(n);
     Result := (n < Length(T)) and ((n = 0) or (T[n] in [' ', #9, #10, #13, '(', '[']));
+  end;
+
+  { Whether the text ends inside the [ ] of a Markdown link, where an
+    image can be no link of its own. }
+  function InBrackets: boolean;
+  var
+    T: string;
+    n: integer;
+  begin
+    Result := False;
+    if InSummary then
+      T := Summary
+    else
+      T := Out;
+    for n := Length(T) downto 1 do
+      if (T[n] in ['[', ']']) and ((n = 1) or (T[n - 1] <> '\')) then
+        Exit(T[n] = '[')
+      else if (T[n] = #10) and (n > 1) and (T[n - 1] = #10) then
+        Exit;
   end;
 
   { Takes a <sub> or <sup> AText ends with away, the blanks of tags that went
@@ -1326,6 +1415,16 @@ begin
           p := q;
           Continue;
         end;
+        if (S[p] = '!') and not InSummary and (Href = '') and WebImageAt(S, p, Named) then
+        begin
+          if Named then
+            Emit('[')
+          else
+            Emit('[' + NoAlt);
+          Inc(p, 2);
+          AfterPicture := False;
+          Continue;
+        end;
         if S[p] <> '<' then
         begin
           if not (AfterPicture and (S[p] = ' ') and JustOpened) then
@@ -1400,7 +1499,13 @@ begin
           else
             InBadge := CutSub(Out) or InBadge;
           AfterPicture := True;
-          Emit(TagAttr(Tag, 'alt'));
+          Inner := '';
+          if not InSummary and not InBadge and (Href = '') and (TagAttr(Tag, 'alt') <> '') and
+            not InBrackets then
+            Inner := ImageLink(TagAttr(Tag, 'alt'), TagAttr(Tag, 'src'));
+          if Inner = '' then
+            Inner := TagAttr(Tag, 'alt');
+          Emit(Inner);
         end
         else if ((Name = 'sub') or (Name = 'sup')) and Closing and InBadge then
           InBadge := False
@@ -1777,6 +1882,82 @@ begin
     Result := AMarkdown
   else
     Result := Result + Copy(AMarkdown, From, MaxInt);
+end;
+
+function CommentBreaks(const AMarkdown: string): string;
+var
+  Lines: TStringList;
+  Fences: TFences;
+  Line, S: string;
+  i, p, q, Ticks, Span: integer;
+begin
+  Result := '';
+  Fences := Default(TFences);
+  { The ticks of a code span the line before left open: a break in it
+    would be spaces in the code. }
+  Span := 0;
+  Lines := TStringList.Create;
+  try
+    for Line in AMarkdown.Split([#10]) do
+      Lines.Add(Line);
+    for i := 0 to Lines.Count - 1 do
+    begin
+      S := Lines[i];
+      if FencedLine(S, Fences) or Fences.Code or (Trim(S) = '') then
+        Span := 0
+      else
+      begin
+        p := 1;
+        if Span > 0 then
+        begin
+          q := TicksFrom(S, 1, Span);
+          if q = 0 then
+            p := Length(S) + 1
+          else
+          begin
+            p := q + Span;
+            Span := 0;
+          end;
+        end;
+        while p <= Length(S) do
+          case S[p] of
+            '\': Inc(p, 2);
+            '`':
+            begin
+              Ticks := RunAt(S, p);
+              q := SpanEnd(S, p, Ticks);
+              if q > 0 then
+                p := q + Ticks
+              else if EndsLater(Lines, i, Ticks, Fences) then
+              begin
+                Span := Ticks;
+                p := Length(S) + 1;
+              end
+              else
+                Inc(p, Ticks);
+            end;
+            else
+              Inc(p);
+          end;
+        if (Span = 0) and (i < Lines.Count - 1) and (Trim(Lines[i + 1]) <> '') then
+        begin
+          { A \ at the end is a break already, and would be a \ with
+            blanks after it. }
+          p := Length(S);
+          while (p > 0) and (S[p] = '\') do
+            Dec(p);
+          if Odd(Length(S) - p) then
+            SetLength(S, Length(S) - 1);
+          S := TrimRight(S) + '  ';
+        end;
+      end;
+      if i > 0 then
+        Result := Result + #10;
+      Result := Result + S;
+    end;
+  finally
+    Lines.Free;
+  end;
 end;
 
 function LinkFilePaths(const AMarkdown: string; AExists: TGittanPathTest): string;

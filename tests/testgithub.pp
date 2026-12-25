@@ -11,6 +11,7 @@ interface
 
 uses
   Classes, SysUtils, DateUtils, fpcunit, testregistry, gittan.forge, gittan.github,
+  gittan.checklogs,
   testgit, testhelpers;
 
 type
@@ -32,10 +33,16 @@ type
     procedure TestIssueNumber;
     procedure TestWebArgs;
     procedure TestPullActionArgs;
+    procedure TestNewPullArgs;
+    procedure TestPullOfOutput;
+    procedure TestNewPullText;
     procedure TestPullActionFits;
     procedure TestNewPullUrl;
     procedure TestFileOfUrl;
     procedure TestForge;
+    procedure TestFailedChecks;
+    procedure TestReviewed;
+    procedure TestReviewedBy;
   end;
 
 implementation
@@ -495,6 +502,55 @@ begin
   AssertFalse(PullActionIsReview(plReady));
 end;
 
+procedure TGitHubTest.TestNewPullArgs;
+var
+  New: TGittanNewPull;
+begin
+  New := Default(TGittanNewPull);
+  New.RepoUrl := 'https://github.com/o/r';
+  New.BaseBranch := 'main';
+  New.HeadRepo := 'O/r';
+  New.HeadBranch := 'feature/x';
+  New.Title := '--web';
+  New.Body := 'Not an argument';
+  AssertEquals('pr|create|--repo=github.com/o/r|--base=main|--head=feature/x|--title=--web|' +
+    '--body-file=-', string.Join('|', GitHubNewPullArgs(New)));
+  New.HeadRepo := '';
+  New.IsDraft := True;
+  AssertEquals('pr|create|--repo=github.com/o/r|--base=main|--head=feature/x|--title=--web|' +
+    '--body-file=-|--draft', string.Join('|', GitHubNewPullArgs(New)));
+  New.HeadRepo := 'maja/r';
+  AssertEquals('a fork', '--head=maja:feature/x', GitHubNewPullArgs(New)[4]);
+  AssertTrue(TGittanGitHubForge.CanOpenPulls);
+end;
+
+procedure TGitHubTest.TestPullOfOutput;
+var
+  Number: integer;
+  Url: string;
+begin
+  AssertTrue(GitHubPullOfOutput('https://github.com/o/r/pull/12'#10, Number, Url));
+  AssertEquals(12, Number);
+  AssertEquals('https://github.com/o/r/pull/12', Url);
+  AssertTrue(GitHubPullOfOutput('Creating pull request'#13#10'https://ghe.example.org/o/r/pull/7'#13#10,
+    Number, Url));
+  AssertEquals(7, Number);
+  AssertFalse(GitHubPullOfOutput('', Number, Url));
+  AssertFalse(GitHubPullOfOutput('https://github.com/o/r/pull/new', Number, Url));
+  AssertEquals(0, Number);
+  AssertEquals('', Url);
+end;
+
+procedure TGitHubTest.TestNewPullText;
+begin
+  AssertEquals('Dark mode', PullTitleOfBranch('feature/dark-mode'));
+  AssertEquals('Fix it', PullTitleOfBranch('fix_it'));
+  AssertEquals('', PullTitleOfBranch(''));
+  AssertEquals('Why', PullBodyOf('Why'#10, ''));
+  AssertEquals('## What', PullBodyOf('', '## What'#10));
+  AssertEquals('Why'#10#10'## What', PullBodyOf('Why', '## What'));
+end;
+
 procedure TGitHubTest.TestPullActionFits;
 var
   Pull: TGittanPullRequest;
@@ -590,6 +646,148 @@ begin
   finally
     Forge.Free;
   end;
+end;
+
+procedure TGitHubTest.TestFailedChecks;
+var
+  Logs: TGittanCheckLogs;
+  RunId, Job, Head, Before: string;
+  Pull: TGittanPullRequest;
+
+  function PullOf(const AJob, ADone: string): string;
+  begin
+    Result := '{"number":1,"statusCheckRollup":[{"__typename":"CheckRun","name":"Build",' +
+      '"status":"COMPLETED","conclusion":"FAILURE","completedAt":"' + ADone +
+      '","detailsUrl":"https://github.com/o/r/actions/runs/1/job/' + AJob + '"}]}';
+  end;
+
+begin
+  AssertTrue(ParseFailedChecks('{"statusCheckRollup":[' +
+    '{"__typename":"CheckRun","name":"Lint","status":"COMPLETED","conclusion":"SUCCESS",' +
+    '"detailsUrl":"https://github.com/o/r/actions/runs/1/job/2"},' +
+    '{"__typename":"CheckRun","name":"Build","status":"COMPLETED","conclusion":"FAILURE",' +
+    '"detailsUrl":"https://github.com/o/r/actions/runs/1/job/3"},' +
+    '{"__typename":"CheckRun","name":"Slow","status":"IN_PROGRESS","conclusion":""},' +
+    '{"__typename":"StatusContext","context":"ci/other","state":"ERROR",' +
+    '"targetUrl":"https://ci.example.org/9"}]}', 'github.com/o/r', Logs, Head));
+  AssertEquals(2, Length(Logs));
+  AssertEquals('Build', Logs[0].Name);
+  AssertEquals('1', Logs[0].Run);
+  AssertEquals('3', Logs[0].Job);
+  AssertEquals('ci/other', Logs[1].Name);
+  AssertEquals('https://ci.example.org/9', Logs[1].Url);
+  AssertEquals('', Logs[1].Run);
+  AssertEquals('', Head);
+  AssertTrue(ParseFailedChecks('{"headRefOid":"abc","statusCheckRollup":[]}', 'o/r', Logs, Head));
+  AssertEquals('abc', Head);
+  AssertEquals(0, Length(Logs));
+  AssertFalse(ParseFailedChecks('{"statusCheckRollup":null}', 'o/r', Logs, Head));
+  AssertFalse(ParseFailedChecks('gh: no', 'o/r', Logs, Head));
+  AssertTrue(GitHubJobOfUrl('https://ghe.example.org/o/r/actions/runs/12/job/34?pr=5',
+    'ghe.example.org/O/r', RunId, Job));
+  AssertEquals('12', RunId);
+  AssertEquals('34', Job);
+  AssertFalse(GitHubJobOfUrl('https://github.com/o/r/actions/runs/12', 'o/r', RunId, Job));
+  AssertEquals('', RunId);
+  AssertFalse('another service', GitHubJobOfUrl('https://ci.example.org/o/r/actions/runs/12/job/34',
+    'github.com/o/r', RunId, Job));
+  AssertFalse('another repository', GitHubJobOfUrl('https://github.com/o/other/actions/runs/12/job/34',
+    'github.com/o/r', RunId, Job));
+  AssertFalse('further down', GitHubJobOfUrl('https://github.com/x/o/r/actions/runs/12/job/34',
+    'github.com/o/r', RunId, Job));
+  { A check that ran again and failed again is another failure. }
+  AssertTrue(ParsePullRequest(PullOf('3', '2026-12-25T01:00:00Z'), Pull));
+  Before := Pull.FailedRuns;
+  AssertTrue(Before <> '');
+  AssertTrue(ParsePullRequest(PullOf('3', '2026-12-25T01:00:00Z'), Pull));
+  AssertEquals('the same', Before, Pull.FailedRuns);
+  AssertTrue(ParsePullRequest(PullOf('4', '2026-12-25T01:09:00Z'), Pull));
+  AssertTrue('another attempt', Before <> Pull.FailedRuns);
+end;
+
+procedure TGitHubTest.TestReviewed;
+var
+  Page: TGittanReviewedPage;
+  Many, After: string;
+  Starts: boolean;
+
+  function Answer(const AReviews: string): string;
+  begin
+    Result := '{"data":{"viewer":{"login":"me"},"repository":{"pullRequest":{' +
+      '"headRefOid":"ccc","reviews":{"nodes":[' + AReviews + ']}}}}}';
+  end;
+
+  function Review(const ALogin, AState, ABody, AOid, AReplyTo: string): string;
+  begin
+    Result := '{"state":"' + AState + '","body":"' + ABody + '","author":{"login":"' +
+      ALogin + '"},"commit":{"oid":"' + AOid + '"},"comments":{"nodes":[{"replyTo":' +
+      AReplyTo + '}]}}';
+  end;
+
+begin
+  AssertTrue(ParseReviewed(Answer(Review('me', 'APPROVED', '', 'aaa', 'null') + ',' +
+    Review('Me', 'COMMENTED', '', 'bbb', 'null') + ',' +
+    { A reply in a thread, a review not sent and another's. }
+    Review('me', 'COMMENTED', '', 'ccc', '{"id":"X"}') + ',' +
+    Review('me', 'PENDING', 'soon', 'ccc', 'null') + ',' +
+    Review('other', 'APPROVED', '', 'ccc', 'null')), [], Page));
+  AssertEquals('bbb', Page.Reviewed);
+  AssertEquals('ccc', Page.Head);
+  AssertTrue(ParseReviewed(Answer(''), [], Page));
+  AssertEquals('', Page.Reviewed);
+  AssertFalse(ParseReviewed('{"data":{"viewer":{"login":"me"},"repository":null}}',
+    [], Page));
+  AssertFalse(ParseReviewed('no', [], Page));
+  AssertTrue(ParseReviewed('{"data":{"viewer":{"login":"me"},"repository":{"pullRequest":{' +
+    '"headRefOid":"ccc","timelineItems":{"nodes":[{"createdAt":"2026-12-25T02:00:00Z"}]},' +
+    '"reviews":{"nodes":[{"state":"APPROVED","submittedAt":"2026-12-25T01:45:00Z","body":"",' +
+    '"author":{"login":"me"},"commit":{"oid":"aaa"}}]}}}}}', [], Page));
+  AssertEquals('2026-12-25T01:45:00Z', Page.ReviewedAt);
+  AssertEquals('2026-12-25T02:00:00Z', Page.BaseMovedAt);
+
+  { A page before this one, and a review of more replies than it has. }
+  Many := '{"data":{"viewer":{"login":"me"},"repository":{"pullRequest":{' +
+    '"headRefOid":"ccc","reviews":{"pageInfo":{"hasPreviousPage":true,"startCursor":"P1"},' +
+    '"nodes":[' + Review('me', 'APPROVED', '', 'aaa', 'null') + ',{"id":"R9",' +
+    '"state":"COMMENTED","body":"","author":{"login":"me"},"commit":{"oid":"bbb"},' +
+    '"comments":{"pageInfo":{"hasNextPage":true,"endCursor":"C20"},' +
+    '"nodes":[{"replyTo":{"id":"X"}}]}}]}}}}}';
+  AssertTrue(ParseReviewed(Many, [], Page));
+  AssertEquals('P1', Page.Before);
+  AssertEquals('R9', Page.Unsure);
+  AssertEquals('bbb', Page.UnsureOid);
+  AssertEquals('C20', Page.UnsureAfter);
+  AssertTrue(ParseReviewed(Many, ['R9'], Page));
+  AssertEquals('', Page.Unsure);
+  AssertEquals('the one before it', 'aaa', Page.Reviewed);
+  AssertTrue(ParseReviewComments('{"data":{"node":{"comments":{"pageInfo":' +
+    '{"hasNextPage":true,"endCursor":"C120"},"nodes":[{"replyTo":{"id":"X"}}]}}}}',
+    Starts, After));
+  AssertFalse(Starts);
+  AssertEquals('C120', After);
+  AssertTrue(ParseReviewComments('{"data":{"node":{"comments":{"pageInfo":' +
+    '{"hasNextPage":false,"endCursor":"C121"},"nodes":[{"replyTo":null}]}}}}',
+    Starts, After));
+  AssertTrue(Starts);
+  AssertEquals('', After);
+  AssertFalse(ParseReviewComments('{"data":{"node":null}}', Starts, After));
+end;
+
+procedure TGitHubTest.TestReviewedBy;
+var
+  Pull: TGittanPullRequest;
+begin
+  Pull := Default(TGittanPullRequest);
+  Pull.Author := 'anna';
+  AssertFalse(ReviewedBy(Pull, 'me'));
+  SetLength(Pull.Reviews, 1);
+  Pull.Reviews[0].Login := 'Me';
+  Pull.Reviews[0].Verdict := rvCommented;
+  AssertTrue(ReviewedBy(Pull, 'me'));
+  AssertFalse(ReviewedBy(Pull, ''));
+  AssertFalse(ReviewedBy(Pull, 'bob'));
+  Pull.Author := 'me';
+  AssertFalse('their own', ReviewedBy(Pull, 'me'));
 end;
 
 procedure TGitHubTest.TestFileOfUrl;

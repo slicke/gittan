@@ -39,6 +39,7 @@ type
     procedure TestForgeFor;
     procedure TestSshAlias;
     procedure TestKeepForge;
+    procedure TestForgeWithout;
     procedure TestPictureFile;
     procedure TestPictureSize;
   end;
@@ -955,6 +956,8 @@ end;
 
 procedure TForgeTest.TestRemoteRepoPath;
 begin
+  AssertEquals('ghe.example.org/o/r', HostedRepo('o/r', 'https://ghe.example.org/o/r/pull/1'));
+  AssertEquals('no address', 'o/r', HostedRepo('o/r', ''));
   AssertEquals('slicke/gittan', RemoteRepoPath('https://github.com/slicke/gittan.git'));
   AssertEquals('slicke/gittan', RemoteRepoPath('https://user:token@github.com/slicke/gittan/'));
   AssertEquals('slicke/gittan', RemoteRepoPath('git@github.com:slicke/gittan.git'));
@@ -1020,6 +1023,24 @@ end;
 
 { A forge is kept while its class and its tool stay, else made again,
   and there is none without a class or a tool. }
+{ A forge that fills in none of the optional jobs offers none. }
+procedure TForgeTest.TestForgeWithout;
+var
+  Forge: TGittanForge;
+begin
+  Forge := nil;
+  AssertTrue(KeepForge(Forge, TExampleForge, '/usr/bin/ex'));
+  try
+    AssertFalse(Forge.HasCheckLogs);
+    AssertNull(Forge.ChecksJob('', 'o/r', 1));
+    AssertNull(Forge.RerunJob('', 'o/r', ['1']));
+    AssertFalse(Forge.KnowsReviewed);
+    AssertNull(Forge.ReviewedJob('', 'o/r', 1));
+  finally
+    Forge.Free;
+  end;
+end;
+
 procedure TForgeTest.TestKeepForge;
 var
   Forge, Same: TGittanForge;

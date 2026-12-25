@@ -54,6 +54,26 @@ Two more are for acting on a pull request, which the base cannot (no menu items 
 - `class function HasPullActions: boolean` – whether `ActionJob` gives a job; the menus offer the actions only then.
 - `function ActionJob(const ARoot, ARepo: string; ANumber: integer; AAction: TGittanPullAction; const AText: string): TGittanPullActionJob` – a job that does one `TGittanPullAction` (approve, request changes, comment, merge with a merge commit, squash, rebase, mark ready for review) to pull request ANumber of ARepo ("owner/name"), with AText as a review's words; fill in `Ask` (false with the tool's words in AError). GitHub's is `gh pr review` with `--approve`, `--request-changes` or `--comment` and `--body`, `gh pr merge` with `--merge`, `--squash` or `--rebase`, and `gh pr ready`, always with `--repo` (`GitHubPullActionArgs`, tested). `PullActionDone`, `PullActionIsReview` and `PullActionMerges` describe an action for the views.
 
+Four more are for opening a pull request in Gittan; without them (the base) Create Pull Request opens the `wtNewPull` page:
+
+- `class function CanOpenPulls: boolean` – whether `NewPullJob` gives a job.
+- `class function PullTemplates: TStringArray` – where a repository keeps the text a new pull request starts with, paths from its root in the order they are looked for, case ignored.
+- `function PullRepoUrl(const ARoot: string; out AUrl, AError: string): boolean` – the address of the repository a pull request from the clone goes to, the parent of a fork when the tool says so.
+- `function NewPullJob(const ARoot: string; const ANew: TGittanNewPull): TGittanNewPullJob` – a job that opens it; fill in `Ask` (the number and the address, or false with the tool's words).
+
+Three more are for the checks that fail; without them (the base) the panel has no Checks tab and the menus no Show Failing Checks:
+
+- `class function HasCheckLogs: boolean` – whether `ChecksJob` and `RerunJob` give jobs.
+- `function ChecksJob(const ARoot, ARepo: string; ANumber: integer): TGittanChecksJob` – a job that reads the failing checks of a pull request with their logs; fill in `Ask`. A check whose log cannot be read has the reason in its own `Error`; the job's is for the checks themselves. Pass each log through `CleanCheckLog` (`gittan.checklogs`), and leave `Run` empty for a check the forge cannot run again.
+- `function RerunJob(const ARoot, ARepo: string; const ARuns: TStringArray): TGittanRerunJob` – a job that runs the failed jobs of these runs again; fill in `Ask`.
+
+In `ChecksJob`, `RerunJob` and `ActionJob`, and in `ReviewedJob` below, `ARepo` may have the host in front (`HostedRepo`: "host/owner/name"), since a pull request need not be on the host the clone's tool would pick. `ChecksJob`'s `Ask` also gives the head the checks ran on, asked for together with them.
+
+Two more are for Show Changes Since My Review, which is not offered without them:
+
+- `class function KnowsReviewed: boolean` – whether `ReviewedJob` gives a job.
+- `function ReviewedJob(const ARoot, ARepo: string; ANumber: integer): TGittanReviewedJob` – a job for the commit the pull request was at when the user last reviewed it, and its head now; fill in `Ask`, which also calls `SetBaseMoved` when the base branch was changed or rewritten after the review. The remote must serve that commit by its id, since a force push leaves no ref to it.
+
 A job takes what it needs from the forge (the tool's path, the name) when it is made, never the forge itself: the settings may change, and the forge be freed, while it runs.
 
 ## The jobs

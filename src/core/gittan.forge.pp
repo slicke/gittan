@@ -18,7 +18,7 @@ unit gittan.forge;
 interface
 
 uses
-  Classes, SysUtils, gittan.job, gittan.reviews;
+  Classes, SysUtils, gittan.job, gittan.reviews, gittan.checklogs;
 
 const
   {** A pull request unchanged this many days is stale (IsStale). }
@@ -74,6 +74,9 @@ type
       neutral), failed (or were cancelled, timed out, or need action)
       and are still running or queued. }
     ChecksPassed, ChecksFailed, ChecksPending: integer;
+    { Which runs of its checks failed, in a text that is another once one
+      has run again, whatever came of it; '' when none failed. }
+    FailedRuns: string;
     { When it was opened and last changed, in UTC (0 when the forge gave
       none), what it changes, and the names of its labels joined with
       ", ". }
@@ -548,6 +551,122 @@ type
     property Error: string read FError;
   end;
 
+  {** A pull request to open: from HeadBranch, as its remote names it, in
+    HeadRepo ("owner/name", a fork when it is not the base's; empty when
+    not known), into BaseBranch of the repository at RepoUrl (its
+    address, from the forge's PullRepoUrl), with Title and Body, as a
+    draft when IsDraft. }
+  TGittanNewPull = record
+    RepoUrl, BaseBranch, HeadRepo, HeadBranch, Title, Body: string;
+    IsDraft: boolean;
+  end;
+
+  {** Opens the pull request New on the forge, in a thread since it goes
+    to the network. Ok says whether it went through, Number and Url
+    which it became (0 and '' when the forge's answer does not say),
+    Error the forge's or its tool's words when it did not. A forge
+    fills in Ask. }
+  TGittanNewPullJob = class(TGittanJob)
+  private
+    FRoot, FUrl: string;
+    FNew: TGittanNewPull;
+    FNumber: integer;
+    FOk: boolean;
+  protected
+    {** Opens it; false with the reason in AError. }
+    function Ask(out ANumber: integer; out AUrl, AError: string): boolean; virtual; abstract;
+    procedure Execute; override;
+    property Root: string read FRoot;
+  public
+    constructor Create(const ARoot: string; const ANew: TGittanNewPull);
+    property New: TGittanNewPull read FNew;
+    property Ok: boolean read FOk;
+    property Number: integer read FNumber;
+    property Url: string read FUrl;
+    property Error: string read FError;
+  end;
+
+  {** Reads the failing checks of pull request Number of Repo
+    ("owner/name", or "host/owner/name" as HostedRepo gives it) with
+    their logs, in a thread since it goes to the network. Head is the
+    commit they ran on. Logs holds them, a check whose log could not be read with
+    the reason in its own Error; Error says why the checks themselves
+    could not. A forge fills in Ask. }
+  TGittanChecksJob = class(TGittanJob)
+  private
+    FRoot, FRepo: string;
+    FNumber: integer;
+    FLogs: TGittanCheckLogs;
+    FHead: string;
+  protected
+    {** The failing checks and the commit at the head they are of; false
+      with the reason in AError. It gives up early once the job is
+      Terminated. }
+    function Ask(out ALogs: TGittanCheckLogs; out AHead, AError: string): boolean;
+      virtual; abstract;
+    procedure Execute; override;
+    property Root: string read FRoot;
+  public
+    constructor Create(const ARoot, ARepo: string; ANumber: integer);
+    property Repo: string read FRepo;
+    property Number: integer read FNumber;
+    property Logs: TGittanCheckLogs read FLogs;
+    property Head: string read FHead;
+    property Error: string read FError;
+  end;
+
+  {** Has the forge run the failed jobs of Runs (CheckRuns) of Repo (as
+    TGittanChecksJob has it) again, in a thread since it goes to the network. Ok says whether it
+    took every one, Error the forge's or its tool's words when it did
+    not. A forge fills in Ask. }
+  TGittanRerunJob = class(TGittanJob)
+  private
+    FRoot, FRepo: string;
+    FRuns: TStringArray;
+    FOk: boolean;
+  protected
+    {** Runs them again; false with the reason in AError. }
+    function Ask(out AError: string): boolean; virtual; abstract;
+    procedure Execute; override;
+    property Root: string read FRoot;
+  public
+    constructor Create(const ARoot, ARepo: string; const ARuns: TStringArray);
+    property Repo: string read FRepo;
+    property Runs: TStringArray read FRuns;
+    property Ok: boolean read FOk;
+    property Error: string read FError;
+  end;
+
+  {** Asks the forge, in a thread since it goes to the network, which
+    commit pull request Number of Repo (as TGittanChecksJob has it) was at when the
+    user last reviewed it: Reviewed, '' when they have not, and Head,
+    where it is now. Error says why it could not be told. A forge fills
+    in Ask. }
+  TGittanReviewedJob = class(TGittanJob)
+  private
+    FRoot, FRepo, FReviewed, FHead: string;
+    FNumber: integer;
+    FBaseMoved: boolean;
+  protected
+    {** The two commits; false with the reason in AError. }
+    function Ask(out AReviewed, AHead, AError: string): boolean; virtual; abstract;
+    procedure Execute; override;
+    {** For Ask: the base branch was changed or rewritten since. }
+    procedure SetBaseMoved(AValue: boolean);
+    property Root: string read FRoot;
+  public
+    constructor Create(const ARoot, ARepo: string; ANumber: integer);
+    property Repo: string read FRepo;
+    property Number: integer read FNumber;
+    property Reviewed: string read FReviewed;
+    {** Whether the pull request got another base branch, or that branch
+      another history, after the review; False where the forge does not
+      tell. }
+    property BaseMoved: boolean read FBaseMoved;
+    property Head: string read FHead;
+    property Error: string read FError;
+  end;
+
   {** An account the forge's tool is logged in to: Login on Host
     ("github.com"), Active for the one the tool uses on that host. }
   TGittanForgeAccount = record
@@ -655,9 +774,55 @@ type
       (the base). }
     function ActionJob(const ARoot, ARepo: string; ANumber: integer;
       AAction: TGittanPullAction; const AText: string): TGittanPullActionJob; virtual;
+    {** Whether the forge can open a pull request (NewPullJob gives a
+      job); without it Gittan opens the forge's page for one
+      (wtNewPull). }
+    class function CanOpenPulls: boolean; virtual;
+    {** Where a repository keeps the text a new pull request starts
+      with, paths from its root in the order they are looked for, their
+      case ignored; none in the base. }
+    class function PullTemplates: TStringArray; virtual;
+    {** The address of the repository a pull request from the clone at
+      ARoot goes to (the parent of a fork, when the tool says so); false
+      with the reason. False in the base. }
+    function PullRepoUrl(const ARoot: string; out AUrl, AError: string): boolean; virtual;
+    {** A job that opens ANew, see TGittanNewPullJob; ARoot is a folder
+      to run in. Not started; nil from a forge that cannot (the base). }
+    function NewPullJob(const ARoot: string; const ANew: TGittanNewPull): TGittanNewPullJob;
+      virtual;
+    {** Whether the forge gives the logs of the checks that fail
+      (ChecksJob gives a job) and runs them again (RerunJob); the base
+      does not. }
+    class function HasCheckLogs: boolean; virtual;
+    {** A job for the failing checks of pull request ANumber of ARepo
+      ("owner/name", with the host in front as HostedRepo gives it), see TGittanChecksJob; ARoot is a folder to run in.
+      Not started; nil from a forge without (the base). }
+    function ChecksJob(const ARoot, ARepo: string; ANumber: integer): TGittanChecksJob;
+      virtual;
+    {** A job that runs the failed jobs of ARuns again, ARepo as in
+      ChecksJob, see TGittanRerunJob. Not started; nil from a forge without. }
+    function RerunJob(const ARoot, ARepo: string; const ARuns: TStringArray): TGittanRerunJob;
+      virtual;
+    {** Whether the forge knows the commit a review was made of
+      (ReviewedJob gives a job); the base does not. }
+    class function KnowsReviewed: boolean; virtual;
+    {** A job for the commit the user last reviewed of pull request
+      ANumber of ARepo (as in ChecksJob), see TGittanReviewedJob. Not started; nil from a
+      forge that does not know (the base). }
+    function ReviewedJob(const ARoot, ARepo: string; ANumber: integer): TGittanReviewedJob;
+      virtual;
   end;
   TGittanForgeClass = class of TGittanForge;
   TGittanForgeClasses = array of TGittanForgeClass;
+
+{** A title for a pull request from ABranch when no commit gives one: the
+  name after its last slash, its dashes and underscores as spaces and
+  its first letter a capital, "feature/dark-mode" as "Dark mode". }
+function PullTitleOfBranch(const ABranch: string): string;
+
+{** The text a new pull request starts with: the body of its commit, when
+  it has only one, over the repository's template; either may be empty. }
+function PullBodyOf(const ACommitBody, ATemplate: string): string;
 
 {** What AAction did, in a message: "Approved", "Requested changes on",
   "Commented on", "Merged", "Squashed and merged", "Rebased and merged",
@@ -707,6 +872,11 @@ function SearchPulls(const APulls: TGittanForgePulls; const AText: string): TGit
   or needs no review and none is asked of anyone. }
 function PullNext(const APull: TGittanForgePull; ASection: TGittanForgeSection;
   AIgnored: TStrings = nil): TGittanPullNext;
+
+{** Whether ALogin, the login the forge knows the user as ('' when not
+  known), has reviewed APull, so what changed since can be asked for;
+  never for a pull request of their own. }
+function ReviewedBy(const APull: TGittanPullRequest; const ALogin: string): boolean;
 
 {** Adds AClass to the forges Gittan knows; a forge's unit calls it in
   its initialization. }
@@ -784,6 +954,10 @@ function RemoteHost(const AUrl: string): string;
   git@github.com:o/r and ssh://git@github.com:22/o/r/; empty where
   RemoteHost is. }
 function RemoteRepoPath(const AUrl: string): string;
+{** ARepo ("owner/name") with the host of AUrl, an address on its forge,
+  in front: "ghe.example.org/owner/name", so a tool logged in to several
+  hosts asks the right one; ARepo alone when AUrl names no host. }
+function HostedRepo(const ARepo, AUrl: string): string;
 
 implementation
 
@@ -1219,6 +1393,15 @@ begin
   if Colon > 0 then
     S := Copy(S, 1, Colon - 1);
   Result := LowerCase(S);
+end;
+
+function HostedRepo(const ARepo, AUrl: string): string;
+begin
+  Result := RemoteHost(AUrl);
+  if (Result = '') or (ARepo = '') then
+    Result := ARepo
+  else
+    Result := Result + '/' + ARepo;
 end;
 
 function RemoteRepoPath(const AUrl: string): string;
@@ -2319,6 +2502,82 @@ begin
   Done;
 end;
 
+constructor TGittanNewPullJob.Create(const ARoot: string; const ANew: TGittanNewPull);
+begin
+  inherited Create(True);
+  FRoot := ARoot;
+  FNew := ANew;
+end;
+
+procedure TGittanNewPullJob.Execute;
+begin
+  FOk := Ask(FNumber, FUrl, FError);
+  Done;
+end;
+
+constructor TGittanChecksJob.Create(const ARoot, ARepo: string; ANumber: integer);
+begin
+  inherited Create(True);
+  FRoot := ARoot;
+  FRepo := ARepo;
+  FNumber := ANumber;
+end;
+
+procedure TGittanChecksJob.Execute;
+begin
+  Ask(FLogs, FHead, FError);
+  Done;
+end;
+
+constructor TGittanRerunJob.Create(const ARoot, ARepo: string; const ARuns: TStringArray);
+begin
+  inherited Create(True);
+  FRoot := ARoot;
+  FRepo := ARepo;
+  FRuns := Copy(ARuns);
+end;
+
+procedure TGittanRerunJob.Execute;
+begin
+  FOk := Ask(FError);
+  Done;
+end;
+
+constructor TGittanReviewedJob.Create(const ARoot, ARepo: string; ANumber: integer);
+begin
+  inherited Create(True);
+  FRoot := ARoot;
+  FRepo := ARepo;
+  FNumber := ANumber;
+end;
+
+procedure TGittanReviewedJob.SetBaseMoved(AValue: boolean);
+begin
+  FBaseMoved := AValue;
+end;
+
+procedure TGittanReviewedJob.Execute;
+begin
+  Ask(FReviewed, FHead, FError);
+  Done;
+end;
+
+function PullTitleOfBranch(const ABranch: string): string;
+begin
+  Result := Copy(ABranch, ABranch.LastIndexOf('/') + 2, MaxInt);
+  Result := Trim(Result.Replace('-', ' ').Replace('_', ' '));
+  if Result <> '' then
+    Result[1] := UpCase(Result[1]);
+end;
+
+function PullBodyOf(const ACommitBody, ATemplate: string): string;
+begin
+  Result := Trim(ACommitBody);
+  if (Result <> '') and (Trim(ATemplate) <> '') then
+    Result := Result + #10#10;
+  Result := Result + Trim(ATemplate);
+end;
+
 function PullActionDone(AAction: TGittanPullAction): string;
 begin
   case AAction of
@@ -2548,6 +2807,68 @@ function TGittanForge.ActionJob(const ARoot, ARepo: string; ANumber: integer;
   AAction: TGittanPullAction; const AText: string): TGittanPullActionJob;
 begin
   Result := nil;
+end;
+
+class function TGittanForge.CanOpenPulls: boolean;
+begin
+  Result := False;
+end;
+
+class function TGittanForge.PullTemplates: TStringArray;
+begin
+  Result := nil;
+end;
+
+function TGittanForge.PullRepoUrl(const ARoot: string; out AUrl, AError: string): boolean;
+begin
+  AUrl := '';
+  AError := '';
+  Result := False;
+end;
+
+function TGittanForge.NewPullJob(const ARoot: string;
+  const ANew: TGittanNewPull): TGittanNewPullJob;
+begin
+  Result := nil;
+end;
+
+class function TGittanForge.HasCheckLogs: boolean;
+begin
+  Result := False;
+end;
+
+function TGittanForge.ChecksJob(const ARoot, ARepo: string; ANumber: integer): TGittanChecksJob;
+begin
+  Result := nil;
+end;
+
+function TGittanForge.RerunJob(const ARoot, ARepo: string;
+  const ARuns: TStringArray): TGittanRerunJob;
+begin
+  Result := nil;
+end;
+
+class function TGittanForge.KnowsReviewed: boolean;
+begin
+  Result := False;
+end;
+
+function TGittanForge.ReviewedJob(const ARoot, ARepo: string;
+  ANumber: integer): TGittanReviewedJob;
+begin
+  Result := nil;
+end;
+
+function ReviewedBy(const APull: TGittanPullRequest; const ALogin: string): boolean;
+var
+  i: integer;
+begin
+  Result := False;
+  if (ALogin = '') or SameText(APull.Author, ALogin) then
+    Exit;
+  for i := 0 to High(APull.Reviews) do
+    if SameText(APull.Reviews[i].Login, ALogin) and (APull.Reviews[i].Verdict <> rvNone) then
+      Exit(True);
 end;
 
 function ActiveAccountsKey(const AAccounts: TGittanForgeAccounts): string;

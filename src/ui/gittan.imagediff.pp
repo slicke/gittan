@@ -192,7 +192,7 @@ resourcestring
 implementation
 
 uses
-  Math, LibAvif, BGRAOpenRaster, BGRAPhoxo, InkWebP, gittan.git, gittan.theme;
+  Math, LibAvif, BGRAOpenRaster, BGRAPhoxo, InkWebP, gittan.git, gittan.theme, gittan.webimages;
 
 resourcestring
   rsCannotRead = 'Cannot read this image';
@@ -311,7 +311,7 @@ begin
         except
           Size := Point(0, 0);
         end;
-      if ImageTooLarge(Size.X, Size.Y) then
+      if ImageTooLarge(Size.X, Size.Y) or ImageTooLarge(GifPixels(AData), 1) then
         Exit;
       Stream.Position := 0;
       if InkIsWebP(Copy(AData, 1, 12)) then

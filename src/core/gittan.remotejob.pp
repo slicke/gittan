@@ -56,6 +56,10 @@ type
       FSubmodulesNotRedone: string;
     FOk, FDiverged, FRejected, FStale, FUnseen, FSubmodules, FNoVerify, FAsk: boolean;
     FHeadRef: string;
+    FReviewed, FSinceRange, FSinceError: string;
+    FBaseMoved: boolean;
+    FSince: TGittanPullSince;
+    FSinceConflicts: TStringArray;
     FRefs: TStringArray;
     FOnOutput: TNotifyEvent;
     FLock: TRTLCriticalSection;
@@ -161,6 +165,20 @@ type
     property Unseen: boolean read FUnseen;
     {** Where a pull request fetch put the pull request's head. }
     property HeadRef: string read FHeadRef;
+    {** The commit of the pull request the user reviewed, for a pull
+      request fetch that is to tell what is new since then; set before
+      Start, empty for none. It is fetched too, and Since, SinceRange and
+      SinceConflicts are what TGittanRepo.PullSince found. psFailed with
+      no SinceError: the remote no longer has the commit; with one, git's
+      reason. }
+    property Reviewed: string read FReviewed write FReviewed;
+    {** Whether the forge tells of a base branch changed or rewritten
+      since that review (PullSince's ABaseMoved). }
+    property BaseMoved: boolean read FBaseMoved write FBaseMoved;
+    property Since: TGittanPullSince read FSince;
+    property SinceRange: string read FSinceRange;
+    property SinceError: string read FSinceError;
+    property SinceConflicts: TStringArray read FSinceConflicts;
     {** git's reason, when not Ok. }
     property Error: string read FError;
     {** For a pull that was done: why the submodules it moved could not be
@@ -505,8 +523,27 @@ begin
             FSubmodulesNotRedone := Repo.SubmodulesNotRedone;
           end;
         rkSubmoduleAdd: FOk := Repo.AddSubmodule(FArg, FPath, FBranch);
-        rkFetchPull: FOk := Repo.FetchPullRequest(FRemote, StrToIntDef(FArg, 0), FPullRef,
-            FBranch, FHeadRef);
+        rkFetchPull:
+          begin
+            FOk := Repo.FetchPullRequest(FRemote, StrToIntDef(FArg, 0), FPullRef,
+              FBranch, FHeadRef);
+            if FOk and (FReviewed <> '') then
+              if Repo.FetchReviewed(FRemote, StrToIntDef(FArg, 0), FReviewed) then
+              begin
+                FSince := Repo.PullSince(FRemote + '/' + FBranch, FHeadRef, FReviewed,
+                  FSinceRange, FSinceConflicts, FBaseMoved);
+                if FSince = psFailed then
+                begin
+                  FSinceError := Repo.Error;
+                  if FSinceError = '' then
+                    FSinceError := 'git could not compare the two commits.';
+                end;
+              end
+              { No error for a commit the remote does not have; the network
+                or a login may have failed too. }
+              else if not RemoteLacksCommit(Repo.Error) then
+                FSinceError := Repo.Error;
+          end;
         rkLfsFetch: FOk := Repo.LfsDownload(FArg, FRefs);
         rkLfsPull: FOk := Repo.LfsPull;
         rkLfsInstall: FOk := Repo.LfsInstall;

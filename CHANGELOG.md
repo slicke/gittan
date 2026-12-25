@@ -4,6 +4,26 @@
 
 ### Added
 
+- Branch > Create Pull Request... asks for the title, the description, the branch to go into and whether it is a draft, and creates the pull request on GitHub without leaving Gittan. A branch with one commit starts with that commit's message, and the repository's pull request template is filled in. The description is Markdown, and Preview (Cmd+Shift+V on macOS, Ctrl+Shift+V elsewhere) shows it drawn. If GitHub refuses it, what you wrote is still there when you try again. Continue on GitHub in the dialog opens the web page as before.
+- Home shows the repository's README under "Working tree clean" while there are no changes to list: the Markdown README at the root, else in `.github` or `docs`. Links to files in the repository open in Gittan. Settings > Tools > Show the README on Home turns it off.
+- The Markdown and HTML preview and the README on Home show images from the web once you allow it for the repository. A banner asks the first time a page has any, and names the servers; Repository > Allow Web Content changes the answer. The images are fetched over https in the background each time the page is opened, and drawn as they come. A `<picture>` shows its image for the dark or the light appearance, and an image is as wide as its `width` says. The preview of a pull request's description and of a review shows them too, unless you said no for the repository.
+- An image in a pull request's conversation or in a review comment is a link that opens it in the browser, where it was only its description.
+- View > Failing Checks, and Show Failing Checks in a pull request's menu, show the logs of the checks that fail in the panel under the editor, one check at a time and ending at the error. Cmd-click (Ctrl-click elsewhere) a file and line in the log to open the file there. Re-run Failed has GitHub run the failed jobs again, and Open Log opens the check's page in the browser.
+- Show Changes Since My Review in a pull request's menu shows only what is new since you last reviewed it, also after a rebase or a force push, without what came from the branch it goes into. When you compare with a pull request that has changed since your review, a banner offers the same. After a rebase this needs git 2.38 or later; an older git shows the base branch's changes too, and says so.
+
+### Changed
+
+- Approve, Request Changes and Comment on a pull request ask for the text in a field of several lines with a Markdown preview, instead of a single line. Cmd+Return (Ctrl+Return elsewhere) sends it. If it cannot be sent, or you cancel, the text is there the next time you do the same on that pull request.
+- The output of a commit or push hook, and of a command on the Commands page, can be selected and copied: drag, double click a word or a path, triple click a line, then Cmd+C (Ctrl+C elsewhere), or right click for Copy, Copy All and Select All, also while it runs. A line too long for the panel goes on in the next row, where it was cut.
+
+### Fixed
+
+- A triple click in the terminal selects the line.
+
+## 2.0 (build-150, 2026-12-23)
+
+### Added
+
 - The Repository page shows the activity: a bar for each week of the last half year with the commits made in it, or since the first commit in a younger repository. The week under the mouse is named with its commits, and a click on it opens the commit graph with that week's commits.
 - A picture at `.gittan/icon.png` (or `icon.jpg`) takes the place of the repository's initial in the status bar's tile. It is a PNG or JPEG of at most 64 KB; see the `.gittan` folder's documentation.
 - A commit that leaves nothing to commit gets a short check mark after "no changes" in the Commit section's header, drawn in and faded out. With Reduce motion on (Animation effects off on Windows, animations off on GTK) it shows still for a moment instead.

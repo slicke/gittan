@@ -18,7 +18,8 @@ unit gittan.banner;
   puzzle piece in its tone in place of the disc, as what extensions add
   is marked elsewhere. A message can
   carry an action, a link by the close button that runs its handler and
-  closes the message (Push after a commit, say). An error stays
+  closes the message (Push after a commit, say), and a second one beside
+  it when it asks for a yes or a no (AddChoice). An error stays
   until it is closed; a message given seconds closes itself after them,
   later while the mouse is over the banner.
 
@@ -49,11 +50,16 @@ type
       Seconds: integer;
       Action: string;
       OnAction: TNotifyEvent;
+      { What the action is of (ActionData). }
+      Data: string;
+      { The other answer, right of the action; '' for none. }
+      Other: string;
+      OnOther: TNotifyEvent;
       { From an extension: the puzzle piece in place of the disc. }
       Extension: boolean;
     end;
 
-    TPart = (bpNone, bpAction, bpDetails, bpCopy, bpClose, bpMore, bpRow, bpRowClose,
+    TPart = (bpNone, bpAction, bpOther, bpDetails, bpCopy, bpClose, bpMore, bpRow, bpRowClose,
       bpCloseAll);
   private
     FItems: array of TItem;
@@ -68,11 +74,12 @@ type
     FHotRow: integer;
     { The first row of the list in view, when there are more than room. }
     FListTop: integer;
-    FActionRect, FDetailsRect, FCopyRect, FCloseRect, FMoreRect, FCloseAllRect: TRect;
+    FActionRect, FOtherRect, FDetailsRect, FCopyRect, FCloseRect, FMoreRect, FCloseAllRect: TRect;
     FDetailFont: TFont;
     FTimer: TTimer;
     FBack, FText, FDim, FHover, FLine, FAccent, FBad, FGood: TColor;
     FOnChange: TNotifyEvent;
+    FActionData: string;
     function Current: TItem;
     procedure SetHotPart(AValue: TPart; ARow: integer = -1);
     procedure TimerTimer(Sender: TObject);
@@ -92,7 +99,8 @@ type
     procedure DrawIcon(X, Y: integer; AColor: TColor; AKind: TGittanBannerKind);
     procedure DrawMark(X, Y: integer; AColor: TColor; const AItem: TItem);
     procedure AddItem(const ATitle, ADetail: string; AKind: TGittanBannerKind;
-      ASeconds: integer; const AAction: string; AOnAction: TNotifyEvent; AExtension: boolean);
+      ASeconds: integer; const AAction: string; AOnAction: TNotifyEvent; AExtension: boolean;
+      const AOther: string = ''; AOnOther: TNotifyEvent = nil; const AData: string = '');
     procedure Changed;
   protected
     procedure DoAutoAdjustLayout(const AMode: TLayoutAdjustmentPolicy;
@@ -120,9 +128,16 @@ type
     procedure Add(const ATitle, ADetail: string; AKind: TGittanBannerKind;
       ASeconds: integer = 0);
     {** Shows a message as Add does, with AAction as a link by the close
-      button that closes the message and calls AOnAction. }
+      button that closes the message and calls AOnAction. AData is in
+      ActionData then: older messages may still be picked, so what one
+      acts on is kept with it. }
     procedure AddAction(const ATitle, ADetail: string; AKind: TGittanBannerKind;
-      ASeconds: integer; const AAction: string; AOnAction: TNotifyEvent);
+      ASeconds: integer; const AAction: string; AOnAction: TNotifyEvent;
+      const AData: string = '');
+    {** Shows a question as a note that stays: AYes and ANo are links that
+      close it and call their handler; its cross answers nothing. }
+    procedure AddChoice(const ATitle, ADetail, AYes: string; AOnYes: TNotifyEvent;
+      const ANo: string; AOnNo: TNotifyEvent);
     {** Shows a message of an extension as Add does, marked with the
       puzzle piece. }
     procedure AddExtension(const ATitle, ADetail: string; AKind: TGittanBannerKind;
@@ -145,6 +160,9 @@ type
     {** The detail's font when unfolded: the editor's, so git's output
       lines up. }
     property DetailFont: TFont read FDetailFont;
+    {** What AddAction got as AData for the message whose action was
+      clicked last. }
+    property ActionData: string read FActionData;
     {** After it was shown, hidden or resized. }
     property OnChange: TNotifyEvent read FOnChange write FOnChange;
   end;
@@ -225,9 +243,15 @@ end;
 
 procedure TGittanBanner.AddAction(const ATitle, ADetail: string;
   AKind: TGittanBannerKind; ASeconds: integer; const AAction: string;
-  AOnAction: TNotifyEvent);
+  AOnAction: TNotifyEvent; const AData: string);
 begin
-  AddItem(ATitle, ADetail, AKind, ASeconds, AAction, AOnAction, False);
+  AddItem(ATitle, ADetail, AKind, ASeconds, AAction, AOnAction, False, '', nil, AData);
+end;
+
+procedure TGittanBanner.AddChoice(const ATitle, ADetail, AYes: string;
+  AOnYes: TNotifyEvent; const ANo: string; AOnNo: TNotifyEvent);
+begin
+  AddItem(ATitle, ADetail, bkInfo, 0, AYes, AOnYes, False, ANo, AOnNo);
 end;
 
 procedure TGittanBanner.AddExtension(const ATitle, ADetail: string;
@@ -237,7 +261,8 @@ begin
 end;
 
 procedure TGittanBanner.AddItem(const ATitle, ADetail: string; AKind: TGittanBannerKind;
-  ASeconds: integer; const AAction: string; AOnAction: TNotifyEvent; AExtension: boolean);
+  ASeconds: integer; const AAction: string; AOnAction: TNotifyEvent; AExtension: boolean;
+  const AOther: string; AOnOther: TNotifyEvent; const AData: string);
 var
   Item: TItem;
   Detail: string;
@@ -249,7 +274,8 @@ begin
     Detail := TerminalPlainText(Detail);
   if (Length(FItems) > 0) and (Current.Title = ATitle) and
     (Current.Detail = Detail) and (Current.Kind = AKind) and
-    (Current.Action = AAction) and (Current.Extension = AExtension) then
+    (Current.Action = AAction) and (Current.Data = AData) and
+    (Current.Extension = AExtension) then
   begin
     ShowCurrent;
     Exit;
@@ -262,6 +288,9 @@ begin
   Item.Seconds := ASeconds;
   Item.Action := AAction;
   Item.OnAction := AOnAction;
+  Item.Data := AData;
+  Item.Other := AOther;
+  Item.OnOther := AOnOther;
   Item.Extension := AExtension;
   Insert(Item, FItems, Length(FItems));
   ShowCurrent;
@@ -731,6 +760,9 @@ begin
     Canvas.Font.Style := [];
     Right := FMoreRect.Left - Px(Gap);
   end;
+  FOtherRect := Rect(0, 0, 0, 0);
+  if (Item.Other <> '') and Assigned(Item.OnOther) then
+    FOtherRect := PlaceLink(Item.Other, bpOther);
   if (Item.Action <> '') and Assigned(Item.OnAction) then
   begin
     Canvas.Font.Style := [fsBold];
@@ -846,6 +878,8 @@ begin
     Result := bpClose
   else if PtInRect(FActionRect, P) then
     Result := bpAction
+  else if PtInRect(FOtherRect, P) then
+    Result := bpOther
   else if PtInRect(FCopyRect, P) then
     Result := bpCopy
   else if Unfoldable and PtInRect(FDetailsRect, P) then
@@ -950,9 +984,12 @@ begin
       Clear;
     bpClose:
       CloseCurrent;
-    bpAction:
+    bpAction, bpOther:
       begin
         OnAction := Current.OnAction;
+        if Part = bpOther then
+          OnAction := Current.OnOther;
+        FActionData := Current.Data;
         CloseCurrent;
         if Assigned(OnAction) then
           OnAction(Self);

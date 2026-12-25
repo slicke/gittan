@@ -48,11 +48,6 @@ uses
   gittan.pty, gittan.terminal, gittan.termscreen, gittan.termlinks, gittan.access;
 
 type
-  TGittanTermLinkEvent = procedure(Sender: TObject; const ALink: TGittanTermLink) of object;
-  {** Whether ALink is something to open: a file that is there, a
-    commit of the repository. }
-  TGittanTermLinkCheck = function(Sender: TObject; const ALink: TGittanTermLink): boolean of object;
-
   { TGittanTermView }
 
   TGittanTermView = class(TCustomControl, IGittanAccessible)
@@ -257,7 +252,7 @@ const
 constructor TGittanTermView.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
-  ControlStyle := ControlStyle + [csOpaque];
+  ControlStyle := ControlStyle + [csOpaque, csTripleClicks];
   TabStop := True;
   FScreen := TGittanTermScreen.Create(80, 24);
   FTimer := TTimer.Create(Self);
