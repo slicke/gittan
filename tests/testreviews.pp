@@ -329,6 +329,10 @@ begin
     .Substring(0, 8));
   AssertEquals('not of the web', 'l ![l](docs/l.png)',
     CommentMarkdown('<img alt="l" src="docs/l.png"> ![l](docs/l.png)'));
+  AssertEquals('no image, and a link after it', '![literal] and [docs](https://x.y/docs)',
+    CommentMarkdown('![literal] and [docs](https://x.y/docs)'));
+  AssertEquals('brackets in the label', '[a \[b\]](https://x.y/a)',
+    StringReplace(CommentMarkdown('![a [b]](https://x.y/a)'), 'a [b]', 'a \[b\]', []));
   AssertEquals('in code', '`![a](https://x.y/a)`', CommentMarkdown('`![a](https://x.y/a)`'));
 end;
 
@@ -727,6 +731,8 @@ begin
     CommentBreaks('x ``a`'#10'b`` `c`'#10'd'));
   AssertEquals('a tick alone', 'a ` b  '#10'c', CommentBreaks('a ` b'#10'c'));
   AssertEquals('an escaped one', '\`a  '#10'b`', CommentBreaks('\`a'#10'b`'));
+  AssertEquals('a break already', 'a  '#10'b', CommentBreaks('a\'#10'b'));
+  AssertEquals('an escaped backslash', 'a\\  '#10'b', CommentBreaks('a\\'#10'b'));
 end;
 
 procedure TReviewsTest.TestTameMarkdown;

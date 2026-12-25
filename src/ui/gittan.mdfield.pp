@@ -86,9 +86,20 @@ begin
   ActivePageIndex := 0;
 end;
 
+{ Without the empty lines around it; the first line keeps its indent,
+  which may make it code. }
 function TGittanMarkdownField.GetMarkdown: string;
+var
+  i, Start: integer;
 begin
-  Result := Trim(AdjustLineBreaks(FMemo.Text, tlbsLF));
+  Result := TrimRight(AdjustLineBreaks(FMemo.Text, tlbsLF));
+  Start := 1;
+  for i := 1 to Length(Result) do
+    if Result[i] = #10 then
+      Start := i + 1
+    else if Result[i] > ' ' then
+      Break;
+  Delete(Result, 1, Start - 1);
 end;
 
 procedure TGittanMarkdownField.SetMarkdown(const AText: string);

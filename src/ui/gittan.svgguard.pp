@@ -16,10 +16,17 @@ uses
   deeper than MaxNesting elements, through its uses and masks. }
 function SvgTooHeavy(ASvg: TBGRASVG): boolean;
 
+{** Takes the pictures in ASvg (an <image> with a data: address) away
+  that together would be decoded to more pixels than one picture may
+  have, and those whose size cannot be told before they are decoded: a
+  few kilobytes of PNG may be gigabytes of pixels. }
+procedure DropLargeImages(ASvg: TBGRASVG);
+
 implementation
 
 uses
-  SysUtils, fgl, BGRASVGShapes, BGRASVGType, gittan.textfile;
+  Classes, SysUtils, Types, fgl, base64, BGRABitmapTypes, BGRASVGShapes, BGRASVGType,
+  gittan.imagediff, gittan.textfile;
 
 const
   { The elements any SVG may draw again through uses and masks, and what
@@ -135,6 +142,88 @@ begin
   finally
     Meter.Free;
   end;
+end;
+
+{ The size the header of the picture in AUrl, a data: address, gives; 0 by
+  0 when it cannot be told. }
+function DataImageSize(const AUrl: string): TPoint;
+const
+  Mark = 'base64,';
+var
+  Text: TStringStream;
+  Decoder: TBase64DecodingStream;
+  Bytes: TMemoryStream;
+  p: integer;
+begin
+  Result := Point(0, 0);
+  { As BGRASVG reads it: right after the first ; or not at all. }
+  p := Pos(';', AUrl);
+  if (p = 0) or (Copy(AUrl, p + 1, Length(Mark)) <> Mark) then
+    Exit;
+  try
+    Text := TStringStream.Create(Copy(AUrl, p + 1 + Length(Mark), MaxInt));
+    try
+      Decoder := TBase64DecodingStream.Create(Text, bdmMIME);
+      try
+        Bytes := TMemoryStream.Create;
+        try
+          Bytes.CopyFrom(Decoder, Decoder.Size);
+          Bytes.Position := 0;
+          Result := GetImageSizeInStream(Bytes);
+        finally
+          Bytes.Free;
+        end;
+      finally
+        Decoder.Free;
+      end;
+    finally
+      Text.Free;
+    end;
+  except
+    Result := Point(0, 0);
+  end;
+end;
+
+procedure DropLargeImages(ASvg: TBGRASVG);
+var
+  Pixels: double;
+
+  procedure Look(AContent: TSVGContent; ADepth: integer);
+  var
+    Element: TSVGElement;
+    Image: TSVGImage;
+    Size: TPoint;
+    Own: double;
+    i: integer;
+  begin
+    if ADepth > MaxNesting then
+      Exit;
+    for i := 0 to AContent.ElementCount - 1 do
+    begin
+      if not AContent.IsSVGElement[i] then
+        Continue;
+      Element := AContent.Element[i];
+      if Element is TSVGImage then
+      begin
+        Image := TSVGImage(Element);
+        if Copy(Image.xlinkHref, 1, 5) = 'data:' then
+        begin
+          Size := DataImageSize(Image.xlinkHref);
+          Own := Abs(double(Size.X)) * Abs(double(Size.Y));
+          if (Own = 0) or ImageTooLarge(Pixels + Own, 1) then
+            Image.xlinkHref := ''
+          else
+            Pixels := Pixels + Own;
+        end;
+      end;
+      if Element is TSVGElementWithContent then
+        Look(TSVGElementWithContent(Element).Content, ADepth + 1);
+    end;
+  end;
+
+begin
+  Pixels := 0;
+  Look(ASvg.Content, 0);
 end;
 
 end.

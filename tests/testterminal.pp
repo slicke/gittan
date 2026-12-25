@@ -282,6 +282,9 @@ begin
   AssertEquals(5, TermWrapAt('abcdefgh', 1, 5));
   AssertEquals(6, TermWrapAt('  abcdefgh', 1, 6));
   AssertEquals(9, TermWrapAt('one abcdefgh', 5, 9));
+  { An accent on the space goes with it. }
+  AssertEquals(5, TermWrapAt('a '#$CC#$81'bbbb', 1, 7));
+  AssertEquals(5, TermWrapAt('a '#$CC#$81'bbbb', 1, 2));
 end;
 
 procedure TTerminalTest.TestWordAt;
@@ -292,6 +295,9 @@ begin
   AssertEquals('src/ö.ts:12:3', Copy('in (src/ö.ts:12:3) x', A, B - A));
   TermWordAt('in (a)', 4, A, B);
   AssertEquals('(', Copy('in (a)', A, B - A));
+  TermWordAt('a '#$CC#$81'bbbb', 6, A, B);
+  AssertEquals(5, A);
+  AssertEquals(9, B);
   TermWordAt('ab', 3, A, B);
   AssertEquals('at the end', 0, B - A);
 end;

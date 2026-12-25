@@ -1110,7 +1110,7 @@ begin
         else if FRetryKind = rkSubmoduleAdd then
           AddSubmoduleAsk(FRetryArg, FRetryPath, FRetryBranch)
         else if FRetryKind = rkFetchPull then
-          StartPullFetch(FRetryPull, FRetryReviewed)
+          StartPullFetch(FRetryPull, FRetryReviewed, FRetryBaseMoved)
         { An update of them with all in them, which looks first whether it
           would take the user from a commit: one may have been made since
           it failed. The rest of a pull's is looked at as it is done. }
@@ -1493,7 +1493,7 @@ begin
     Exit;
   end;
   if FPendingKind = rkFetchPull then
-    StartPullFetch(FPendingPull, FPendingReviewed)
+    StartPullFetch(FPendingPull, FPendingReviewed, FPendingBaseMoved)
   { Its question may have to be asked again, which cannot be done from
     the end of a job's thread. }
   else if (FPendingKind = rkSubmoduleUpdate) and (FPendingSubmodules = '') then

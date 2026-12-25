@@ -73,8 +73,10 @@ const
   ReviewedQuery =
     'query($owner:String!,$name:String!,$number:Int!,$before:String){viewer{login} ' +
     'repository(owner:$owner,name:$name){pullRequest(number:$number){' +
-    'headRefOid reviews(last:100,before:$before){pageInfo{hasPreviousPage startCursor} ' +
-    'nodes{id state body author{login} commit{oid} ' +
+    'headRefOid timelineItems(last:1,itemTypes:[BASE_REF_CHANGED_EVENT,' +
+    'BASE_REF_FORCE_PUSHED_EVENT]){nodes{... on BaseRefChangedEvent{createdAt} ' +
+    '... on BaseRefForcePushedEvent{createdAt}}} reviews(last:100,before:$before){pageInfo{hasPreviousPage startCursor} ' +
+    'nodes{id state body submittedAt author{login} commit{oid} ' +
     'comments(first:20){pageInfo{hasNextPage endCursor} nodes{replyTo{id}}}}}}}}';
   {** The one for the comments of the review $id after $after
     (ParseReviewComments). }
@@ -92,20 +94,25 @@ type
     the page, '' for none. Before is the cursor of the page before while
     there is one. While Unsure is not '', it is the id of a later review
     of theirs that is replies as far as the page has its comments, which
-    go on after UnsureAfter, and UnsureOid the commit it was made of. }
+    go on after UnsureAfter, and UnsureOid the commit it was made of.
+    ReviewedAt and UnsureAt are when the two were sent, and BaseMovedAt
+    when the base branch was last changed or rewritten, as GitHub writes
+    a time (2026-12-25T01:45:00Z). }
   TGittanReviewedPage = record
     Reviewed, Head, Before, Unsure, UnsureOid, UnsureAfter: string;
+    ReviewedAt, UnsureAt, BaseMovedAt: string;
   end;
 
 {** Reads the failing checks of what gh pr view --json statusCheckRollup
   prints, with their pages, and the run and the job of those GitHub
-  Actions ran (GitHubJobOfUrl); AHead is its headRefOid. }
-function ParseFailedChecks(const AJson: string; out ALogs: TGittanCheckLogs;
+  Actions ran for ARepo (GitHubJobOfUrl); AHead is its headRefOid. }
+function ParseFailedChecks(const AJson, ARepo: string; out ALogs: TGittanCheckLogs;
   out AHead: string): boolean;
-{** The run and the job of the page of a GitHub Actions job,
-  https://github.com/o/r/actions/runs/1/job/2; false for another
-  address. }
-function GitHubJobOfUrl(const AUrl: string; out ARun, AJob: string): boolean;
+{** The run and the job of the page of a GitHub Actions job of ARepo
+  ("owner/name", or with the host in front),
+  https://github.com/o/r/actions/runs/1/job/2; false for any other
+  address, as another service may have one that looks the same. }
+function GitHubJobOfUrl(const AUrl, ARepo: string; out ARun, AJob: string): boolean;
 {** Reads a page of the answer to ReviewedQuery. A review not sent yet is
   none, and neither is a reply in a thread, which GitHub keeps as a
   review with no words whose every comment answers another: it says
@@ -2148,35 +2155,41 @@ end;
   The checks that fail, and what was reviewed
   --------------------------------------------------------------------------- }
 
-function GitHubJobOfUrl(const AUrl: string; out ARun, AJob: string): boolean;
+function GitHubJobOfUrl(const AUrl, ARepo: string; out ARun, AJob: string): boolean;
+var
+  Host, Path, Rest: string;
 
-  function NumberAfter(const AMark: string; AFrom: integer): string;
+  { The number after AMark, which Rest begins with; both are taken off
+    it. }
+  function NumberAfter(const AMark: string): string;
   var
     p: integer;
   begin
-    Result := '';
-    p := Pos(AMark, AUrl, AFrom);
-    if p = 0 then
-      Exit;
-    Inc(p, Length(AMark));
-    while (p <= Length(AUrl)) and (AUrl[p] in ['0'..'9']) do
-    begin
-      Result := Result + AUrl[p];
+    if not SameText(Copy(Rest, 1, Length(AMark)), AMark) then
+      Exit('');
+    p := Length(AMark) + 1;
+    while (p <= Length(Rest)) and (Rest[p] in ['0'..'9']) do
       Inc(p);
-    end;
+    Result := Copy(Rest, Length(AMark) + 1, p - Length(AMark) - 1);
+    Delete(Rest, 1, p - 1);
   end;
 
 begin
-  ARun := NumberAfter('/actions/runs/', 1);
+  ARun := '';
   AJob := '';
+  SplitHosted(ARepo, Host, Path);
+  if (Path = '') or (Host <> '') and not SameText(RemoteHost(AUrl), Host) then
+    Exit(False);
+  Rest := RemoteRepoPath(AUrl);
+  ARun := NumberAfter(Path + '/actions/runs/');
   if ARun <> '' then
-    AJob := NumberAfter('/job/', Pos('/actions/runs/', AUrl));
+    AJob := NumberAfter('/job/');
   Result := AJob <> '';
   if not Result then
     ARun := '';
 end;
 
-function ParseFailedChecks(const AJson: string; out ALogs: TGittanCheckLogs;
+function ParseFailedChecks(const AJson, ARepo: string; out ALogs: TGittanCheckLogs;
   out AHead: string): boolean;
 var
   Data, Checks: TJSONData;
@@ -2213,7 +2226,7 @@ begin
       ALogs[n].Url := StrOf(Check, 'detailsUrl');
       if ALogs[n].Url = '' then
         ALogs[n].Url := StrOf(Check, 'targetUrl');
-      GitHubJobOfUrl(ALogs[n].Url, ALogs[n].Run, ALogs[n].Job);
+      GitHubJobOfUrl(ALogs[n].Url, ARepo, ALogs[n].Run, ALogs[n].Job);
     end;
   finally
     Data.Free;
@@ -2285,6 +2298,10 @@ begin
       Exit;
     APage.Head := StrOf(TJSONObject(Pull), 'headRefOid');
     Result := (Login <> '') and (APage.Head <> '');
+    Nodes := Dig(Pull, ['timelineItems', 'nodes']);
+    if (Nodes <> nil) and (Nodes.JSONType = jtArray) and (Nodes.Count > 0) and
+      (Nodes.Items[Nodes.Count - 1].JSONType = jtObject) then
+      APage.BaseMovedAt := StrOf(TJSONObject(Nodes.Items[Nodes.Count - 1]), 'createdAt');
     Nodes := Dig(Pull, ['reviews', 'nodes']);
     if not Result or (Nodes = nil) or (Nodes.JSONType <> jtArray) then
       Exit;
@@ -2309,6 +2326,7 @@ begin
       if Is_ then
       begin
         APage.Reviewed := NestedString(Review, 'commit', 'oid');
+        APage.ReviewedAt := StrOf(Review, 'submittedAt');
         Exit;
       end;
       After := PageCursor(Dig(Review, ['comments']), 'hasNextPage', 'endCursor');
@@ -2316,6 +2334,7 @@ begin
       begin
         APage.Unsure := StrOf(Review, 'id');
         APage.UnsureOid := NestedString(Review, 'commit', 'oid');
+        APage.UnsureAt := StrOf(Review, 'submittedAt');
         APage.UnsureAfter := After;
       end;
     end;
@@ -2404,7 +2423,7 @@ begin
     Exit;
   end;
   AError := '';
-  Result := ParseFailedChecks(Output, ALogs, AHead);
+  Result := ParseFailedChecks(Output, Repo, ALogs, AHead);
   if not Result then
     AError := 'Could not read the checks gh listed.';
   Read := 0;
@@ -2416,8 +2435,11 @@ begin
       Continue;
     Inc(Read);
     if Read > MaxCheckLogs then
+    begin
       ALogs[i].Error := 'Only the logs of the first ' + IntToStr(MaxCheckLogs) +
-        ' failing checks are read.'
+        ' failing checks are read.';
+      ALogs[i].LeftOut := True;
+    end
     else
       ReadLog(ALogs[i]);
   end;
@@ -2504,6 +2526,7 @@ begin
       begin
         { It came after the page's Reviewed. }
         Page.Reviewed := Page.UnsureOid;
+        Page.ReviewedAt := Page.UnsureAt;
         Break;
       end;
       Skip := Concat(Skip, [Page.Unsure]);
@@ -2514,6 +2537,8 @@ begin
     if AHead = '' then
       AHead := Page.Head;
     AReviewed := Page.Reviewed;
+    { Times written so sort as text. }
+    SetBaseMoved((Page.ReviewedAt <> '') and (Page.BaseMovedAt > Page.ReviewedAt));
     { A cursor that stands still would go on for good. }
     if Page.Before = Before then
       Break;

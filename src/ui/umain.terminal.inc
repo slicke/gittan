@@ -134,6 +134,8 @@ end;
 
 procedure TRepoFrame.BottomTabPick(Sender: TObject);
 begin
+  if FBottomTabs.Index = BottomChecks then
+    OwnChecks;
   ShowBottom(True, FBottomTabs.Index);
 end;
 
@@ -287,7 +289,7 @@ begin
   end;
   if FBottomTab = BottomChecks then
   begin
-    ReadChecks;
+    ReadChecks(True);
     FChecksView.Activate;
     Exit;
   end;

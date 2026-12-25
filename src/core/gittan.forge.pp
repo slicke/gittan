@@ -646,16 +646,23 @@ type
   private
     FRoot, FRepo, FReviewed, FHead: string;
     FNumber: integer;
+    FBaseMoved: boolean;
   protected
     {** The two commits; false with the reason in AError. }
     function Ask(out AReviewed, AHead, AError: string): boolean; virtual; abstract;
     procedure Execute; override;
+    {** For Ask: the base branch was changed or rewritten since. }
+    procedure SetBaseMoved(AValue: boolean);
     property Root: string read FRoot;
   public
     constructor Create(const ARoot, ARepo: string; ANumber: integer);
     property Repo: string read FRepo;
     property Number: integer read FNumber;
     property Reviewed: string read FReviewed;
+    {** Whether the pull request got another base branch, or that branch
+      another history, after the review; False where the forge does not
+      tell. }
+    property BaseMoved: boolean read FBaseMoved;
     property Head: string read FHead;
     property Error: string read FError;
   end;
@@ -2542,6 +2549,11 @@ begin
   FRoot := ARoot;
   FRepo := ARepo;
   FNumber := ANumber;
+end;
+
+procedure TGittanReviewedJob.SetBaseMoved(AValue: boolean);
+begin
+  FBaseMoved := AValue;
 end;
 
 procedure TGittanReviewedJob.Execute;

@@ -312,6 +312,7 @@ begin
       (FRepo.Base <> FPullRange) or FPullSince or (FPullNumber <> Job.Number) then
       Exit;
     FSinceOffer := Job.Reviewed;
+    FSinceBaseMoved := Job.BaseMoved;
     MarkNews;
     FBanner.AddAction(Format(rsSinceOffer, [Job.Number]), '', bkInfo, BannerActionSeconds,
       rsSinceShow, @SinceOfferClick);
@@ -328,7 +329,7 @@ begin
   else if Job.Reviewed = Job.Head then
     BannerInfo(Format(rsSinceNothing, [Job.Number]))
   else
-    StartPullFetch(FReviewedPull, Job.Reviewed);
+    StartPullFetch(FReviewedPull, Job.Reviewed, Job.BaseMoved);
 end;
 
 { The banner may still stand when another pull request is compared. }
@@ -336,12 +337,14 @@ procedure TRepoFrame.SinceOfferClick(Sender: TObject);
 begin
   if (FSinceOffer <> '') and (FRepo.Base = FPullRange) and FRepo.IsRange and
     (FComparedPull.Number = FPullNumber) then
-    StartPullFetch(FComparedPull, FSinceOffer);
+    StartPullFetch(FComparedPull, FSinceOffer, FSinceBaseMoved);
 end;
 
 procedure TRepoFrame.AbandonReviewedJob;
 begin
   FSinceOffer := '';
+  { An older offer would show the pull request compared now. }
+  FBanner.CloseAction(@SinceOfferClick);
   if FReviewedJob = nil then
     Exit;
   FReviewedJob.Stop(False);
@@ -372,7 +375,8 @@ begin
     takes the forge away (ReFindForge). }
   if not PullActsNow then
     Exit;
-  FPullActionJob := FForge.ActionJob(FRepo.Root, APull.Repo, APull.Number, AAction, Words);
+  FPullActionJob := FForge.ActionJob(FRepo.Root, HostedRepo(APull.Repo, APull.Url),
+    APull.Number, AAction, Words);
   if FPullActionJob = nil then
     Exit;
   FPullActionJob.OnDone := @PullActionDone;
@@ -407,14 +411,18 @@ begin
     StartPullJob(True, True);
 end;
 
+{ As the frame goes; another forge or account leaves it to end. }
+procedure TRepoFrame.AbandonNewPull;
+begin
+  if FNewPullJob = nil then
+    Exit;
+  FNewPullJob.Stop(False);
+  FBlameZombies.Add(FNewPullJob);
+  FNewPullJob := nil;
+end;
+
 procedure TRepoFrame.AbandonPullAction;
 begin
-  if FNewPullJob <> nil then
-  begin
-    FNewPullJob.Stop(False);
-    FBlameZombies.Add(FNewPullJob);
-    FNewPullJob := nil;
-  end;
   if FPullActionJob = nil then
     Exit;
   FPullActionJob.Stop(False);
@@ -657,12 +665,19 @@ begin
   Tracked := TStringList.Create;
   try
     FRepo.Remotes(Names);
+    { The same name on the same host; without one the first of the name,
+      whose host may be an alias of ssh's. }
     for Item in Names do
       if RunGitIn(FRepo.Root, ['remote', 'get-url', Item], Url, Err) and
         SameText(RemoteRepoPath(Trim(Url)), RemoteRepoPath(ANew.RepoUrl)) then
       begin
-        Remote := Item;
-        Break;
+        if SameText(RemoteHost(Trim(Url)), RemoteHost(ANew.RepoUrl)) then
+        begin
+          Remote := Item;
+          Break;
+        end;
+        if Remote = '' then
+          Remote := Item;
       end;
     if (Remote <> '') and FRepo.Branches(Locals, Tracked) then
       for Item in Tracked do
@@ -751,6 +766,8 @@ begin
       New.Body := FKeptPulls[Kept].Pull.Body;
       New.BaseBranch := FKeptPulls[Kept].Pull.BaseBranch;
       New.IsDraft := FKeptPulls[Kept].Pull.IsDraft;
+      { The words kept may be those of a template that is gone. }
+      Template := Template or FKeptPulls[Kept].Template;
     end;
     Start := New;
     { The repository's template is not the user's own text: its images
@@ -768,6 +785,7 @@ begin
     SetLength(FKeptPulls, Length(FKeptPulls) + 1);
     FKeptPulls[High(FKeptPulls)].Key := Key;
     FKeptPulls[High(FKeptPulls)].Pull := New;
+    FKeptPulls[High(FKeptPulls)].Template := Template;
   end;
   { The watcher runs in the dialog's loop: the repository, the forge or
     the branch's state may be another by now. }
@@ -811,20 +829,19 @@ begin
   if Job.Ok then
   begin
     DropKeptPull(FNewPullRoot + #0 + FNewPullBranch);
-    FNewPullUrl := Job.Url;
     if Job.Number > 0 then
       Title := Format(rsNewPullCreated, [Job.Number])
     else
       Title := rsNewPullCreatedPlain;
     if Job.Url <> '' then
       FBanner.AddAction(Title, Job.New.Title, bkSuccess, BannerActionSeconds,
-        Format(rsNewPullView, [ForgeName]), @NewPullOpenClick)
+        Format(rsNewPullView, [ForgeName]), @NewPullOpenClick, Job.Url)
     else
       BannerSuccess(Title, Job.New.Title);
   end
   else if Here then
     FBanner.AddAction(Format(rsNewPullFailed, [ForgeName]), Job.Error, bkError, 0,
-      rsNewPullRetry, @NewPullRetryClick)
+      rsNewPullRetry, @NewPullRetryClick, FNewPullRoot + #0 + FNewPullBranch)
   else
     BannerError(Format(rsNewPullFailed, [ForgeName]), RemoteRepoPath(Job.New.RepoUrl) + ', ' +
       FNewPullBranch + LineEnding + Job.Error);
@@ -833,15 +850,21 @@ begin
 end;
 
 procedure TRepoFrame.NewPullRetryClick(Sender: TObject);
+var
+  Branch: string;
 begin
-  if (FNewPullBranch <> '') and (FNewPullRoot = FRepo.Root) then
-    CreatePull(FNewPullBranch);
+  { The banner's own, not those of the one tried last. }
+  if not FBanner.ActionData.StartsWith(FRepo.Root + #0) then
+    Exit;
+  Branch := Copy(FBanner.ActionData, Length(FRepo.Root) + 2, MaxInt);
+  if Branch <> '' then
+    CreatePull(Branch);
 end;
 
 procedure TRepoFrame.NewPullOpenClick(Sender: TObject);
 begin
-  if FNewPullUrl <> '' then
-    OpenURL(FNewPullUrl);
+  if FBanner.ActionData <> '' then
+    OpenURL(FBanner.ActionData);
 end;
 
 { A push's success, with Create Pull Request by it when ABranch could

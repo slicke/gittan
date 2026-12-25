@@ -24,7 +24,7 @@ A change you have read and accepted gets **Reviewed**: it turns into plain code 
 
 ## Only what is new since your review
 
-A pull request you have reviewed comes back rebased, force-pushed and amended. **Show Changes Since My Review** shows what its author changed since then and nothing else: Gittan puts the version you reviewed on the new base in memory and compares with that, so what the rebase brought along stays out.
+A pull request you have reviewed comes back rebased, force-pushed and amended. **Show Changes Since My Review** shows what its author changed since then and nothing else: Gittan puts the version you reviewed on the new base in memory and compares with that, so what the rebase brought along stays out (with git 2.38 or later; an older git shows it too, and Gittan says so).
 
 ## A merge preview before you merge
 

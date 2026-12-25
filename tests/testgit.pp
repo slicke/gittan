@@ -76,6 +76,7 @@ type
     procedure TestLastFetch;
     procedure TestFetchPullRequest;
     procedure TestPullSince;
+    procedure TestPullSinceRewrittenBase;
     procedure TestFetchReviewed;
     procedure TestDefaultBranchAndMergeBase;
     procedure TestAheadBehind;
@@ -1672,6 +1673,47 @@ begin
     AssertTrue(Pos('base.txt', Changed) > 0);
   end;
   AssertTrue(FRepo.PullSince(Main, 'side', 'no-such', Range, Conflicts) = psFailed);
+end;
+
+{ The base was rewritten between the review and now: what only the old one
+  had is not told as taken away by the pull request. }
+procedure TGitRepoTest.TestPullSinceRewrittenBase;
+var
+  Main, Root, Reviewed, Range: string;
+  Conflicts: TStringArray;
+begin
+  if not GitHasMergeTree then
+    Exit;
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Main := FRepo.Branch;
+  Root := Trim(Git(['rev-parse', 'HEAD']));
+  WriteFile('base-only.txt', 'old base'#10);
+  Commit('old base');
+  Git(['checkout', '-q', '-b', 'side']);
+  WriteFile('feature.txt', 'feature'#10);
+  Commit('feature');
+  Reviewed := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['checkout', '-q', Main]);
+  Git(['reset', '-q', '--hard', Root]);
+  WriteFile('new-base.txt', 'new base'#10);
+  Commit('new base');
+  Git(['checkout', '-q', '-B', 'side', Main]);
+  Git(['cherry-pick', Reviewed]);
+  AssertTrue('the same patch', FRepo.PullSince(Main, 'side', Reviewed, Range,
+    Conflicts, True) = psNothing);
+  WriteFile('new.txt', 'new'#10);
+  Commit('more');
+  AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts, True) = psRange);
+  AssertEquals('new.txt', Trim(Git(['diff', '--name-only', Range])));
+
+  { Without the reflog nothing says what the old base was. }
+  Git(['reflog', 'expire', '--expire=all', '--all']);
+  AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts, True) = psWithBase);
+  AssertTrue(RemoteLacksCommit('fatal: remote error: upload-pack: not our ref 1234'));
+  AssertFalse(RemoteLacksCommit('fatal: unable to access: Could not resolve host'));
 end;
 
 { A commit a force push left behind, fetched by its id. }

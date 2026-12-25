@@ -1168,9 +1168,12 @@ type
       the conflict's markers on the old side. ARange names both commits
       by their ids, so it stands when AHead, a ref, moves. Cancel ends
       it, as it does a fetch; psFailed then, and when git failed, with
-      its reason in Error. }
+      its reason in Error. A base that was rewritten is known by the
+      reflog of ABaseRef; ABaseMoved says that the forge tells of one
+      changed or rewritten since the review, and then the answer is
+      psWithBase where the reflog does not have the base of before. }
     function PullSince(const ABaseRef, AHead, AReviewed: string; out ARange: string;
-      out AConflicts: TStringArray): TGittanPullSince;
+      out AConflicts: TStringArray; ABaseMoved: boolean = False): TGittanPullSince;
     {** Records the work tree as it is now, untracked files included, in
       a commit of its own (parent HEAD when there is one, no branch points
       at it), and returns its id: a Base to compare against later, with
@@ -1662,6 +1665,10 @@ function GitVersionOf(const AExe: string; out AVersion: string;
 
 {** Whether git AMajor.AMinor is MinGitMajor.MinGitMinor or later. }
 function GitVersionSupported(AMajor, AMinor: integer): boolean;
+
+{** Whether AError, git's words when a commit was fetched by its id, says
+  that the remote does not have it or does not give it out. }
+function RemoteLacksCommit(const AError: string): boolean;
 
 {** Whether the git GitExe runs has `merge-tree --write-tree`, 2.38 or
   later; asked once per git, SetGitExe forgets the answer. }
@@ -4824,6 +4831,11 @@ begin
     AHeadRef]);
 end;
 
+function RemoteLacksCommit(const AError: string): boolean;
+begin
+  Result := (Pos('not our ref', AError) > 0) or (Pos('unadvertised object', AError) > 0);
+end;
+
 function TGittanRepo.FetchReviewed(const ARemote: string; ANumber: integer;
   const AOid: string): boolean;
 var
@@ -4839,10 +4851,37 @@ begin
 end;
 
 function TGittanRepo.PullSince(const ABaseRef, AHead, AReviewed: string;
-  out ARange: string; out AConflicts: TStringArray): TGittanPullSince;
+  out ARange: string; out AConflicts: TStringArray; ABaseMoved: boolean): TGittanPullSince;
 var
-  Output, Err, Head, OldFork, NewFork, Tree, Replayed: string;
+  Output, Err, Head, OldFork, NewFork, Shared, Ours, Theirs, Tree, Replayed: string;
   Status: integer;
+  Known, NewKnown: boolean;
+
+  { Where ACommit left the base: at a commit the base had once
+    (AFromLog), when it was rewritten since, else where the two meet. }
+  function ForkOf(const ACommit: string; out AFork: string; out AFromLog: boolean): boolean;
+  var
+    Point, Ignored: string;
+  begin
+    AFromLog := False;
+    Result := RunAsked(['merge-base', ABaseRef, ACommit], AFork);
+    AFork := Trim(AFork);
+    if not Result then
+      Exit;
+    if RunAsked(['merge-base', '--fork-point', ABaseRef, ACommit], Point) then
+    begin
+      Point := Trim(Point);
+      if (Point <> '') and (Point <> AFork) and
+        RunAsked(['merge-base', '--is-ancestor', AFork, Point], Ignored) then
+      begin
+        AFork := Point;
+        AFromLog := True;
+      end;
+    end;
+    { No is an answer here, not a failure. }
+    FError := '';
+  end;
+
 begin
   ARange := '';
   AConflicts := nil;
@@ -4855,24 +4894,36 @@ begin
     Exit;
   Head := Trim(Head);
   Replayed := AReviewed;
-  if not RunAsked(['merge-base', ABaseRef, AReviewed], OldFork) or
-    not RunAsked(['merge-base', ABaseRef, Head], NewFork) then
+  if not ForkOf(AReviewed, OldFork, Known) or not ForkOf(Head, NewFork, NewKnown) then
     Exit;
-  OldFork := Trim(OldFork);
-  NewFork := Trim(NewFork);
   Result := psRange;
   if OldFork <> NewFork then
   begin
     if not GitHasMergeTree then
       { git before 2.38: what the base brought shows among the rest. }
       Result := psWithBase
-    else if MergeTree(NewFork, AReviewed, Tree, AConflicts, Err, FCancel) < 0 then
+    else
     begin
-      FError := Err;
-      Exit(psFailed);
-    end
-    else if not CommitTree(Tree, NewFork, 'Pull request as reviewed', Replayed, True) then
-      Exit(psFailed);
+      Ours := NewFork;
+      Theirs := AReviewed;
+      if not RunAsked(['merge-base', NewFork, AReviewed], Shared) then
+        Exit(psFailed);
+      { git would merge from where the two meet, and so bring back what
+        only the old base had: both are given the old base as parent. }
+      if (Trim(Shared) <> OldFork) and
+        (not CommitTree(NewFork + '^{tree}', OldFork, 'Base', Ours, True) or
+        not CommitTree(AReviewed + '^{tree}', OldFork, 'Reviewed', Theirs, True)) then
+        Exit(psFailed);
+      if MergeTree(Ours, Theirs, Tree, AConflicts, Err, FCancel) < 0 then
+      begin
+        FError := Err;
+        Exit(psFailed);
+      end;
+      if not CommitTree(Tree, NewFork, 'Pull request as reviewed', Replayed, True) then
+        Exit(psFailed);
+      if ABaseMoved and not Known then
+        Result := psWithBase;
+    end;
   end;
   { 1 for a difference; anything else is git's failure. }
   if not RunGitStatus(FRoot, ['diff', '--quiet', Replayed, Head, '--'], [], Output, Err,

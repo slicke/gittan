@@ -493,6 +493,8 @@ begin
   if not Visible or not FBusy or FStill or (FMark <> nmGittan) or not HasMark then
   begin
     Close;
+    { The work went well, so no report of it follows (Popup). }
+    FBusy := False;
     Exit;
   end;
   if FFinishing then
@@ -792,6 +794,9 @@ begin
     FHook.RestoreFocus;
   FTimer.Enabled := False;
   FFrameTimer.Enabled := False;
+  { After Finish no report of the work follows (Popup). }
+  if FFinishing then
+    FBusy := False;
   FFinishing := False;
   Visible := False;
 end;

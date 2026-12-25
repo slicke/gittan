@@ -644,7 +644,7 @@ var
   OldTheme, OldTabSize: integer;
   V: TSettingsValues;
   Corner: TPoint;
-  Tools, ExtChanged: boolean;
+  Tools, ExtChanged, Readme: boolean;
   Forges: TGittanForgeClasses;
   i, j: integer;
   Info: TGittanExtInfo;
@@ -784,10 +784,13 @@ begin
       { To disk at once, not at the window's close: an extension turned
         off or its permissions taken back holds for a Gittan started
         meanwhile, and Save merges with what another one wrote. }
+      Readme := App.Settings.HomeReadme;
       App.Settings.Save;
       { The merge may have taken another Gittan's switch for color
-        blindness, which the tabs and the forge view were not drawn with. }
-      if ColorBlindTones <> App.Settings.ColorBlind then
+        blindness, which the tabs and the forge view were not drawn with,
+        or its README on Home. }
+      if (ColorBlindTones <> App.Settings.ColorBlind) or
+        (Readme <> App.Settings.HomeReadme) then
       begin
         ColorBlindTones := App.Settings.ColorBlind;
         FWindow.SettingsChanged(F, V.Theme, V.TabSize, False);
@@ -919,6 +922,8 @@ end;
 procedure TRepoFrame.ForgetForgeAnswers;
 begin
   AbandonPullJob;
+  { Not a pull request being opened: the forge may still do it, and only
+    its answer says so. }
   AbandonPullAction;
   ForgetChecks;
   AbandonReviewedJob;
@@ -3544,8 +3549,9 @@ begin
 end;
 
 { AReviewed is the commit to tell what is new since, '' for the whole
-  pull request. }
-procedure TRepoFrame.StartPullFetch(const APull: TGittanPullRequest; const AReviewed: string);
+  pull request; ABaseMoved that its base branch is another since. }
+procedure TRepoFrame.StartPullFetch(const APull: TGittanPullRequest; const AReviewed: string;
+  ABaseMoved: boolean);
 begin
   if (FRepo.Root = '') or not Assigned(FForge) or (FRemoteJob <> nil) or
     (FCommitJob <> nil) or FComposing then
@@ -3562,6 +3568,7 @@ begin
     FPendingKind := rkFetchPull;
     FPendingPull := APull;
     FPendingReviewed := AReviewed;
+    FPendingBaseMoved := ABaseMoved;
     FStatus.ShowBusy(rsWaitingForFetch, HintFetch);
     Exit;
   end;
@@ -3574,6 +3581,7 @@ begin
   FRemoteJob.Branch := APull.BaseRef;
   FRemoteJob.PullRef := FForge.PullRef(APull.Number);
   FRemoteJob.Reviewed := AReviewed;
+  FRemoteJob.BaseMoved := ABaseMoved;
   FRemoteJob.OnDone := @RemoteJobDone;
   FRemoteJob.OnOutput := @RemoteJobOutput;
   HoldWatcher;
@@ -3592,6 +3600,7 @@ begin
   begin
     FRetryPull := FComparedPull;
     FRetryReviewed := AJob.Reviewed;
+    FRetryBaseMoved := AJob.BaseMoved;
     ShowRemoteFailure(AJob, False);
     Exit;
   end;
@@ -3617,6 +3626,8 @@ begin
     BannerError(rsSinceFailed, rsSinceGoneDetail + LineEnding + AJob.SinceError)
   else if AJob.Since = psFailed then
     BannerInfo(Format(rsSinceGone, [ForgeName]), rsSinceGoneDetail)
+  else if (AJob.Since = psWithBase) and AJob.BaseMoved and GitHasMergeTree then
+    BannerInfo(rsSinceBaseMoved, rsSinceBaseMovedDetail)
   else if AJob.Since = psWithBase then
     BannerInfo(rsSinceWithBase, rsSinceWithBaseDetail)
   else if Length(AJob.SinceConflicts) > 0 then

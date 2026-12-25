@@ -76,6 +76,7 @@ type
     procedure ShowSvgChange;
     procedure ShowRichDiff;
     function MayRead(const APath: string): boolean;
+    procedure PicturesChanged;
     procedure PageResource(Sender: TObject; const URL: string; Destination: TStream;
       var Handled: boolean);
     function DrawnResource(const AUrl, AShown: string; ADest: TStream): boolean;
@@ -239,6 +240,7 @@ begin
   try
     try
       Svg := TBGRASVG.CreateFromString(AText);
+      DropLargeImages(Svg);
       Size := SvgSize(Svg);
       if (Size.X < 1) or (Size.Y < 1) or ImageTooLarge(Size.X, Size.Y) or SvgTooHeavy(Svg) then
         Exit;
@@ -752,9 +754,8 @@ end;
 procedure TGittanMarkdownPreview.SetColors(ABack, AText, ADim, ALink: TColor;
   ADark: boolean);
 var
-  Y, i: integer;
+  Y: integer;
   Scheme: boolean;
-  Images: TInkNodeArray;
 begin
   Scheme := FDark <> ADark;
   FBack := ABack;
@@ -774,13 +775,23 @@ begin
     ScrollTo(Y);
   end;
   { A <picture> has another source for the other scheme. }
-  if Scheme and (Document <> nil) then
-  begin
-    Images := Document.GetElementsByTagName('img');
-    for i := 0 to High(Images) do
-      if (Images[i].Parent <> nil) and Images[i].Parent.IsElement('picture') then
-        ResourceChanged(ResolveURL(Images[i].GetAttribute('src')));
-  end;
+  if Scheme then
+    PicturesChanged;
+end;
+
+{ Asks for the image of every <picture> again: LazInk keeps those it has
+  drawn, by the <img>'s own address. }
+procedure TGittanMarkdownPreview.PicturesChanged;
+var
+  Images: TInkNodeArray;
+  i: integer;
+begin
+  if Document = nil then
+    Exit;
+  Images := Document.GetElementsByTagName('img');
+  for i := 0 to High(Images) do
+    if (Images[i].Parent <> nil) and Images[i].Parent.IsElement('picture') then
+      ResourceChanged(ResolveURL(Images[i].GetAttribute('src')));
 end;
 
 procedure TGittanMarkdownPreview.SetFetchImages(AValue: boolean);
@@ -810,6 +821,9 @@ begin
     { LazInk keeps those it has drawn. }
     for i := 0 to Uses_.Count - 1 do
       ResourceChanged(Copy(Uses_[i], Pos(#9, Uses_[i]) + 1, MaxInt));
+    { Until now its <img>'s own file stood in for a source of the web. }
+    if AValue then
+      PicturesChanged;
   finally
     Uses_.Free;
   end;

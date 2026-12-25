@@ -1774,7 +1774,8 @@ begin
   if not ActsNow or not PullActionFits(PullRequestOf(APull), AAction, FLogin) or
     not AskPullAction(PullRequestOf(APull), AAction, Root, Words) then
     Exit;
-  FActionJob := FForge.ActionJob(GetUserDir, APull.Repo, APull.Number, AAction, Words);
+  FActionJob := FForge.ActionJob(GetUserDir, HostedRepo(APull.Repo, APull.Url), APull.Number,
+    AAction, Words);
   if FActionJob = nil then
     Exit;
   FActionJob.OnDone := @ActionDone;

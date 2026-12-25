@@ -1053,15 +1053,28 @@ end;
   !. ANamed says whether it has an alt text. }
 function WebImageAt(const AText: string; AAt: integer; out ANamed: boolean): boolean;
 var
-  i, Close: integer;
+  i, Close, Depth: integer;
   Dest: string;
 begin
   Result := False;
   ANamed := False;
   if (Copy(AText, AAt, 2) <> '![') or (AAt > 1) and (AText[AAt - 1] = '\') then
     Exit;
-  Close := Pos('](', AText, AAt);
-  if Close = 0 then
+  { The label's own ], past the pairs in it and what is escaped. }
+  Close := AAt + 2;
+  Depth := 1;
+  while Close <= Length(AText) do
+  begin
+    case AText[Close] of
+      '\': Inc(Close);
+      '[': Inc(Depth);
+      ']': Dec(Depth);
+    end;
+    if Depth = 0 then
+      Break;
+    Inc(Close);
+  end;
+  if Copy(AText, Close, 2) <> '](' then
     Exit;
   Dest := LowerCase(TrimLeft(Copy(AText, Close + 2, 16)));
   if Copy(Dest, 1, 1) = '<' then
@@ -1907,7 +1920,16 @@ begin
               Inc(p);
           end;
         if (Span = 0) and (i < Lines.Count - 1) and (Trim(Lines[i + 1]) <> '') then
+        begin
+          { A \ at the end is a break already, and would be a \ with
+            blanks after it. }
+          p := Length(S);
+          while (p > 0) and (S[p] = '\') do
+            Dec(p);
+          if Odd(Length(S) - p) then
+            SetLength(S, Length(S) - 1);
           S := TrimRight(S) + '  ';
+        end;
       end;
       if i > 0 then
         Result := Result + #10;

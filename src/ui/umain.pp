@@ -691,14 +691,15 @@ type
     { The job opening a pull request on the forge; what was written for
       each until it is open, so neither a refusal nor Cancel loses it, by
       the root and the branch (KeptPullOf); the repository the job is of
-      and the branch, which Try Again asks for, and the address of the
-      one opened last. }
+      and the branch. }
     FNewPullJob: TGittanNewPullJob;
     FKeptPulls: array of record
       Key: string;
       Pull: TGittanNewPull;
+      { Its words began with the repository's template. }
+      Template: boolean;
     end;
-    FNewPullRoot, FNewPullBranch, FNewPullUrl: string;
+    FNewPullRoot, FNewPullBranch: string;
     FPullRange: string;
     { FPullRange holds what the pull request gained since the user's
       review of it (umain.pulls.inc): the job that asks the forge for the
@@ -711,6 +712,8 @@ type
     FReviewedQuiet: boolean;
     FReviewedPull, FComparedPull: TGittanPullRequest;
     FReviewedBase, FSinceOffer: string;
+    { FSinceOffer's: the base branch is another since that review. }
+    FSinceBaseMoved: boolean;
     { The Checks view of the panel (umain.checks.inc), the pull request
       whose checks it shows (FChecksOwn: the current branch's, whichever
       that is), what they were read for (ChecksKey), the number of the
@@ -722,6 +725,8 @@ type
     FChecksPull: TGittanPullRequest;
     FChecksOwn: boolean;
     FChecksKey, FChecksHead: string;
+    { A log could not be fetched: asked for again when the user does. }
+    FChecksMissing: boolean;
     FChecksShown, FRerunNumber: integer;
     FChecksJob: TGittanChecksJob;
     FRerunJob: TGittanRerunJob;
@@ -1377,6 +1382,7 @@ type
     { For rkFetchPull, the pull request and the commit reviewed. }
     FRetryPull: TGittanPullRequest;
     FRetryReviewed: string;
+    FRetryBaseMoved: boolean;
     FRetryMode: TGittanPullMode;
     FRetryArg, FRetryRemote: string;
     { A clone's folder and submodules, for Clone Again; a submodule's
@@ -1461,6 +1467,7 @@ type
     FAutoFetchFails: integer;
     FPendingKind: TGittanRemoteKind;
     FPendingMode: TGittanPullMode;
+    FPendingBaseMoved: boolean;
     FPendingArg, FPendingRemoteName, FPendingReviewed, FPendingHead: string;
     FPendingPull: TGittanPullRequest;
     FPendingNoVerify: boolean;
@@ -1852,7 +1859,9 @@ type
     procedure MenuChecksClick(Sender: TObject);
     procedure ShowChecks(const APull: TGittanPullRequest);
     function ChecksKey: string;
-    procedure ReadChecks;
+    procedure ReadChecks(AAsked: boolean = False);
+    procedure OwnChecks;
+    procedure RefreshChecks;
     procedure ChecksJobDone(Sender: TObject);
     procedure FollowChecks;
     procedure AbandonChecksJob;
@@ -1873,6 +1882,7 @@ type
     procedure StartPullAction(const APull: TGittanPullRequest; AAction: TGittanPullAction);
     procedure PullActionDone(Sender: TObject);
     procedure AbandonPullAction;
+    procedure AbandonNewPull;
     procedure SummaryReviewClick(Sender: TObject; const AScreenRect: TRect);
     procedure ReviewPopupPick(Sender: TObject; AIndex: integer);
     procedure PullPageWorkingTree(Sender: TObject);
@@ -2584,7 +2594,8 @@ type
     procedure MenuNewerCommitClick(Sender: TObject);
     procedure PullChipClick(const AScreenRect: TRect);
     procedure PullPopupPick(Sender: TObject; AIndex: integer);
-    procedure StartPullFetch(const APull: TGittanPullRequest; const AReviewed: string);
+    procedure StartPullFetch(const APull: TGittanPullRequest; const AReviewed: string;
+      ABaseMoved: boolean = False);
     procedure PullFetchDone(AJob: TGittanRemoteJob);
     procedure SwitchBranch(const ABranch: string; ADetach: boolean = False;
       const ATrack: string = '');
@@ -3315,7 +3326,8 @@ type
 function AskPullAction(const APull: TGittanPullRequest; AAction: TGittanPullAction;
   const ARoot: string; out AWords: string): boolean;
 
-{** AAction went through on pull request ANumber of ARepo with AWords:
+{** AAction went through on pull request ANumber of ARepo, as HostedRepo
+  gives it, with AWords:
   what AskPullAction kept for it is forgotten, unless other words were
   written meanwhile, in another tab or the forge view. }
 procedure PullActionSent(const ARepo: string; ANumber: integer; AAction: TGittanPullAction;
@@ -4855,6 +4867,8 @@ resourcestring
   rsSinceGoneDetail = 'The whole pull request is shown.';
   rsSinceWithBase = 'What came from the base branch is shown too';
   rsSinceWithBaseDetail = 'Leaving it out needs git 2.38 or later.';
+  rsSinceBaseMoved = 'What came from the base branch may be shown too';
+  rsSinceBaseMovedDetail = 'The base branch was changed or rewritten after your review, and this clone does not know what it was then.';
   rsSinceConflicts = 'What you reviewed conflicts with the new base in some files, whose old side shows the conflict:';
   rsCompareWorkingTree = 'Compare With the Working Tree';
   rsOpenPullOnForge = 'Open on %s';
@@ -5234,7 +5248,7 @@ begin
         Button := rsPullCommentButton;
       end;
     end;
-    Key := PullWordsKey(APull.Repo, APull.Number, AAction);
+    Key := PullWordsKey(HostedRepo(APull.Repo, APull.Url), APull.Number, AAction);
     AWords := KeptWordsOf(Key);
     Result := EditReview(Title, Prompt, Button, ARoot,
       (ARoot <> '') and (App.Settings.WebContentOf(ARoot) <> waDenied),
@@ -6032,6 +6046,7 @@ begin
     a review, the blame's the next blame) for the wait to wait on. }
   AbandonPullJob;
   AbandonPullAction;
+  AbandonNewPull;
   ForgetChecks;
   AbandonReviewedJob;
   AbandonReviewJob;
@@ -9617,6 +9632,8 @@ begin
     calls this with nil, in every tab). }
   if Sender <> nil then
     StartAutoFetch(True);
+  if Sender <> nil then
+    RefreshChecks;
   if FRepo.Root <> '' then
   begin
     StartSubmoduleJobs;

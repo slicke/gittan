@@ -637,16 +637,17 @@ begin
     { Not at the indent, which would leave a row of nothing. }
     First := AStart;
     while (First < AEnd) and (AText[First] = ' ') do
-      Inc(First);
+      First := TermCharNext(AText, First);
     i := AEnd - 1;
     while (i > First) and (AText[i] <> ' ') do
       Dec(i);
+    { A mark on the space stays on its row. }
     if i > First then
-      Result := i + 1;
+      Result := TermCharNext(AText, i);
     Exit;
   end;
   while (Result <= Length(AText)) and (AText[Result] = ' ') do
-    Inc(Result);
+    Result := TermCharNext(AText, Result);
 end;
 
 procedure TermWordAt(const AText: string; APos: integer; out AFrom, ATo: integer);
@@ -665,6 +666,9 @@ begin
   end;
   while (AFrom > 1) and not (AText[AFrom - 1] in Breaks) do
     Dec(AFrom);
+  { The marks on what is before the word are not of it. }
+  while (AFrom > 1) and (AFrom <= Length(AText)) and InsideChar(AText, AFrom) do
+    Inc(AFrom);
   while (ATo <= Length(AText)) and not (AText[ATo] in Breaks) do
     Inc(ATo);
 end;

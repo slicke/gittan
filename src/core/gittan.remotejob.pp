@@ -57,6 +57,7 @@ type
     FOk, FDiverged, FRejected, FStale, FUnseen, FSubmodules, FNoVerify, FAsk: boolean;
     FHeadRef: string;
     FReviewed, FSinceRange, FSinceError: string;
+    FBaseMoved: boolean;
     FSince: TGittanPullSince;
     FSinceConflicts: TStringArray;
     FRefs: TStringArray;
@@ -171,6 +172,9 @@ type
       no SinceError: the remote no longer has the commit; with one, git's
       reason. }
     property Reviewed: string read FReviewed write FReviewed;
+    {** Whether the forge tells of a base branch changed or rewritten
+      since that review (PullSince's ABaseMoved). }
+    property BaseMoved: boolean read FBaseMoved write FBaseMoved;
     property Since: TGittanPullSince read FSince;
     property SinceRange: string read FSinceRange;
     property SinceError: string read FSinceError;
@@ -523,18 +527,22 @@ begin
           begin
             FOk := Repo.FetchPullRequest(FRemote, StrToIntDef(FArg, 0), FPullRef,
               FBranch, FHeadRef);
-            if FOk and (FReviewed <> '') and
-              Repo.FetchReviewed(FRemote, StrToIntDef(FArg, 0), FReviewed) then
-            begin
-              FSince := Repo.PullSince(FRemote + '/' + FBranch, FHeadRef, FReviewed,
-                FSinceRange, FSinceConflicts);
-              if FSince = psFailed then
+            if FOk and (FReviewed <> '') then
+              if Repo.FetchReviewed(FRemote, StrToIntDef(FArg, 0), FReviewed) then
               begin
+                FSince := Repo.PullSince(FRemote + '/' + FBranch, FHeadRef, FReviewed,
+                  FSinceRange, FSinceConflicts, FBaseMoved);
+                if FSince = psFailed then
+                begin
+                  FSinceError := Repo.Error;
+                  if FSinceError = '' then
+                    FSinceError := 'git could not compare the two commits.';
+                end;
+              end
+              { No error for a commit the remote does not have; the network
+                or a login may have failed too. }
+              else if not RemoteLacksCommit(Repo.Error) then
                 FSinceError := Repo.Error;
-                if FSinceError = '' then
-                  FSinceError := 'git could not compare the two commits.';
-              end;
-            end;
           end;
         rkLfsFetch: FOk := Repo.LfsDownload(FArg, FRefs);
         rkLfsPull: FOk := Repo.LfsPull;

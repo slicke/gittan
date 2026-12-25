@@ -30,6 +30,8 @@ type
   TGittanCheckLog = record
     Name, Url, Run, Job: string;
     Log, Error: string;
+    { Error is no failure: the log is one too many to be read. }
+    LeftOut: boolean;
   end;
   TGittanCheckLogs = array of TGittanCheckLog;
 

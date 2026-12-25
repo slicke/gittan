@@ -934,7 +934,8 @@ begin
             Canvas.FillRect(Rect(X, Y, Min(X + W, Right), Y + LH));
           end;
         end
-        else
+        { Drawn in the background's color it would show on the selection. }
+        else if not (taHidden in Span.Style.Attrs) then
         begin
           Canvas.Brush.Style := bsClear;
           Canvas.TextRect(Rect(X, Y, Right, Y + LH), X, Y, S);

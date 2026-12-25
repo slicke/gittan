@@ -60,7 +60,20 @@ begin
   if BottomShown(BottomChecks) and FChecksView.HasFocus then
     ShowBottom(False)
   else
+  begin
+    OwnChecks;
     ShowBottom(True, BottomChecks);
+  end;
+end;
+
+{ Back to the current branch's pull request, from the one picked in a
+  menu; ReadChecks finds it. }
+procedure TRepoFrame.OwnChecks;
+begin
+  if FChecksOwn or (FChecksPull.Number = 0) then
+    Exit;
+  AbandonChecksJob;
+  FChecksPull := Default(TGittanPullRequest);
 end;
 
 procedure TRepoFrame.ShowChecks(const APull: TGittanPullRequest);
@@ -83,8 +96,10 @@ begin
 end;
 
 { Reads the checks of FChecksPull, the branch's own pull request when
-  none was picked, unless the view has them already. }
-procedure TRepoFrame.ReadChecks;
+  none was picked, unless the view has them already. AAsked is for the
+  user's own wish to see them, which also tries the logs again that could
+  not be fetched. }
+procedure TRepoFrame.ReadChecks(AAsked: boolean);
 var
   Title: string;
 begin
@@ -101,8 +116,9 @@ begin
     FChecksView.SetNote('', rsChecksNoPull);
     Exit;
   end;
-  if ChecksKey = FChecksKey then
+  if (ChecksKey = FChecksKey) and not (AAsked and FChecksMissing) then
     Exit;
+  FChecksMissing := False;
   Title := Format(rsChecksTitle, [FChecksPull.Number]);
   FChecksKey := ChecksKey;
   if FChecksPull.ChecksFailed = 0 then
@@ -125,10 +141,18 @@ begin
   FChecksJob.Start;
 end;
 
+{ View > Refresh. }
+procedure TRepoFrame.RefreshChecks;
+begin
+  if BottomShown(BottomChecks) then
+    ReadChecks(True);
+end;
+
 procedure TRepoFrame.ChecksJobDone(Sender: TObject);
 var
   Job: TGittanChecksJob;
   Title: string;
+  i: integer;
 begin
   Job := TGittanChecksJob(Sender);
   if Job <> FChecksJob then
@@ -143,6 +167,10 @@ begin
   FCheckPaths.Clear;
   FChecksShown := Job.Number;
   FChecksHead := Job.Head;
+  FChecksMissing := False;
+  for i := 0 to High(Job.Logs) do
+    if (Job.Logs[i].Error <> '') and not Job.Logs[i].LeftOut then
+      FChecksMissing := True;
   if Job.Error <> '' then
   begin
     { The tab, or the item, asks again. }
@@ -211,6 +239,7 @@ begin
   FChecksKey := '';
   FChecksShown := 0;
   FChecksHead := '';
+  FChecksMissing := False;
   FCheckFiles.Clear;
   FCheckPaths.Clear;
   if FChecksView <> nil then

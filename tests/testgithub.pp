@@ -669,7 +669,7 @@ begin
     '"detailsUrl":"https://github.com/o/r/actions/runs/1/job/3"},' +
     '{"__typename":"CheckRun","name":"Slow","status":"IN_PROGRESS","conclusion":""},' +
     '{"__typename":"StatusContext","context":"ci/other","state":"ERROR",' +
-    '"targetUrl":"https://ci.example.org/9"}]}', Logs, Head));
+    '"targetUrl":"https://ci.example.org/9"}]}', 'github.com/o/r', Logs, Head));
   AssertEquals(2, Length(Logs));
   AssertEquals('Build', Logs[0].Name);
   AssertEquals('1', Logs[0].Run);
@@ -678,16 +678,23 @@ begin
   AssertEquals('https://ci.example.org/9', Logs[1].Url);
   AssertEquals('', Logs[1].Run);
   AssertEquals('', Head);
-  AssertTrue(ParseFailedChecks('{"headRefOid":"abc","statusCheckRollup":[]}', Logs, Head));
+  AssertTrue(ParseFailedChecks('{"headRefOid":"abc","statusCheckRollup":[]}', 'o/r', Logs, Head));
   AssertEquals('abc', Head);
   AssertEquals(0, Length(Logs));
-  AssertFalse(ParseFailedChecks('{"statusCheckRollup":null}', Logs, Head));
-  AssertFalse(ParseFailedChecks('gh: no', Logs, Head));
-  AssertTrue(GitHubJobOfUrl('https://ghe.example.org/o/r/actions/runs/12/job/34?pr=5', RunId, Job));
+  AssertFalse(ParseFailedChecks('{"statusCheckRollup":null}', 'o/r', Logs, Head));
+  AssertFalse(ParseFailedChecks('gh: no', 'o/r', Logs, Head));
+  AssertTrue(GitHubJobOfUrl('https://ghe.example.org/o/r/actions/runs/12/job/34?pr=5',
+    'ghe.example.org/O/r', RunId, Job));
   AssertEquals('12', RunId);
   AssertEquals('34', Job);
-  AssertFalse(GitHubJobOfUrl('https://github.com/o/r/actions/runs/12', RunId, Job));
+  AssertFalse(GitHubJobOfUrl('https://github.com/o/r/actions/runs/12', 'o/r', RunId, Job));
   AssertEquals('', RunId);
+  AssertFalse('another service', GitHubJobOfUrl('https://ci.example.org/o/r/actions/runs/12/job/34',
+    'github.com/o/r', RunId, Job));
+  AssertFalse('another repository', GitHubJobOfUrl('https://github.com/o/other/actions/runs/12/job/34',
+    'github.com/o/r', RunId, Job));
+  AssertFalse('further down', GitHubJobOfUrl('https://github.com/x/o/r/actions/runs/12/job/34',
+    'github.com/o/r', RunId, Job));
   { A check that ran again and failed again is another failure. }
   AssertTrue(ParsePullRequest(PullOf('3', '2026-12-25T01:00:00Z'), Pull));
   Before := Pull.FailedRuns;
@@ -731,6 +738,12 @@ begin
   AssertFalse(ParseReviewed('{"data":{"viewer":{"login":"me"},"repository":null}}',
     [], Page));
   AssertFalse(ParseReviewed('no', [], Page));
+  AssertTrue(ParseReviewed('{"data":{"viewer":{"login":"me"},"repository":{"pullRequest":{' +
+    '"headRefOid":"ccc","timelineItems":{"nodes":[{"createdAt":"2026-12-25T02:00:00Z"}]},' +
+    '"reviews":{"nodes":[{"state":"APPROVED","submittedAt":"2026-12-25T01:45:00Z","body":"",' +
+    '"author":{"login":"me"},"commit":{"oid":"aaa"}}]}}}}}', [], Page));
+  AssertEquals('2026-12-25T01:45:00Z', Page.ReviewedAt);
+  AssertEquals('2026-12-25T02:00:00Z', Page.BaseMovedAt);
 
   { A page before this one, and a review of more replies than it has. }
   Many := '{"data":{"viewer":{"login":"me"},"repository":{"pullRequest":{' +
