@@ -329,6 +329,8 @@ begin
     .Substring(0, 8));
   AssertEquals('not of the web', 'l ![l](docs/l.png)',
     CommentMarkdown('<img alt="l" src="docs/l.png"> ![l](docs/l.png)'));
+  AssertEquals('an HTML one in a Markdown link', '[CI](https://x.y/actions)',
+    CommentMarkdown('[<img alt="CI" src="https://x.y/ci.png">](https://x.y/actions)'));
   AssertEquals('no image, and a link after it', '![literal] and [docs](https://x.y/docs)',
     CommentMarkdown('![literal] and [docs](https://x.y/docs)'));
   AssertEquals('brackets in the label', '[a \[b\]](https://x.y/a)',

@@ -40,6 +40,16 @@ begin
     MayFetchImage('https://127.0.0.1#.example.com/a.png'));
   AssertFalse('a dot of another script', MayFetchImage('https://a.local。/a.png'));
   AssertFalse('a user before the host', MayFetchImage('https://example.com@localhost/a.png'));
+  AssertFalse('a host that ends at a #', MayFetchImage('https://service.internal#@example.com/a.png'));
+  AssertFalse('or at a ?', MayFetchImage('https://service.internal?@example.com/a.png'));
+  AssertFalse('or at a \', MayFetchImage('https://service.internal\@example.com/a.png'));
+  AssertFalse('any user', MayFetchImage('https://me:pass@example.com/a.png'));
+  AssertTrue('a port', MayFetchImage('https://example.com:8443/a.png'));
+  AssertTrue('a fragment', MayFetchImage('HTTPS://Example.com/a.svg#dark'));
+  AssertEquals('no GIF', 0, GifPixels('PNG'));
+  AssertEquals('its screen', 6, GifPixels('GIF89a'#2#0#3#0#0#0#0#59));
+  AssertEquals('a frame larger than it', 50000 * 40000, GifPixels('GIF89a'#1#0#1#0#128#0#0 +
+    #0#0#0#255#255#255#33#249#4#0#0#0#0#0#44#0#0#0#0#$50#$C3#$40#$9C#0#2#1#0#0#59));
 end;
 
 initialization

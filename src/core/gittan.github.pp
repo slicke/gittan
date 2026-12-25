@@ -2458,6 +2458,9 @@ var
 begin
   AError := '';
   for Run in Runs do
+  begin
+    if Terminated then
+      Break;
     if not RunGh(FExe, Root, ['run', 'rerun', Run, '--failed', '--repo', Repo], Output, Err) then
     begin
       Err := Trim(Err);
@@ -2465,8 +2468,12 @@ begin
         Err := 'gh could not do it.';
       if AError <> '' then
         AError := AError + LineEnding;
+      { The others were accepted. }
+      if Length(Runs) > 1 then
+        Err := 'Run ' + Run + ': ' + Err;
       AError := AError + Err;
     end;
+  end;
   Result := (AError = '') and (Length(Runs) > 0);
 end;
 

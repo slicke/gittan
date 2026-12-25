@@ -1708,6 +1708,11 @@ begin
   Commit('more');
   AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts, True) = psRange);
   AssertEquals('new.txt', Trim(Git(['diff', '--name-only', Range])));
+  { A diff program of the user's says nothing of whether they differ. }
+  Git(['config', 'diff.external', 'true']);
+  Git(['config', 'diff.trustExitCode', 'true']);
+  AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts, True) = psRange);
+  Git(['config', '--unset', 'diff.external']);
 
   { Without the reflog nothing says what the old base was. }
   Git(['reflog', 'expire', '--expire=all', '--all']);

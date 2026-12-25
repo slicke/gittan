@@ -152,6 +152,7 @@ procedure TRepoFrame.ChecksJobDone(Sender: TObject);
 var
   Job: TGittanChecksJob;
   Title: string;
+  Newer: boolean;
   i: integer;
 begin
   Job := TGittanChecksJob(Sender);
@@ -162,6 +163,15 @@ begin
   Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
   if FChecksView = nil then
     Exit;
+  { The checks may have moved on while the logs were read: with none left
+    that fails there is nothing of these to show, else they stand until
+    the new ones are here. }
+  Newer := (Job.Error = '') and (ChecksKey <> FChecksKey) and BottomShown(BottomChecks);
+  if Newer and (FChecksPull.ChecksFailed = 0) then
+  begin
+    ReadChecks;
+    Exit;
+  end;
   Title := Format(rsChecksTitle, [Job.Number]);
   FCheckFiles.Clear;
   FCheckPaths.Clear;
@@ -181,6 +191,8 @@ begin
     FChecksView.SetNote(Title, rsChecksNone)
   else
     FChecksView.SetLogs(Title, Job.Logs);
+  if Newer then
+    ReadChecks;
 end;
 
 { The pull request job has answered: what is shown follows. A gh that

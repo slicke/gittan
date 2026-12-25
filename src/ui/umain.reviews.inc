@@ -392,8 +392,9 @@ procedure TRepoFrame.PlaceThreads;
 var
   ByNew, ByOld: TIntegerDynArray;
   i, t, Line: integer;
-  Exact, LeftOk, Any, AnyPull: boolean;
-  Err: string;
+  Exact, LeftOk, Any, AnyPull, Moved: boolean;
+  Err, Right: string;
+  Args: TStringArray;
 begin
   CollectShownThreads;
   SetLength(FThreadRows, Length(FShown));
@@ -402,6 +403,14 @@ begin
   if (FView <> gvChanges) or (FCurrentPath = '') then
     Exit;
   Exact := ReviewExact;
+  { What changed since a review ends at a commit of its own, while the
+    threads follow the pull request. }
+  Right := '';
+  if Exact and FPullSince then
+    Right := Copy(FPullRange, Pos('..', FPullRange) + 2, MaxInt);
+  Moved := (Right <> '') and (Right <> FThreadsHead);
+  if not Moved then
+    Right := '';
   Any := False;
   AnyPull := False;
   for t := 0 to High(FShown) do
@@ -414,14 +423,22 @@ begin
     end;
   if not Any then
     Exit;
-  if AnyPull and not Exact and (FMapDiffKey <> FThreadsHead + #0 + FCurrentPath) then
+  if AnyPull and (Moved or not Exact) and
+    (FMapDiffKey <> FThreadsHead + #0 + Right + #0 + FCurrentPath) then
   begin
-    FMapDiffKey := FThreadsHead + #0 + FCurrentPath;
+    FMapDiffKey := FThreadsHead + #0 + Right + #0 + FCurrentPath;
+    Args := ['diff', '--no-color', '--no-ext-diff', '-U0', FThreadsHead];
+    if Moved then
+      Args := Concat(Args, [Right]);
     { The head may not be here (not fetched): the lines are taken as they
-      are then. }
-    if (FThreadsHead = '') or not RunGitIn(FRepo.Root, ['diff', '--no-color',
-      '--no-ext-diff', '-U0', FThreadsHead, '--', FCurrentPath], FMapDiff, Err) then
-      FMapDiff := '';
+      are then, but in a comparison that ends elsewhere they are unknown,
+      as those of a binary file. }
+    if (FThreadsHead = '') or not RunGitIn(FRepo.Root, Concat(Args, ['--', FCurrentPath]),
+      FMapDiff, Err) then
+      if Moved then
+        FMapDiff := 'Binary files '
+      else
+        FMapDiff := '';
   end;
   SetLength(ByNew, Length(FNewNum) + 2);
   SetLength(ByOld, Length(FOldNum) + 2);
@@ -452,7 +469,7 @@ begin
     end
     else
     begin
-      if not Exact and (FShown[t].Agent = '') then
+      if (Moved or not Exact) and (FShown[t].Agent = '') then
         Line := MapLine(FMapDiff, Line);
       if (Line > 0) and (Line <= High(ByNew)) then
         FThreadRows[t] := ByNew[Line];

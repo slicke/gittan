@@ -1138,6 +1138,25 @@ var
     Result := (n < Length(T)) and ((n = 0) or (T[n] in [' ', #9, #10, #13, '(', '[']));
   end;
 
+  { Whether the text ends inside the [ ] of a Markdown link, where an
+    image can be no link of its own. }
+  function InBrackets: boolean;
+  var
+    T: string;
+    n: integer;
+  begin
+    Result := False;
+    if InSummary then
+      T := Summary
+    else
+      T := Out;
+    for n := Length(T) downto 1 do
+      if (T[n] in ['[', ']']) and ((n = 1) or (T[n - 1] <> '\')) then
+        Exit(T[n] = '[')
+      else if (T[n] = #10) and (n > 1) and (T[n - 1] = #10) then
+        Exit;
+  end;
+
   { Takes a <sub> or <sup> AText ends with away, the blanks of tags that went
     after it too. }
   function CutSub(var AText: string): boolean;
@@ -1481,7 +1500,8 @@ begin
             InBadge := CutSub(Out) or InBadge;
           AfterPicture := True;
           Inner := '';
-          if not InSummary and not InBadge and (Href = '') and (TagAttr(Tag, 'alt') <> '') then
+          if not InSummary and not InBadge and (Href = '') and (TagAttr(Tag, 'alt') <> '') and
+            not InBrackets then
             Inner := ImageLink(TagAttr(Tag, 'alt'), TagAttr(Tag, 'src'));
           if Inner = '' then
             Inner := TagAttr(Tag, 'alt');

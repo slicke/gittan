@@ -329,7 +329,30 @@ begin
   else if Job.Reviewed = Job.Head then
     BannerInfo(Format(rsSinceNothing, [Job.Number]))
   else
-    StartPullFetch(FReviewedPull, Job.Reviewed, Job.BaseMoved);
+  begin
+    FSinceReviewed := Job.Reviewed;
+    FSinceBaseMoved := Job.BaseMoved;
+    { Another fetch or push is under way: after it (RemoteJobDone). }
+    if FRemoteJob <> nil then
+      FStatus.ShowBusy(Format(rsSinceAsking, [ForgeName]))
+    else
+      StartSinceAsync(0);
+  end;
+end;
+
+{ The comparison ReviewedJobDone found the commit for. }
+procedure TRepoFrame.StartSinceAsync(Data: PtrInt);
+var
+  Reviewed: string;
+begin
+  Reviewed := FSinceReviewed;
+  FSinceReviewed := '';
+  if (Reviewed = '') or (FReviewedBase <> CompareKey) then
+    Exit;
+  if (FRemoteJob <> nil) or (FCommitJob <> nil) or FComposing then
+    StatusNote(rsSinceBusy, True)
+  else
+    StartPullFetch(FReviewedPull, Reviewed, FSinceBaseMoved);
 end;
 
 { The banner may still stand when another pull request is compared. }
@@ -343,6 +366,7 @@ end;
 procedure TRepoFrame.AbandonReviewedJob;
 begin
   FSinceOffer := '';
+  FSinceReviewed := '';
   { An older offer would show the pull request compared now. }
   FBanner.CloseAction(@SinceOfferClick);
   if FReviewedJob = nil then
@@ -651,7 +675,8 @@ end;
 { What the dialog starts with: the branches of the remote that holds the
   forge's repository in ABases, its default one to go into, and the
   words of the branch's commit when it adds only one, else its name; the
-  template under them, when the repository has one, which is the answer. }
+  template under them. The answer is whether there are words in the text
+  the user may not have written: the template's or the commit's. }
 function TRepoFrame.FillNewPull(var ANew: TGittanNewPull; const ABranch: string;
   ABases: TStrings): boolean;
 var
@@ -709,15 +734,15 @@ begin
     ANew.Title := PullTitleOfBranch(ABranch);
   Template := PullTemplateAt(BaseRef);
   ANew.Body := PullBodyOf(Body, Template);
-  Result := Trim(Template) <> '';
+  Result := (Trim(Template) <> '') or (Trim(Body) <> '');
 end;
 
-{ The place of what was written for AKey, the root, #0 and the branch;
-  -1 for nothing. }
+{ The place of what was written for AKey, the root, the branch and the
+  repository it goes to with #0 between them; -1 for nothing. }
 function TRepoFrame.KeptPullOf(const AKey: string): integer;
 begin
-  Result := High(FKeptPulls);
-  while (Result >= 0) and (FKeptPulls[Result].Key <> AKey) do
+  Result := High(KeptPulls);
+  while (Result >= 0) and (KeptPulls[Result].Key <> AKey) do
     Dec(Result);
 end;
 
@@ -727,7 +752,7 @@ var
 begin
   i := KeptPullOf(AKey);
   if i >= 0 then
-    Delete(FKeptPulls, i, 1);
+    Delete(KeptPulls, i, 1);
 end;
 
 { The dialog, and what was picked in it. What was written is kept until
@@ -740,7 +765,7 @@ var
   Choice: TGittanNewPullChoice;
   Web: TGittanWebAnswer;
   Kept: integer;
-  Template: boolean;
+  Foreign: boolean;
 begin
   Root := FRepo.Root;
   if not FForge.PullRepoUrl(Root, Url, Err) then
@@ -755,26 +780,26 @@ begin
   New.RepoUrl := Url;
   New.HeadRepo := AHeadRepo;
   New.HeadBranch := ARemoteBranch;
-  Key := Root + #0 + ABranch;
+  Key := Root + #0 + ABranch + #0 + Url;
   Bases := TStringList.Create;
   try
-    Template := FillNewPull(New, ABranch, Bases);
+    Foreign := FillNewPull(New, ABranch, Bases);
     Kept := KeptPullOf(Key);
     if Kept >= 0 then
     begin
-      New.Title := FKeptPulls[Kept].Pull.Title;
-      New.Body := FKeptPulls[Kept].Pull.Body;
-      New.BaseBranch := FKeptPulls[Kept].Pull.BaseBranch;
-      New.IsDraft := FKeptPulls[Kept].Pull.IsDraft;
-      { The words kept may be those of a template that is gone. }
-      Template := Template or FKeptPulls[Kept].Template;
+      New.Title := KeptPulls[Kept].Pull.Title;
+      New.Body := KeptPulls[Kept].Pull.Body;
+      New.BaseBranch := KeptPulls[Kept].Pull.BaseBranch;
+      New.IsDraft := KeptPulls[Kept].Pull.IsDraft;
+      { The words kept may be those of a template or a commit that is gone. }
+      Foreign := Foreign or KeptPulls[Kept].Foreign;
     end;
     Start := New;
-    { The repository's template is not the user's own text: its images
-      need the yes a page of the repository does. }
+    { A template or a commit's message is not the user's own text: its
+      images need the yes a page of the repository does. }
     Web := App.Settings.WebContentOf(Root);
     Choice := EditNewPull(New, Bases, ForgeName, Root,
-      (Web = waAllowed) or (Web = waNone) and not Template);
+      (Web = waAllowed) or (Web = waNone) and not Foreign);
   finally
     Bases.Free;
   end;
@@ -782,10 +807,10 @@ begin
     (New.BaseBranch <> Start.BaseBranch) or (New.IsDraft <> Start.IsDraft) then
   begin
     DropKeptPull(Key);
-    SetLength(FKeptPulls, Length(FKeptPulls) + 1);
-    FKeptPulls[High(FKeptPulls)].Key := Key;
-    FKeptPulls[High(FKeptPulls)].Pull := New;
-    FKeptPulls[High(FKeptPulls)].Template := Template;
+    SetLength(KeptPulls, Length(KeptPulls) + 1);
+    KeptPulls[High(KeptPulls)].Key := Key;
+    KeptPulls[High(KeptPulls)].Pull := New;
+    KeptPulls[High(KeptPulls)].Foreign := Foreign;
   end;
   { The watcher runs in the dialog's loop: the repository, the forge or
     the branch's state may be another by now. }
@@ -828,7 +853,7 @@ begin
   FBanner.DetailFont.Assign(Edit.Font);
   if Job.Ok then
   begin
-    DropKeptPull(FNewPullRoot + #0 + FNewPullBranch);
+    DropKeptPull(FNewPullRoot + #0 + FNewPullBranch + #0 + Job.New.RepoUrl);
     if Job.Number > 0 then
       Title := Format(rsNewPullCreated, [Job.Number])
     else

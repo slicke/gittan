@@ -25,8 +25,8 @@ procedure DropLargeImages(ASvg: TBGRASVG);
 implementation
 
 uses
-  Classes, SysUtils, Types, fgl, base64, BGRABitmapTypes, BGRASVGShapes, BGRASVGType,
-  gittan.imagediff, gittan.textfile;
+  Classes, SysUtils, Types, Math, fgl, base64, BGRABitmapTypes, BGRASVGShapes, BGRASVGType,
+  gittan.imagediff, gittan.textfile, gittan.webimages;
 
 const
   { The elements any SVG may draw again through uses and masks, and what
@@ -144,18 +144,20 @@ begin
   end;
 end;
 
-{ The size the header of the picture in AUrl, a data: address, gives; 0 by
-  0 when it cannot be told. }
-function DataImageSize(const AUrl: string): TPoint;
+{ The pixels of the picture in AUrl, a data: address, by its header; 0
+  when it cannot be told. }
+function DataImagePixels(const AUrl: string): double;
 const
   Mark = 'base64,';
 var
   Text: TStringStream;
   Decoder: TBase64DecodingStream;
   Bytes: TMemoryStream;
+  Data: RawByteString;
+  Size: TPoint;
   p: integer;
 begin
-  Result := Point(0, 0);
+  Result := 0;
   { As BGRASVG reads it: right after the first ; or not at all. }
   p := Pos(';', AUrl);
   if (p = 0) or (Copy(AUrl, p + 1, Length(Mark)) <> Mark) then
@@ -169,7 +171,12 @@ begin
         try
           Bytes.CopyFrom(Decoder, Decoder.Size);
           Bytes.Position := 0;
-          Result := GetImageSizeInStream(Bytes);
+          SetLength(Data, Bytes.Size);
+          if Data <> '' then
+            Bytes.ReadBuffer(Data[1], Length(Data));
+          Bytes.Position := 0;
+          Size := GetImageSizeInStream(Bytes);
+          Result := Max(Abs(double(Size.X)) * Abs(double(Size.Y)), GifPixels(Data));
         finally
           Bytes.Free;
         end;
@@ -180,7 +187,7 @@ begin
       Text.Free;
     end;
   except
-    Result := Point(0, 0);
+    Result := 0;
   end;
 end;
 
@@ -192,7 +199,6 @@ var
   var
     Element: TSVGElement;
     Image: TSVGImage;
-    Size: TPoint;
     Own: double;
     i: integer;
   begin
@@ -208,8 +214,7 @@ var
         Image := TSVGImage(Element);
         if Copy(Image.xlinkHref, 1, 5) = 'data:' then
         begin
-          Size := DataImageSize(Image.xlinkHref);
-          Own := Abs(double(Size.X)) * Abs(double(Size.Y));
+          Own := DataImagePixels(Image.xlinkHref);
           if (Own = 0) or ImageTooLarge(Pixels + Own, 1) then
             Image.xlinkHref := ''
           else

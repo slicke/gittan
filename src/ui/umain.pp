@@ -688,17 +688,9 @@ type
       FPushedBranch the branch the banner after a push offers it for. }
     FNewPullItem, FNewPullPopItem: TMenuItem;
     FPullAfterPush, FPushedBranch: string;
-    { The job opening a pull request on the forge; what was written for
-      each until it is open, so neither a refusal nor Cancel loses it, by
-      the root and the branch (KeptPullOf); the repository the job is of
-      and the branch. }
+    { The job opening a pull request on the forge (what is written for it
+      is in KeptPulls), and the repository and the branch it is of. }
     FNewPullJob: TGittanNewPullJob;
-    FKeptPulls: array of record
-      Key: string;
-      Pull: TGittanNewPull;
-      { Its words began with the repository's template. }
-      Template: boolean;
-    end;
     FNewPullRoot, FNewPullBranch: string;
     FPullRange: string;
     { FPullRange holds what the pull request gained since the user's
@@ -712,7 +704,10 @@ type
     FReviewedQuiet: boolean;
     FReviewedPull, FComparedPull: TGittanPullRequest;
     FReviewedBase, FSinceOffer: string;
-    { FSinceOffer's: the base branch is another since that review. }
+    { The commit of a comparison asked for that waits for FRemoteJob
+      (StartSinceAsync); and, of it or of FSinceOffer, whether the base
+      branch is another since that review. }
+    FSinceReviewed: string;
     FSinceBaseMoved: boolean;
     { The Checks view of the panel (umain.checks.inc), the pull request
       whose checks it shows (FChecksOwn: the current branch's, whichever
@@ -1848,6 +1843,7 @@ type
     function PullOffers(const APull: TGittanPullRequest): TPullOffers;
     procedure AskReviewed(const APull: TGittanPullRequest; AQuiet: boolean);
     procedure OfferSince;
+    procedure StartSinceAsync(Data: PtrInt);
     procedure ReviewedJobDone(Sender: TObject);
     function CompareKey: string;
     function KeptPullOf(const AKey: string): integer;
@@ -4869,6 +4865,7 @@ resourcestring
   rsSinceWithBaseDetail = 'Leaving it out needs git 2.38 or later.';
   rsSinceBaseMoved = 'What came from the base branch may be shown too';
   rsSinceBaseMovedDetail = 'The base branch was changed or rewritten after your review, and this clone does not know what it was then.';
+  rsSinceBusy = 'Gittan is busy with something else: ask for what is new since your review again when it is done';
   rsSinceConflicts = 'What you reviewed conflicts with the new base in some files, whose old side shows the conflict:';
   rsCompareWorkingTree = 'Compare With the Working Tree';
   rsOpenPullOnForge = 'Open on %s';
@@ -5171,6 +5168,14 @@ var
     (PullWordsKey). }
   KeptWords: array of record
     Key, Words: string;
+  end;
+  { What was written for each pull request until it is open, so neither a
+    refusal, Cancel nor the tab's closing loses it (KeptPullOf). }
+  KeptPulls: array of record
+    Key: string;
+    Pull: TGittanNewPull;
+    { It began with words that may not be the user's (FillNewPull). }
+    Foreign: boolean;
   end;
 
 function PullWordsKey(const ARepo: string; ANumber: integer;

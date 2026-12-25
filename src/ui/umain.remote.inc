@@ -659,6 +659,8 @@ begin
   if Sender <> FRemoteJob then
     Exit;
   RemoteJobEnded(Sender);
+  if (FSinceReviewed <> '') and (FRemoteJob = nil) then
+    Application.QueueAsyncCall(@StartSinceAsync, 0);
   { An update of submodules that waited for this job (RunPendingSubmodules)
     runs once nothing else does, which may be a job started above. }
   if FPendingRemote and (FAutoFetchJob = nil) and (FRemoteJob = nil) and

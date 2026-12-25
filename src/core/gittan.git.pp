@@ -4926,7 +4926,8 @@ begin
     end;
   end;
   { 1 for a difference; anything else is git's failure. }
-  if not RunGitStatus(FRoot, ['diff', '--quiet', Replayed, Head, '--'], [], Output, Err,
+  if not RunGitStatus(FRoot, ['diff', '--quiet', '--no-ext-diff', '--no-textconv',
+    '--ignore-submodules=none', Replayed, Head, '--'], [], Output, Err,
     '', nil, FCancel, '', Status) or not (LogStatus(True, Status) in [0, 1]) then
   begin
     FError := Trim(Err);

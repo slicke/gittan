@@ -54,6 +54,13 @@ type
       sources have addresses of their own (SplitPictures). }
     FSplit: boolean;
     FWebUrls, FWebFailed, FWebQueue, FWebUses: TStringList;
+    { The pixels LazInk holds of each image of the web, by what the page
+      calls it: it keeps them decoded. }
+    FWebPixels: TStringList;
+    { What each image of the page FPicturesFor is drawn from
+      (PictureSourcesChanged). }
+    FPictures: TStringList;
+    FPicturesFor: string;
     FWebData: array of RawByteString;
     FWebBytes: int64;
     FWebFailedAt: QWord;
@@ -77,6 +84,8 @@ type
     procedure ShowRichDiff;
     function MayRead(const APath: string): boolean;
     procedure PicturesChanged;
+    procedure PictureSourcesChanged;
+    function ReadWebImage(const AUrl, AShown: string; ADest: TStream): boolean;
     procedure PageResource(Sender: TObject; const URL: string; Destination: TStream;
       var Handled: boolean);
     function DrawnResource(const AUrl, AShown: string; ADest: TStream): boolean;
@@ -162,6 +171,8 @@ const
   WebImagesAtOnce = 4;
   MaxWebImages = 200;
   MaxWebBytes = 100 * 1024 * 1024;
+  { Decoded, four bytes each: two of the largest images there may be. }
+  MaxWebPixels = 2 * MaxImagePixels;
   WebRetryMs = 60 * 1000;
 
 function IsMarkdownPath(const APath: string): boolean;
@@ -357,6 +368,10 @@ begin
   FWebQueue.CaseSensitive := True;
   FWebUses := TStringList.Create;
   FWebUses.CaseSensitive := True;
+  FWebPixels := TStringList.Create;
+  FWebPixels.CaseSensitive := True;
+  FPictures := TStringList.Create;
+  FPictures.CaseSensitive := True;
   FWebJobs := TList.Create;
   FWebDone := TGittanJobReaper.Create;
 end;
@@ -367,6 +382,8 @@ begin
   FreeAndNil(FWebDone);
   FreeAndNil(FWebJobs);
   FreeAndNil(FWebUses);
+  FreeAndNil(FWebPixels);
+  FreeAndNil(FPictures);
   FreeAndNil(FWebQueue);
   FreeAndNil(FWebFailed);
   FreeAndNil(FWebUrls);
@@ -478,6 +495,44 @@ begin
   else
     LoadMarkdown(TameMarkdown(FText), FilenameToURI(FFileName));
   SplitPictures;
+  PictureSourcesChanged;
+end;
+
+{ LazInk keeps the images of a page that is loaded again, by address: one
+  whose <picture> names another source now is asked for anew. }
+procedure TGittanMarkdownPreview.PictureSourcesChanged;
+var
+  Images: TInkNodeArray;
+  Now_, Other: TStringList;
+  Url: string;
+  i, k: integer;
+begin
+  Now_ := TStringList.Create;
+  Other := TStringList.Create;
+  try
+    if Document <> nil then
+    begin
+      Images := Document.GetElementsByTagName('img');
+      for i := 0 to High(Images) do
+      begin
+        Url := ResolveURL(Images[i].GetAttribute('src')) + #9;
+        Now_.Add(Url + OwnSource(Images[i]) + #9 + PictureSource(Images[i], False) + #9 +
+          PictureSource(Images[i], True));
+        if FPicturesFor = FFileName then
+          for k := 0 to FPictures.Count - 1 do
+            if (Copy(FPictures[k], 1, Length(Url)) = Url) and
+              (FPictures[k] <> Now_[Now_.Count - 1]) and (Other.IndexOf(Url) < 0) then
+              Other.Add(Url);
+      end;
+    end;
+    FPicturesFor := FFileName;
+    FPictures.Assign(Now_);
+    for i := 0 to Other.Count - 1 do
+      ResourceChanged(Copy(Other[i], 1, Length(Other[i]) - 1));
+  finally
+    Now_.Free;
+    Other.Free;
+  end;
 end;
 
 { LazInk asks for an image by its address alone, so two <picture>s with
@@ -745,6 +800,8 @@ end;
 
 procedure TGittanMarkdownPreview.Clear;
 begin
+  { Nothing is fetched for a page no one sees. }
+  ForgetWebImages;
   FFileName := '';
   FText := '';
   FOldText := '';
@@ -876,6 +933,7 @@ begin
   FWebFailed.Clear;
   FWebQueue.Clear;
   FWebUses.Clear;
+  FWebPixels.Clear;
 end;
 
 { The page is shown again a while after an image did not come, as the
@@ -944,7 +1002,7 @@ end;
   and AUrl, what the page calls it, drawn again as it does. An SVG, and
   a format whose size is not known before it is decoded, is handed over
   as a PNG. }
-function TGittanMarkdownPreview.WebResource(const AUrl, AShown: string;
+function TGittanMarkdownPreview.ReadWebImage(const AUrl, AShown: string;
   ADest: TStream): boolean;
 var
   Data: RawByteString;
@@ -972,9 +1030,8 @@ begin
   Data := FWebData[i];
   if PictureSize(Data, W, H) then
     Result := not ImageTooLarge(W, H)
-  else if (Copy(Data, 1, 3) = 'GIF') and (Length(Data) >= 10) then
-    Result := not ImageTooLarge(Ord(Data[7]) + Ord(Data[8]) shl 8,
-      Ord(Data[9]) + Ord(Data[10]) shl 8)
+  else if GifPixels(Data) > 0 then
+    Result := not ImageTooLarge(GifPixels(Data), 1)
   else if Pos('<svg', Copy(Data, 1, 4096)) > 0 then
     Exit(RenderSvg(Data, 1, ADest))
   else
@@ -990,6 +1047,40 @@ begin
   end;
   if Result then
     ADest.WriteBuffer(Data[1], Length(Data));
+end;
+
+{ ReadWebImage's, unless the page's images are too many pixels with it:
+  the bytes are few, but LazInk keeps each one decoded. }
+function TGittanMarkdownPreview.WebResource(const AUrl, AShown: string;
+  ADest: TStream): boolean;
+var
+  Data: RawByteString;
+  Pixels: int64;
+  i, W, H: integer;
+begin
+  Result := ReadWebImage(AUrl, AShown, ADest);
+  if not Result then
+    Exit;
+  SetLength(Data, ADest.Size);
+  ADest.Position := 0;
+  if Data <> '' then
+    ADest.ReadBuffer(Data[1], Length(Data));
+  if PictureSize(Data, W, H) then
+    Pixels := int64(W) * H
+  else
+    Pixels := GifPixels(Data);
+  i := FWebPixels.IndexOf(AUrl);
+  if i >= 0 then
+    FWebPixels.Delete(i);
+  FWebPixels.AddObject(AUrl, TObject(PtrInt(Pixels)));
+  Pixels := 0;
+  for i := 0 to FWebPixels.Count - 1 do
+    Inc(Pixels, PtrInt(FWebPixels.Objects[i]));
+  if Pixels <= MaxWebPixels then
+    Exit;
+  FWebPixels.Delete(FWebPixels.Count - 1);
+  ADest.Size := 0;
+  Result := False;
 end;
 
 { The address the page gave AImage, which SplitPictures may have
