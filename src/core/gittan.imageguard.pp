@@ -42,14 +42,20 @@ type
     function Write(const ABuffer; ACount: longint): longint; override;
   end;
 
-  { Unpacks one file of a zip in memory into another stream in memory. }
-  TMemoryUnzip = class
+  { Unpacks one file of a zip in memory into another stream in memory. A
+    class of its own, since UnZipOneFile is protected in FPC 3.2.2, where
+    it does not open the zip either. }
+  TMemoryUnzip = class(TUnZipper)
   private
     FInput, FOutput: TStream;
-    procedure OpenInput(Sender: TObject; var AStream: TStream);
-    procedure CloseInput(Sender: TObject; var AStream: TStream);
-    procedure OpenOutput(Sender: TObject; var AStream: TStream; AItem: TFullZipFileEntry);
-    procedure CloseOutput(Sender: TObject; var AStream: TStream; AItem: TFullZipFileEntry);
+    procedure OpenInputStream(Sender: TObject; var AStream: TStream);
+    procedure CloseInputStream(Sender: TObject; var AStream: TStream);
+    procedure OpenOutputStream(Sender: TObject; var AStream: TStream; AItem: TFullZipFileEntry);
+    procedure CloseOutputStream(Sender: TObject; var AStream: TStream; AItem: TFullZipFileEntry);
+  public
+    constructor Create(AInput, AOutput: TStream);
+    { Unpacks the file AName, the first one of that name; false for none. }
+    function Unpack(const AName: string): boolean;
   end;
 
 function TLimitedStream.Write(const ABuffer; ACount: longint): longint;
@@ -59,28 +65,58 @@ begin
   Result := inherited Write(ABuffer, ACount);
 end;
 
-procedure TMemoryUnzip.OpenInput(Sender: TObject; var AStream: TStream);
+procedure TMemoryUnzip.OpenInputStream(Sender: TObject; var AStream: TStream);
 begin
   FInput.Position := 0;
   AStream := FInput;
 end;
 
 { Both streams are the caller's to free. }
-procedure TMemoryUnzip.CloseInput(Sender: TObject; var AStream: TStream);
+procedure TMemoryUnzip.CloseInputStream(Sender: TObject; var AStream: TStream);
 begin
   AStream := nil;
 end;
 
-procedure TMemoryUnzip.OpenOutput(Sender: TObject; var AStream: TStream;
+procedure TMemoryUnzip.OpenOutputStream(Sender: TObject; var AStream: TStream;
   AItem: TFullZipFileEntry);
 begin
   AStream := FOutput;
 end;
 
-procedure TMemoryUnzip.CloseOutput(Sender: TObject; var AStream: TStream;
+procedure TMemoryUnzip.CloseOutputStream(Sender: TObject; var AStream: TStream;
   AItem: TFullZipFileEntry);
 begin
   AStream := nil;
+end;
+
+constructor TMemoryUnzip.Create(AInput, AOutput: TStream);
+begin
+  inherited Create;
+  FInput := AInput;
+  FOutput := AOutput;
+  OnOpenInputStream := @OpenInputStream;
+  OnCloseInputStream := @CloseInputStream;
+  OnCreateStream := @OpenOutputStream;
+  OnDoneStream := @CloseOutputStream;
+end;
+
+function TMemoryUnzip.Unpack(const AName: string): boolean;
+var
+  i: integer;
+begin
+  Result := False;
+  OpenInput;
+  try
+    ReadZipDirectory;
+    for i := 0 to Entries.Count - 1 do
+      if Entries.FullEntries[i].ArchiveFileName = AName then
+      begin
+        UnZipOneFile(Entries.FullEntries[i]);
+        Exit(True);
+      end;
+  finally
+    CloseInput;
+  end;
 end;
 
 function IsZipData(const AData: RawByteString): boolean;
@@ -90,37 +126,22 @@ end;
 
 function MergedImageOf(const AData: RawByteString; AMaxBytes: int64): RawByteString;
 var
-  Zip: TUnZipper;
-  Files: TMemoryUnzip;
+  Zip: TMemoryUnzip;
   Input: TMemoryStream;
   Output: TLimitedStream;
-  i: integer;
 begin
   Result := '';
   if not IsZipData(AData) then
     Exit;
-  Zip := TUnZipper.Create;
-  Files := TMemoryUnzip.Create;
   Input := TMemoryStream.Create;
   Output := TLimitedStream.Create;
+  Zip := TMemoryUnzip.Create(Input, Output);
   try
     Input.WriteBuffer(AData[1], Length(AData));
     Output.Limit := AMaxBytes;
-    Files.FInput := Input;
-    Files.FOutput := Output;
-    Zip.OnOpenInputStream := @Files.OpenInput;
-    Zip.OnCloseInputStream := @Files.CloseInput;
-    Zip.OnCreateStream := @Files.OpenOutput;
-    Zip.OnDoneStream := @Files.CloseOutput;
     try
-      Zip.Examine;
-      for i := 0 to Zip.Entries.Count - 1 do
-        if Zip.Entries.FullEntries[i].ArchiveFileName = 'mergedimage.png' then
-        begin
-          Zip.UnZipOneFile(Zip.Entries.FullEntries[i]);
-          Break;
-        end;
-      SetLength(Result, Output.Size);
+      if Zip.Unpack('mergedimage.png') then
+        SetLength(Result, Output.Size);
       if Result <> '' then
         Move(Output.Memory^, Result[1], Length(Result));
     except
@@ -131,7 +152,6 @@ begin
     Zip.Free;
     Output.Free;
     Input.Free;
-    Files.Free;
   end;
   if Copy(Result, 1, Length(PngSignature)) <> PngSignature then
     Result := '';
