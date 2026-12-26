@@ -53,6 +53,41 @@
     })
     .catch(function () {});
 
+  // The headline's first line says once what else the window is for, then comes back to where it began.
+  // It stays as written for a reader who asked for less motion and where a longer line would not fit.
+  var turn = document.querySelector('.hero h1 span');
+  if (turn && turn.querySelector('mark') && window.matchMedia && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    var h1 = turn.parentNode, lines = [['Navigate', 'code'], ['Browse', 'repo'], ['Know', 'code'], ['Read', 'change']], at = 0;
+    var write = function (el, l) { el.innerHTML = l[0] + ' the <mark data-w="' + l[1] + '">' + l[1] + '</mark>.'; };
+    var probe = turn.cloneNode(true), fits = true;
+    probe.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap;display:inline-block';
+    h1.appendChild(probe);
+    lines.forEach(function (l) { write(probe, l); if (probe.offsetWidth > h1.clientWidth) fits = false; });
+    h1.removeChild(probe);
+    // Like a counter: the new line rolls up from below while the old one rolls out at the top.
+    var next = function () {
+      var old = turn.firstChild, line = document.createElement('i');
+      write(line, lines[at]);
+      line.className = 'new down';
+      turn.appendChild(line);
+      void line.offsetWidth;
+      old.classList.add('up');
+      line.classList.remove('down');
+      setTimeout(function () { if (old.parentNode) turn.removeChild(old); }, 500);
+      // The window under the headline shows what the line says: window.js listens.
+      if (window.CustomEvent) document.dispatchEvent(new CustomEvent('headline', { detail: lines[at][0] }));
+      if (++at < lines.length) setTimeout(next, 3200);
+    };
+    if (fits) {
+      h1.setAttribute('aria-label', h1.textContent.replace(/\s+/g, ' ').trim());
+      var first = document.createElement('i');
+      while (turn.firstChild) first.appendChild(turn.firstChild);
+      turn.appendChild(first);
+      turn.classList.add('roll');
+      setTimeout(next, 4200);
+    }
+  }
+
   var row = os && document.querySelector('.systems [data-os="' + os + '"]');
   var get = document.getElementById('get');
   if (!row || !get) return;

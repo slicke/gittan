@@ -182,6 +182,7 @@
   // The terminal. It answers eight commands from the same data, and a commit id or a file:line in its
   // output opens above, as ⌘click does in the app.
   var term = gw.querySelector('.gw-term');
+  var shown = null;   // the terminal's part in what the headline shows
   if (term) {
     var scr = term.querySelector('.scr'), out = term.querySelector('.out'), form = term.querySelector('form'), input = form.querySelector('input');
     var prompt = form.querySelector('label').innerHTML, past = [], pastAt = 0, greeted = false;
@@ -373,7 +374,28 @@
     });
     all('[data-gw="term"]').forEach(function (x) { x.hidden = false; x.addEventListener('click', function () { openTerm(!is(gw, 'term'), true); }); });
     term.hidden = false;
+    shown = {
+      run: function (line) { openTerm(true, false); run(line); },
+      close: function () { openTerm(false, false); out.innerHTML = ''; greeted = false; }
+    };
   }
+
+  // While the headline turns its first line, the window shows what the line says: a line's history for
+  // Navigate, the log in the terminal for Browse, the whole script's history for Know, and the changes
+  // again for Read. It stops for good at the reader's first click or key in the window.
+  var touched = false;
+  [gw].concat(all('.try')).forEach(function (el) {
+    ['pointerdown', 'keydown'].forEach(function (ev) { el.addEventListener(ev, function (e) { if (e.isTrusted) touched = true; }, true); });
+  });
+  document.addEventListener('headline', function (e) {
+    if (touched || current !== CARD) return;
+    if (shown) shown.close();
+    if (e.detail === 'Navigate') show(5, 5);
+    else if (e.detail === 'Know') show(1, 18);
+    else show(0, 0);
+    if (e.detail === 'Browse' && shown) shown.run('git log --oneline --graph -8');
+    gw.classList.remove('used');   // the reader has not tried it yet, so the tip comes back with the changes
+  });
 
   all('.try').forEach(function (x) { x.hidden = false; });
   gw.classList.add('live');

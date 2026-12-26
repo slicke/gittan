@@ -188,7 +188,7 @@
   background: #f0a01c; color: #141a26; font: 650 calc(14 * var(--p))/1.2 var(--face); pointer-events: none; white-space: nowrap; opacity: 0;
   box-shadow: 0 calc(6 * var(--p)) calc(18 * var(--p)) rgba(20, 26, 38, .3); transition: opacity .3s ease; }
 .gw-tip::before { content: ""; position: absolute; left: calc(-5 * var(--p)); top: 50%; margin-top: calc(-6 * var(--p)); width: calc(12 * var(--p)); height: calc(12 * var(--p)); background: inherit; transform: rotate(45deg); }
-.gw.live:not(.used) .gw-tip { opacity: 1; }
+.gw.live:not(.used)[data-mode="diff"]:not(.term) .gw-tip { opacity: 1; }
 .gw.away .gw-code .map { display: none; }
 
 /* the terminal under the code */
@@ -239,7 +239,8 @@
 .try p { flex: 1 1 22em; max-width: 40em; }
 .try button { appearance: none; border: 0; cursor: pointer; font: 650 1rem var(--face); min-height: 44px; padding: 0 18px; border-radius: 12px; background: var(--tint); color: var(--ink); }
 .try button:hover { text-decoration: underline; }
-.try button[hidden] { display: none; }
+/* kept in its place while hidden, so the page under the window does not move as the history opens */
+.try button[hidden] { display: block; visibility: hidden; }
 
 @media (max-width: 600px) { .gw { min-width: 760px; } }
 @media (prefers-reduced-motion: reduce) { .gw-code li, .gw-code .who, .gw-code .keys .gap, .gw-code .map, .gw-tip, .gw-term { transition: none; } .gw-code li.hit code { animation-duration: 3s; } }

@@ -74,6 +74,14 @@ kbd { font: inherit; font-weight: 600; white-space: nowrap; }
   transform-origin: 0 50%; animation: head-line .45s cubic-bezier(.3, .7, .2, 1) 1.15s both; }
 .hero h1 b::after { content: ""; position: absolute; right: -.22em; bottom: -.125em; width: .215em; height: .215em; border-radius: 50%; background: #fff; border: .06em solid currentColor;
   animation: head-node .3s cubic-bezier(.3, 1.5, .5, 1) 1.55s both; }
+/* The first line as a counter's wheel: its lines share one cell, cut off a little outside the line's own
+   box so the plate and the letters' tails are whole. A line fades as it leaves that box, since the cut
+   reaches a little into the line under it. */
+.hero h1 span.roll { display: grid; overflow: hidden; padding: .12em .1em .17em; margin: -.12em -.1em -.17em; }
+.hero h1 span.roll i { grid-area: 1 / 1; display: block; font-style: normal; white-space: nowrap; transition: transform .42s cubic-bezier(.3, .7, .2, 1), opacity .3s ease; }
+.hero h1 span.roll i.up { transform: translateY(-110%); opacity: 0; }
+.hero h1 span.roll i.down { transform: translateY(110%); opacity: 0; transition: none; }
+.hero h1 span.roll i.new mark::before, .hero h1 span.roll i.new mark::after { animation-delay: .34s; }
 @keyframes head-mark { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
 @keyframes head-line { from { transform: scaleX(0); } }
 @keyframes head-node { from { transform: scale(0); } }
