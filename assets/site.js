@@ -39,6 +39,20 @@
   if (os && os !== 'mac') all('kbd').forEach(function (k) {
     k.textContent = k.textContent.replace('⌘', 'Ctrl+').replace('⌥', 'Alt+').replace('⇧', 'Shift+');
   });
+  // Which Gittan the downloads give is asked of GitHub, as trndi.app does, so no release has to touch
+  // the site. The line stays hidden when the answer does not come.
+  var rel = document.getElementById('release');
+  if (rel && window.fetch) fetch('https://api.github.com/repos/slicke/gittan/releases/latest')
+    .then(function (r) { return r.ok ? r.json() : Promise.reject(); })
+    .then(function (d) {
+      var build = /^build-(\d+)$/.exec(d.tag_name || '');
+      var day = new Date(d.published_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+      if (!d.name || day === 'Invalid Date') return;
+      rel.querySelector('b').textContent = 'Gittan ' + d.name + (build ? ', build ' + build[1] : '') + ', ' + day;
+      rel.hidden = false;
+    })
+    .catch(function () {});
+
   var row = os && document.querySelector('.systems [data-os="' + os + '"]');
   var get = document.getElementById('get');
   if (!row || !get) return;

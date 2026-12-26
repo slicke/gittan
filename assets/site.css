@@ -85,6 +85,7 @@ section { padding: clamp(72px, 10vw, 136px) 0 0; }
 .intro { max-width: 40em; }
 .intro p { margin-top: 18px; font-size: 1.25rem; line-height: 1.45; color: var(--soft); }
 .intro .release { margin-top: 12px; font-size: 1.0625rem; }
+.intro .release[hidden] { display: none; }
 .intro .release b { color: var(--ink); font-weight: 650; }
 .feature { margin-top: clamp(44px, 6vw, 72px); }
 .feature .say { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 10px clamp(24px, 5vw, 72px); margin-bottom: 28px; }
