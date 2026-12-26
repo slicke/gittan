@@ -3614,7 +3614,7 @@ begin
   if FPullSince then
     FPullRange := AJob.SinceRange
   else
-    FPullRange := AJob.Remote + '/' + AJob.Branch + '...' + AJob.HeadRef;
+    FPullRange := AJob.BaseRef + '...' + AJob.HeadRef;
   { A lookup asked for since this fetch began is newer than it. }
   Asked := ((FReviewedJob <> nil) and not FReviewedQuiet or (FSinceReviewed <> '')) and
     (FReviewedBase = CompareKey);

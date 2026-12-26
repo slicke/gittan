@@ -29,7 +29,7 @@ unit gittan.mdpreview;
 interface
 
 uses
-  Classes, SysUtils, Controls, Graphics, InkPage, InkDom, gittan.job, gittan.webimages;
+  Classes, SysUtils, Controls, Graphics, LMessages, InkPage, InkDom, gittan.job, gittan.webimages;
 
 type
   {** A local file a link points at, by its full path. }
@@ -55,8 +55,11 @@ type
     FSplit: boolean;
     FWebUrls, FWebFailed, FWebQueue, FWebUses: TStringList;
     { The pixels LazInk holds of each image of the web, by what the page
-      calls it: it keeps them decoded. }
-    FWebPixels: TStringList;
+      calls it: it keeps those of the page at FWebPixelsFor decoded, also
+      when that is loaded again. FWebMoving are the GIFs and WebPs, which
+      it decodes anew for each <img> and does not keep. }
+    FWebPixels, FWebMoving: TStringList;
+    FWebPixelsFor: string;
     { What each image of the page FPicturesFor is drawn from
       (PictureSourcesChanged). }
     FPictures: TStringList;
@@ -69,6 +72,8 @@ type
     procedure ForgetWebImages;
     procedure RetryWebImages;
     procedure StartWebJobs;
+    procedure ShowingAsync(Data: PtrInt);
+    procedure PixelsOfPage;
     procedure WebImageDone(Sender: TObject);
     function PictureSource(AImage: TInkNode; ADark: boolean): string;
     function OwnSource(AImage: TInkNode): string;
@@ -91,6 +96,8 @@ type
     function DrawnResource(const AUrl, AShown: string; ADest: TStream): boolean;
     procedure PageLinkActivate(Sender: TObject; const Link: TInkLinkInfo;
       var Handled: boolean);
+  protected
+    procedure CMShowingChanged(var Message: TLMessage); message CM_SHOWINGCHANGED;
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -125,7 +132,8 @@ type
     property LocalFiles: boolean read FLocalFiles write FLocalFiles;
     {** Whether images are fetched from the web. Turned on or off the page
       shown is drawn again with them or without, so one of another
-      repository is to be loaded first. }
+      repository is to be loaded first. None is asked for while the page
+      is hidden, itself or what it stands in. }
     property FetchImages: boolean read FFetchImages write SetFetchImages;
     property OnOpenFile: TGittanOpenFileEvent read FOnOpenFile write FOnOpenFile;
   end;
@@ -145,7 +153,7 @@ function IsPreviewPath(const APath: string): boolean;
 implementation
 
 uses
-  LCLIntf, URIParser, Math, BGRABitmap, BGRABitmapTypes, BGRASVG, BGRACanvas2D,
+  Forms, LCLIntf, URIParser, Math, BGRABitmap, BGRABitmapTypes, BGRASVG, BGRACanvas2D,
   InkMarkdown, gittan.forge, gittan.imagediff, gittan.richdiff, gittan.theme, gittan.git,
   gittan.repofiles, gittan.http, gittan.svgguard, gittan.textfile, gittan.reviews;
 
@@ -370,6 +378,9 @@ begin
   FWebUses.CaseSensitive := True;
   FWebPixels := TStringList.Create;
   FWebPixels.CaseSensitive := True;
+  FWebMoving := TStringList.Create;
+  FWebMoving.CaseSensitive := True;
+  FWebMoving.Sorted := True;
   FPictures := TStringList.Create;
   FPictures.CaseSensitive := True;
   FWebJobs := TList.Create;
@@ -378,11 +389,13 @@ end;
 
 destructor TGittanMarkdownPreview.Destroy;
 begin
+  Application.RemoveAsyncCalls(Self);
   ForgetWebImages;
   FreeAndNil(FWebDone);
   FreeAndNil(FWebJobs);
   FreeAndNil(FWebUses);
   FreeAndNil(FWebPixels);
+  FreeAndNil(FWebMoving);
   FreeAndNil(FPictures);
   FreeAndNil(FWebQueue);
   FreeAndNil(FWebFailed);
@@ -495,7 +508,18 @@ begin
   else
     LoadMarkdown(TameMarkdown(FText), FilenameToURI(FFileName));
   SplitPictures;
+  PixelsOfPage;
   PictureSourcesChanged;
+end;
+
+{ Another page: LazInk has let go of the pictures of the one before. }
+procedure TGittanMarkdownPreview.PixelsOfPage;
+begin
+  if FWebPixelsFor = Location then
+    Exit;
+  FWebPixelsFor := Location;
+  FWebPixels.Clear;
+  FWebMoving.Clear;
 end;
 
 { LazInk keeps the images of a page that is loaded again, by address: one
@@ -864,7 +888,14 @@ begin
     if not AValue then
     begin
       Uses_.Assign(FWebUses);
+      { Those it has from before the page was shown again, too. }
+      for i := 0 to FWebPixels.Count - 1 do
+        Uses_.Add(#9 + FWebPixels[i]);
+      for i := 0 to FWebMoving.Count - 1 do
+        Uses_.Add(#9 + FWebMoving[i]);
       ForgetWebImages;
+      FWebPixels.Clear;
+      FWebMoving.Clear;
     end;
     { The style sheet set reads the page again, which asks for the
       images; a rich diff has the sheet in it. }
@@ -933,7 +964,36 @@ begin
   FWebFailed.Clear;
   FWebQueue.Clear;
   FWebUses.Clear;
-  FWebPixels.Clear;
+end;
+
+{ Hidden, itself or what it stands in, the page fetches nothing: what is
+  on its way is given up, and asked for again when the page is shown. A
+  refresh may hide a page and show it at once, so only what it has come
+  to is looked at. }
+procedure TGittanMarkdownPreview.CMShowingChanged(var Message: TLMessage);
+begin
+  inherited;
+  if ComponentState * [csDestroying, csDesigning] <> [] then
+    Exit;
+  Application.RemoveAsyncCalls(Self);
+  Application.QueueAsyncCall(@ShowingAsync, 0);
+end;
+
+procedure TGittanMarkdownPreview.ShowingAsync(Data: PtrInt);
+var
+  i: integer;
+begin
+  if not Showing then
+  begin
+    for i := FWebJobs.Count - 1 downto 0 do
+    begin
+      FWebQueue.Insert(0, TGittanWebImageJob(FWebJobs[i]).Url);
+      TGittanWebImageJob(FWebJobs[i]).Stop;
+      FWebDone.Add(TGittanWebImageJob(FWebJobs[i]));
+    end;
+    FWebJobs.Clear;
+  end;
+  StartWebJobs;
 end;
 
 { The page is shown again a while after an image did not come, as the
@@ -952,6 +1012,8 @@ var
   Job: TGittanWebImageJob;
 begin
   FWebDone.FreeFinished(False);
+  if not Showing then
+    Exit;
   while (FWebQueue.Count > 0) and (FWebJobs.Count < WebImagesAtOnce) do
   begin
     Job := TGittanWebImageJob.Create(FWebQueue[0]);
@@ -1010,7 +1072,8 @@ var
   i, W, H: integer;
 begin
   Result := False;
-  if not MayFetchImage(AShown) then
+  { Forgotten (Clear), the page is still there and may be drawn again. }
+  if (FFileName = '') or not MayFetchImage(AShown) then
     Exit;
   if FWebUses.IndexOf(AShown + #9 + AUrl) < 0 then
     FWebUses.Add(AShown + #9 + AUrl);
@@ -1050,17 +1113,30 @@ begin
 end;
 
 { ReadWebImage's, unless the page's images are too many pixels with it:
-  the bytes are few, but LazInk keeps each one decoded. }
+  the bytes are few, but LazInk keeps each one decoded, and a GIF or a
+  WebP once for each <img> that shows it. }
 function TGittanMarkdownPreview.WebResource(const AUrl, AShown: string;
   ADest: TStream): boolean;
 var
   Data: RawByteString;
   Pixels: int64;
-  i, W, H: integer;
+  Images: TInkNodeArray;
+  i, k, W, H: integer;
+
+  procedure Forget(AList: TStringList);
+  var
+    n: integer;
+  begin
+    n := AList.IndexOf(AUrl);
+    if n >= 0 then
+      AList.Delete(n);
+  end;
+
 begin
   Result := ReadWebImage(AUrl, AShown, ADest);
   if not Result then
     Exit;
+  PixelsOfPage;
   SetLength(Data, ADest.Size);
   ADest.Position := 0;
   if Data <> '' then
@@ -1069,16 +1145,29 @@ begin
     Pixels := int64(W) * H
   else
     Pixels := GifPixels(Data);
-  i := FWebPixels.IndexOf(AUrl);
-  if i >= 0 then
-    FWebPixels.Delete(i);
-  FWebPixels.AddObject(AUrl, TObject(PtrInt(Pixels)));
+  Forget(FWebPixels);
+  Forget(FWebMoving);
+  if (Copy(Data, 1, 3) = 'GIF') or (Copy(Data, 1, 4) = 'RIFF') then
+    FWebMoving.AddObject(AUrl, TObject(PtrInt(Pixels)))
+  else
+    FWebPixels.AddObject(AUrl, TObject(PtrInt(Pixels)));
   Pixels := 0;
   for i := 0 to FWebPixels.Count - 1 do
     Inc(Pixels, PtrInt(FWebPixels.Objects[i]));
+  if (FWebMoving.Count > 0) and (Document <> nil) then
+  begin
+    Images := Document.GetElementsByTagName('img');
+    for i := 0 to High(Images) do
+    begin
+      k := FWebMoving.IndexOf(ResolveURL(Images[i].GetAttribute('src')));
+      if k >= 0 then
+        Inc(Pixels, PtrInt(FWebMoving.Objects[k]));
+    end;
+  end;
   if Pixels <= MaxWebPixels then
     Exit;
-  FWebPixels.Delete(FWebPixels.Count - 1);
+  Forget(FWebPixels);
+  Forget(FWebMoving);
   ADest.Size := 0;
   Result := False;
 end;

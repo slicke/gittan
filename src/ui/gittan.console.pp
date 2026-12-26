@@ -535,6 +535,9 @@ begin
   if ATop = FTop then
     Exit;
   FTop := ATop;
+  { Another line is under the mouse now. }
+  if not FSelecting then
+    ClearHover;
   Invalidate;
 end;
 

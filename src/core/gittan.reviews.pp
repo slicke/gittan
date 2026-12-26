@@ -1048,33 +1048,58 @@ begin
     [rfReplaceAll]) + '](' + Url + ')';
 end;
 
+type
+  TPlaces = array of integer;
+
+{ For each [ of AText, at its place less one, the place of its own ],
+  past the pairs in between and what is escaped; 0 for one that nothing
+  closes. Found in one pass, since a line may have any number of them. }
+function LabelEnds(const AText: string): TPlaces;
+var
+  Opened: array of integer;
+  i, n: integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(AText));
+  Opened := nil;
+  SetLength(Opened, Length(AText));
+  n := 0;
+  i := 1;
+  while i <= Length(AText) do
+  begin
+    case AText[i] of
+      '\': Inc(i);
+      '[':
+        begin
+          Opened[n] := i;
+          Inc(n);
+        end;
+      ']':
+        if n > 0 then
+        begin
+          Dec(n);
+          Result[Opened[n] - 1] := i;
+        end;
+    end;
+    Inc(i);
+  end;
+end;
+
 { Whether the ! at AAt of AText begins a Markdown image of the web that
   is in no link, "![alt](https://...)", so that it is a link without the
-  !. ANamed says whether it has an alt text. }
-function WebImageAt(const AText: string; AAt: integer; out ANamed: boolean): boolean;
+  !. AEnds is AText's LabelEnds. ANamed says whether it has an alt text. }
+function WebImageAt(const AText: string; AAt: integer; const AEnds: TPlaces;
+  out ANamed: boolean): boolean;
 var
-  i, Close, Depth: integer;
+  i, Close: integer;
   Dest: string;
 begin
   Result := False;
   ANamed := False;
   if (Copy(AText, AAt, 2) <> '![') or (AAt > 1) and (AText[AAt - 1] = '\') then
     Exit;
-  { The label's own ], past the pairs in it and what is escaped. }
-  Close := AAt + 2;
-  Depth := 1;
-  while Close <= Length(AText) do
-  begin
-    case AText[Close] of
-      '\': Inc(Close);
-      '[': Inc(Depth);
-      ']': Dec(Depth);
-    end;
-    if Depth = 0 then
-      Break;
-    Inc(Close);
-  end;
-  if Copy(AText, Close, 2) <> '](' then
+  Close := AEnds[AAt];
+  if (Close = 0) or (Copy(AText, Close, 2) <> '](') then
     Exit;
   Dest := LowerCase(TrimLeft(Copy(AText, Close + 2, 16)));
   if Copy(Dest, 1, 1) = '<' then
@@ -1103,6 +1128,16 @@ var
   InComment, InSummary, InText, Closing, InBadge, AfterPicture, Named: boolean;
   { The parts of the <details> blocks open, innermost last. }
   Open: array of integer;
+  { LabelEnds of the line S, once it is asked for. }
+  Ends: TPlaces;
+
+  { Whether an image of the web begins at p. }
+  function WebImageIn(out ANamed: boolean): boolean;
+  begin
+    if Ends = nil then
+      Ends := LabelEnds(S);
+    Result := WebImageAt(S, p, Ends, ANamed);
+  end;
 
   { Text that goes to the part being read, or to the summary being
     read. }
@@ -1337,6 +1372,7 @@ begin
     for i := 0 to Lines.Count - 1 do
     begin
       S := Lines[i];
+      Ends := nil;
       { A line of code, or the fence around it, as it is. }
       if not InComment and FencedLine(S, Fences) then
       begin
@@ -1415,7 +1451,7 @@ begin
           p := q;
           Continue;
         end;
-        if (S[p] = '!') and not InSummary and (Href = '') and WebImageAt(S, p, Named) then
+        if (S[p] = '!') and not InSummary and (Href = '') and WebImageIn(Named) then
         begin
           if Named then
             Emit('[')

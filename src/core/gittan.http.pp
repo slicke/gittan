@@ -101,15 +101,21 @@ function SplitHeader(const ALine: string; out AName, AValue: string): boolean;
 function SplitUrl(const AUrl: string; out ASecure: boolean; out AHost: string;
   out APort: integer; out APath: string): boolean;
 
+{** Where ALocation, a redirect's, leads from AUrl, without its fragment.
+  Only the text is put together: what is escaped stays so (%2F is no
+  slash), and what no URL may hold, a blank or a letter outside ASCII, is
+  escaped. }
+function RedirectUrl(const AUrl, ALocation: string): string;
+
 implementation
 
 uses
 {$IF DEFINED(GITTAN_COCOA)}
-  Math, URIParser, CocoaAll;
+  Math, CocoaAll;
 {$ELSEIF DEFINED(GITTAN_WINHTTP)}
-  Windows, Math, URIParser;
+  Windows, Math;
 {$ELSE}
-  ctypes, dynlibs, Math, URIParser;
+  ctypes, dynlibs, Math;
 {$ENDIF}
 
 type
@@ -666,8 +672,9 @@ begin
 end;
 
 type
-  { SendSync in a thread of its own, so a request can be given up while
-    a WinHTTP call still waits: WinHTTP's documentation rules out
+  { SendSync in a thread of its own, so a request can be given up, by its
+    caller or as its time is up, while a WinHTTP call still waits:
+    WinHTTP's documentation rules out
     closing the handle of a synchronous request from another thread. The
     caller waits for Done in steps; one that gives up (Abandon) leaves
     the thread to end on its own, by its timeouts at the latest, and to
@@ -755,21 +762,25 @@ procedure Send(const ARequest: TGittanHttpRequest;
   var AResponse: TGittanHttpResponse);
 var
   Sender: TGittanWinHttpSender;
+  Deadline, Now_: QWord;
 begin
-  if not Assigned(ARequest.Cancel) then
-  begin
-    SendSync(ARequest, AResponse);
-    Exit;
-  end;
+  { WinHTTP's timeouts are for each step, so one may wait past the time
+    the whole request has. }
+  Deadline := GetTickCount64 + QWord(ARequest.TimeoutSeconds) * 1000;
   Sender := TGittanWinHttpSender.Create(ARequest);
   Sender.Start;
   while True do
   begin
-    RTLEventWaitFor(Sender.Done, 250);
+    Now_ := GetTickCount64;
+    if Now_ < Deadline then
+      RTLEventWaitFor(Sender.Done, Min(250, integer(Deadline - Now_)));
     if Sender.Ended then
       Break;
-    if GivenUp(ARequest) and not Sender.Abandon then
+    if (GivenUp(ARequest) or (GetTickCount64 >= Deadline)) and not Sender.Abandon then
+    begin
+      AResponse.Error := 'The request timed out.';
       Exit;
+    end;
   end;
   AResponse := Sender.Response;
   Sender.Free;
@@ -1041,6 +1052,84 @@ begin
   Result := Answer(Request);
 end;
 
+function RedirectUrl(const AUrl, ALocation: string): string;
+var
+  Loc, Origin, Path, Query, Part, Kept: string;
+  p, i: integer;
+  c: char;
+  Last: boolean;
+begin
+  Loc := Trim(ALocation);
+  p := Pos('#', Loc);
+  if p > 0 then
+    SetLength(Loc, p - 1);
+  Result := '';
+  for c in Loc do
+    if c in [#33..#126] - ['"', '<', '>', '\', '^', '`', '{', '|', '}'] then
+      Result := Result + c
+    else
+      Result := Result + '%' + IntToHex(Ord(c), 2);
+  Loc := Result;
+  { A scheme of its own. }
+  p := 1;
+  while (p <= Length(Loc)) and (Loc[p] in ['A'..'Z', 'a'..'z', '0'..'9', '+', '-', '.']) do
+    Inc(p);
+  if (p > 1) and (p <= Length(Loc)) and (Loc[p] = ':') then
+    Exit;
+  p := Pos('://', AUrl);
+  if Copy(Loc, 1, 2) = '//' then
+    Exit(Copy(AUrl, 1, p) + Loc);
+  i := p + 3;
+  while (i <= Length(AUrl)) and not (AUrl[i] in ['/', '?', '#']) do
+    Inc(i);
+  Origin := Copy(AUrl, 1, i - 1);
+  Path := Copy(AUrl, i, MaxInt);
+  p := Pos('#', Path);
+  if p > 0 then
+    SetLength(Path, p - 1);
+  if Loc = '' then
+    Exit(Origin + Path);
+  p := Pos('?', Path);
+  if p > 0 then
+    SetLength(Path, p - 1);
+  if Loc[1] = '?' then
+    Exit(Origin + Path + Loc);
+  Query := '';
+  p := Pos('?', Loc);
+  if p > 0 then
+  begin
+    Query := Copy(Loc, p, MaxInt);
+    SetLength(Loc, p - 1);
+  end;
+  if Loc[1] = '/' then
+    Path := Loc
+  else
+    Path := Copy(Path, 1, LastDelimiter('/', Path)) + Loc;
+  if Path[1] <> '/' then
+    Path := '/' + Path;
+  { Without its . and .. parts. }
+  Kept := '';
+  p := 2;
+  repeat
+    i := p;
+    while (i <= Length(Path)) and (Path[i] <> '/') do
+      Inc(i);
+    Part := Copy(Path, p, i - p);
+    Last := i > Length(Path);
+    p := i + 1;
+    if (Part = '.') or (Part = '..') then
+    begin
+      if Part = '..' then
+        SetLength(Kept, Max(0, LastDelimiter('/', Kept) - 1));
+      if Last then
+        Kept := Kept + '/';
+    end
+    else
+      Kept := Kept + '/' + Part;
+  until Last;
+  Result := Origin + Kept + Query;
+end;
+
 { The redirects are followed here rather than by the backend, so each
   address is looked at before it is asked. }
 function HttpGetWithin(const AUrl: string; const AHeaders: array of string;
@@ -1048,7 +1137,6 @@ function HttpGetWithin(const AUrl: string; const AHeaders: array of string;
   ACancel: TGittanHttpCancel): TGittanHttpResponse;
 var
   Request: TGittanHttpRequest;
-  Next: string;
   Deadline, Now_: QWord;
   i, Hops: integer;
 begin
@@ -1083,10 +1171,9 @@ begin
       else
         Exit;
     end;
-    if (Result.Location = '') or
-      not ResolveRelativeURI(Request.Url, Result.Location, Next) then
+    if Result.Location = '' then
       Exit;
-    Request.Url := Next;
+    Request.Url := RedirectUrl(Request.Url, Result.Location);
   end;
   Result := Default(TGittanHttpResponse);
   Result.Error := 'Too many redirects.';

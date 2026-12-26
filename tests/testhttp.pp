@@ -49,6 +49,7 @@ type
     procedure TestUserAgent;
     procedure TestNotFound;
     procedure TestRedirect;
+    procedure TestRedirectUrl;
     procedure TestWithin;
     procedure TestWithinSize;
     procedure TestRefused;
@@ -381,6 +382,26 @@ begin
   AssertEquals('the body of an error comes too', 'nothing here', R.Body);
   AssertFalse(HttpOk(R));
   AssertEquals('The server answered 404.', HttpFailure(R));
+end;
+
+procedure THttpTest.TestRedirectUrl;
+const
+  Page = 'https://a.example/x/y.png?q=1#f';
+begin
+  AssertEquals('https://a.example/image/a%2Fb.png?c=%26',
+    RedirectUrl(Page, '/image/a%2Fb.png?c=%26'));
+  AssertEquals('https://a.example/x/z.png', RedirectUrl(Page, 'z.png'));
+  AssertEquals('https://a.example/z.png?u=../a', RedirectUrl(Page, '../../z.png?u=../a'));
+  AssertEquals('https://a.example/x/', RedirectUrl(Page, './'));
+  AssertEquals('https://a.example/', RedirectUrl(Page, '..'));
+  AssertEquals('https://a.example/x/y.png?r=2', RedirectUrl(Page, '?r=2'));
+  AssertEquals('https://b.example/z', RedirectUrl(Page, '//b.example/z'));
+  AssertEquals('http://b.example/z%2F', RedirectUrl(Page, 'http://b.example/z%2F#part'));
+  AssertEquals('https://a.example/z', RedirectUrl('https://a.example', 'z'));
+  AssertEquals('https://a.example/x/a%20%C3%B6', RedirectUrl(Page, 'a '#$C3#$B6));
+  { No port there is; an address all the same, which is then refused. }
+  AssertEquals('https://b.example:99999999999/', RedirectUrl(Page,
+    'https://b.example:99999999999/'));
 end;
 
 procedure THttpTest.TestRedirect;

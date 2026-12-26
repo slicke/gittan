@@ -182,8 +182,11 @@ function GitHubWebArgs(const ATarget: TGittanWebTarget): TStringArray;
   repository at ARepoUrl (https://github.com/owner/repo): its compare
   page with the form unfolded, the branch escaped. A branch pushed to
   another repository (AHeadRepo, "owner/repo", a fork) goes in as
-  "owner:branch", as GitHub takes it. }
-function GitHubNewPullUrl(const ARepoUrl, ABranch, AHeadRepo: string): string;
+  "owner:branch", as GitHub takes it. ABase is the branch it goes into,
+  '' for the default one, and ATitle and ABody what the form starts with.
+  A body that makes the address longer than GitHub takes is left out. }
+function GitHubNewPullUrl(const ARepoUrl, ABranch, AHeadRepo: string;
+  const ABase: string = ''; const ATitle: string = ''; const ABody: string = ''): string;
 
 {** The arguments of gh that do AAction to pull request ANumber of
   ARepo with AText: gh pr review with --approve, --request-changes or
@@ -1370,24 +1373,44 @@ begin
   end;
 end;
 
-function GitHubNewPullUrl(const ARepoUrl, ABranch, AHeadRepo: string): string;
+function GitHubNewPullUrl(const ARepoUrl, ABranch, AHeadRepo: string;
+  const ABase: string; const ATitle: string; const ABody: string): string;
+const
+  { The longest GitHub takes; gh stops there too. }
+  MaxUrl = 8192;
 var
-  Url, Base, Head: string;
-  c: char;
+  Url, Head, Base, Body: string;
+
+  function Escaped(const AText: string; ASlash: boolean): string;
+  var
+    c: char;
+  begin
+    Result := '';
+    for c in AText do
+      if (c in ['A'..'Z', 'a'..'z', '0'..'9', '-', '.', '_', '~']) or ASlash and (c = '/') then
+        Result := Result + c
+      else
+        Result := Result + '%' + IntToHex(Ord(c), 2);
+  end;
+
 begin
   Url := Trim(ARepoUrl);
   while (Url <> '') and (Url[Length(Url)] = '/') do
     SetLength(Url, Length(Url) - 1);
-  Head := '';
-  for c in ABranch do
-    if c in ['A'..'Z', 'a'..'z', '0'..'9', '-', '.', '_', '~', '/'] then
-      Head := Head + c
-    else
-      Head := Head + '%' + IntToHex(Ord(c), 2);
+  Head := Escaped(ABranch, True);
   Base := RepoPathOfUrl(Url);
   if (AHeadRepo <> '') and (Pos('/', AHeadRepo) > 1) and not SameText(AHeadRepo, Base) then
     Head := Copy(AHeadRepo, 1, Pos('/', AHeadRepo) - 1) + ':' + Head;
+  if ABase <> '' then
+    Head := Escaped(ABase, True) + '...' + Head;
   Result := Url + '/compare/' + Head + '?expand=1';
+  if ATitle <> '' then
+    Result := Result + '&title=' + Escaped(ATitle, False);
+  if ABody = '' then
+    Exit;
+  Body := '&body=' + Escaped(ABody, False);
+  if Length(Result) + Length(Body) <= MaxUrl then
+    Result := Result + Body;
 end;
 
 { ---------------------------------------------------------------------------
@@ -2265,7 +2288,8 @@ var
   Data, Pull, Nodes, Comments: TJSONData;
   Review: TJSONObject;
   Login, After: string;
-  i: integer;
+  Order: array of integer;
+  i, k, n: integer;
   Is_: boolean;
 
   function Skipped(const AId: string): boolean;
@@ -2306,11 +2330,21 @@ begin
     if not Result or (Nodes = nil) or (Nodes.JSONType <> jtArray) then
       Exit;
     APage.Before := PageCursor(Dig(Pull, ['reviews']), 'hasPreviousPage', 'startCursor');
+    { The one sent last first: GitHub does not say what order it gives
+      them in, and one begun before another may be sent after it. }
+    Order := nil;
     for i := Nodes.Count - 1 downto 0 do
+      if Nodes.Items[i].JSONType = jtObject then
+      begin
+        k := Length(Order);
+        while (k > 0) and (StrOf(TJSONObject(Nodes.Items[Order[k - 1]]), 'submittedAt') <
+          StrOf(TJSONObject(Nodes.Items[i]), 'submittedAt')) do
+          Dec(k);
+        Insert(i, Order, k);
+      end;
+    for n := 0 to High(Order) do
     begin
-      if Nodes.Items[i].JSONType <> jtObject then
-        Continue;
-      Review := TJSONObject(Nodes.Items[i]);
+      Review := TJSONObject(Nodes.Items[Order[n]]);
       if not SameText(NestedString(Review, 'author', 'login'), Login) or
         (StrOf(Review, 'state') = 'PENDING') or
         (NestedString(Review, 'commit', 'oid') = '') or Skipped(StrOf(Review, 'id')) then
@@ -2621,7 +2655,8 @@ begin
   AUrl := Trim(AUrl);
   Result := Result and (AUrl <> '');
   if Result and (ATarget.Kind = wtNewPull) then
-    AUrl := GitHubNewPullUrl(AUrl, ATarget.Branch, ATarget.HeadRepo);
+    AUrl := GitHubNewPullUrl(AUrl, ATarget.Branch, ATarget.HeadRepo, ATarget.Base,
+      ATarget.Title, ATarget.Body);
 end;
 
 function GitHubFileOfUrl(const AUrl: string; out ARepo, APath: string;

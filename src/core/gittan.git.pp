@@ -871,6 +871,12 @@ type
     {** PushDestination's remote and branch as one short name, such as
       origin/topic; '' without one. }
     function PushName(const AName: string): string;
+    {** Where the branch AName is on a server, as the head of a pull
+      request: the branch of ARemote a push of it goes to, else its
+      upstream when that has its name. A branch made from origin/main is
+      not main. False when it has not been pushed; the two are then where
+      a push would put it, ARemote '' when that is not known. }
+    function PublishedAs(const AName: string; out ARemote, ABranch: string): boolean;
     {** Splits a remote-tracking branch such as origin/feature/x into the
       remote (origin) and the branch on it (feature/x), by the remotes
       the repository has, so a remote whose name has a slash is found
@@ -1145,12 +1151,15 @@ type
     function HasRemoteFor(const ARepoPath: string): boolean;
     {** Fetches pull request ANumber of ARemote, which serves its head at
       APullRef (the forge's PullRef: refs/pull/N/head on GitHub), into
-      refs/gittan/pr/N, the name given in AHeadRef, and ABaseRef along
-      with it, so the remote-tracking branch of the base is current too.
+      refs/gittan/pr/N, the name given in AHeadRef, and its base, the
+      branch ABase, along with it. ABaseRef is what to compare with: the
+      base's remote-tracking branch, which is current then, or
+      refs/gittan/pr/N-base where the remote's branches are not all
+      followed, as in a clone of a single branch.
       Nothing in the work tree or the branches changes. With no ARemote
       or APullRef nothing runs and Error says which was missing. }
     function FetchPullRequest(const ARemote: string; ANumber: integer;
-      const APullRef, ABaseRef: string; out AHeadRef: string): boolean;
+      const APullRef, ABase: string; out AHeadRef, ABaseRef: string): boolean;
     {** Fetches AOid, the commit the user reviewed of pull request
       ANumber, from ARemote when it is not here, and keeps it at
       refs/gittan/pr/N-reviewed: after a force push no other ref leads to
@@ -4814,9 +4823,12 @@ begin
 end;
 
 function TGittanRepo.FetchPullRequest(const ARemote: string; ANumber: integer;
-  const APullRef, ABaseRef: string; out AHeadRef: string): boolean;
+  const APullRef, ABase: string; out AHeadRef, ABaseRef: string): boolean;
+var
+  Tracked, Fetched: string;
 begin
   AHeadRef := 'refs/gittan/pr/' + IntToStr(ANumber);
+  ABaseRef := AHeadRef + '-base';
   if ARemote = '' then
   begin
     FError := 'No remote to fetch the pull request from';
@@ -4827,8 +4839,18 @@ begin
     FError := 'The forge gave no ref for the pull request';
     Exit(False);
   end;
-  Result := (FRoot <> '') and RunRemote(['fetch', '--no-tags', '-q', ARemote, ABaseRef, '+' + APullRef + ':' +
-    AHeadRef]);
+  Result := (FRoot <> '') and RunRemote(['fetch', '--no-tags', '-q', ARemote,
+    '+refs/heads/' + ABase + ':' + ABaseRef, '+' + APullRef + ':' + AHeadRef]);
+  if not Result then
+    Exit;
+  { git moves the tracking branch along when the remote's refspec has it;
+    one it does not have may be there still, and old. Its log knows what
+    the base was before a rewrite, so it goes first. }
+  if RunGit(FRoot, ['rev-parse', '--verify', '-q', 'refs/remotes/' + ARemote + '/' + ABase],
+    Tracked) and RunGit(FRoot, ['rev-parse', '--verify', '-q', ABaseRef], Fetched) and
+    (Trim(Tracked) = Trim(Fetched)) then
+    ABaseRef := ARemote + '/' + ABase;
+  FError := '';
 end;
 
 function RemoteLacksCommit(const AError: string): boolean;
@@ -10258,6 +10280,30 @@ begin
   end;
   if Remote <> '' then
     ARemote := PushTarget(FRoot, AName, Remote, Merge, ADest);
+end;
+
+function TGittanRepo.PublishedAs(const AName: string; out ARemote, ABranch: string): boolean;
+var
+  Remote, Tracked: string;
+begin
+  if PushDestination(AName, ARemote, ABranch) and (ARemote <> '') then
+  begin
+    if Copy(ABranch, 1, 11) = 'refs/heads/' then
+      Delete(ABranch, 1, 11);
+  end
+  else
+  begin
+    ARemote := '';
+    ABranch := AName;
+  end;
+  Result := (ARemote <> '') and HasCommit('refs/remotes/' + ARemote + '/' + ABranch);
+  { Pushed to its upstream, and since then set to be pushed elsewhere. }
+  if not Result and SplitRemoteRef(Upstream(AName), Remote, Tracked) and (Tracked = AName) then
+  begin
+    ARemote := Remote;
+    ABranch := Tracked;
+    Result := True;
+  end;
 end;
 
 function TGittanRepo.PushName(const AName: string): string;

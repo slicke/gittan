@@ -86,6 +86,9 @@ type
     { The latest review of each reviewer, and the logins of the users a
       review is asked of now (teams left out). }
     Reviews: array of TGittanLatestReview;
+    { What the user's own latest review said, where the forge told it
+      apart; Reviews may be cut short. }
+    MyReview: TGittanReviewVerdict;
     Requested: array of string;
   end;
   TGittanPullRequests = array of TGittanPullRequest;
@@ -212,6 +215,8 @@ type
   TGittanWebTarget = record
     Kind: TGittanWebKind;
     Path, Commit, Branch, HeadRepo: string;
+    { What a new pull request's page starts with; '' for the forge's own. }
+    Base, Title, Body: string;
     Line, Number: integer;
   end;
 
@@ -2428,6 +2433,7 @@ begin
   Result.Updated := APull.Updated;
   Result.Reviews := Copy(APull.Reviews);
   Result.Requested := Copy(APull.RequestedOf);
+  Result.MyReview := APull.MyReview;
   for i := 0 to High(APull.CheckList) do
     case APull.CheckList[i].State of
       chkPassed: Inc(Result.ChecksPassed);
@@ -2866,6 +2872,8 @@ begin
   Result := False;
   if (ALogin = '') or SameText(APull.Author, ALogin) then
     Exit;
+  if APull.MyReview <> rvNone then
+    Exit(True);
   for i := 0 to High(APull.Reviews) do
     if SameText(APull.Reviews[i].Login, ALogin) and (APull.Reviews[i].Verdict <> rvNone) then
       Exit(True);

@@ -75,6 +75,7 @@ type
     procedure TestLfsDownload;
     procedure TestLastFetch;
     procedure TestFetchPullRequest;
+    procedure TestPublishedAs;
     procedure TestPullSince;
     procedure TestPullSinceRewrittenBase;
     procedure TestFetchReviewed;
@@ -1554,11 +1555,50 @@ begin
   end;
 end;
 
+procedure TGitRepoTest.TestPublishedAs;
+var
+  Remote, Name: string;
+begin
+  MakeHistory;
+  Git(['remote', 'add', 'origin', FDir + '-none']);
+  Git(['remote', 'add', 'fork', FDir + '-none2']);
+  Git(['config', 'push.default', 'simple']);
+  Git(['branch', 'topic']);
+  Git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+  AssertTrue(FRepo.Open(FDir));
+  AssertFalse('no upstream', FRepo.PublishedAs('topic', Remote, Name));
+  AssertEquals('', Remote);
+  AssertEquals('topic', Name);
+  { Made from origin/main: a push goes to a branch of its own. }
+  Git(['branch', '--set-upstream-to=origin/main', 'topic']);
+  AssertFalse('not pushed', FRepo.PublishedAs('topic', Remote, Name));
+  AssertEquals('origin', Remote);
+  AssertEquals('topic', Name);
+  Git(['update-ref', 'refs/remotes/origin/topic', 'HEAD']);
+  AssertTrue(FRepo.PublishedAs('topic', Remote, Name));
+  AssertEquals('origin', Remote);
+  AssertEquals('topic', Name);
+  { To be pushed to a fork, where it is not yet, and then is. }
+  Git(['branch', '--set-upstream-to=origin/topic', 'topic']);
+  Git(['config', 'remote.pushDefault', 'fork']);
+  AssertTrue(FRepo.PublishedAs('topic', Remote, Name));
+  AssertEquals('origin', Remote);
+  Git(['update-ref', 'refs/remotes/fork/topic', 'HEAD']);
+  AssertTrue(FRepo.PublishedAs('topic', Remote, Name));
+  AssertEquals('fork', Remote);
+  { Pushed to its upstream whatever that is called. }
+  Git(['config', '--unset', 'remote.pushDefault']);
+  Git(['config', 'push.default', 'upstream']);
+  Git(['branch', '--set-upstream-to=origin/main', 'topic']);
+  AssertTrue(FRepo.PublishedAs('topic', Remote, Name));
+  AssertEquals('main', Name);
+end;
+
 { A bare repository stands in for GitHub: it serves the pull request as
   refs/pull/7/head, as GitHub does. }
 procedure TGitRepoTest.TestFetchPullRequest;
 var
-  Remote, Branch, Head, HeadRef, Output: string;
+  Remote, Branch, Head, HeadRef, BaseRef, Output: string;
   Code: integer;
 begin
   MakeHistory;
@@ -1575,17 +1615,26 @@ begin
     Git(['push', '-q', 'origin', 'HEAD:refs/pull/7/head']);
     Git(['reset', '-q', '--hard', 'HEAD^']);
     AssertTrue(FRepo.Open(FDir));
-    AssertTrue(FRepo.FetchPullRequest('origin', 7, 'refs/pull/7/head', Branch, HeadRef));
+    AssertTrue(FRepo.FetchPullRequest('origin', 7, 'refs/pull/7/head', Branch, HeadRef, BaseRef));
     AssertEquals('refs/gittan/pr/7', HeadRef);
     AssertEquals(Head, Trim(Git(['rev-parse', HeadRef])));
     AssertTrue(FRepo.HasCommit('origin/' + Branch));
-    AssertFalse(FRepo.FetchPullRequest('origin', 8, 'refs/pull/8/head', Branch, HeadRef));
-    AssertFalse(FRepo.FetchPullRequest('', 7, 'refs/pull/7/head', Branch, HeadRef));
+    AssertFalse(FRepo.FetchPullRequest('origin', 8, 'refs/pull/8/head', Branch, HeadRef, BaseRef));
+    AssertFalse(FRepo.FetchPullRequest('', 7, 'refs/pull/7/head', Branch, HeadRef, BaseRef));
     AssertEquals('No remote to fetch the pull request from', FRepo.Error);
-    AssertFalse(FRepo.FetchPullRequest('origin', 7, '', Branch, HeadRef));
+    AssertFalse(FRepo.FetchPullRequest('origin', 7, '', Branch, HeadRef, BaseRef));
     AssertEquals('The forge gave no ref for the pull request', FRepo.Error);
-    FRepo.Base := 'origin/' + Branch + '...' + HeadRef;
+    AssertTrue(FRepo.FetchPullRequest('origin', 7, 'refs/pull/7/head', Branch, HeadRef, BaseRef));
+    AssertEquals('origin/' + Branch, BaseRef);
+    FRepo.Base := BaseRef + '...' + HeadRef;
     AssertTrue(FRepo.IsRange);
+    { The base is not followed, as in a clone of another branch alone; one
+      from before that is of no use. }
+    Git(['config', 'remote.origin.fetch', '+refs/heads/other:refs/remotes/origin/other']);
+    Git(['update-ref', 'refs/remotes/origin/' + Branch, Head]);
+    AssertTrue(FRepo.FetchPullRequest('origin', 7, 'refs/pull/7/head', Branch, HeadRef, BaseRef));
+    AssertEquals('refs/gittan/pr/7-base', BaseRef);
+    AssertEquals(Trim(Git(['rev-parse', 'HEAD'])), Trim(Git(['rev-parse', BaseRef])));
   finally
     RemoveTree(Remote);
   end

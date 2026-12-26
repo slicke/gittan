@@ -55,7 +55,7 @@ type
     FSubmoduleError, FSubmodulePending, FSubmodulesSkipped, FSubmodulesStale,
       FSubmodulesNotRedone: string;
     FOk, FDiverged, FRejected, FStale, FUnseen, FSubmodules, FNoVerify, FAsk: boolean;
-    FHeadRef: string;
+    FHeadRef, FBaseRef: string;
     FReviewed, FSinceRange, FSinceError: string;
     FBaseMoved: boolean;
     FSince: TGittanPullSince;
@@ -165,6 +165,8 @@ type
     property Unseen: boolean read FUnseen;
     {** Where a pull request fetch put the pull request's head. }
     property HeadRef: string read FHeadRef;
+    {** And what its base is to be compared as (FetchPullRequest). }
+    property BaseRef: string read FBaseRef;
     {** The commit of the pull request the user reviewed, for a pull
       request fetch that is to tell what is new since then; set before
       Start, empty for none. It is fetched too, and Since, SinceRange and
@@ -526,11 +528,11 @@ begin
         rkFetchPull:
           begin
             FOk := Repo.FetchPullRequest(FRemote, StrToIntDef(FArg, 0), FPullRef,
-              FBranch, FHeadRef);
+              FBranch, FHeadRef, FBaseRef);
             if FOk and (FReviewed <> '') then
               if Repo.FetchReviewed(FRemote, StrToIntDef(FArg, 0), FReviewed) then
               begin
-                FSince := Repo.PullSince(FRemote + '/' + FBranch, FHeadRef, FReviewed,
+                FSince := Repo.PullSince(FBaseRef, FHeadRef, FReviewed,
                   FSinceRange, FSinceConflicts, FBaseMoved);
                 if FSince = psFailed then
                 begin

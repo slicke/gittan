@@ -1862,6 +1862,7 @@ type
     procedure FollowChecks;
     procedure AbandonChecksJob;
     procedure ForgetChecks;
+    procedure UpdateRerun;
     procedure ChecksRerun(Sender: TObject);
     procedure ChecksRerunDone(Sender: TObject);
     procedure ChecksOpenUrl(Sender: TObject; const AUrl: string);
@@ -5022,6 +5023,7 @@ const
   rsNewPullNoRemote = 'The repository has no remote to push %s to';
   rsNewPullHasOne = '%s already has pull request #%d';
   rsNewPullOtherHost = 'The remote %s is not on %s';
+  rsNewPullLongBody = 'The description is too long to go along to %s; it is kept in the dialog';
   rsLfsLockItem = '&Lock File (Git LFS)';
   rsLfsUnlockItem = '&Unlock File';
   rsLfsForceUnlockItem = 'Force &Unlock (Locked by %s)...';

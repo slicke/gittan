@@ -501,8 +501,7 @@ begin
     Result := ABranch <> Default;
   if Result and (ABranch <> FBranch) then
   begin
-    if not FRepo.SplitRemoteRef(FRepo.Upstream(ABranch), Remote, RemoteBranch) then
-      RemoteBranch := ABranch;
+    FRepo.PublishedAs(ABranch, Remote, RemoteBranch);
     for i := 0 to High(FPulls) do
       if (FPulls[i].State = prOpen) and (FPulls[i].HeadRef = RemoteBranch) then
         Exit(False);
@@ -538,8 +537,9 @@ end;
 
 procedure TRepoFrame.CreatePull(const ABranch: string);
 var
-  Up, Remote, RemoteBranch: string;
+  Remote, RemoteBranch: string;
   Ahead: integer;
+  Tracks: boolean;
 begin
   if not CanCreatePull(ABranch) then
   begin
@@ -552,10 +552,13 @@ begin
     StatusNote(rsUpstreamDetached, True);
     Exit;
   end;
-  Up := FRepo.Upstream(ABranch);
-  if (Up = '') or not FRepo.SplitRemoteRef(Up, Remote, RemoteBranch) then
+  if not FRepo.PublishedAs(ABranch, Remote, RemoteBranch) then
   begin
-    Remote := FRepo.RemoteFor('');
+    { A push of the current branch leaves the upstream it has, as
+      origin/main. }
+    Tracks := (Remote <> '') and (ABranch = FBranch);
+    if Remote = '' then
+      Remote := FRepo.RemoteFor('');
     if Remote = '' then
     begin
       StatusNote(Format(rsNewPullNoRemote, [ABranch]), True);
@@ -566,20 +569,19 @@ begin
       'IsCancel'], 0) <> mrYes then
       Exit;
     FPullAfterPush := ABranch;
-    StartRemote(rkPushBranch, pmAuto, ABranch, Remote);
+    if Tracks then
+      StartRemote(rkPush)
+    else
+      StartRemote(rkPushBranch, pmAuto, ABranch, Remote);
     Exit;
   end;
-  { Another branch (the one a push banner offered) is counted against
-    its upstream here, as the snapshot counts the current one, when it
-    is pushed to the branch of its own name, as rkPushBranch pushes. }
+  { Counted against the branch it was pushed to; another than the current
+    one (the one a push banner offered) only when that has its own name,
+    as rkPushBranch pushes. }
   Ahead := 0;
-  if ABranch = FBranch then
-  begin
-    if FHasUpstream then
-      Ahead := FAhead;
-  end
-  else if RemoteBranch = ABranch then
-    Ahead := FRepo.CountCommits(Up, 'refs/heads/' + ABranch);
+  if (ABranch = FBranch) or (RemoteBranch = ABranch) then
+    Ahead := FRepo.CountCommits('refs/remotes/' + Remote + '/' + RemoteBranch,
+      'refs/heads/' + ABranch);
   if Ahead > 0 then
     case AskDlg(rsNewPullTitle, Format(rsNewPullAhead, [Ahead, ABranch]),
         mtConfirmation, [mrYes, rsPushAndOpen, 'IsDefault', mrNo, rsOpenAnyway,
@@ -600,7 +602,7 @@ begin
   OpenNewPull(ABranch);
 end;
 
-{ The branch as its upstream names it on its remote, in the repository
+{ The branch as it is named on the remote it is pushed to, in the repository
   the remote's push URL holds, which is a fork when it is not the
   forge's own. A remote pushed to on no host of the forge's (the forge
   found by another remote) gives no dialog, but a note. }
@@ -611,11 +613,7 @@ begin
   { The forge may have gone while the push ran (hosting turned off). }
   if not Assigned(FForge) then
     Exit;
-  if not FRepo.SplitRemoteRef(FRepo.Upstream(ABranch), Remote, RemoteBranch) then
-  begin
-    Remote := '';
-    RemoteBranch := ABranch;
-  end;
+  FRepo.PublishedAs(ABranch, Remote, RemoteBranch);
   Url := '';
   if (Remote <> '') and RunGitIn(FRepo.Root, ['remote', 'get-url', '--push', Remote],
     Url, Err) then
@@ -762,6 +760,7 @@ var
   New, Start: TGittanNewPull;
   Bases: TStringList;
   Url, Err, Key, Root: string;
+  Target: TGittanWebTarget;
   Choice: TGittanNewPullChoice;
   Web: TGittanWebAnswer;
   Kept: integer;
@@ -817,7 +816,17 @@ begin
   if (Choice = npCancel) or (FRepo.Root <> Root) or not CanCreatePull(ABranch) then
     Exit;
   if Choice = npWeb then
-    OpenOnForge(NewPullTarget(ARemoteBranch, AHeadRepo))
+  begin
+    Target := NewPullTarget(ARemoteBranch, AHeadRepo);
+    Target.Base := New.BaseBranch;
+    Target.Title := New.Title;
+    Target.Body := New.Body;
+    if not ForgeUrl(Target, Url) then
+      Exit;
+    OpenURL(Url);
+    if (New.Body <> '') and (Pos('&body=', Url) = 0) then
+      StatusNote(Format(rsNewPullLongBody, [ForgeName]), True);
+  end
   else
     StartNewPull(New, ABranch);
 end;

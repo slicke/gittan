@@ -629,6 +629,13 @@ begin
   { What an address cannot hold is escaped, UTF-8 by its bytes. }
   AssertEquals('https://github.com/o/r/compare/a%23b%2Bc%C3%B6?expand=1',
     GitHubNewPullUrl('https://github.com/o/r', 'a#b+c' + #$C3#$B6, ''));
+  { What was written in the dialog goes along, as far as it fits. }
+  AssertEquals('https://github.com/o/r/compare/rel/2...me:fix?expand=1&title=A%20%26%20b' +
+    '&body=x%0Ay%2Fz', GitHubNewPullUrl('https://github.com/o/r', 'fix', 'me/r', 'rel/2',
+    'A & b', 'x'#10'y/z'));
+  AssertEquals('https://github.com/o/r/compare/main...fix?expand=1&title=T',
+    GitHubNewPullUrl('https://github.com/o/r', 'fix', '', 'main', 'T',
+    StringOfChar('a', 9000)));
 end;
 
 procedure TGitHubTest.TestForge;
@@ -745,6 +752,13 @@ begin
   AssertEquals('2026-12-25T01:45:00Z', Page.ReviewedAt);
   AssertEquals('2026-12-25T02:00:00Z', Page.BaseMovedAt);
 
+  { Begun first, sent last. }
+  AssertTrue(ParseReviewed(Answer('{"state":"APPROVED","submittedAt":"2026-12-25T03:00:00Z",' +
+    '"body":"","author":{"login":"me"},"commit":{"oid":"bbb"}},' +
+    '{"state":"APPROVED","submittedAt":"2026-12-25T01:00:00Z","body":"",' +
+    '"author":{"login":"me"},"commit":{"oid":"aaa"}}'), [], Page));
+  AssertEquals('bbb', Page.Reviewed);
+
   { A page before this one, and a review of more replies than it has. }
   Many := '{"data":{"viewer":{"login":"me"},"repository":{"pullRequest":{' +
     '"headRefOid":"ccc","reviews":{"pageInfo":{"hasPreviousPage":true,"startCursor":"P1"},' +
@@ -786,6 +800,9 @@ begin
   AssertTrue(ReviewedBy(Pull, 'me'));
   AssertFalse(ReviewedBy(Pull, ''));
   AssertFalse(ReviewedBy(Pull, 'bob'));
+  { The list may be cut short; what the forge says of the user is not. }
+  Pull.MyReview := rvApproved;
+  AssertTrue(ReviewedBy(Pull, 'bob'));
   Pull.Author := 'me';
   AssertFalse('their own', ReviewedBy(Pull, 'me'));
 end;

@@ -139,6 +139,7 @@ begin
     Exit;
   FChecksJob.OnDone := @ChecksJobDone;
   FChecksJob.Start;
+  UpdateRerun;
 end;
 
 { View > Refresh. }
@@ -193,6 +194,7 @@ begin
     FChecksView.SetLogs(Title, Job.Logs);
   if Newer then
     ReadChecks;
+  UpdateRerun;
 end;
 
 { The pull request job has answered: what is shown follows. A gh that
@@ -223,6 +225,7 @@ begin
         FChecksPull := FPulls[i];
   if BottomShown(BottomChecks) then
     ReadChecks;
+  UpdateRerun;
 end;
 
 procedure TRepoFrame.AbandonChecksJob;
@@ -233,6 +236,7 @@ begin
   FBlameZombies.Add(FChecksJob);
   FChecksJob := nil;
   FChecksKey := '';
+  UpdateRerun;
 end;
 
 { Another repository, or another forge or account: nothing of the one
@@ -245,6 +249,7 @@ begin
     FRerunJob.Stop(False);
     FBlameZombies.Add(FRerunJob);
     FRerunJob := nil;
+    FStatus.ShowMessage('', stNormal, 0);
   end;
   FChecksPull := Default(TGittanPullRequest);
   FChecksOwn := False;
@@ -255,21 +260,29 @@ begin
   FCheckFiles.Clear;
   FCheckPaths.Clear;
   if FChecksView <> nil then
-  begin
-    FChecksView.CanRerun := True;
     FChecksView.SetNote('', '');
-  end;
+  UpdateRerun;
+end;
+
+{ Re-run Failed runs the checks whose logs are shown: not while those of
+  another head or pull request are on their way. }
+procedure TRepoFrame.UpdateRerun;
+begin
+  if FChecksView <> nil then
+    FChecksView.CanRerun := (FRerunJob = nil) and (FChecksJob = nil) and
+      (FChecksKey <> '') and (ChecksKey = FChecksKey);
 end;
 
 procedure TRepoFrame.ChecksRerun(Sender: TObject);
 begin
-  if (FRerunJob <> nil) or not HasChecks or (FRepo.Root = '') then
+  UpdateRerun;
+  if not FChecksView.CanRerun or not HasChecks or (FRepo.Root = '') then
     Exit;
   FRerunJob := FForge.RerunJob(FRepo.Root, HostedRepo(FChecksPull.Repo, FChecksPull.Url),
     CheckRuns(FChecksView.Logs));
   if FRerunJob = nil then
     Exit;
-  FChecksView.CanRerun := False;
+  UpdateRerun;
   FRerunNumber := FChecksPull.Number;
   FRerunJob.OnDone := @ChecksRerunDone;
   FRerunJob.Start;
@@ -287,8 +300,7 @@ begin
   FBlameZombies.Add(Job);
   Application.QueueAsyncCall(@FreeBlameJobsAsync, 0);
   FStatus.ShowMessage('', stNormal, 0);
-  if FChecksView <> nil then
-    FChecksView.CanRerun := True;
+  UpdateRerun;
   if Job.Ok then
     BannerSuccess(Format(rsChecksRerun, [FRerunNumber]))
   else

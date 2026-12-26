@@ -310,6 +310,9 @@ end;
 { An image of the web is a link to it; one in a link, a badge and one
   that is not of the web are their text. }
 procedure TReviewsTest.TestCommentImages;
+var
+  Many: string;
+  Start: QWord;
 begin
   AssertEquals('as GitHub pastes one', 'See [Shot](https://x.y/a) here',
     CommentMarkdown('See <img width="900" alt="Shot" src="https://x.y/a" /> here'));
@@ -331,6 +334,13 @@ begin
     CommentMarkdown('<img alt="l" src="docs/l.png"> ![l](docs/l.png)'));
   AssertEquals('an HTML one in a Markdown link', '[CI](https://x.y/actions)',
     CommentMarkdown('[<img alt="CI" src="https://x.y/ci.png">](https://x.y/actions)'));
+  AssertEquals('one the line does not end, and one it does',
+    '![x \] [a](https://x.y/a)', CommentMarkdown('![x \] ![a](https://x.y/a)'));
+  { Read once, however many begin and none ends. }
+  Many := StringReplace(StringOfChar('!', 100000), '!', '![', [rfReplaceAll]);
+  Start := GetTickCount64;
+  AssertEquals(Many, CommentMarkdown(Many));
+  AssertTrue('in time', GetTickCount64 - Start < 5000);
   AssertEquals('no image, and a link after it', '![literal] and [docs](https://x.y/docs)',
     CommentMarkdown('![literal] and [docs](https://x.y/docs)'));
   AssertEquals('brackets in the label', '[a \[b\]](https://x.y/a)',

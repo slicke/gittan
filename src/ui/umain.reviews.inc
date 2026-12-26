@@ -427,7 +427,8 @@ begin
     (FMapDiffKey <> FThreadsHead + #0 + Right + #0 + FCurrentPath) then
   begin
     FMapDiffKey := FThreadsHead + #0 + Right + #0 + FCurrentPath;
-    Args := ['diff', '--no-color', '--no-ext-diff', '-U0', FThreadsHead];
+    Args := ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '-U0',
+      FThreadsHead];
     if Moved then
       Args := Concat(Args, [Right]);
     { The head may not be here (not fetched): the lines are taken as they
