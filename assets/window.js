@@ -179,7 +179,7 @@
     if (li) openFile(li.dataset.file, 0);
   });
 
-  // The terminal. It answers eight commands from the same data, and a commit id or a file:line in its
+  // The terminal. It answers a handful of commands from the same data, and a commit id or a file:line in its
   // output opens above, as ⌘click does in the app.
   var term = gw.querySelector('.gw-term');
   var shown = null;   // the terminal's part in what the headline shows
@@ -225,22 +225,148 @@
           fresh().map(function (d) { return '\t' + at(d[1], 0, d[0]); }), ['', 'no changes added to commit (use "git add" and/or "git commit -a")'].map(esc));
     };
     var log = function (args) {
-      var graph = false, one = false, max = 1e9, res = [], by = {}, i;
+      var graph = false, one = false, max = 1e9, res = [], by = {}, i, paths = null, pick = null, side = null;
       for (i = 0; i < args.length; i++) {
         var a = args[i], m = /^-n?(\d+)$/.exec(a);
         if (a === '--graph') graph = true;
         else if (a === '--oneline') one = true;
         else if (m) max = +m[1];
         else if (a === '-n' || a === '--max-count') max = +args[++i] || max;
-        else if (a.charAt(0) !== '-') return [dim('# The demo has the log of main as a whole, not of one file or branch.')];
+        else if (a === '-S' || a === '-G') pick = args[++i];
+        else if (/^-[SG]./.test(a)) pick = a.slice(2);
+        else if (a === '--') continue;
+        else if (a.charAt(0) === '-') continue;
+        else if (a === 'main' || a === 'HEAD' || a === 'origin/main') continue;
+        else if (branch(a)) side = branch(a);
+        else if (under(a).length) paths = (paths || []).concat(under(a));
+        else return [esc("fatal: ambiguous argument '" + a + "': unknown revision or path not in the working tree.")];
+      }
+      var list = data.log;
+      if (side) list = data.side.concat(data.log.slice(data.log.map(function (c) { return c[0]; }).indexOf(side[3])));
+      if (paths || pick !== null) {
+        // Only the card's history is known: which commits wrote it, and what each did to it.
+        if (paths && paths.some(function (f) { return f !== CARD; }) || side) return [dim('# The demo knows which commits changed ' + CARD + ', not the other files.')];
+        if (pick === undefined || pick === '') return [esc('error: switch `S\' requires a value')];
+        list = list.filter(function (c) {
+          var d = data.show[c[0]];
+          if (!d) return false;
+          if (pick === null) return true;
+          var n = 0;
+          d.forEach(function (r) { if (/^[+-](?![+-])/.test(r)) n += (r.split(pick).length - 1) * (r.charAt(0) === '+' ? 1 : -1); });
+          return n !== 0;
+        });
+        if (pick !== null) res.push(dim('# Searched in what the commits did to ' + CARD + ', the file the demo has the history of.'));
+        graph = false;
       }
       if (!one) res.push(dim('# The demo keeps to --oneline.'));
-      data.log.forEach(function (c) { by[c[0]] = c; });
-      (graph ? data.graph : data.log.map(function (c) { return ['', c[0]]; })).forEach(function (g) {
+      list.forEach(function (c) { by[c[0]] = c; });
+      (graph && !side ? data.graph : list.map(function (c) { return ['', c[0]]; })).forEach(function (g) {
         if (g[1] ? max-- <= 0 : max <= 0) return;
-        res.push(esc(g[0]) + (g[1] ? id(g[1]) + deco(by[g[1]][2]) + ' ' + esc(by[g[1]][1]) : ''));
+        res.push(esc(g[0]) + (g[1] ? id(g[1]) + deco(g[1] === (side || [])[1] ? 'HEAD -> ' + side[0] : side && by[g[1]][2] === 'HEAD -> main' ? 'main' : by[g[1]][2]) + ' ' + esc(by[g[1]][1]) : ''));
       });
       return res;
+    };
+    var branch = function (name) {   // [name, tip, remote, where it left main]
+      var b = data.branches.filter(function (x) { return x[0] === name || x[2] === name; })[0];
+      return b && b[3] ? b : null;
+    };
+    var commitOf = function (x) {   // an id or its start, HEAD, a branch or a tag
+      var all = data.log.concat(data.side), hit;
+      if (!x || x === 'HEAD' || x === 'main') return all[0];
+      data.branches.forEach(function (b) { if (b[0] === x || b[2] === x) hit = b[1]; });
+      if (x === 'origin/main') hit = data.log[ahead()][0];
+      all.forEach(function (c) { if (c[2] === 'tag: ' + x) hit = c[0]; });
+      return all.filter(function (c) { return hit ? c[0] === hit : x.length >= 4 && c[0].indexOf(x) === 0; })[0];
+    };
+    var patch = function (rows) {   // a unified diff's lines in git's colors, its hunks opening above
+      var file = '';
+      return rows.map(function (r) {
+        var m = /^\+\+\+ b\/(.*)$/.exec(r), h = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(r);
+        if (m) file = m[1];
+        if (h) return '<span class="c">' + (data.files[file] ? at(file, +h[1], r) : esc(r)) + '</span>';
+        if (/^(diff |--- |\+\+\+ |new file|index )/.test(r)) return '<b>' + esc(r) + '</b>';
+        return r.charAt(0) === '+' ? '<span class="g">' + esc(r) + '</span>' : r.charAt(0) === '-' ? '<span class="r">' + esc(r) + '</span>' : esc(r);
+      });
+    };
+    var hunks = function (file) {   // the changes not committed yet, three lines around each
+      var rows = data.files[file], keep = [], res = [], a = 0, b = 0, i, j;
+      rows.forEach(function (r, n) { if (r.charAt(0) !== ' ') for (j = Math.max(0, n - 3); j <= Math.min(rows.length - 1, n + 3); j++) keep[j] = true; });
+      for (i = 0; i < rows.length; i++) {
+        if (keep[i] && !keep[i - 1]) {
+          var na = 0, nb = 0;
+          for (j = i; keep[j]; j++) { if (rows[j].charAt(0) !== '+') na++; if (rows[j].charAt(0) !== '-') nb++; }
+          res.push('@@ -' + (a + 1) + ',' + na + ' +' + (b + 1) + ',' + nb + ' @@');
+        }
+        if (keep[i]) res.push(rows[i]);
+        if (rows[i].charAt(0) !== '+') a++;
+        if (rows[i].charAt(0) !== '-') b++;
+      }
+      return res;
+    };
+    var changes = function (args) {
+      var stat = args.indexOf('--stat') >= 0, names_ = args.indexOf('--name-only') >= 0, res = [], n = [0, 0], which = [];
+      var rest = args.filter(function (a) { return a.charAt(0) !== '-'; });
+      if (rest.some(function (a) { return !under(a).length; })) return [dim('# The demo has the changes not committed yet: git diff, or git diff FILE. git show ID has a commit.')];
+      changed().forEach(function (f) { if (!rest.length || rest.some(function (a) { return under(a).indexOf(f) >= 0; })) which.push(f); });
+      if (names_) return which.map(function (f) { return at(f, 0, f); });
+      var wide = Math.max.apply(null, which.map(function (f) { return f.length; }).concat([0]));
+      which.forEach(function (f) {
+        var plus = data.files[f].filter(function (r) { return r.charAt(0) === '+'; }).length, minus = data.files[f].filter(function (r) { return r.charAt(0) === '-'; }).length;
+        n[0] += plus; n[1] += minus;
+        if (stat) res.push(' ' + at(f, 0, f) + new Array(wide - f.length + 1).join(' ') + ' | ' + ('  ' + (plus + minus)).slice(-2) + ' <span class="g">' + new Array(plus + 1).join('+') + '</span><span class="r">' + new Array(minus + 1).join('-') + '</span>');
+        else res = res.concat(patch(['diff --git a/' + f + ' b/' + f, '--- a/' + f, '+++ b/' + f].concat(hunks(f))));
+      });
+      if (stat && which.length) res.push(esc(' ' + which.length + ' file' + (which.length > 1 ? 's' : '') + ' changed, ' + n[0] + ' insertion' + (n[0] === 1 ? '' : 's') + '(+), ' + n[1] + ' deletion' + (n[1] === 1 ? '' : 's') + '(-)'));
+      return res;
+    };
+    var print = function (args) {   // git show; show itself is the history above
+      var rest = args.filter(function (a) { return a.charAt(0) !== '-'; }), c = commitOf(rest[0]);
+      if (!c) return [esc("fatal: ambiguous argument '" + rest[0] + "': unknown revision or path not in the working tree.")];
+      var who = data.by[c[0]] || ['', ''], two = data.merges[c[0]], d = data.show[c[0]];
+      var res = ['<span class="y">commit ' + id(c[0]) + '</span>' + deco(c[2])];
+      if (two) res.push(esc('Merge: ' + two.join(' ')));
+      if (who[0]) res.push(esc('Author: ' + who[0] + ' <' + data.mail[who[0]] + '>'));
+      if (who[1]) res.push(esc('Date:   ' + who[1]));
+      res.push('', esc('    ' + c[1]), '');
+      if (two) return res;
+      if (d) return res.concat(patch(d), ['', dim('# The demo has what this commit did to ' + CARD + '. Whether it changed more files is not in it.')]);
+      return res.concat([dim('# The demo does not have what this commit changed.')]);
+    };
+    var branches = function (args) {
+      var flags = args.join(' '), all = /(^| )(-a|--all|-[a-z]*a)/.test(flags), remote = /(^| )(-r|--remotes)/.test(flags), wordy = /(^| )-[a-z]*v/.test(flags);
+      if (args.some(function (a) { return a.charAt(0) !== '-'; }) || /(^| )-[dDmMcC]/.test(flags)) return readOnly();
+      var res = [], subject = function (x) { return (commitOf(x) || [])[1]; };
+      if (!remote) data.branches.forEach(function (b) {
+        var cur = b[0] === 'main';
+        res.push((cur ? '* <span class="g">' + b[0] + '</span>' : '  ' + b[0]) + (wordy ? new Array(14 - b[0].length).join(' ') + id(b[1]) + (cur ? ' [ahead ' + ahead() + ']' : '') + ' ' + esc(subject(b[1])) : ''));
+      });
+      if (all || remote) data.branches.forEach(function (b) {
+        var tip = commitOf(b[2])[0], name = (all ? 'remotes/' : '') + b[2];
+        res.push('  <span class="r">' + name + '</span>' + (wordy ? ' ' + id(tip) + ' ' + esc(subject(tip)) : ''));
+      });
+      return res;
+    };
+    var readOnly = function () { return [dim('# The demo only reads: nothing here changes the repository.')]; };
+    var writes = ['add', 'am', 'apply', 'bisect', 'checkout', 'cherry-pick', 'clean', 'clone', 'commit', 'fetch', 'gc', 'init', 'merge', 'mv', 'pull', 'push', 'rebase', 'reset', 'restore', 'revert', 'rm', 'stash', 'switch', 'tag', 'worktree'];
+    var subs = ['status', 'log', 'diff', 'show', 'blame', 'branch'];
+    var near = function (word, list) {   // the closest of a list, when it is close: one slip in a short word, two in a long
+      var best = null, least = word.length < 5 ? 2 : 3, letters = function (x) { return x.split('').sort().join(''); };
+      list.forEach(function (w) {
+        var row = [], i, j;
+        if (!best && letters(w) === letters(word)) { best = w; least = 1; return; }   // the same letters in another order
+        for (j = 0; j <= w.length; j++) row[j] = j;
+        for (i = 1; i <= word.length; i++) {
+          var prev = row[0];
+          row[0] = i;
+          for (j = 1; j <= w.length; j++) {
+            var was = row[j];
+            row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (word.charAt(i - 1) === w.charAt(j - 1) ? 0 : 1));
+            prev = was;
+          }
+        }
+        if (row[w.length] < least) { least = row[w.length]; best = w; }
+      });
+      return best;
     };
     var blame = function (args) {
       args = args.filter(function (a) { return a.charAt(0) !== '-'; });
@@ -250,17 +376,20 @@
       if (!b) return [dim('# The demo has the blame of ' + Object.keys(data.blame)[0] + ' only.')];
       var today = new Date().toISOString().slice(0, 10);
       return text(p).map(function (t, i) {
-        var who = data.by[b[i]] || ['Not Committed Yet', today];
+        var who = b[i] ? data.by[b[i]] : ['Not Committed Yet', today];
         return (b[i] ? id(b[i]) : '<span class="y">0000000</span>') + esc(' (' + (who[0] + '                 ').slice(0, 17) + ' ' + who[1] + ' ' + ('  ' + (i + 1)).slice(-2) + ') ' + t);
       });
     };
     var commands = {
       help: function () {
         return ['The demo answers for trailhead, the repository in the window:', '',
-          '  git status            what is changed', '  git log --oneline     the commits on main, --graph draws the branches',
-          '  git blame FILE        who wrote each line of TrailCard.vue', '  grep -n WORD [PATH]   the lines that hold a word',
+          '  git status            what is changed', '  git diff [FILE]       the changes not committed yet, --stat counts them',
+          '  git log --oneline     the commits on main, --graph draws the branches',
+          '  git log -S WORD       the commits that added or removed a word in TrailCard.vue',
+          '  git show ID           a commit', '  git blame FILE        who wrote each line of TrailCard.vue',
+          '  git branch -a         the branches', '  grep -n WORD [PATH]   the lines that hold a word',
           '  ls [DIR]              the files', '  cat FILE              a file, -n numbers its lines', '  clear', '',
-          'An underlined commit id or file:line opens in the window above.'].map(esc);
+          'Tab completes a command or a path. An underlined commit id or file:line opens in the window above.'].map(esc);
       },
       ls: function (args) {
         var res = [];
@@ -320,7 +449,13 @@
         if (sub === 'status') return status(args);
         if (sub === 'log') return log(args);
         if (sub === 'blame') return blame(args);
-        return [esc(sub ? "git: '" + sub + "' is not a git command the demo has: it answers status, log and blame." : 'usage: git status | log | blame')];
+        if (sub === 'diff') return changes(args);
+        if (sub === 'show') return print(args);
+        if (sub === 'branch') return branches(args);
+        if (!sub || sub === 'help' || sub === '--help') return [esc('usage: git ' + subs.join(' | '))];
+        if (writes.indexOf(sub) >= 0) return readOnly();
+        var like = near(sub, subs.concat(writes));
+        return [esc("git: '" + sub + "' is not a git command. See 'git --help'.")].concat(like ? ['', esc('The most similar command is'), esc('\t' + like)] : [dim('# The demo answers ' + subs.join(', ') + '.')]);
       }
     };
 
@@ -334,7 +469,8 @@
       var name = argv.shift();
       if (name === 'clear') { out.innerHTML = ''; return; }
       var answer = function () {
-        var res = commands.hasOwnProperty(name) ? commands[name](argv) : [esc('zsh: command not found: ' + name), dim('# A demo: help lists what it answers.')];
+        var like = near(name, Object.keys(commands).concat(['clear']));
+        var res = commands.hasOwnProperty(name) ? commands[name](argv) : [esc('zsh: command not found: ' + name), dim(like ? '# Did you mean ' + like + '? help lists what the demo answers.' : '# A demo: help lists what it answers.')];
         if (res.length) say(res.join('\n'));
       };
       if (data) answer(); else load().then(answer, function () { asked = null; say(dim('# The demo could not fetch its repository. Try again in a moment.')); });
@@ -349,7 +485,7 @@
       if (!on) return;
       if (!greeted) {
         greeted = true;
-        say('<span class="note"># A demo over the repository in the window. Try ' + ['git log --oneline', 'grep -n formatDuration src', 'git blame ' + CARD, 'git status', 'help'].map(function (c) {
+        say('<span class="note"># A demo over the repository in the window. Try ' + ['git log --oneline', 'git diff --stat', 'git show 6ff9407', 'grep -n formatDuration src', 'help'].map(function (c) {
           return '<button type="button" data-run="' + c + '">' + c + '</button>';
         }).join(', ') + '</span>');
       }
@@ -364,6 +500,34 @@
         input.value = past[pastAt] || '';
         e.preventDefault();
       } else if (e.key === 'l' && e.ctrlKey) { out.innerHTML = ''; e.preventDefault(); }
+      else if (e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && input.value.trim() && data) {
+        // Tab completes while there is something to complete; in an empty field it moves on as usual.
+        var v = input.value.slice(0, input.selectionStart), words = v.split(/\s+/), word = words[words.length - 1], first = words.length === 1, list;
+        if (first) list = Object.keys(commands).concat(['clear']).map(function (c) { return c + ' '; });
+        else if (words[0] === 'git' && words.length === 2) list = subs.map(function (c) { return c + ' '; });
+        else if (words[0] === 'git' && words[1] === 'show') list = data.log.concat(data.side).map(function (c) { return c[0] + ' '; });
+        else {
+          var dir = word.slice(0, word.lastIndexOf('/') + 1), seen = {};
+          list = [];
+          names().forEach(function (f) {
+            if (f.indexOf(dir) !== 0) return;
+            var rest = f.slice(dir.length), name = rest.split('/')[0], full = dir + name + (rest === name ? ' ' : '/');
+            if (!seen[full]) { seen[full] = 1; list.push(full); }
+          });
+        }
+        list = list.filter(function (c) { return c.indexOf(word) === 0; });
+        e.preventDefault();
+        if (!list.length) return;
+        var common = list[0];
+        list.forEach(function (c) { while (c.indexOf(common) !== 0) common = common.slice(0, -1); });
+        if (common.length > word.length) {
+          input.value = v.slice(0, v.length - word.length) + common + input.value.slice(input.selectionStart);
+          input.selectionStart = input.selectionEnd = v.length - word.length + common.length;
+        } else if (list.length > 1) {
+          say('<span class="ps">' + prompt + '</span> ' + esc(input.value));
+          say(esc(list.map(function (c) { return c.trim().replace(/^.*\/(?=.)/, ''); }).join('  ')));
+        }
+      }
     });
     scr.addEventListener('click', function (e) {
       var b = e.target.closest ? e.target.closest('button') : null, sel = window.getSelection && window.getSelection();
