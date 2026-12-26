@@ -39,6 +39,7 @@
   })();
 </script>
 <link rel="stylesheet" href="assets/site.css?v=2.0.2">
+<link rel="stylesheet" href="assets/window.css?v=2.0.2">
 <script type="application/ld+json">
 {"@context": "https://schema.org", "@type": "SoftwareApplication", "@id": "https://gittan.app/#app", "name": "Gittan", "alternateName": "Git Tree Analyzer & Navigator", "description": "A free, native git client built around the diff.", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows, Linux, Haiku, FreeBSD", "softwareVersion": "2.0", "datePublished": "2026-12-23", "url": "https://gittan.app/", "downloadUrl": "https://github.com/slicke/gittan/releases/latest", "releaseNotes": "https://github.com/slicke/gittan/blob/main/CHANGELOG.md", "license": "https://www.gnu.org/licenses/gpl-3.0.html", "author": {"@type": "Person", "name": "Björn Lindh", "url": "https://github.com/slicke"}, "image": "https://gittan.app/assets/icon-256.png", "screenshot": ["https://gittan.app/assets/shots/unified-light.png", "https://gittan.app/assets/shots/compose-light.png", "https://gittan.app/assets/shots/history-light.png"], "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}
 </script>
@@ -65,12 +66,120 @@
 </header>
 <main id="main">
 <div class="stage"><div class="wrap window">
-    <div class="shot"><picture>
+    <div class="shot gw-scroll">
+<!-- window -->
+    <svg class="gw-sprite" aria-hidden="true"><symbol id="gw-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></symbol><symbol id="gw-home" viewBox="0 0 16 16"><path d="M1.8 7.6 8 2.2l6.2 5.4M3.4 6.4v7.4h9.2V6.4M6.4 13.8V9.6h3.2v4.2"/></symbol><symbol id="gw-tray" viewBox="0 0 16 16"><rect x="1.5" y="3" width="13" height="10" rx="1.5"/><path d="M1.5 6h13M8 11.4V8M6.5 9.3 8 7.8l1.5 1.5"/></symbol><symbol id="gw-graph" viewBox="0 0 16 16"><g fill="currentColor" stroke="none"><circle cx="4" cy="3.4" r="1.9"/><circle cx="4" cy="12.6" r="1.9"/><circle cx="12" cy="5" r="1.9"/></g><path d="M4 5v6M12 6.6c0 3.2-4.2 2.4-7.4 5"/></symbol><symbol id="gw-repo" viewBox="0 0 16 16"><rect x="2.5" y="2" width="11" height="12" rx="1.5"/><path d="M5.6 2v12M8 5.5h3.2M8 8h3.2"/></symbol><symbol id="gw-commands" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M4.4 6l2 2-2 2M8 10.4h3"/></symbol><symbol id="gw-file" viewBox="0 0 16 16"><path d="M3.8 1.5h5.6L12.8 5v9.5h-9zM9.4 1.5V5h3.4"/></symbol><symbol id="gw-cube" viewBox="0 0 16 16"><path d="M8 1.5 14 4.8v6.4L8 14.5 2 11.2V4.8zM2 4.8 8 8l6-3.2M8 8v6.5"/></symbol><symbol id="gw-right" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></symbol><symbol id="gw-left" viewBox="0 0 16 16"><path d="M10 3.5 5.5 8 10 12.5"/></symbol><symbol id="gw-down" viewBox="0 0 16 16"><path d="M3.5 6 8 10.5 12.5 6"/></symbol><symbol id="gw-person" viewBox="0 0 16 16"><g fill="currentColor" stroke="none"><circle cx="8" cy="4.8" r="3"/><path d="M2.2 14.2c0-3.3 2.5-5 5.8-5s5.8 1.7 5.8 5z"/></g></symbol><symbol id="gw-globe" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c-2.4 2-2.4 10 0 12M8 2c2.4 2 2.4 10 0 12"/></symbol><symbol id="gw-refresh" viewBox="0 0 16 16"><path d="M12.6 6.6A4.9 4.9 0 0 0 4 5.4M3.4 9.4a4.9 4.9 0 0 0 8.6 1.2M12.7 3.4v3.2H9.5M3.3 12.6V9.4h3.2"/></symbol><symbol id="gw-up" viewBox="0 0 16 16"><path d="M8 13V3.4M4 7.2l4-4 4 4"/></symbol><symbol id="gw-pull" viewBox="0 0 16 16"><path d="M8 3v9.6M4 8.8l4 4 4-4"/></symbol><symbol id="gw-zoom" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14M5 7h4M7 5v4"/></symbol><symbol id="gw-panel" viewBox="0 0 16 16"><rect x="1.5" y="3" width="13" height="10" rx="2"/><rect x="3.4" y="8.4" width="9.2" height="2.8" rx=".8" fill="currentColor" stroke="none"/></symbol><symbol id="gw-branch" viewBox="0 0 16 16"><circle cx="5" cy="3.8" r="1.6"/><circle cx="5" cy="12.2" r="1.6"/><circle cx="11" cy="3.8" r="1.6"/><path d="M5 5.4v5.2M11 5.4c0 3.2-6 2-6 5"/></symbol><symbol id="gw-check" viewBox="0 0 16 16"><path d="M4 8.3 6.9 11 12 5" stroke-width="1.9"/></symbol><symbol id="gw-dash" viewBox="0 0 16 16"><path d="M4.4 8h7.2" stroke-width="1.9"/></symbol><symbol id="gw-open" viewBox="0 0 16 16"><path d="M3 5.5h10L8 12z" fill="currentColor" stroke="none"/></symbol><symbol id="gw-folder" viewBox="0 0 16 16"><path d="M1.5 4.2a1 1 0 0 1 1-1h3.3L7.3 4.7h6.2a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z" fill="currentColor" stroke="none"/></symbol><symbol id="gw-ai" viewBox="0 0 16 16"><path d="M8 1.5c.6 3.6 2.9 5.9 6.5 6.5-3.6.6-5.9 2.9-6.5 6.5-.6-3.6-2.9-5.9-6.5-6.5 3.6-.6 5.9-2.9 6.5-6.5z" fill="currentColor" stroke="none"/></symbol></svg>
+    <div class="gw" id="gw" data-mode="diff"><div class="gw-in">
+      <div class="gw-title" aria-hidden="true">
+        <i class="tl"></i><i class="tl"></i><i class="tl"></i>
+        <svg style="--s:18" aria-hidden="true"><use href="#gw-left"/></svg><svg style="--s:18" aria-hidden="true"><use href="#gw-right"/></svg>
+        <span class="tab">trailhead <b>×</b></span><span class="plus">+</span>
+        <span class="hint">⌘P for all actions</span><span class="forge"><svg style="--s:20" aria-hidden="true"><use href="#gw-globe"/></svg></span>
+      </div>
+      <div class="gw-side" aria-hidden="true">
+        <div class="filter"><svg style="--s:14" aria-hidden="true"><use href="#gw-search"/></svg>Filter files</div>
+        <div class="home"><svg style="--s:22" aria-hidden="true"><use href="#gw-home"/></svg>Home<svg style="--s:18" aria-hidden="true"><use href="#gw-tray"/></svg></div>
+        <ul class="views"><li><svg style="--s:15" aria-hidden="true"><use href="#gw-graph"/></svg>Graph</li><li><svg style="--s:15" aria-hidden="true"><use href="#gw-repo"/></svg>Repository</li><li><svg style="--s:15" aria-hidden="true"><use href="#gw-commands"/></svg>Commands</li><li><svg style="--s:15" aria-hidden="true"><use href="#gw-file"/></svg>Files</li><li><svg style="--s:15" aria-hidden="true"><use href="#gw-cube"/></svg>Project</li></ul>
+        <div class="cap"><svg style="--s:13" aria-hidden="true"><use href="#gw-file"/></svg>Changes</div>
+        <ul class="tree">
+          <li style="--d:0"><span class="fold"><svg style="--s:10" aria-hidden="true"><use href="#gw-open"/></svg></span><span class="box some"><svg style="--s:12" aria-hidden="true"><use href="#gw-dash"/></svg></span><span class="kind dir"><svg style="--s:15" aria-hidden="true"><use href="#gw-folder"/></svg><i></i></span><span class="name">src</span></li>
+          <li style="--d:1"><span class="fold"><svg style="--s:10" aria-hidden="true"><use href="#gw-open"/></svg></span><span class="box on"><svg style="--s:12" aria-hidden="true"><use href="#gw-check"/></svg></span><span class="kind dir"><svg style="--s:15" aria-hidden="true"><use href="#gw-folder"/></svg><i></i></span><span class="name">utils</span></li>
+          <li style="--d:2"><span class="fold"></span><span class="box on"><svg style="--s:12" aria-hidden="true"><use href="#gw-check"/></svg></span><span class="kind mod"></span><span class="name">distance.test.ts</span><span class="stat"><i>+4</i></span></li>
+          <li style="--d:2"><span class="fold"></span><span class="box on"><svg style="--s:12" aria-hidden="true"><use href="#gw-check"/></svg></span><span class="kind mod"></span><span class="name">distance.ts</span><span class="stat"><i>+3</i> <u>−2</u></span></li>
+          <li style="--d:1" class="cur"><span class="fold"></span><span class="box on"><svg style="--s:12" aria-hidden="true"><use href="#gw-check"/></svg></span><span class="kind mod"></span><span class="name">components/TrailCard.vue</span></li>
+          <li style="--d:1"><span class="fold"></span><span class="box off"></span><span class="kind new"></span><span class="name">composables/useForecast.ts</span></li>
+          <li style="--d:1"><span class="fold"></span><span class="box on"><svg style="--s:12" aria-hidden="true"><use href="#gw-check"/></svg></span><span class="kind mod"></span><span class="name">stores/trails.ts</span><span class="stat"><i>+6</i></span></li>
+          <li style="--d:0"><span class="fold"></span><span class="box on"><svg style="--s:12" aria-hidden="true"><use href="#gw-check"/></svg></span><span class="kind mod"></span><span class="name">README.md</span><span class="stat"><i>+3</i> <u>−1</u></span></li>
+        </ul>
+        <div class="commit">
+          <p class="sec"><svg style="--s:13" aria-hidden="true"><use href="#gw-right"/></svg><b>Config</b><span>2</span></p>
+          <p class="sec"><svg style="--s:13" aria-hidden="true"><use href="#gw-down"/></svg><b>Commit</b><span class="box some"><svg style="--s:12" aria-hidden="true"><use href="#gw-dash"/></svg></span><span>5 of 6</span><span class="end"><svg style="--s:15" aria-hidden="true"><use href="#gw-person"/></svg><b class="ai"><svg style="--s:12" aria-hidden="true"><use href="#gw-ai"/></svg>AI</b></span></p>
+          <div class="msg">Message (⌘↩ to commit)</div>
+          <p class="amend"><span class="box none"></span><span>Amend</span><span class="end">More<svg style="--s:9" aria-hidden="true"><use href="#gw-down"/></svg></span></p>
+          <p class="btns"><span>Commit 5 Files</span><span>Compose</span></p>
+        </div>
+      </div>
+      <div class="gw-head">
+        <span class="kind mod"></span>
+        <span class="path">src/components/<b>TrailCard.vue</b> › script</span>
+        <span class="count"><i>+13</i> <u>−1</u></span><span class="lang">Vue</span>
+        <span class="pill step" aria-hidden="true">View<svg style="--s:9" aria-hidden="true"><use href="#gw-down"/></svg></span>
+        <span class="pill step" aria-hidden="true"><i class="up"></i>1 / 6<i class="dn"></i></span>
+        <button class="pill close" type="button" data-gw="back">Close the history</button>
+      </div>
+      <div class="gw-code" role="group" aria-label="TrailCard.vue with its changes. Choose a line, or select several, to see their earlier versions under them.">
+        <ol class="keys" aria-label="The commits behind the chosen lines">
+          <li class="key" data-c="w"><span class="no"></span><span class="who">M</span><code>Not committed</code></li>
+          <li class="key" data-c="c4"><span class="no"></span><span class="who">I</span><code>6ff9407  2026-10-13 09:55  Inés Moreau  Write the walking time in hours and minutes</code></li>
+          <li class="key" data-c="c3"><span class="no"></span><span class="who">S</span><code>a92a5b3  2026-09-24 15:32  Sam Okafor  Show the walking time on the card</code></li>
+          <li class="key" data-c="c2"><span class="no"></span><span class="who">I</span><code>b1c31f6  2026-09-11 16:20  Inés Moreau  Show the climb beside the length</code></li>
+          <li class="key" data-c="c1"><span class="no"></span><span class="who">I</span><code>ddfa10b  2026-09-02 09:41  Inés Moreau  Show a card for each trail</code></li>
+          <li class="gap"></li>
+        </ol>
+        <ol class="lines">
+          <li class="ln" data-n="1" data-c="c1"><span class="no">1</span><span class="who">I</span><code><span class="b">&lt;</span><span class="tag">script</span> setup <span class="attr">lang</span>=<span class="val">"ts"</span><span class="b">&gt;</span></code></li>
+          <li class="ln" data-n="2" data-c="c1"><span class="no">2</span><span class="who">I</span><code><span class="kw">import</span> { computed } <span class="kw">from</span> <span class="str">'vue'</span></code></li>
+          <li class="ln" data-n="3" data-c="c1"><span class="no">3</span><span class="who">I</span><code><span class="kw">import</span> <span class="kw">type</span> { Trail } <span class="kw">from</span> <span class="str">'../types'</span></code></li>
+          <li class="ln add" data-n="4" data-c="w"><span class="no">4</span><span class="who">M</span><code><span class="kw">import</span> { useTrails } <span class="kw">from</span> <span class="str">'../stores/trails'</span></code></li>
+          <li class="ln" data-n="5" data-c="c4"><span class="no">5</span><span class="who">I</span><code><span class="kw">import</span> { <mark>formatDuration, </mark>pathLength, walkingHours } <span class="kw">from</span> <span class="str">'../utils/distance'</span></code></li>
+          <li class="old" data-n="5" data-c="c3"><span class="no"></span><span class="who">S</span><code><span class="kw">import</span> { pathLength<mark>, walkingHours </mark>} <span class="kw">from</span> <span class="str">'../utils/distance'</span></code></li>
+          <li class="old" data-n="5" data-c="c1"><span class="no"></span><span class="who">I</span><code><span class="kw">import</span> { pathLength } <span class="kw">from</span> <span class="str">'../utils/distance'</span></code></li>
+          <li class="ln add" data-n="6" data-c="w"><span class="no">6</span><span class="who">M</span><code><span class="kw">import</span> { useForecast } <span class="kw">from</span> <span class="str">'../composables/useForecast'</span></code></li>
+          <li class="ln" data-n="7" data-c="c1"><span class="no">7</span><span class="who">I</span><code></code></li>
+          <li class="ln" data-n="8" data-c="c1"><span class="no">8</span><span class="who">I</span><code><span class="kw">const</span> props = defineProps&lt;{ trail: Trail }&gt;()</code></li>
+          <li class="ln add" data-n="9" data-c="w"><span class="no">9</span><span class="who">M</span><code><span class="kw">const</span> store = useTrails()</code></li>
+          <li class="ln add" data-n="10" data-c="w"><span class="no">10</span><span class="who">M</span><code><span class="kw">const</span> favourite = computed(() =&gt; store.favourites.has(props.trail.id))</code></li>
+          <li class="ln" data-n="11" data-c="c1"><span class="no">11</span><span class="who">I</span><code></code></li>
+          <li class="ln" data-n="12" data-c="c2"><span class="no">12</span><span class="who">I</span><code><span class="kw">const</span> km = computed(() =&gt; pathLength(props.trail.path)<mark>.toFixed(<span class="num">1</span>)</mark>)</code></li>
+          <li class="old" data-n="12" data-c="c1"><span class="no"></span><span class="who">I</span><code><span class="kw">const</span> km = computed(() =&gt; pathLength(props.trail.path))</code></li>
+          <li class="ln" data-n="13" data-c="c2"><span class="no">13</span><span class="who">I</span><code><span class="kw">const</span> climb = computed(() =&gt; props.trail.climb)</code></li>
+          <li class="ln" data-n="14" data-c="c4"><span class="no">14</span><span class="who">I</span><code><span class="kw">const</span> duration = computed(() =&gt; <mark>formatDuration(</mark>walkingHours(+km.value, climb.value)))</code></li>
+          <li class="old" data-n="14" data-c="c3"><span class="no"></span><span class="who">S</span><code><span class="kw">const</span> duration = computed(() =&gt; walkingHours(+km.value, climb.value)<mark>.toFixed(<span class="num">1</span>) + <span class="str">' h'</span></mark>)</code></li>
+          <li class="ln add" data-n="15" data-c="w"><span class="no">15</span><span class="who">M</span><code></code></li>
+          <li class="ln add" data-n="16" data-c="w"><span class="no">16</span><span class="who">M</span><code><span class="kw">const</span> start = computed(() =&gt; props.trail.path[<span class="num">0</span>])</code></li>
+          <li class="ln add" data-n="17" data-c="w"><span class="no">17</span><span class="who">M</span><code><span class="kw">const</span> { forecast, loading } = useForecast(start)</code></li>
+          <li class="ln" data-n="18" data-c="c1"><span class="no">18</span><span class="who">I</span><code><span class="b">&lt;/</span><span class="tag">script</span><span class="b">&gt;</span></code></li>
+          <li class="ln" data-n="19" data-c="c1"><span class="no">19</span><span class="who">I</span><code></code></li>
+          <li class="ln" data-n="20" data-c="c1"><span class="no">20</span><span class="who">I</span><code><span class="b">&lt;</span><span class="tag">template</span><span class="b">&gt;</span></code></li>
+          <li class="ln" data-n="21" data-c="c1"><span class="no">21</span><span class="who">I</span><code>  <span class="b">&lt;</span><span class="tag">article</span> <span class="attr">class</span>=<span class="val">"card"</span><span class="b">&gt;</span></code></li>
+          <li class="ln" data-n="22" data-c="c1"><span class="no">22</span><span class="who">I</span><code>    <span class="b">&lt;</span><span class="tag">h3</span><span class="b">&gt;</span>{{ trail.name }}<span class="b">&lt;/</span><span class="tag">h3</span><span class="b">&gt;</span></code></li>
+          <li class="ln add" data-n="23" data-c="w"><span class="no">23</span><span class="who">M</span><code>    <span class="b">&lt;</span><span class="tag">button</span> <span class="attr">:aria-pressed</span>=<span class="val">"favourite"</span> <span class="attr">@click</span>=<span class="val">"store.toggleFavourite(trail.id)"</span><span class="b">&gt;</span></code></li>
+          <li class="ln add" data-n="24" data-c="w"><span class="no">24</span><span class="who">M</span><code>      {{ favourite ? '★  Saved' : '☆  Save' }}</code></li>
+          <li class="ln add" data-n="25" data-c="w"><span class="no">25</span><span class="who">M</span><code>    <span class="b">&lt;/</span><span class="tag">button</span><span class="b">&gt;</span></code></li>
+          <li class="ln" data-n="26" data-c="c1"><span class="no">26</span><span class="who">I</span><code>    <span class="b">&lt;</span><span class="tag">p</span> <span class="attr">class</span>=<span class="val">"region"</span><span class="b">&gt;</span>{{ trail.region }}<span class="b">&lt;/</span><span class="tag">p</span><span class="b">&gt;</span></code></li>
+          <li class="del" data-n="27"><span class="no"></span><span class="who"></span><code>    <span class="b">&lt;</span><span class="tag">p</span> <span class="attr">class</span>=<span class="val">"stats"</span><span class="b">&gt;</span>{{ km }} km · {{ climb }} m <mark>climb </mark>· {{ duration }}<span class="b">&lt;/</span><span class="tag">p</span><span class="b">&gt;</span></code></li>
+          <li class="ln add" data-n="27" data-c="w"><span class="no">27</span><span class="who">M</span><code>    <span class="b">&lt;</span><span class="tag">p</span> <span class="attr">class</span>=<span class="val">"stats"</span><span class="b">&gt;</span>{{ km }} km · <mark>↑ </mark>{{ climb }} m · {{ duration }}<span class="b">&lt;/</span><span class="tag">p</span><span class="b">&gt;</span></code></li>
+          <li class="old" data-n="27" data-c="c3"><span class="no"></span><span class="who">S</span><code>    <span class="b">&lt;</span><span class="tag">p</span> <span class="attr">class</span>=<span class="val">"stats"</span><span class="b">&gt;</span>{{ km }} km · {{ climb }} m climb<mark> · {{ duration }}</mark><span class="b">&lt;/</span><span class="tag">p</span><span class="b">&gt;</span></code></li>
+          <li class="old" data-n="27" data-c="c2"><span class="no"></span><span class="who">I</span><code>    <span class="b">&lt;</span><span class="tag">p</span> <span class="attr">class</span>=<span class="val">"stats"</span><span class="b">&gt;</span>{{ km }} km<mark> · {{ climb }} m climb</mark><span class="b">&lt;/</span><span class="tag">p</span><span class="b">&gt;</span></code></li>
+          <li class="old" data-n="27" data-c="c1"><span class="no"></span><span class="who">I</span><code>    <span class="b">&lt;</span><span class="tag">p</span> <span class="attr">class</span>=<span class="val">"stats"</span><span class="b">&gt;</span>{{ km }} km<span class="b">&lt;/</span><span class="tag">p</span><span class="b">&gt;</span></code></li>
+          <li class="ln add" data-n="28" data-c="w"><span class="no">28</span><span class="who">M</span><code>    <span class="b">&lt;</span><span class="tag">p</span> <span class="attr">v-if</span>=<span class="val">"forecast"</span> <span class="attr">class</span>=<span class="val">"weather"</span><span class="b">&gt;</span>{{ forecast.temp }} °C, {{ forecast.summary }}<span class="b">&lt;/</span><span class="tag">p</span><span class="b">&gt;</span></code></li>
+          <li class="ln add" data-n="29" data-c="w"><span class="no">29</span><span class="who">M</span><code>    <span class="b">&lt;</span><span class="tag">p</span> <span class="attr">v-else-if</span>=<span class="val">"loading"</span> <span class="attr">class</span>=<span class="val">"weather"</span><span class="b">&gt;</span>Checking the weather…<span class="b">&lt;/</span><span class="tag">p</span><span class="b">&gt;</span></code></li>
+          <li class="ln" data-n="30" data-c="c1"><span class="no">30</span><span class="who">I</span><code>  <span class="b">&lt;/</span><span class="tag">article</span><span class="b">&gt;</span></code></li>
+          <li class="ln" data-n="31" data-c="c1"><span class="no">31</span><span class="who">I</span><code><span class="b">&lt;/</span><span class="tag">template</span><span class="b">&gt;</span></code></li>
+          <li class="ln" data-n="32" data-c="c1"><span class="no">32</span><span class="who">I</span><code></code></li>
+          <li class="fold"><span><svg style="--s:9" aria-hidden="true"><use href="#gw-open"/></svg>10 unchanged lines <b>Show</b></span></li>
+        </ol>
+        <div class="map" aria-hidden="true"><i style="--w:24;--x:0"></i><i style="--w:30;--x:0"></i><i style="--w:37;--x:0"></i><i class="a" style="--w:44;--x:0"></i><i style="--w:76;--x:0"></i><i class="a" style="--w:56;--x:0"></i><i style="--w:0;--x:0"></i><i style="--w:45;--x:0"></i><i class="a" style="--w:25;--x:0"></i><i class="a" style="--w:70;--x:0"></i><i style="--w:0;--x:0"></i><i style="--w:66;--x:0"></i><i style="--w:47;--x:0"></i><i style="--w:85;--x:0"></i><i class="a" style="--w:0;--x:0"></i><i class="a" style="--w:49;--x:0"></i><i class="a" style="--w:48;--x:0"></i><i style="--w:9;--x:0"></i><i style="--w:0;--x:0"></i><i style="--w:10;--x:0"></i><i style="--w:22;--x:2"></i><i style="--w:25;--x:4"></i><i class="a" style="--w:75;--x:4"></i><i class="a" style="--w:40;--x:6"></i><i class="a" style="--w:9;--x:4"></i><i style="--w:40;--x:4"></i><i class="d" style="--w:71;--x:4"></i><i class="a" style="--w:67;--x:4"></i><i class="a" style="--w:85;--x:4"></i><i class="a" style="--w:64;--x:4"></i><i style="--w:10;--x:2"></i><i style="--w:11;--x:0"></i><i style="--w:0;--x:0"></i></div>
+        <span class="gw-tip" aria-hidden="true">Click a line to see how it got there</span>
+      </div>
+      <div class="gw-status" aria-hidden="true">
+        <span class="me">T</span><span class="repo"><b>trailhead</b><span>└<svg style="--s:11" aria-hidden="true"><use href="#gw-branch"/></svg>main<svg style="--s:8" aria-hidden="true"><use href="#gw-down"/></svg></span></span>
+        <span class="sync"><span><span class="round"><svg style="--s:15" aria-hidden="true"><use href="#gw-refresh"/></svg></span><b><svg style="--s:14" aria-hidden="true"><use href="#gw-up"/></svg>Push 2</b><span class="round"><svg style="--s:15" aria-hidden="true"><use href="#gw-pull"/></svg></span></span><span>2 ahead of origin/main<svg style="--s:8" aria-hidden="true"><use href="#gw-down"/></svg></span></span>
+        <span class="at"><span><svg style="--s:13" aria-hidden="true"><use href="#gw-file"/></svg>6</span><span class="rule">Ln 4, Col 1</span><span><svg style="--s:14" aria-hidden="true"><use href="#gw-zoom"/></svg>100 %</span><span><svg style="--s:8" aria-hidden="true"><use href="#gw-down"/></svg><svg style="--s:16" aria-hidden="true"><use href="#gw-panel"/></svg></span></span>
+      </div>
+    </div></div>
+    <!-- /window -->
+    <picture class="gw-shot">
       <source srcset="assets/shots/unified-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)" data-dark>
       <source srcset="assets/shots/unified-dark.png" media="(prefers-color-scheme: dark)" data-dark>
       <source srcset="assets/shots/unified-light.avif" type="image/avif">
-      <img src="assets/shots/unified-light.png" width="1280" height="800" fetchpriority="high" alt="Gittan with the changes to a Vue component: the changed files in the sidebar over the Commit section, the added lines in green in the diff, and the status bar with the repository, its branch and a Push button">
+      <img src="assets/shots/unified-light.png" width="1280" height="800" loading="lazy" alt="Gittan with the changes to a Vue component: the changed files in the sidebar over the Commit section, the added lines in green in the diff, and the status bar with the repository, its branch and a Push button">
     </picture></div>
+    <div class="try" hidden>
+      <p>This window is drawn in HTML. Click a line of the code, or select a few, and their earlier versions appear under them, one color per commit.</p>
+      <button type="button" data-gw="script">History of the whole script</button>
+      <button type="button" data-gw="back" hidden>Back to the changes</button>
+    </div>
 </div></div>
 
 <section id="new">
@@ -227,5 +336,6 @@
   </div>
 </footer>
 <script src="assets/site.js?v=2.0.2"></script>
+<script src="assets/window.js?v=2.0.2"></script>
 </body>
 </html>
