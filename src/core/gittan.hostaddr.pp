@@ -48,7 +48,8 @@ const
   {$ELSE}
   NetLib = 'c';
   {$ENDIF}
-  AF_INET = 2;
+  { Haiku numbers the families its own way. }
+  AF_INET = {$IFDEF HAIKU}1{$ELSE}2{$ENDIF};
 
 type
   PAddrInfo = ^TAddrInfo;
