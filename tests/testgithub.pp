@@ -11,6 +11,7 @@ interface
 
 uses
   Classes, SysUtils, DateUtils, fpcunit, testregistry, gittan.forge, gittan.github,
+  gittan.checklogs,
   testgit, testhelpers;
 
 type
@@ -32,10 +33,17 @@ type
     procedure TestIssueNumber;
     procedure TestWebArgs;
     procedure TestPullActionArgs;
+    procedure TestNewPullArgs;
+    procedure TestPullOfOutput;
+    procedure TestNewPullText;
     procedure TestPullActionFits;
     procedure TestNewPullUrl;
     procedure TestFileOfUrl;
     procedure TestForge;
+    procedure TestFailedChecks;
+    procedure TestReviewed;
+    procedure TestReviewedBy;
+    procedure TestCheckJobs;
   end;
 
 implementation
@@ -495,6 +503,66 @@ begin
   AssertFalse(PullActionIsReview(plReady));
 end;
 
+procedure TGitHubTest.TestNewPullArgs;
+var
+  New: TGittanNewPull;
+begin
+  New := Default(TGittanNewPull);
+  New.RepoUrl := 'https://github.com/o/r';
+  New.BaseBranch := 'main';
+  New.HeadRepo := 'O/r';
+  New.HeadBranch := 'feature/x';
+  New.Title := '--web';
+  New.Body := 'Not an argument';
+  AssertEquals('pr|create|--repo=github.com/o/r|--base=main|--head=feature/x|--title=--web|' +
+    '--body-file=-', string.Join('|', GitHubNewPullArgs(New)));
+  New.HeadRepo := '';
+  New.IsDraft := True;
+  AssertEquals('pr|create|--repo=github.com/o/r|--base=main|--head=feature/x|--title=--web|' +
+    '--body-file=-|--draft', string.Join('|', GitHubNewPullArgs(New)));
+  New.HeadRepo := 'maja/r';
+  AssertEquals('a fork', '--head=maja:feature/x', GitHubNewPullArgs(New)[4]);
+  AssertTrue(IsForkPull(New));
+  AssertEquals('an organization''s fork', 'api|--hostname|github.com|--method|POST|' +
+    'repos/o/r/pulls|-f|title=--web|-f|base=main|-f|head=maja:feature/x|-F|body=@-|' +
+    '--jq|.html_url|-F|draft=true', string.Join('|', GitHubOrgPullArgs(New)));
+  New.HeadRepo := 'o/r-fork';
+  New.IsDraft := False;
+  AssertEquals('both in one organization', 'api|--hostname|github.com|--method|POST|' +
+    'repos/o/r/pulls|-f|title=--web|-f|base=main|-f|head=o:feature/x|-F|body=@-|' +
+    '--jq|.html_url|-f|head_repo=r-fork', string.Join('|', GitHubOrgPullArgs(New)));
+  New.HeadRepo := 'O/r';
+  AssertFalse(IsForkPull(New));
+  AssertTrue(TGittanGitHubForge.CanOpenPulls);
+end;
+
+procedure TGitHubTest.TestPullOfOutput;
+var
+  Number: integer;
+  Url: string;
+begin
+  AssertTrue(GitHubPullOfOutput('https://github.com/o/r/pull/12'#10, Number, Url));
+  AssertEquals(12, Number);
+  AssertEquals('https://github.com/o/r/pull/12', Url);
+  AssertTrue(GitHubPullOfOutput('Creating pull request'#13#10'https://ghe.example.org/o/r/pull/7'#13#10,
+    Number, Url));
+  AssertEquals(7, Number);
+  AssertFalse(GitHubPullOfOutput('', Number, Url));
+  AssertFalse(GitHubPullOfOutput('https://github.com/o/r/pull/new', Number, Url));
+  AssertEquals(0, Number);
+  AssertEquals('', Url);
+end;
+
+procedure TGitHubTest.TestNewPullText;
+begin
+  AssertEquals('Dark mode', PullTitleOfBranch('feature/dark-mode'));
+  AssertEquals('Fix it', PullTitleOfBranch('fix_it'));
+  AssertEquals('', PullTitleOfBranch(''));
+  AssertEquals('Why', PullBodyOf('Why'#10, ''));
+  AssertEquals('## What', PullBodyOf('', '## What'#10));
+  AssertEquals('Why'#10#10'## What', PullBodyOf('Why', '## What'));
+end;
+
 procedure TGitHubTest.TestPullActionFits;
 var
   Pull: TGittanPullRequest;
@@ -573,6 +641,13 @@ begin
   { What an address cannot hold is escaped, UTF-8 by its bytes. }
   AssertEquals('https://github.com/o/r/compare/a%23b%2Bc%C3%B6?expand=1',
     GitHubNewPullUrl('https://github.com/o/r', 'a#b+c' + #$C3#$B6, ''));
+  { What was written in the dialog goes along, as far as it fits. }
+  AssertEquals('https://github.com/o/r/compare/rel/2...me:fix?expand=1&title=A%20%26%20b' +
+    '&body=x%0Ay%2Fz', GitHubNewPullUrl('https://github.com/o/r', 'fix', 'me/r', 'rel/2',
+    'A & b', 'x'#10'y/z'));
+  AssertEquals('https://github.com/o/r/compare/main...fix?expand=1&title=T',
+    GitHubNewPullUrl('https://github.com/o/r', 'fix', '', 'main', 'T',
+    StringOfChar('a', 9000)));
 end;
 
 procedure TGitHubTest.TestForge;
@@ -590,6 +665,202 @@ begin
   finally
     Forge.Free;
   end;
+end;
+
+procedure TGitHubTest.TestFailedChecks;
+var
+  Logs: TGittanCheckLogs;
+  RunId, Job, Head, Before: string;
+  Pull: TGittanPullRequest;
+
+  function PullOf(const AJob, ADone: string): string;
+  begin
+    Result := '{"number":1,"statusCheckRollup":[{"__typename":"CheckRun","name":"Build",' +
+      '"status":"COMPLETED","conclusion":"FAILURE","completedAt":"' + ADone +
+      '","detailsUrl":"https://github.com/o/r/actions/runs/1/job/' + AJob + '"}]}';
+  end;
+
+begin
+  AssertTrue(ParseFailedChecks('{"statusCheckRollup":[' +
+    '{"__typename":"CheckRun","name":"Lint","status":"COMPLETED","conclusion":"SUCCESS",' +
+    '"detailsUrl":"https://github.com/o/r/actions/runs/1/job/2"},' +
+    '{"__typename":"CheckRun","name":"Build","status":"COMPLETED","conclusion":"FAILURE",' +
+    '"detailsUrl":"https://github.com/o/r/actions/runs/1/job/3"},' +
+    '{"__typename":"CheckRun","name":"Slow","status":"IN_PROGRESS","conclusion":""},' +
+    '{"__typename":"StatusContext","context":"ci/other","state":"ERROR",' +
+    '"targetUrl":"https://ci.example.org/9"}]}', 'github.com/o/r', Logs, Head));
+  AssertEquals(2, Length(Logs));
+  AssertEquals('Build', Logs[0].Name);
+  AssertEquals('1', Logs[0].Run);
+  AssertEquals('3', Logs[0].Job);
+  AssertEquals('ci/other', Logs[1].Name);
+  AssertEquals('https://ci.example.org/9', Logs[1].Url);
+  AssertEquals('', Logs[1].Run);
+  AssertEquals('', Head);
+  AssertTrue(ParseFailedChecks('{"headRefOid":"abc","statusCheckRollup":[]}', 'o/r', Logs, Head));
+  AssertEquals('abc', Head);
+  AssertEquals(0, Length(Logs));
+  AssertFalse(ParseFailedChecks('{"statusCheckRollup":null}', 'o/r', Logs, Head));
+  AssertFalse(ParseFailedChecks('gh: no', 'o/r', Logs, Head));
+  AssertTrue(GitHubJobOfUrl('https://ghe.example.org/o/r/actions/runs/12/job/34?pr=5',
+    'ghe.example.org/O/r', RunId, Job));
+  AssertEquals('12', RunId);
+  AssertEquals('34', Job);
+  AssertFalse(GitHubJobOfUrl('https://github.com/o/r/actions/runs/12', 'o/r', RunId, Job));
+  AssertEquals('', RunId);
+  AssertFalse('another service', GitHubJobOfUrl('https://ci.example.org/o/r/actions/runs/12/job/34',
+    'github.com/o/r', RunId, Job));
+  AssertFalse('another repository', GitHubJobOfUrl('https://github.com/o/other/actions/runs/12/job/34',
+    'github.com/o/r', RunId, Job));
+  AssertFalse('further down', GitHubJobOfUrl('https://github.com/x/o/r/actions/runs/12/job/34',
+    'github.com/o/r', RunId, Job));
+  { A check that ran again and failed again is another failure. }
+  AssertTrue(ParsePullRequest(PullOf('3', '2026-12-25T01:00:00Z'), Pull));
+  Before := Pull.FailedRuns;
+  AssertTrue(Before <> '');
+  AssertTrue(ParsePullRequest(PullOf('3', '2026-12-25T01:00:00Z'), Pull));
+  AssertEquals('the same', Before, Pull.FailedRuns);
+  AssertTrue(ParsePullRequest(PullOf('4', '2026-12-25T01:09:00Z'), Pull));
+  AssertTrue('another attempt', Before <> Pull.FailedRuns);
+end;
+
+procedure TGitHubTest.TestReviewed;
+var
+  Page: TGittanReviewedPage;
+  Many, After: string;
+  Starts: boolean;
+
+  function Answer(const AReviews: string): string;
+  begin
+    Result := '{"data":{"viewer":{"login":"me"},"repository":{"pullRequest":{' +
+      '"headRefOid":"ccc","reviews":{"nodes":[' + AReviews + ']}}}}}';
+  end;
+
+  function Review(const ALogin, AState, ABody, AOid, AReplyTo: string): string;
+  begin
+    Result := '{"state":"' + AState + '","body":"' + ABody + '","author":{"login":"' +
+      ALogin + '"},"commit":{"oid":"' + AOid + '"},"comments":{"nodes":[{"replyTo":' +
+      AReplyTo + '}]}}';
+  end;
+
+begin
+  AssertTrue(ParseReviewed(Answer(Review('me', 'APPROVED', '', 'aaa', 'null') + ',' +
+    Review('Me', 'COMMENTED', '', 'bbb', 'null') + ',' +
+    { A reply in a thread, a review not sent and another's. }
+    Review('me', 'COMMENTED', '', 'ccc', '{"id":"X"}') + ',' +
+    Review('me', 'PENDING', 'soon', 'ccc', 'null') + ',' +
+    Review('other', 'APPROVED', '', 'ccc', 'null')), [], Page));
+  AssertEquals('bbb', Page.Reviewed);
+  AssertEquals('ccc', Page.Head);
+  AssertTrue(ParseReviewed(Answer(''), [], Page));
+  AssertEquals('', Page.Reviewed);
+  AssertFalse(ParseReviewed('{"data":{"viewer":{"login":"me"},"repository":null}}',
+    [], Page));
+  AssertFalse(ParseReviewed('no', [], Page));
+  AssertTrue(ParseReviewed('{"data":{"viewer":{"login":"me"},"repository":{"pullRequest":{' +
+    '"headRefOid":"ccc","timelineItems":{"nodes":[{"createdAt":"2026-12-25T02:00:00Z"}]},' +
+    '"reviews":{"nodes":[{"state":"APPROVED","submittedAt":"2026-12-25T01:45:00Z","body":"",' +
+    '"author":{"login":"me"},"commit":{"oid":"aaa"}}]}}}}}', [], Page));
+  AssertEquals('2026-12-25T01:45:00Z', Page.ReviewedAt);
+  AssertEquals('2026-12-25T02:00:00Z', Page.BaseMovedAt);
+
+  { Begun first, sent last. }
+  AssertTrue(ParseReviewed(Answer('{"state":"APPROVED","submittedAt":"2026-12-25T03:00:00Z",' +
+    '"body":"","author":{"login":"me"},"commit":{"oid":"bbb"}},' +
+    '{"state":"APPROVED","submittedAt":"2026-12-25T01:00:00Z","body":"",' +
+    '"author":{"login":"me"},"commit":{"oid":"aaa"}}'), [], Page));
+  AssertEquals('bbb', Page.Reviewed);
+
+  { A page before this one, and a review of more replies than it has. }
+  Many := '{"data":{"viewer":{"login":"me"},"repository":{"pullRequest":{' +
+    '"headRefOid":"ccc","reviews":{"pageInfo":{"hasPreviousPage":true,"startCursor":"P1"},' +
+    '"nodes":[' + Review('me', 'APPROVED', '', 'aaa', 'null') + ',{"id":"R9",' +
+    '"state":"COMMENTED","body":"","author":{"login":"me"},"commit":{"oid":"bbb"},' +
+    '"comments":{"pageInfo":{"hasNextPage":true,"endCursor":"C20"},' +
+    '"nodes":[{"replyTo":{"id":"X"}}]}}]}}}}}';
+  AssertTrue(ParseReviewed(Many, [], Page));
+  AssertEquals('P1', Page.Before);
+  AssertEquals('R9', Page.Unsure);
+  AssertEquals('bbb', Page.UnsureOid);
+  AssertEquals('C20', Page.UnsureAfter);
+  AssertTrue(ParseReviewed(Many, ['R9'], Page));
+  AssertEquals('', Page.Unsure);
+  AssertEquals('the one before it', 'aaa', Page.Reviewed);
+  AssertTrue(ParseReviewComments('{"data":{"node":{"comments":{"pageInfo":' +
+    '{"hasNextPage":true,"endCursor":"C120"},"nodes":[{"replyTo":{"id":"X"}}]}}}}',
+    Starts, After));
+  AssertFalse(Starts);
+  AssertEquals('C120', After);
+  AssertTrue(ParseReviewComments('{"data":{"node":{"comments":{"pageInfo":' +
+    '{"hasNextPage":false,"endCursor":"C121"},"nodes":[{"replyTo":null}]}}}}',
+    Starts, After));
+  AssertTrue(Starts);
+  AssertEquals('', After);
+  AssertFalse(ParseReviewComments('{"data":{"node":null}}', Starts, After));
+end;
+
+{ A check's address is its author's word; the ids are GitHub's. }
+procedure TGitHubTest.TestCheckJobs;
+var
+  Logs: TGittanCheckLogs;
+  Jobs: TStringArray;
+  Next: string;
+begin
+  Jobs := nil;
+  AssertTrue(ParseCheckJobs('{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{' +
+    '"pageInfo":{"hasNextPage":true,"endCursor":"C1"},"nodes":[' +
+    '{"databaseId":160705926708,"checkSuite":{"workflowRun":{"databaseId":51977435495}}},' +
+    { Another service's check, and a status. }
+    '{"databaseId":7,"checkSuite":{"workflowRun":null}},{}]}}}}}}', Jobs, Next));
+  AssertEquals('C1', Next);
+  AssertEquals(1, Length(Jobs));
+  AssertEquals('51977435495/160705926708', Jobs[0]);
+  AssertTrue(ParseCheckJobs('{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{' +
+    '"pageInfo":{"hasNextPage":false,"endCursor":"C2"},"nodes":[' +
+    '{"databaseId":3,"checkSuite":{"workflowRun":{"databaseId":1}}}]}}}}}}', Jobs, Next));
+  AssertEquals('', Next);
+  AssertEquals(2, Length(Jobs));
+  AssertFalse(ParseCheckJobs('{"data":{"repository":{"object":null}}}', Jobs, Next));
+  AssertFalse(ParseCheckJobs('no', Jobs, Next));
+  SetLength(Logs, 3);
+  Logs[0].Run := '1';
+  Logs[0].Job := '3';
+  { Another job of the same run, and none. }
+  Logs[1].Run := '1';
+  Logs[1].Job := '4';
+  Logs[1].Url := 'https://github.com/o/r/actions/runs/1/job/4';
+  KeepCheckJobs(Logs, Jobs);
+  AssertEquals('1', Logs[0].Run);
+  AssertEquals('3', Logs[0].Job);
+  AssertEquals('', Logs[1].Run);
+  AssertEquals('', Logs[1].Job);
+  AssertEquals('https://github.com/o/r/actions/runs/1/job/4', Logs[1].Url);
+  AssertEquals('', Logs[2].Run);
+  DropCheckJobs(Logs, 'No answer');
+  AssertEquals('', Logs[0].Run);
+  AssertEquals('', Logs[0].Job);
+  AssertEquals('No answer', Logs[0].Error);
+  AssertEquals('another service''s has none to miss', '', Logs[1].Error);
+end;
+
+procedure TGitHubTest.TestReviewedBy;
+var
+  Pull: TGittanPullRequest;
+begin
+  Pull := Default(TGittanPullRequest);
+  Pull.Author := 'anna';
+  AssertFalse(ReviewedBy(Pull, 'me'));
+  SetLength(Pull.Reviews, 1);
+  Pull.Reviews[0].Login := 'Me';
+  Pull.Reviews[0].Verdict := rvCommented;
+  AssertTrue(ReviewedBy(Pull, 'me'));
+  AssertFalse(ReviewedBy(Pull, ''));
+  AssertFalse(ReviewedBy(Pull, 'bob'));
+  { The list may be cut short; what the forge says of the user is not. }
+  Pull.MyReview := rvApproved;
+  AssertTrue(ReviewedBy(Pull, 'bob'));
+  Pull.Author := 'me';
+  AssertFalse('their own', ReviewedBy(Pull, 'me'));
 end;
 
 procedure TGitHubTest.TestFileOfUrl;

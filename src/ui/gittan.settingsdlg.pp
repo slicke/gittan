@@ -76,6 +76,8 @@ type
     AutoFetchMinutes: integer;
     {** Whether the commit graph fetches its authors' pictures. }
     AuthorPictures: boolean;
+    {** Whether Home shows the README under a clean working tree. }
+    HomeReadme: boolean;
     {** Whether the diff shows blue and orange for red-green color
       blindness (gittan.theme's DiffTones). }
     ColorBlind: boolean;
@@ -205,6 +207,8 @@ resourcestring
   rsAuthorPicturesNote = 'Asks GitHub for the picture of an author with a GitHub noreply ' +
     'address, and Gravatar for any other by a hash of the address. Pictures are kept a week; ' +
     'an author without one keeps their initials.';
+  rsHomeReadme = 'Show the README on Home';
+  rsHomeReadmeNote = 'Under "Working tree clean", while there are no changes to list.';
   rsAutoFetchNote = 'Brings in what is new on the remotes of the open repository, so the ' +
     'counts of what to pull stay current. It shows nothing, and waits for the time to pass ' +
     'since the last fetch, from Gittan or anywhere else.';
@@ -404,7 +408,7 @@ type
     FEditorEdit, FTerminalEdit, FGitEdit, FAgentEdit, FKeyEdit, FModelEdit: TEdit;
     FGitNote, FAgentLabel, FAgentNote, FKeyLabel, FKeyNote, FModelNote: TLabel;
     FAIBox, FSiblingsBox, FAutoFetchBox, FChangesBox, FChecksBox, FPicturesBox,
-      FColorBlindBox: TCheckBox;
+      FReadmeBox, FColorBlindBox: TCheckBox;
     { The Hosting page's switch, and the block of each registered forge
       (FForges, in their order): its tool's field and the note under it. }
     FHostingBox: TCheckBox;
@@ -760,6 +764,13 @@ begin
   FPicturesBox.Caption := rsAuthorPictures;
   Place(FPicturesBox, 16);
   Lbl := AddLabel(rsAuthorPicturesNote, 4);
+  Lbl.Font.Color := clGrayText;
+  Lbl.WordWrap := True;
+
+  FReadmeBox := TCheckBox.Create(Self);
+  FReadmeBox.Caption := rsHomeReadme;
+  Place(FReadmeBox, 16);
+  Lbl := AddLabel(rsHomeReadmeNote, 4);
   Lbl.Font.Color := clGrayText;
   Lbl.WordWrap := True;
 
@@ -2327,6 +2338,7 @@ begin
     F.FAutoFetchEdit.Value := AValues.AutoFetchMinutes;
     F.AutoFetchChange(nil);
     F.FPicturesBox.Checked := AValues.AuthorPictures;
+    F.FReadmeBox.Checked := AValues.HomeReadme;
     F.FColorBlindBox.Checked := AValues.ColorBlind;
     F.ToolChange(F.FGitEdit);
     for i := 0 to High(F.FForges) do
@@ -2376,6 +2388,7 @@ begin
       AValues.AutoFetch := F.FAutoFetchBox.Checked;
       AValues.AutoFetchMinutes := F.FAutoFetchEdit.Value;
       AValues.AuthorPictures := F.FPicturesBox.Checked;
+      AValues.HomeReadme := F.FReadmeBox.Checked;
       AValues.ColorBlind := F.FColorBlindBox.Checked;
       SetLength(AValues.ForgePaths, Length(F.FForges));
       for i := 0 to High(F.FForges) do

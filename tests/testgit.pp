@@ -27,6 +27,7 @@ type
     function FindStat(const AStats: TGittanFileStats; const APath: string): TGittanFileStat;
     function Joined(AList: TStrings): string;
     procedure Collect(const AText: string);
+    function GiveUp: boolean;
   protected
     procedure SetUp; override;
     procedure TearDown; override;
@@ -74,6 +75,11 @@ type
     procedure TestLfsDownload;
     procedure TestLastFetch;
     procedure TestFetchPullRequest;
+    procedure TestPublishedAs;
+    procedure TestPullSince;
+    procedure TestPullSinceRewrittenBase;
+    procedure TestPullSinceMergeDriver;
+    procedure TestFetchReviewed;
     procedure TestDefaultBranchAndMergeBase;
     procedure TestAheadBehind;
     procedure TestCommitIdAndCount;
@@ -305,6 +311,11 @@ begin
       Exit(AStats[i]);
   Fail('not in the stats: ' + APath);
   Result := Default(TGittanFileStat);
+end;
+
+function TGitRepoTest.GiveUp: boolean;
+begin
+  Result := True;
 end;
 
 function TGitRepoTest.Joined(AList: TStrings): string;
@@ -1545,11 +1556,64 @@ begin
   end;
 end;
 
+procedure TGitRepoTest.TestPublishedAs;
+var
+  Remote, Name: string;
+begin
+  MakeHistory;
+  Git(['remote', 'add', 'origin', FDir + '-none']);
+  Git(['remote', 'add', 'fork', FDir + '-none2']);
+  Git(['config', 'push.default', 'simple']);
+  Git(['branch', 'topic']);
+  Git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+  AssertTrue(FRepo.Open(FDir));
+  AssertFalse('no upstream', FRepo.PublishedAs('topic', Remote, Name));
+  AssertEquals('', Remote);
+  AssertEquals('topic', Name);
+  Git(['config', 'remote.pushDefault', 'fork']);
+  AssertFalse('no upstream, but where to push', FRepo.PublishedAs('topic', Remote, Name));
+  AssertEquals('fork', Remote);
+  Git(['config', 'branch.topic.pushRemote', 'origin']);
+  AssertFalse(FRepo.PublishedAs('topic', Remote, Name));
+  AssertEquals('the branch''s own first', 'origin', Remote);
+  Git(['config', '--unset', 'branch.topic.pushRemote']);
+  Git(['config', '--unset', 'remote.pushDefault']);
+  { Made from origin/main: a push goes to a branch of its own. }
+  Git(['branch', '--set-upstream-to=origin/main', 'topic']);
+  AssertFalse('not pushed', FRepo.PublishedAs('topic', Remote, Name));
+  AssertEquals('origin', Remote);
+  AssertEquals('topic', Name);
+  Git(['update-ref', 'refs/remotes/origin/topic', 'HEAD']);
+  AssertTrue(FRepo.PublishedAs('topic', Remote, Name));
+  AssertEquals('origin', Remote);
+  AssertEquals('topic', Name);
+  { To be pushed to a fork, where it is not yet, and then is. }
+  Git(['branch', '--set-upstream-to=origin/topic', 'topic']);
+  Git(['config', 'remote.pushDefault', 'fork']);
+  AssertTrue(FRepo.PublishedAs('topic', Remote, Name));
+  AssertEquals('origin', Remote);
+  Git(['update-ref', 'refs/remotes/fork/topic', 'HEAD']);
+  AssertTrue(FRepo.PublishedAs('topic', Remote, Name));
+  AssertEquals('fork', Remote);
+  { Pushed to its upstream whatever that is called. }
+  Git(['config', '--unset', 'remote.pushDefault']);
+  Git(['config', 'push.default', 'upstream']);
+  Git(['branch', '--set-upstream-to=origin/main', 'topic']);
+  AssertTrue(FRepo.PublishedAs('topic', Remote, Name));
+  AssertEquals('main', Name);
+  { Deleted on the server, and fetched so: still its upstream. }
+  Git(['branch', '--set-upstream-to=origin/topic', 'topic']);
+  Git(['update-ref', '-d', 'refs/remotes/origin/topic']);
+  AssertFalse('gone', FRepo.PublishedAs('topic', Remote, Name));
+  AssertEquals('origin', Remote);
+  AssertEquals('topic', Name);
+end;
+
 { A bare repository stands in for GitHub: it serves the pull request as
   refs/pull/7/head, as GitHub does. }
 procedure TGitRepoTest.TestFetchPullRequest;
 var
-  Remote, Branch, Head, HeadRef, Output: string;
+  Remote, Branch, Head, HeadRef, BaseRef, Output: string;
   Code: integer;
 begin
   MakeHistory;
@@ -1566,22 +1630,233 @@ begin
     Git(['push', '-q', 'origin', 'HEAD:refs/pull/7/head']);
     Git(['reset', '-q', '--hard', 'HEAD^']);
     AssertTrue(FRepo.Open(FDir));
-    AssertTrue(FRepo.FetchPullRequest('origin', 7, 'refs/pull/7/head', Branch, HeadRef));
+    AssertTrue(FRepo.FetchPullRequest('origin', 7, 'refs/pull/7/head', Branch, HeadRef, BaseRef));
     AssertEquals('refs/gittan/pr/7', HeadRef);
     AssertEquals(Head, Trim(Git(['rev-parse', HeadRef])));
     AssertTrue(FRepo.HasCommit('origin/' + Branch));
-    AssertFalse(FRepo.FetchPullRequest('origin', 8, 'refs/pull/8/head', Branch, HeadRef));
-    AssertFalse(FRepo.FetchPullRequest('', 7, 'refs/pull/7/head', Branch, HeadRef));
+    AssertFalse(FRepo.FetchPullRequest('origin', 8, 'refs/pull/8/head', Branch, HeadRef, BaseRef));
+    AssertFalse(FRepo.FetchPullRequest('', 7, 'refs/pull/7/head', Branch, HeadRef, BaseRef));
     AssertEquals('No remote to fetch the pull request from', FRepo.Error);
-    AssertFalse(FRepo.FetchPullRequest('origin', 7, '', Branch, HeadRef));
+    AssertFalse(FRepo.FetchPullRequest('origin', 7, '', Branch, HeadRef, BaseRef));
     AssertEquals('The forge gave no ref for the pull request', FRepo.Error);
-    FRepo.Base := 'origin/' + Branch + '...' + HeadRef;
+    AssertTrue(FRepo.FetchPullRequest('origin', 7, 'refs/pull/7/head', Branch, HeadRef, BaseRef));
+    AssertEquals('origin/' + Branch, BaseRef);
+    FRepo.Base := BaseRef + '...' + HeadRef;
     AssertTrue(FRepo.IsRange);
+    { The base is not followed, as in a clone of another branch alone; one
+      from before that is of no use. }
+    Git(['config', 'remote.origin.fetch', '+refs/heads/other:refs/remotes/origin/other']);
+    Git(['update-ref', 'refs/remotes/origin/' + Branch, Head]);
+    AssertTrue(FRepo.FetchPullRequest('origin', 7, 'refs/pull/7/head', Branch, HeadRef, BaseRef));
+    AssertEquals('refs/gittan/pr/7-base', BaseRef);
+    AssertEquals(Trim(Git(['rev-parse', 'HEAD'])), Trim(Git(['rev-parse', BaseRef])));
   finally
     RemoveTree(Remote);
   end
   else
     Fail('could not make a bare repository');
+end;
+
+{ What came since a review: the new commits, the same after an amend,
+  only the pull request's own part after a rebase, and nothing when a
+  rebase is all there was. }
+{ What a merge driver prints stands before the merged tree's id. }
+procedure TGitRepoTest.TestPullSinceMergeDriver;
+var
+  Main, Reviewed, Range: string;
+  Conflicts: TStringArray;
+begin
+  if not GitHasMergeTree then
+    Exit;
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Git(['config', 'merge.loud.driver', 'echo driver-ran']);
+  AssertTrue(FRepo.Open(FDir));
+  Main := FRepo.Branch;
+  WriteFile('.gitattributes', 'd.txt merge=loud'#10);
+  WriteFile('d.txt', 'one'#10);
+  Commit('d');
+  Git(['checkout', '-q', '-b', 'side']);
+  WriteFile('d.txt', 'side'#10);
+  Commit('side');
+  Reviewed := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['checkout', '-q', Main]);
+  WriteFile('d.txt', 'main'#10);
+  Commit('main');
+  Git(['checkout', '-q', '-B', 'side', Main]);
+  WriteFile('d.txt', 'both'#10);
+  Commit('side again');
+  AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts) = psRange);
+  AssertEquals(0, Length(Conflicts));
+  Git(['config', 'merge.loud.driver', 'echo driver-ran; false']);
+  AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts) = psRange);
+  AssertEquals(1, Length(Conflicts));
+  AssertEquals('d.txt', Conflicts[0]);
+end;
+
+procedure TGitRepoTest.TestPullSince;
+var
+  Main, Reviewed, Amended, Range, Tree: string;
+  Conflicts: TStringArray;
+
+  function Changed: string;
+  begin
+    Result := Trim(Git(['diff', '--name-only', Range]));
+  end;
+
+begin
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Main := FRepo.Branch;
+  Git(['checkout', '-q', '-b', 'side']);
+  WriteFile('side.txt', 'one'#10);
+  Commit('side');
+  Reviewed := Trim(Git(['rev-parse', 'HEAD']));
+  AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts) = psNothing);
+  AssertEquals('', Range);
+
+  WriteFile('new.txt', 'new'#10);
+  Git(['add', '-A']);
+  Git(['commit', '-q', '--amend', '-m', 'side, amended']);
+  Amended := Trim(Git(['rev-parse', 'HEAD']));
+  AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts) = psRange);
+  AssertEquals('the head by its id, as the ref may move', Reviewed + '..' + Amended, Range);
+  AssertEquals('new.txt', Changed);
+
+  Git(['checkout', '-q', Main]);
+  WriteFile('base.txt', 'base'#10);
+  Commit('base');
+  Git(['checkout', '-q', 'side']);
+  Git(['rebase', '-q', Main]);
+  if GitHasMergeTree then
+  begin
+    AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts) = psRange);
+    AssertEquals('without the base''s', 'new.txt', Changed);
+    AssertEquals(0, Length(Conflicts));
+    AssertTrue('a rebase alone', FRepo.PullSince(Main, 'side', Amended, Range,
+      Conflicts) = psNothing);
+    FRepo.Cancel := @GiveUp;
+    AssertTrue('given up', FRepo.PullSince(Main, 'side', Reviewed, Range,
+      Conflicts) = psFailed);
+    AssertEquals('', Range);
+    FRepo.Cancel := nil;
+
+    { git that fails is not a git too old: a tree of the commit is gone. }
+    Tree := Trim(Git(['rev-parse', Reviewed + '^{tree}']));
+    Tree := FDir + PathDelim + '.git' + PathDelim + 'objects' + PathDelim +
+      Copy(Tree, 1, 2) + PathDelim + Copy(Tree, 3, MaxInt);
+    AssertTrue(RenameFile(Tree, Tree + '.away'));
+    AssertTrue('git failed', FRepo.PullSince(Main, 'side', Reviewed, Range,
+      Conflicts) = psFailed);
+    AssertTrue('and says why', FRepo.Error <> '');
+    AssertTrue(RenameFile(Tree + '.away', Tree));
+
+    { The base wrote the same file: its conflict is told. }
+    Git(['checkout', '-q', Main]);
+    WriteFile('side.txt', 'other'#10);
+    Commit('clash');
+    Git(['checkout', '-q', '-B', 'side', Main]);
+    WriteFile('side.txt', 'both'#10);
+    Commit('side again');
+    AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts) = psRange);
+    AssertEquals(1, Length(Conflicts));
+    AssertEquals('side.txt', Conflicts[0]);
+    AssertEquals('side.txt', Changed);
+  end
+  else
+  begin
+    AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts) = psWithBase);
+    AssertTrue(Pos('base.txt', Changed) > 0);
+  end;
+  AssertTrue(FRepo.PullSince(Main, 'side', 'no-such', Range, Conflicts) = psFailed);
+end;
+
+{ The base was rewritten between the review and now: what only the old one
+  had is not told as taken away by the pull request. }
+procedure TGitRepoTest.TestPullSinceRewrittenBase;
+var
+  Main, Root, Reviewed, Range: string;
+  Conflicts: TStringArray;
+begin
+  if not GitHasMergeTree then
+    Exit;
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  AssertTrue(FRepo.Open(FDir));
+  Main := FRepo.Branch;
+  Root := Trim(Git(['rev-parse', 'HEAD']));
+  WriteFile('base-only.txt', 'old base'#10);
+  Commit('old base');
+  Git(['checkout', '-q', '-b', 'side']);
+  WriteFile('feature.txt', 'feature'#10);
+  Commit('feature');
+  Reviewed := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['checkout', '-q', Main]);
+  Git(['reset', '-q', '--hard', Root]);
+  WriteFile('new-base.txt', 'new base'#10);
+  Commit('new base');
+  Git(['checkout', '-q', '-B', 'side', Main]);
+  Git(['cherry-pick', Reviewed]);
+  AssertTrue('the same patch', FRepo.PullSince(Main, 'side', Reviewed, Range,
+    Conflicts, True) = psNothing);
+  WriteFile('new.txt', 'new'#10);
+  Commit('more');
+  AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts, True) = psRange);
+  AssertEquals('new.txt', Trim(Git(['diff', '--name-only', Range])));
+  { A diff program of the user's says nothing of whether they differ. }
+  Git(['config', 'diff.external', 'true']);
+  Git(['config', 'diff.trustExitCode', 'true']);
+  AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts, True) = psRange);
+  Git(['config', '--unset', 'diff.external']);
+
+  { Without the reflog nothing says what the old base was. }
+  Git(['reflog', 'expire', '--expire=all', '--all']);
+  AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts, True) = psWithBase);
+  AssertTrue(RemoteLacksCommit('fatal: remote error: upload-pack: not our ref 1234'));
+  AssertFalse(RemoteLacksCommit('fatal: unable to access: Could not resolve host'));
+end;
+
+{ A commit a force push left behind, fetched by its id. }
+procedure TGitRepoTest.TestFetchReviewed;
+var
+  Remote, Clone, Old, Output: string;
+  Code: integer;
+  Repo: TGittanRepo;
+begin
+  MakeHistory;
+  Remote := FDir + '-remote';
+  Clone := FDir + '-clone';
+  Repo := TGittanRepo.Create;
+  try
+    AssertEquals(0, RunCommandIndir(FDir, 'git', ['init', '-q', '--bare', Remote], Output,
+      Code, [poStderrToOutPut]));
+    RunCommandIndir(Remote, 'git', ['config', 'uploadpack.allowAnySHA1InWant', 'true'],
+      Output, Code, [poStderrToOutPut]);
+    Git(['remote', 'add', 'origin', Remote]);
+    Git(['push', '-q', 'origin', 'HEAD:refs/heads/main']);
+    WriteFile('a.txt', 'reviewed'#10);
+    Commit('reviewed');
+    Old := Trim(Git(['rev-parse', 'HEAD']));
+    Git(['push', '-q', 'origin', 'HEAD:refs/pull/7/head']);
+    Git(['push', '-q', '-f', 'origin', 'HEAD^:refs/pull/7/head']);
+    AssertEquals(0, RunCommandIndir(FDir, 'git', ['clone', '-q', '--no-local', '--branch',
+      'main', Remote, Clone], Output, Code, [poStderrToOutPut]));
+    AssertTrue(Repo.Open(Clone));
+    AssertFalse(Repo.HasCommit(Old));
+    AssertTrue(Repo.FetchReviewed('origin', 7, Old));
+    AssertTrue(Repo.HasCommit('refs/gittan/pr/7-reviewed'));
+    AssertTrue('here already', Repo.FetchReviewed('', 7, Old));
+    AssertFalse(Repo.FetchReviewed('origin', 7, StringOfChar('1', Length(Old))));
+    AssertFalse(Repo.FetchReviewed('origin', 7, ''));
+  finally
+    Repo.Free;
+    RemoveTree(Remote);
+    RemoveTree(Clone);
+  end;
 end;
 
 { A bare repository as the remote; the test's branch is pushed to it. }

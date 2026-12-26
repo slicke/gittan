@@ -95,7 +95,7 @@ The [website](https://gittan.app) lists every feature and what is new, and the f
 
 ## Build from source
 
-You need [Lazarus](https://www.lazarus-ide.org/) 5.0 (the CI uses 5.0RC1) with Free Pascal 3.2.2 or later, and git. The editor, the lexers, dark mode on Windows and the preview come from packages vendored as submodules under `vendor/`, so clone with them:
+You need [Lazarus](https://www.lazarus-ide.org/) 5.0 (the CI uses 5.0RC2) with Free Pascal 3.2.2 or later, and git. The editor, the lexers, dark mode on Windows and the preview come from packages vendored as submodules under `vendor/`, so clone with them:
 
 ```sh
 git clone --recursive https://github.com/slicke/gittan.git

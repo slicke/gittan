@@ -35,6 +35,7 @@ resourcestring
   rsPhReflog = 'Where the branches have been, to get back to a lost commit';
   rsPhRepoDiff = 'Every changed file in one view';
   rsPhCmdLog = 'Every git command Gittan has run here';
+  rsPhChecks = 'The logs of the pull request''s failing checks';
   rsPhChangedSymbols = 'The functions these changes touch';
   rsPhCallers = 'Who calls the functions these changes touch';
   rsPhPreview = 'Draws Markdown, HTML or SVG beside its changes';
@@ -97,6 +98,7 @@ begin
   AddHelp(@MenuProjectClick, rsPhProject, 'packages lock versions npm cargo');
   AddHelp(@MenuRepoInfoClick, '', 'statistics lines contributors size');
   AddHelp(@MenuTerminalClick, '', 'shell console');
+  AddHelp(@MenuChecksClick, rsPhChecks, 'ci log actions build error rerun');
   AddHelp(@MenuPullsClick, '', 'pr review merge request');
   { Code. }
   AddHelp(@MenuChangedSymbolsClick, rsPhChangedSymbols, 'functions methods outline');

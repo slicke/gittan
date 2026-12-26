@@ -5,7 +5,8 @@ unit testhttp;
   backend this build has (built with -dGITTAN_CURL, through libcurl on
   macOS too). The server answers one connection at a time: /echo with the
   method, the X-Test and User-Agent headers and the body, a line each;
-  /missing with a 404; /moved with a redirect to /echo; /slow after
+  /missing with a 404; /moved with a redirect to /echo, /away with one to
+  /missing and /round with one to itself; /big with BigBytes bytes; /slow after
   SlowMs, far longer than the timeout the test gives, and before a
   request given up comes back, or as soon as the test ends. }
 
@@ -48,6 +49,9 @@ type
     procedure TestUserAgent;
     procedure TestNotFound;
     procedure TestRedirect;
+    procedure TestRedirectUrl;
+    procedure TestWithin;
+    procedure TestWithinSize;
     procedure TestRefused;
     procedure TestTimeout;
     procedure TestGivenUp;
@@ -69,6 +73,8 @@ const
   { When TestGivenUp gives its request up: after it has started, while
     /slow is still waiting. }
   GiveUpMs = 500;
+  { Far more than one piece of a body. }
+  BigBytes = 300000;
 
 function LoopbackAddr(APort: integer): TInetSockAddr;
 begin
@@ -228,6 +234,16 @@ begin
     Extra := 'Location: /echo'#13#10;
     Body := '';
   end
+  else if (Path = '/away') or (Path = '/round') then
+  begin
+    Status := '302 Found';
+    Extra := 'Location: /round'#13#10;
+    if Path = '/away' then
+      Extra := 'Location: /missing'#13#10;
+    Body := '';
+  end
+  else if Path = '/big' then
+    Body := StringOfChar('x', BigBytes)
   else if Path = '/slow' then
   begin
     Started := GetTickCount64;
@@ -244,7 +260,15 @@ begin
     'Content-Type: text/plain'#13#10 +
     'Content-Length: ' + IntToStr(Length(Body)) + #13#10 +
     'Connection: close'#13#10#13#10 + Body;
-  fpSend(AClient, PChar(Answer), Length(Answer), 0);
+  { A large one goes in pieces, until the client has had enough. }
+  while Answer <> '' do
+  begin
+    Got := fpSend(AClient, PChar(Answer), Length(Answer),
+      {$IF DECLARED(MSG_NOSIGNAL)}MSG_NOSIGNAL{$ELSE}0{$ENDIF});
+    if Got <= 0 then
+      Exit;
+    Delete(Answer, 1, Got);
+  end;
 end;
 
 { THttpTest }
@@ -360,6 +384,26 @@ begin
   AssertEquals('The server answered 404.', HttpFailure(R));
 end;
 
+procedure THttpTest.TestRedirectUrl;
+const
+  Page = 'https://a.example/x/y.png?q=1#f';
+begin
+  AssertEquals('https://a.example/image/a%2Fb.png?c=%26',
+    RedirectUrl(Page, '/image/a%2Fb.png?c=%26'));
+  AssertEquals('https://a.example/x/z.png', RedirectUrl(Page, 'z.png'));
+  AssertEquals('https://a.example/z.png?u=../a', RedirectUrl(Page, '../../z.png?u=../a'));
+  AssertEquals('https://a.example/x/', RedirectUrl(Page, './'));
+  AssertEquals('https://a.example/', RedirectUrl(Page, '..'));
+  AssertEquals('https://a.example/x/y.png?r=2', RedirectUrl(Page, '?r=2'));
+  AssertEquals('https://b.example/z', RedirectUrl(Page, '//b.example/z'));
+  AssertEquals('http://b.example/z%2F', RedirectUrl(Page, 'http://b.example/z%2F#part'));
+  AssertEquals('https://a.example/z', RedirectUrl('https://a.example', 'z'));
+  AssertEquals('https://a.example/x/a%20%C3%B6', RedirectUrl(Page, 'a '#$C3#$B6));
+  { No port there is; an address all the same, which is then refused. }
+  AssertEquals('https://b.example:99999999999/', RedirectUrl(Page,
+    'https://b.example:99999999999/'));
+end;
+
 procedure THttpTest.TestRedirect;
 var
   R: TGittanHttpResponse;
@@ -367,6 +411,45 @@ begin
   R := HttpGet(Url('/moved'), ['X-Test: two']);
   AssertEquals(R.Error, 200, R.Status);
   AssertEquals('the headers go along', 'GET'#10'two'#10 + HttpUserAgent + #10, R.Body);
+end;
+
+function NotMissing(const AUrl: string): boolean;
+begin
+  Result := Pos('/missing', AUrl) = 0;
+end;
+
+{ A redirect goes only where it may, however often it is redirected. }
+procedure THttpTest.TestWithin;
+var
+  R: TGittanHttpResponse;
+begin
+  R := HttpGetWithin(Url('/moved'), ['X-Test: two'], @NotMissing, 0);
+  AssertEquals(R.Error, 200, R.Status);
+  AssertEquals('GET'#10'two'#10 + HttpUserAgent + #10, R.Body);
+  R := HttpGetWithin(Url('/away'), [], @NotMissing, 0);
+  AssertEquals('not asked', 0, R.Status);
+  AssertTrue(R.Error, Pos('/missing', R.Error) > 0);
+  R := HttpGetWithin(Url('/missing'), [], @NotMissing, 0);
+  AssertEquals('nor the first', 0, R.Status);
+  R := HttpGetWithin(Url('/moved'), [], nil, 0, 30, nil, True);
+  AssertEquals('this machine is no public host', 0, R.Status);
+  AssertTrue(R.Error, Pos('private network', R.Error) > 0);
+  R := HttpGetWithin(Url('/round'), [], @NotMissing, 0);
+  AssertEquals('not for good', 0, R.Status);
+  AssertEquals('Too many redirects.', R.Error);
+end;
+
+procedure THttpTest.TestWithinSize;
+var
+  R: TGittanHttpResponse;
+begin
+  R := HttpGetWithin(Url('/big'), [], nil, BigBytes);
+  AssertEquals(R.Error, 200, R.Status);
+  AssertEquals(BigBytes, Length(R.Body));
+  R := HttpGetWithin(Url('/big'), [], nil, BigBytes - 1);
+  AssertEquals(0, R.Status);
+  AssertEquals(HttpTooLarge, R.Error);
+  AssertEquals('', R.Body);
 end;
 
 procedure THttpTest.TestRefused;

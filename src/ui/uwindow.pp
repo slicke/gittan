@@ -99,7 +99,6 @@ type
     { The shown frame's name when the strip was last updated: the
       caption follows when another tab makes it change. }
     FActiveName: string;
-    FForgeClonePull: TGittanPullRequest;
     { The forges' active accounts at the last look (CheckAccounts), and
       the timer that looks now and then besides the window's activation,
       for a switch in a terminal while Gittan is in front. }
@@ -151,7 +150,6 @@ type
     procedure ForgeMenuClick(Sender: TObject);
     procedure ShowForgeView;
     procedure UpdateForgeChrome;
-    procedure ForgeCloneOpened(Sender: TObject);
     function AccountsKey: string;
     procedure AccountTimerTimer(Sender: TObject);
   public
@@ -189,7 +187,7 @@ type
     procedure RunInTerminal(const ACommand: string); override;
     function HasFrameFor(const ARepo: string): boolean; override;
     function ComparePullRequest(const APull: TGittanPullRequest;
-      const AClone: string): boolean; override;
+      const AClone: string; ASince: boolean = False): boolean; override;
     procedure HideForgeView; override;
     {** A new, empty frame, shown. }
     function NewFrame: TRepoFrame;
@@ -682,12 +680,37 @@ begin
       Exit(True);
 end;
 
+type
+  { A pull request to be compared with once the clone it is in is open;
+    several may be opening. The window owns it, for one that never is. }
+  TClonePull = class(TComponent)
+  public
+    Pull: TGittanPullRequest;
+    Since: boolean;
+    { Sender is the frame the clone opened in (OpenRepository). }
+    procedure Opened(Sender: TObject);
+  end;
+
+procedure TClonePull.Opened(Sender: TObject);
+var
+  Target: TRepoFrame;
+begin
+  Target := TRepoFrame(Sender);
+  if Target.HasRemoteFor(Pull.Repo) then
+    if Since then
+      Target.ComparePullSince(Pull)
+    else
+      Target.ComparePull(Pull);
+  Application.ReleaseComponent(Self);
+end;
+
 { The frame with a remote for the pull request's repository, shown,
   compares with it; else its clone opens (in the frame that has it, the
   shown one while empty, or a new one) and compares once open. }
 function TGittanWindow.ComparePullRequest(const APull: TGittanPullRequest;
-  const AClone: string): boolean;
+  const AClone: string; ASince: boolean): boolean;
 var
+  Opening: TClonePull;
   i: integer;
 begin
   Result := True;
@@ -695,26 +718,21 @@ begin
     if Frames[i].HasRemoteFor(APull.Repo) then
     begin
       ActivateFrame(Frames[i]);
-      Frames[i].ComparePull(APull);
+      if ASince then
+        Frames[i].ComparePullSince(APull)
+      else
+        Frames[i].ComparePull(APull);
       Exit;
     end;
   if AClone <> '' then
   begin
-    FForgeClonePull := APull;
-    OpenRepository(AClone, @ForgeCloneOpened);
+    Opening := TClonePull.Create(Self);
+    Opening.Pull := APull;
+    Opening.Since := ASince;
+    OpenRepository(AClone, @Opening.Opened);
     Exit;
   end;
   Result := False;
-end;
-
-{ Sender is the frame the clone opened in (OpenRepository). }
-procedure TGittanWindow.ForgeCloneOpened(Sender: TObject);
-var
-  Target: TRepoFrame;
-begin
-  Target := TRepoFrame(Sender);
-  if Target.HasRemoteFor(FForgeClonePull.Repo) then
-    Target.ComparePull(FForgeClonePull);
 end;
 
 function TGittanWindow.TitleBarHeight: integer;

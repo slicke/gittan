@@ -322,6 +322,11 @@ type
   TGittanCommitOption = (coSignOff, coNoVerify, coNoOperation);
   TGittanCommitOptions = set of TGittanCommitOption;
 
+  {** What TGittanRepo.PullSince found: a range that holds what is new;
+    one that holds what the base branch brought too, which this git
+    cannot leave out; nothing new; or git could not tell. }
+  TGittanPullSince = (psFailed, psNothing, psRange, psWithBase);
+
   {** One opened repository. Open finds the work tree root for a folder, and
     the other calls run inside that root. }
   TGittanRepo = class
@@ -394,7 +399,17 @@ type
     function IndexPath: string;
     function IndexTarget(out ATarget: string): boolean;
     function CopyIndex(const ATarget: string): boolean;
-    function CommitTree(const ATree, AParent, AMessage: string; out AId: string): boolean;
+    { RunGit that Cancel ends. }
+    function RunAsked(const AArgs: array of string; out AOutput: string): boolean;
+    { ACancellable: Cancel ends it. }
+    function CommitTree(const ATree, AParent, AMessage: string; out AId: string;
+      ACancellable: boolean = False): boolean;
+    { Merges ATheirs into AOurs in memory: how many files conflict, their
+      paths in APaths and the merged tree in ATree; -1 when git cannot,
+      with its reason in AError, none for a git too old. ACancel ends it. }
+    function MergeTree(const AOurs, ATheirs: string; out ATree: string;
+      out APaths: TStringArray; out AError: string;
+      ACancel: TGittanCancelEvent = nil): integer;
     function WholeTreeActive: boolean;
     function RebaseFilesFolder: string;
     procedure CleanRebaseFiles;
@@ -856,6 +871,12 @@ type
     {** PushDestination's remote and branch as one short name, such as
       origin/topic; '' without one. }
     function PushName(const AName: string): string;
+    {** Where the branch AName is on a server, as the head of a pull
+      request: the branch of ARemote a push of it goes to, else its
+      upstream when that has its name. A branch made from origin/main is
+      not main. False when it has not been pushed; the two are then where
+      a push would put it, ARemote '' when that is not known. }
+    function PublishedAs(const AName: string; out ARemote, ABranch: string): boolean;
     {** Splits a remote-tracking branch such as origin/feature/x into the
       remote (origin) and the branch on it (feature/x), by the remotes
       the repository has, so a remote whose name has a slash is found
@@ -1130,12 +1151,38 @@ type
     function HasRemoteFor(const ARepoPath: string): boolean;
     {** Fetches pull request ANumber of ARemote, which serves its head at
       APullRef (the forge's PullRef: refs/pull/N/head on GitHub), into
-      refs/gittan/pr/N, the name given in AHeadRef, and ABaseRef along
-      with it, so the remote-tracking branch of the base is current too.
+      refs/gittan/pr/N, the name given in AHeadRef, and its base, the
+      branch ABase, along with it. ABaseRef is what to compare with: the
+      base's remote-tracking branch, which is current then, or
+      refs/gittan/pr/N-base where the remote's branches are not all
+      followed, as in a clone of a single branch.
       Nothing in the work tree or the branches changes. With no ARemote
       or APullRef nothing runs and Error says which was missing. }
     function FetchPullRequest(const ARemote: string; ANumber: integer;
-      const APullRef, ABaseRef: string; out AHeadRef: string): boolean;
+      const APullRef, ABase: string; out AHeadRef, ABaseRef: string): boolean;
+    {** Fetches AOid, the commit the user reviewed of pull request
+      ANumber, from ARemote when it is not here, and keeps it at
+      refs/gittan/pr/N-reviewed: after a force push no other ref leads to
+      it. False when the remote no longer has it. }
+    function FetchReviewed(const ARemote: string; ANumber: integer;
+      const AOid: string): boolean;
+    {** What a pull request into ABaseRef gained from AReviewed, the
+      commit reviewed, to AHead, in ARange (a..b), without what only came
+      from the base branch. While the branch still leaves the base where
+      it did, that is the one commit against the other, rewritten or not.
+      After a rebase or a merge of the base, the reviewed changes are
+      first merged in memory with the base the head stands on
+      (`merge-tree --write-tree`), and that is what the head is compared
+      with; the files where the two did not fit are in AConflicts, with
+      the conflict's markers on the old side. ARange names both commits
+      by their ids, so it stands when AHead, a ref, moves. Cancel ends
+      it, as it does a fetch; psFailed then, and when git failed, with
+      its reason in Error. A base that was rewritten is known by the
+      reflog of ABaseRef; ABaseMoved says that the forge tells of one
+      changed or rewritten since the review, and then the answer is
+      psWithBase where the reflog does not have the base of before. }
+    function PullSince(const ABaseRef, AHead, AReviewed: string; out ARange: string;
+      out AConflicts: TStringArray; ABaseMoved: boolean = False): TGittanPullSince;
     {** Records the work tree as it is now, untracked files included, in
       a commit of its own (parent HEAD when there is one, no branch points
       at it), and returns its id: a Base to compare against later, with
@@ -1628,6 +1675,10 @@ function GitVersionOf(const AExe: string; out AVersion: string;
 {** Whether git AMajor.AMinor is MinGitMajor.MinGitMinor or later. }
 function GitVersionSupported(AMajor, AMinor: integer): boolean;
 
+{** Whether AError, git's words when a commit was fetched by its id, says
+  that the remote does not have it or does not give it out. }
+function RemoteLacksCommit(const AError: string): boolean;
+
 {** Whether the git GitExe runs has `merge-tree --write-tree`, 2.38 or
   later; asked once per git, SetGitExe forgets the answer. }
 function GitHasMergeTree: boolean;
@@ -1718,9 +1769,11 @@ procedure HoldSpawn(AHold: boolean);
   AEnv ("NAME=value") added to the environment, and answers whether it
   exited with 0, with its standard output in AOutput and, on failure,
   its message in AError (what it printed on both, as git's failures).
-  AInput goes to its standard input. }
+  AInput goes to its standard input. ACancel is asked as it runs; when it
+  answers True the tool is ended and the result is False. }
 function RunCli(const AExe, ADir: string; const AArgs, AEnv: array of string;
-  out AOutput, AError: string; const AInput: string = ''): boolean;
+  out AOutput, AError: string; const AInput: string = '';
+  ACancel: TGittanCancelEvent = nil): boolean;
 
 {** Runs an AI agent's command line tool (AExe: claude, copilot) in ADir
   with AArgs and AInput on its standard input, and answers whether it
@@ -3688,6 +3741,15 @@ begin
     FError := Err;
 end;
 
+function TGittanRepo.RunAsked(const AArgs: array of string; out AOutput: string): boolean;
+var
+  Err: string;
+begin
+  Result := RunGitEnv(FRoot, AArgs, [], AOutput, Err, '', nil, FCancel);
+  if not Result then
+    FError := Err;
+end;
+
 function GitVersionOf(const AExe: string; out AVersion: string;
   out AMajor, AMinor: integer): boolean;
 var
@@ -3703,13 +3765,15 @@ begin
 end;
 
 function RunCli(const AExe, ADir: string; const AArgs, AEnv: array of string;
-  out AOutput, AError: string; const AInput: string): boolean;
+  out AOutput, AError: string; const AInput: string;
+  ACancel: TGittanCancelEvent): boolean;
 var
   Status: integer;
 begin
-  if not RunTool(AExe, ADir, AArgs, [], AEnv, AOutput, AError, Status, nil, AInput) then
+  if not RunTool(AExe, ADir, AArgs, [], AEnv, AOutput, AError, Status, nil, AInput,
+    ACancel) then
   begin
-    if AError = '' then
+    if (AError = '') and not (Assigned(ACancel) and ACancel()) then
       AError := 'Could not run ' + AExe;
     Exit(False);
   end;
@@ -4280,7 +4344,7 @@ end;
   commit-tree signs only with -S, whatever commit.gpgSign says. AParent
   may be empty. }
 function TGittanRepo.CommitTree(const ATree, AParent, AMessage: string;
-  out AId: string): boolean;
+  out AId: string; ACancellable: boolean): boolean;
 var
   Args: array of string;
 begin
@@ -4288,7 +4352,10 @@ begin
     ATree, '-m', AMessage];
   if AParent <> '' then
     Args := Concat(Args, ['-p', AParent]);
-  Result := RunGit(FRoot, Args, AId);
+  if ACancellable then
+    Result := RunAsked(Args, AId)
+  else
+    Result := RunGit(FRoot, Args, AId);
   AId := Trim(AId);
 end;
 
@@ -4760,9 +4827,12 @@ begin
 end;
 
 function TGittanRepo.FetchPullRequest(const ARemote: string; ANumber: integer;
-  const APullRef, ABaseRef: string; out AHeadRef: string): boolean;
+  const APullRef, ABase: string; out AHeadRef, ABaseRef: string): boolean;
+var
+  Tracked, Fetched: string;
 begin
   AHeadRef := 'refs/gittan/pr/' + IntToStr(ANumber);
+  ABaseRef := AHeadRef + '-base';
   if ARemote = '' then
   begin
     FError := 'No remote to fetch the pull request from';
@@ -4773,8 +4843,125 @@ begin
     FError := 'The forge gave no ref for the pull request';
     Exit(False);
   end;
-  Result := (FRoot <> '') and RunRemote(['fetch', '--no-tags', '-q', ARemote, ABaseRef, '+' + APullRef + ':' +
-    AHeadRef]);
+  Result := (FRoot <> '') and RunRemote(['fetch', '--no-tags', '-q', ARemote,
+    '+refs/heads/' + ABase + ':' + ABaseRef, '+' + APullRef + ':' + AHeadRef]);
+  if not Result then
+    Exit;
+  { git moves the tracking branch along when the remote's refspec has it;
+    one it does not have may be there still, and old. Its log knows what
+    the base was before a rewrite, so it goes first. }
+  if RunGit(FRoot, ['rev-parse', '--verify', '-q', 'refs/remotes/' + ARemote + '/' + ABase],
+    Tracked) and RunGit(FRoot, ['rev-parse', '--verify', '-q', ABaseRef], Fetched) and
+    (Trim(Tracked) = Trim(Fetched)) then
+    ABaseRef := ARemote + '/' + ABase;
+  FError := '';
+end;
+
+function RemoteLacksCommit(const AError: string): boolean;
+begin
+  Result := (Pos('not our ref', AError) > 0) or (Pos('unadvertised object', AError) > 0);
+end;
+
+function TGittanRepo.FetchReviewed(const ARemote: string; ANumber: integer;
+  const AOid: string): boolean;
+var
+  Ref, Output: string;
+begin
+  Ref := 'refs/gittan/pr/' + IntToStr(ANumber) + '-reviewed';
+  if (FRoot = '') or (AOid = '') or (AOid[1] = '-') then
+    Exit(False);
+  if HasCommit(AOid) then
+    Exit(RunGit(FRoot, ['update-ref', Ref, AOid], Output));
+  Result := (ARemote <> '') and RunRemote(['fetch', '--no-tags', '-q', ARemote,
+    '+' + AOid + ':' + Ref]);
+end;
+
+function TGittanRepo.PullSince(const ABaseRef, AHead, AReviewed: string;
+  out ARange: string; out AConflicts: TStringArray; ABaseMoved: boolean): TGittanPullSince;
+var
+  Output, Err, Head, OldFork, NewFork, Shared, Ours, Theirs, Tree, Replayed: string;
+  Status: integer;
+  Known, NewKnown: boolean;
+
+  { Where ACommit left the base: at a commit the base had once
+    (AFromLog), when it was rewritten since, else where the two meet. }
+  function ForkOf(const ACommit: string; out AFork: string; out AFromLog: boolean): boolean;
+  var
+    Point, Ignored: string;
+  begin
+    AFromLog := False;
+    Result := RunAsked(['merge-base', ABaseRef, ACommit], AFork);
+    AFork := Trim(AFork);
+    if not Result then
+      Exit;
+    if RunAsked(['merge-base', '--fork-point', ABaseRef, ACommit], Point) then
+    begin
+      Point := Trim(Point);
+      if (Point <> '') and (Point <> AFork) and
+        RunAsked(['merge-base', '--is-ancestor', AFork, Point], Ignored) then
+      begin
+        AFork := Point;
+        AFromLog := True;
+      end;
+    end;
+    { No is an answer here, not a failure. }
+    FError := '';
+  end;
+
+begin
+  ARange := '';
+  AConflicts := nil;
+  FError := '';
+  Result := psFailed;
+  { The ref may move while this runs, or later: another Gittan fetches
+    the same pull request. }
+  if (FRoot = '') or (AHead = '') or not HasCommit(AReviewed) or
+    not RunAsked(['rev-parse', '--verify', '-q', AHead + '^{commit}'], Head) then
+    Exit;
+  Head := Trim(Head);
+  Replayed := AReviewed;
+  if not ForkOf(AReviewed, OldFork, Known) or not ForkOf(Head, NewFork, NewKnown) then
+    Exit;
+  Result := psRange;
+  if OldFork <> NewFork then
+  begin
+    if not GitHasMergeTree then
+      { git before 2.38: what the base brought shows among the rest. }
+      Result := psWithBase
+    else
+    begin
+      Ours := NewFork;
+      Theirs := AReviewed;
+      if not RunAsked(['merge-base', NewFork, AReviewed], Shared) then
+        Exit(psFailed);
+      { git would merge from where the two meet, and so bring back what
+        only the old base had: both are given the old base as parent. }
+      if (Trim(Shared) <> OldFork) and
+        (not CommitTree(NewFork + '^{tree}', OldFork, 'Base', Ours, True) or
+        not CommitTree(AReviewed + '^{tree}', OldFork, 'Reviewed', Theirs, True)) then
+        Exit(psFailed);
+      if MergeTree(Ours, Theirs, Tree, AConflicts, Err, FCancel) < 0 then
+      begin
+        FError := Err;
+        Exit(psFailed);
+      end;
+      if not CommitTree(Tree, NewFork, 'Pull request as reviewed', Replayed, True) then
+        Exit(psFailed);
+      if ABaseMoved and not Known then
+        Result := psWithBase;
+    end;
+  end;
+  { 1 for a difference; anything else is git's failure. }
+  if not RunGitStatus(FRoot, ['diff', '--quiet', '--no-ext-diff', '--no-textconv',
+    '--ignore-submodules=none', Replayed, Head, '--'], [], Output, Err,
+    '', nil, FCancel, '', Status) or not (LogStatus(True, Status) in [0, 1]) then
+  begin
+    FError := Trim(Err);
+    Exit(psFailed);
+  end;
+  if Status = 0 then
+    Exit(psNothing);
+  ARange := Replayed + '..' + Head;
 end;
 
 function TGittanRepo.TakeSnapshot(out AId: string): boolean;
@@ -10049,6 +10236,15 @@ begin
   Result := Trim(Result);
 end;
 
+{ The remote branch AName is set to be pushed to
+  (branch.<name>.pushRemote, else remote.pushDefault), '' for none. }
+function PushRemoteSet(const ARoot, AName: string): string;
+begin
+  Result := ConfigIn(ARoot, 'branch.' + AName + '.pushRemote');
+  if Result = '' then
+    Result := ConfigIn(ARoot, 'remote.pushDefault');
+end;
+
 { The remote a push of branch AName goes to, as git picks it:
   branch.<name>.pushRemote, else remote.pushDefault, else AUpRemote (the
   upstream's remote). ADest is the branch there: the upstream's (AMerge)
@@ -10061,9 +10257,7 @@ function PushTarget(const ARoot, AName, AUpRemote, AMerge: string;
 var
   Mode: string;
 begin
-  Result := ConfigIn(ARoot, 'branch.' + AName + '.pushRemote');
-  if Result = '' then
-    Result := ConfigIn(ARoot, 'remote.pushDefault');
+  Result := PushRemoteSet(ARoot, AName);
   if Result = '' then
     Result := AUpRemote;
   ADest := 'refs/heads/' + AName;
@@ -10097,6 +10291,37 @@ begin
   end;
   if Remote <> '' then
     ARemote := PushTarget(FRoot, AName, Remote, Merge, ADest);
+end;
+
+function TGittanRepo.PublishedAs(const AName: string; out ARemote, ABranch: string): boolean;
+var
+  Remote, Tracked: string;
+begin
+  if PushDestination(AName, ARemote, ABranch) and (ARemote <> '') then
+  begin
+    if Copy(ABranch, 1, 11) = 'refs/heads/' then
+      Delete(ABranch, 1, 11);
+  end
+  else
+  begin
+    { No upstream: where Push would put it. }
+    ARemote := '';
+    if (FRoot <> '') and (AName <> '') then
+      ARemote := PushRemoteSet(FRoot, AName);
+    if ARemote = '.' then
+      ARemote := '';
+    ABranch := AName;
+  end;
+  Result := (ARemote <> '') and HasCommit('refs/remotes/' + ARemote + '/' + ABranch);
+  { Pushed to its upstream, and since then set to be pushed elsewhere. The
+    upstream stays set when its branch is deleted on the server. }
+  if not Result and SplitRemoteRef(Upstream(AName), Remote, Tracked) and (Tracked = AName) and
+    HasCommit('refs/remotes/' + Remote + '/' + Tracked) then
+  begin
+    ARemote := Remote;
+    ABranch := Tracked;
+    Result := True;
+  end;
 end;
 
 function TGittanRepo.PushName(const AName: string): string;
@@ -10140,9 +10365,7 @@ begin
   begin
     { No upstream yet: where git would push it (branch.<name>.pushRemote,
       remote.pushDefault), else the one remote or origin. }
-    Remote := ConfigIn(FRoot, 'branch.' + Name + '.pushRemote');
-    if Remote = '' then
-      Remote := ConfigIn(FRoot, 'remote.pushDefault');
+    Remote := PushRemoteSet(FRoot, Name);
     if (Remote = '') or (Remote = '.') then
       Remote := RemoteFor('');
     if Remote = '' then
@@ -13026,26 +13249,52 @@ end;
   merged tree's id, a NUL, then each conflicted path and a NUL
   (--name-only names a path once, --no-messages leaves out the
   messages). A real failure starts with git's message, never with an id
-  and a NUL. }
-function TGittanRepo.MergeConflicts(const ARef: string; out APaths: TStringArray;
-  const AHead: string): integer;
+  and a NUL. What a merge driver of the user's prints comes before the
+  id. }
+function TGittanRepo.MergeTree(const AOurs, ATheirs: string; out ATree: string;
+  out APaths: TStringArray; out AError: string; ACancel: TGittanCancelEvent): integer;
+
+  { The id AText ends with, '' for none. }
+  function IdAtEnd(const AText: string): string;
+  var
+    Count: integer;
+  begin
+    Count := 0;
+    while (Count < Length(AText)) and (AText[Length(AText) - Count] in ['0'..'9', 'a'..'f']) do
+      Inc(Count);
+    if Count >= 64 then
+      Count := 64
+    else if Count >= 40 then
+      Count := 40
+    else
+      Exit('');
+    Result := Copy(AText, Length(AText) - Count + 1, Count);
+  end;
+
 var
   Output, Err: string;
   Fields: TStringArray;
   i: integer;
 begin
   APaths := nil;
-  if (FRoot = '') or (ARef = '') or (AHead = '') or not GitHasMergeTree then
+  ATree := '';
+  AError := '';
+  if (FRoot = '') or (AOurs = '') or (ATheirs = '') or not GitHasMergeTree then
     Exit(-1);
-  if RunGitIn(FRoot, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z',
-    AHead, ARef], Output, Err) then
-    Exit(0);
+  if RunGitEnv(FRoot, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z',
+    AOurs, ATheirs], [], Output, Err, '', nil, ACancel) then
+  begin
+    ATree := IdAtEnd(Output.TrimRight([#0, #10, #13]));
+    if ATree <> '' then
+      Exit(0);
+    AError := 'git merge-tree gave no tree.';
+    Exit(-1);
+  end;
   Fields := Err.Split([#0]);
-  if (Length(Fields) < 2) or not (Length(Fields[0]) in [40, 64]) then
+  AError := Trim(Err);
+  if (Length(Fields) < 2) or (IdAtEnd(Fields[0]) = '') then
     Exit(-1);
-  for i := 1 to Length(Fields[0]) do
-    if not (Fields[0][i] in ['0'..'9', 'a'..'f']) then
-      Exit(-1);
+  AError := '';
   { Each entry ends with a NUL, so what follows the last one is not a
     path: nothing, or a line break and what git wrote on stderr, which
     RunGitEnv joins to the output of a failed call. }
@@ -13055,9 +13304,18 @@ begin
       SetLength(APaths, Length(APaths) + 1);
       APaths[High(APaths)] := Fields[i];
     end;
+  ATree := IdAtEnd(Fields[0]);
   Result := Length(APaths);
   if Result = 0 then
     Result := -1;
+end;
+
+function TGittanRepo.MergeConflicts(const ARef: string; out APaths: TStringArray;
+  const AHead: string): integer;
+var
+  Tree, Err: string;
+begin
+  Result := MergeTree(AHead, ARef, Tree, APaths, Err);
 end;
 
 function TGittanRepo.NotOnRemotes: integer;

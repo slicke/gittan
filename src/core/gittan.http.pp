@@ -7,7 +7,8 @@ unit gittan.http;
   from Trndi's (nsutils.web.urlrequest, winutils.httpclient, trndi.curl),
   cut down to one request that waits for its answer, which a job's thread
   makes, and gives it up when the caller says to (TGittanHttpCancel).
-  Redirects are followed. Defining GITTAN_CURL builds the libcurl one on
+  Redirects are followed; HttpGetWithin follows only those its caller
+  lets through, and ends a body that grows too large. Defining GITTAN_CURL builds the libcurl one on
   macOS too, which is how it is tested there. No LCL. }
 
 {$mode objfpc}{$H+}
@@ -36,20 +37,28 @@ const
     {$ELSEIF DEFINED(GITTAN_WINHTTP)}'WinHTTP'{$ELSE}'libcurl'{$ENDIF};
   {** The error of a request given up (Status 0). }
   HttpGivenUp = 'The request was given up.';
+  {** The error of a body over HttpGetWithin's limit (Status 0). }
+  HttpTooLarge = 'The answer is too large.';
+  {** How many redirects are followed. }
+  MaxHttpRedirects = 10;
 
 type
   {** Asked every quarter second while a request waits, when the caller
     gives one: True gives the request up, which comes back with Status 0
     and HttpGivenUp. }
   TGittanHttpCancel = function: boolean of object;
-
+  {** Whether an address may be asked. }
+  TGittanHttpAllow = function(const AUrl: string): boolean;
 
   {** What a server answered: its status (200, 404) and its body, or
-    Status 0 and why no answer came (no network, no libcurl, a timeout). }
+    Status 0 and why no answer came (no network, no libcurl, a timeout).
+    Location is where a redirect that was not followed leads, as the
+    server wrote it, or resolved. }
   TGittanHttpResponse = record
     Status: integer;
     Body: string;
     Error: string;
+    Location: string;
   end;
 
 {** Sends a request and waits for the answer. AHeaders are lines of the
@@ -64,6 +73,17 @@ function HttpRequest(const AMethod, AUrl: string;
 function HttpGet(const AUrl: string; const AHeaders: array of string;
   ATimeoutSeconds: integer = DefaultHttpTimeout;
   ACancel: TGittanHttpCancel = nil): TGittanHttpResponse;
+
+{** A GET that asks no address AAllow refuses, neither AUrl nor one it is
+  redirected to, and gives the request up as soon as the body, unpacked,
+  is over AMaxBytes (0 for no limit). ATimeoutSeconds is for all of it,
+  the redirects included. With APublicOnly each host's name is looked up
+  first, and one that leads to this machine or a private network is not
+  asked (HostNetwork). }
+function HttpGetWithin(const AUrl: string; const AHeaders: array of string;
+  AAllow: TGittanHttpAllow; AMaxBytes: int64;
+  ATimeoutSeconds: integer = DefaultHttpTimeout;
+  ACancel: TGittanHttpCancel = nil; APublicOnly: boolean = False): TGittanHttpResponse;
 
 {** Whether the server answered with a 2xx status. }
 function HttpOk(const AResponse: TGittanHttpResponse): boolean;
@@ -83,15 +103,21 @@ function SplitHeader(const ALine: string; out AName, AValue: string): boolean;
 function SplitUrl(const AUrl: string; out ASecure: boolean; out AHost: string;
   out APort: integer; out APath: string): boolean;
 
+{** Where ALocation, a redirect's, leads from AUrl, without its fragment.
+  Only the text is put together: what is escaped stays so (%2F is no
+  slash), and what no URL may hold, a blank or a letter outside ASCII, is
+  escaped. }
+function RedirectUrl(const AUrl, ALocation: string): string;
+
 implementation
 
 uses
 {$IF DEFINED(GITTAN_COCOA)}
-  Math, CocoaAll;
+  Math, CocoaAll, gittan.hostaddr;
 {$ELSEIF DEFINED(GITTAN_WINHTTP)}
-  Windows;
+  Windows, Math, gittan.hostaddr;
 {$ELSE}
-  ctypes, dynlibs;
+  ctypes, dynlibs, Math, gittan.hostaddr;
 {$ENDIF}
 
 type
@@ -100,6 +126,10 @@ type
     Headers: array of string;
     TimeoutSeconds: integer;
     Cancel: TGittanHttpCancel;
+    { A redirect is the answer, with its Location, rather than followed. }
+    StayPut: boolean;
+    { The largest body taken, 0 for any. }
+    MaxBytes: int64;
   end;
   PGittanHttpRequest = ^TGittanHttpRequest;
 
@@ -206,6 +236,12 @@ begin
   Result := Assigned(ARequest.Cancel) and ARequest.Cancel();
 end;
 
+{ Whether AMore bytes after AHave are more than AMax, 0 for no limit. }
+function OverLimit(AMax, AHave, AMore: int64): boolean;
+begin
+  Result := (AMax > 0) and (AHave + AMore > AMax);
+end;
+
 {$IF DEFINED(GITTAN_COCOA)}
 
 { Apple's frameworks expect the FPU's exceptions masked, as C code has
@@ -216,6 +252,16 @@ const
     exUnderflow, exPrecision];
 
 type
+  { A completion handler, a C block: FPC 3.2 makes none, but one that is
+    given can be called through the function its ABI has at this place. }
+  TRedirectAnswer = procedure(ABlock, ARequest: Pointer); cdecl;
+  PRedirectBlock = ^TRedirectBlock;
+  TRedirectBlock = record
+    Isa: Pointer;
+    Flags, Reserved: longint;
+    Invoke: TRedirectAnswer;
+  end;
+
   { Collects the body and says when the task has ended. The session
     calls it on a queue of its own while Send waits for Done. }
   TGittanSessionDelegate = objcclass(NSObject, NSURLSessionDataDelegateProtocol)
@@ -224,8 +270,17 @@ type
     Failure: NSError;
     Completed: boolean;
     Done: PRTLEvent;
+    { The request's own, and whether the body was over MaxBytes. }
+    MaxBytes: int64;
+    StayPut, TooLarge: boolean;
+    { Where a redirect goes: nowhere when the request stays put, and its
+      own answer is then the task's. }
+    procedure URLSession_task_willPerformHTTPRedirection({%H-}session: NSURLSession;
+      {%H-}task: NSURLSessionTask; {%H-}response: NSHTTPURLResponse;
+      request: NSURLRequest; completionHandler: Pointer);
+      message 'URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:';
     procedure URLSession_dataTask_didReceiveData({%H-}session: NSURLSession;
-      {%H-}dataTask: NSURLSessionDataTask; data: NSData);
+      dataTask: NSURLSessionDataTask; data: NSData);
       message 'URLSession:dataTask:didReceiveData:';
     procedure URLSession_task_didCompleteWithError({%H-}session: NSURLSession;
       {%H-}task: NSURLSessionTask; error: NSError);
@@ -233,10 +288,29 @@ type
   end;
 
 procedure TGittanSessionDelegate.URLSession_dataTask_didReceiveData(
-  {%H-}session: NSURLSession; {%H-}dataTask: NSURLSessionDataTask; data: NSData);
+  {%H-}session: NSURLSession; dataTask: NSURLSessionDataTask; data: NSData);
 begin
   SetExceptionMask(AppleFpuMask);
+  if TooLarge then
+    Exit;
+  if OverLimit(MaxBytes, Body.length, data.length) then
+  begin
+    TooLarge := True;
+    dataTask.cancel;
+    Exit;
+  end;
   Body.appendData(data);
+end;
+
+procedure TGittanSessionDelegate.URLSession_task_willPerformHTTPRedirection(
+  {%H-}session: NSURLSession; {%H-}task: NSURLSessionTask;
+  {%H-}response: NSHTTPURLResponse; request: NSURLRequest; completionHandler: Pointer);
+begin
+  SetExceptionMask(AppleFpuMask);
+  if StayPut then
+    PRedirectBlock(completionHandler)^.Invoke(completionHandler, nil)
+  else
+    PRedirectBlock(completionHandler)^.Invoke(completionHandler, request);
 end;
 
 procedure TGittanSessionDelegate.URLSession_task_didCompleteWithError(
@@ -274,6 +348,7 @@ var
   Others: TStringArray;
   Line, Name, Value: string;
   Deadline: QWord;
+  Moved: NSString;
 begin
   Mask := GetExceptionMask;
   SetExceptionMask(AppleFpuMask);
@@ -302,6 +377,8 @@ begin
     Delegate := TGittanSessionDelegate.alloc.init;
     Delegate.Body := NSMutableData.alloc.init;
     Delegate.Done := RTLEventCreate;
+    Delegate.MaxBytes := ARequest.MaxBytes;
+    Delegate.StayPut := ARequest.StayPut;
     Session := NSURLSession.sessionWithConfiguration_delegate_delegateQueue(
       Config, NSURLSessionDelegateProtocol(Pointer(Delegate)), nil);
     Task := Session.dataTaskWithRequest(Request);
@@ -327,12 +404,18 @@ begin
       Exit;
     end;
 
-    if Delegate.Failure <> nil then
+    if Delegate.TooLarge then
+      AResponse.Error := HttpTooLarge
+    else if Delegate.Failure <> nil then
       AResponse.Error := StrPas(Delegate.Failure.localizedDescription.UTF8String)
     else if (Task.response <> nil) and
       Task.response.isKindOfClass(NSHTTPURLResponse.classClass) then
     begin
       AResponse.Status := NSHTTPURLResponse(Task.response).statusCode;
+      Moved := NSString(NSHTTPURLResponse(Task.response).allHeaderFields.objectForKey(
+        NSStr('Location')));
+      if Moved <> nil then
+        AResponse.Location := StrPas(Moved.UTF8String);
       SetLength(AResponse.Body, Delegate.Body.length);
       if AResponse.Body <> '' then
         Move(Delegate.Body.bytes^, AResponse.Body[1], Length(AResponse.Body));
@@ -365,9 +448,12 @@ const
   WINHTTP_OPTION_SECURE_PROTOCOLS = 84;
   WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 = $00000800;
   WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3 = $00002000;
+  WINHTTP_OPTION_REDIRECT_POLICY = 88;
+  WINHTTP_OPTION_REDIRECT_POLICY_NEVER = 0;
   WINHTTP_OPTION_DECOMPRESSION = 118;
   WINHTTP_DECOMPRESSION_FLAG_ALL = 3;
   WINHTTP_QUERY_STATUS_CODE = 19;
+  WINHTTP_QUERY_LOCATION = 33;
   WINHTTP_QUERY_FLAG_NUMBER = $20000000;
   ERROR_WINHTTP_TIMEOUT = 12002;
 
@@ -435,6 +521,7 @@ var
   Buffer: array[0..16383] of byte;
   Body: TMemoryStream;
   Deadline: QWord;
+  Moved: UnicodeString;
 
   procedure Fail;
   var
@@ -497,6 +584,16 @@ begin
     end;
     Value := WINHTTP_DECOMPRESSION_FLAG_ALL;
     WinHttpSetOption(Session, WINHTTP_OPTION_DECOMPRESSION, @Value, SizeOf(Value));
+    if ARequest.StayPut then
+    begin
+      Value := WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+      if not WinHttpSetOption(Session, WINHTTP_OPTION_REDIRECT_POLICY, @Value,
+        SizeOf(Value)) then
+      begin
+        Fail;
+        Exit;
+      end;
+    end;
 
     Connect := WinHttpConnect(Session, PWideChar(UTF8Decode(Host)), Port, 0);
     if Connect = nil then
@@ -533,11 +630,26 @@ begin
       Fail;
       Exit;
     end;
+    { Its size in bytes first, the closing NUL with it. }
+    Size := 0;
+    if not WinHttpQueryHeaders(Request, WINHTTP_QUERY_LOCATION, nil, nil, Size, nil) and
+      (GetLastError = ERROR_INSUFFICIENT_BUFFER) then
+    begin
+      SetLength(Moved, Size div SizeOf(WideChar));
+      if WinHttpQueryHeaders(Request, WINHTTP_QUERY_LOCATION, nil, PWideChar(Moved),
+        Size, nil) then
+        AResponse.Location := UTF8Encode(UnicodeString(PWideChar(Moved)));
+    end;
     repeat
       Got := 0;
       if not WinHttpReadData(Request, @Buffer[0], SizeOf(Buffer), Got) then
       begin
         Fail;
+        Exit;
+      end;
+      if OverLimit(ARequest.MaxBytes, Body.Size, Got) then
+      begin
+        AResponse.Error := HttpTooLarge;
         Exit;
       end;
       Body.WriteBuffer(Buffer[0], Got);
@@ -562,8 +674,9 @@ begin
 end;
 
 type
-  { SendSync in a thread of its own, so a request can be given up while
-    a WinHTTP call still waits: WinHTTP's documentation rules out
+  { SendSync in a thread of its own, so a request can be given up, by its
+    caller or as its time is up, while a WinHTTP call still waits:
+    WinHTTP's documentation rules out
     closing the handle of a synchronous request from another thread. The
     caller waits for Done in steps; one that gives up (Abandon) leaves
     the thread to end on its own, by its timeouts at the latest, and to
@@ -651,21 +764,25 @@ procedure Send(const ARequest: TGittanHttpRequest;
   var AResponse: TGittanHttpResponse);
 var
   Sender: TGittanWinHttpSender;
+  Deadline, Now_: QWord;
 begin
-  if not Assigned(ARequest.Cancel) then
-  begin
-    SendSync(ARequest, AResponse);
-    Exit;
-  end;
+  { WinHTTP's timeouts are for each step, so one may wait past the time
+    the whole request has. }
+  Deadline := GetTickCount64 + QWord(ARequest.TimeoutSeconds) * 1000;
   Sender := TGittanWinHttpSender.Create(ARequest);
   Sender.Start;
   while True do
   begin
-    RTLEventWaitFor(Sender.Done, 250);
+    Now_ := GetTickCount64;
+    if Now_ < Deadline then
+      RTLEventWaitFor(Sender.Done, Min(250, integer(Deadline - Now_)));
     if Sender.Ended then
       Break;
-    if GivenUp(ARequest) and not Sender.Abandon then
+    if (GivenUp(ARequest) or (GetTickCount64 >= Deadline)) and not Sender.Abandon then
+    begin
+      AResponse.Error := 'The request timed out.';
       Exit;
+    end;
   end;
   AResponse := Sender.Response;
   Sender.Free;
@@ -700,12 +817,20 @@ const
   CURLOPT_XFERINFODATA = 10057;
   CURLOPT_XFERINFOFUNCTION = 20219;
   CURLINFO_RESPONSE_CODE = $200002;
+  CURLINFO_REDIRECT_URL = $10001F;
   CurlNames: array[0..2] of string = (
     {$IFDEF DARWIN}'libcurl.4.dylib', 'libcurl.dylib', ''
     {$ELSE}'libcurl.so.4', 'libcurl.so', 'libcurl-gnutls.so.4'{$ENDIF});
 
 type
   PCurlSlist = Pointer;
+  { What CurlWrite writes to. }
+  TCurlBody = record
+    Stream: TMemoryStream;
+    MaxBytes: int64;
+    TooLarge: boolean;
+  end;
+  PCurlBody = ^TCurlBody;
 
 var
   CurlLock: TRTLCriticalSection;
@@ -765,11 +890,19 @@ begin
   end;
 end;
 
+{ Taking less than it was given ends the request (CURLE_WRITE_ERROR). }
 function CurlWrite(ABuffer: PChar; ASize, ACount: csize_t;
   AData: Pointer): csize_t; cdecl;
 begin
   Result := ASize * ACount;
-  TMemoryStream(AData).WriteBuffer(ABuffer^, Result);
+  with PCurlBody(AData)^ do
+    if OverLimit(MaxBytes, Stream.Size, Result) then
+    begin
+      TooLarge := True;
+      Result := 0;
+    end
+    else
+      Stream.WriteBuffer(ABuffer^, Result);
 end;
 
 { Called at least once a second while the request runs, waiting for the
@@ -791,6 +924,8 @@ var
   Code: cint;
   Status: clong;
   Body: TMemoryStream;
+  Taken: TCurlBody;
+  Moved: PChar;
 begin
   if not CurlLoaded then
   begin
@@ -815,18 +950,21 @@ begin
         List := Next;
     end;
     Errors[0] := #0;
+    Taken.Stream := Body;
+    Taken.MaxBytes := ARequest.MaxBytes;
+    Taken.TooLarge := False;
     curl_easy_setopt(Curl, CURLOPT_URL, PChar(ARequest.Url));
     curl_easy_setopt(Curl, CURLOPT_USERAGENT, PChar(Agent));
     curl_easy_setopt(Curl, CURLOPT_HTTPHEADER, List);
     curl_easy_setopt(Curl, CURLOPT_ERRORBUFFER, @Errors[0]);
-    curl_easy_setopt(Curl, CURLOPT_FOLLOWLOCATION, clong(1));
-    curl_easy_setopt(Curl, CURLOPT_MAXREDIRS, clong(10));
+    curl_easy_setopt(Curl, CURLOPT_FOLLOWLOCATION, clong(Ord(not ARequest.StayPut)));
+    curl_easy_setopt(Curl, CURLOPT_MAXREDIRS, clong(MaxHttpRedirects));
     curl_easy_setopt(Curl, CURLOPT_TIMEOUT, clong(ARequest.TimeoutSeconds));
     { No SIGALRM for the timeout, which would hit any thread. }
     curl_easy_setopt(Curl, CURLOPT_NOSIGNAL, clong(1));
     curl_easy_setopt(Curl, CURLOPT_ACCEPT_ENCODING, PChar(''));
     curl_easy_setopt(Curl, CURLOPT_WRITEFUNCTION, @CurlWrite);
-    curl_easy_setopt(Curl, CURLOPT_WRITEDATA, Pointer(Body));
+    curl_easy_setopt(Curl, CURLOPT_WRITEDATA, Pointer(@Taken));
     if Assigned(ARequest.Cancel) then
     begin
       curl_easy_setopt(Curl, CURLOPT_XFERINFOFUNCTION, @CurlProgress);
@@ -846,6 +984,8 @@ begin
     if Code <> CURLE_OK then
     begin
       AResponse.Error := StrPas(@Errors[0]);
+      if Taken.TooLarge then
+        AResponse.Error := HttpTooLarge;
       if AResponse.Error = '' then
         AResponse.Error := StrPas(curl_easy_strerror(Code));
       Exit;
@@ -853,6 +993,10 @@ begin
     Status := 0;
     curl_easy_getinfo(Curl, CURLINFO_RESPONSE_CODE, @Status);
     AResponse.Status := Status;
+    Moved := nil;
+    curl_easy_getinfo(Curl, CURLINFO_REDIRECT_URL, @Moved);
+    if Moved <> nil then
+      AResponse.Location := StrPas(Moved);
     SetLength(AResponse.Body, Body.Size);
     if Body.Size > 0 then
       Move(Body.Memory^, AResponse.Body[1], Body.Size);
@@ -865,27 +1009,12 @@ end;
 
 {$ENDIF}
 
-function HttpRequest(const AMethod, AUrl: string;
-  const AHeaders: array of string; const ABody: string;
-  ATimeoutSeconds: integer; ACancel: TGittanHttpCancel): TGittanHttpResponse;
-var
-  Request: TGittanHttpRequest;
-  i: integer;
+{ Sends ARequest, whatever it raises, with a reason when no answer came. }
+function Answer(const ARequest: TGittanHttpRequest): TGittanHttpResponse;
 begin
   Result := Default(TGittanHttpResponse);
-  Request := Default(TGittanHttpRequest);
-  Request.Cancel := ACancel;
-  Request.Method := UpperCase(AMethod);
-  Request.Url := AUrl;
-  Request.Body := ABody;
-  SetLength(Request.Headers, Length(AHeaders));
-  for i := 0 to High(AHeaders) do
-    Request.Headers[i] := AHeaders[i];
-  Request.TimeoutSeconds := ATimeoutSeconds;
-  if Request.TimeoutSeconds < 1 then
-    Request.TimeoutSeconds := 1;
   try
-    Send(Request, Result);
+    Send(ARequest, Result);
   except
     on E: Exception do
     begin
@@ -897,11 +1026,177 @@ begin
   begin
     Result.Body := '';
     { Given up: whatever the backend said of the task it cancelled. }
-    if Assigned(ACancel) and ACancel() then
+    if GivenUp(ARequest) then
       Result.Error := HttpGivenUp
     else if Result.Error = '' then
-      Result.Error := 'No answer from ' + AUrl;
+      Result.Error := 'No answer from ' + ARequest.Url;
   end;
+end;
+
+function HttpRequest(const AMethod, AUrl: string;
+  const AHeaders: array of string; const ABody: string;
+  ATimeoutSeconds: integer; ACancel: TGittanHttpCancel): TGittanHttpResponse;
+var
+  Request: TGittanHttpRequest;
+  i: integer;
+begin
+  Request := Default(TGittanHttpRequest);
+  Request.Cancel := ACancel;
+  Request.Method := UpperCase(AMethod);
+  Request.Url := AUrl;
+  Request.Body := ABody;
+  SetLength(Request.Headers, Length(AHeaders));
+  for i := 0 to High(AHeaders) do
+    Request.Headers[i] := AHeaders[i];
+  Request.TimeoutSeconds := ATimeoutSeconds;
+  if Request.TimeoutSeconds < 1 then
+    Request.TimeoutSeconds := 1;
+  Result := Answer(Request);
+end;
+
+function RedirectUrl(const AUrl, ALocation: string): string;
+var
+  Loc, Origin, Path, Query, Part, Kept: string;
+  p, i: integer;
+  c: char;
+  Last: boolean;
+begin
+  Loc := Trim(ALocation);
+  p := Pos('#', Loc);
+  if p > 0 then
+    SetLength(Loc, p - 1);
+  Result := '';
+  for c in Loc do
+    if c in [#33..#126] - ['"', '<', '>', '\', '^', '`', '{', '|', '}'] then
+      Result := Result + c
+    else
+      Result := Result + '%' + IntToHex(Ord(c), 2);
+  Loc := Result;
+  { A scheme of its own. }
+  p := 1;
+  while (p <= Length(Loc)) and (Loc[p] in ['A'..'Z', 'a'..'z', '0'..'9', '+', '-', '.']) do
+    Inc(p);
+  if (p > 1) and (p <= Length(Loc)) and (Loc[p] = ':') then
+    Exit;
+  p := Pos('://', AUrl);
+  if Copy(Loc, 1, 2) = '//' then
+    Exit(Copy(AUrl, 1, p) + Loc);
+  i := p + 3;
+  while (i <= Length(AUrl)) and not (AUrl[i] in ['/', '?', '#']) do
+    Inc(i);
+  Origin := Copy(AUrl, 1, i - 1);
+  Path := Copy(AUrl, i, MaxInt);
+  p := Pos('#', Path);
+  if p > 0 then
+    SetLength(Path, p - 1);
+  if Loc = '' then
+    Exit(Origin + Path);
+  p := Pos('?', Path);
+  if p > 0 then
+    SetLength(Path, p - 1);
+  if Loc[1] = '?' then
+    Exit(Origin + Path + Loc);
+  Query := '';
+  p := Pos('?', Loc);
+  if p > 0 then
+  begin
+    Query := Copy(Loc, p, MaxInt);
+    SetLength(Loc, p - 1);
+  end;
+  if Loc[1] = '/' then
+    Path := Loc
+  else
+    Path := Copy(Path, 1, LastDelimiter('/', Path)) + Loc;
+  if Path[1] <> '/' then
+    Path := '/' + Path;
+  { Without its . and .. parts. }
+  Kept := '';
+  p := 2;
+  repeat
+    i := p;
+    while (i <= Length(Path)) and (Path[i] <> '/') do
+      Inc(i);
+    Part := Copy(Path, p, i - p);
+    Last := i > Length(Path);
+    p := i + 1;
+    if (Part = '.') or (Part = '..') then
+    begin
+      if Part = '..' then
+        SetLength(Kept, Max(0, LastDelimiter('/', Kept) - 1));
+      if Last then
+        Kept := Kept + '/';
+    end
+    else
+      Kept := Kept + '/' + Part;
+  until Last;
+  Result := Origin + Kept + Query;
+end;
+
+{ The redirects are followed here rather than by the backend, so each
+  address is looked at before it is asked. }
+function HttpGetWithin(const AUrl: string; const AHeaders: array of string;
+  AAllow: TGittanHttpAllow; AMaxBytes: int64; ATimeoutSeconds: integer;
+  ACancel: TGittanHttpCancel; APublicOnly: boolean): TGittanHttpResponse;
+var
+  Request: TGittanHttpRequest;
+  Deadline, Now_: QWord;
+  Host, Path: string;
+  Network: THostNetwork;
+  Secure: boolean;
+  i, Hops, Port: integer;
+begin
+  Request := Default(TGittanHttpRequest);
+  Request.Method := 'GET';
+  Request.Url := AUrl;
+  Request.Cancel := ACancel;
+  Request.StayPut := True;
+  Request.MaxBytes := AMaxBytes;
+  SetLength(Request.Headers, Length(AHeaders));
+  for i := 0 to High(AHeaders) do
+    Request.Headers[i] := AHeaders[i];
+  Deadline := GetTickCount64 + QWord(Max(1, ATimeoutSeconds)) * 1000;
+  for Hops := 0 to MaxHttpRedirects do
+  begin
+    Result := Default(TGittanHttpResponse);
+    if Assigned(AAllow) and not AAllow(Request.Url) then
+    begin
+      Result.Error := 'Not an address to ask: ' + Request.Url;
+      Exit;
+    end;
+    Now_ := GetTickCount64;
+    Network := hnPublic;
+    if APublicOnly and (Now_ < Deadline) and
+      SplitUrl(Request.Url, Secure, Host, Port, Path) then
+      Network := HostNetwork(Host, Deadline - Now_, ACancel);
+    if Network = hnPrivate then
+    begin
+      Result.Error := 'An address of a private network: ' + Request.Url;
+      Exit;
+    end;
+    if GivenUp(Request) then
+    begin
+      Result.Error := HttpGivenUp;
+      Exit;
+    end;
+    Now_ := GetTickCount64;
+    if (Now_ >= Deadline) or (Network = hnNoAnswer) then
+    begin
+      Result.Error := 'The request timed out.';
+      Exit;
+    end;
+    Request.TimeoutSeconds := (Deadline - Now_ + 999) div 1000;
+    Result := Answer(Request);
+    case Result.Status of
+      301, 302, 303, 307, 308: ;
+      else
+        Exit;
+    end;
+    if Result.Location = '' then
+      Exit;
+    Request.Url := RedirectUrl(Request.Url, Result.Location);
+  end;
+  Result := Default(TGittanHttpResponse);
+  Result.Error := 'Too many redirects.';
 end;
 
 function HttpGet(const AUrl: string; const AHeaders: array of string;

@@ -191,6 +191,8 @@ type
     { The upstream is deleted on the remote: the sync line says so, in
       red after a cross, in place of the counts. }
     FUpstreamGone: boolean;
+    { See MakeRoom. }
+    FMakeRoom: boolean;
     FCommitsTop, FCommitHot: integer;
     FOnSelectCommit: TGittanSelectCommitEvent;
     FMeasure: TBitmap;
@@ -307,6 +309,7 @@ type
     function StepAt(X, Y: integer): integer;
     procedure SetSelected(const AValue: string);
     procedure SetNotice(const AValue: string);
+    procedure SetMakeRoom(AValue: boolean);
     procedure UpdateHeight;
     procedure PaintNotice(var Y: integer);
     function CentersClean: boolean;
@@ -361,6 +364,10 @@ type
       leave it at an old, larger height when the box shrinks, and the
       box would scroll. }
     procedure FitHeight(AMin: integer);
+    {** Whether nothing but the clean state is to be told: no changed
+      files, nothing compared against another base, no commit and no
+      conversation, so a README may stand under it (MakeRoom). }
+    function RoomForReadme: boolean;
     {** Shows ANotes, the conversation of a pull request, under the
       heading ATitle; no notes shows none. }
     procedure SetNotes(const ATitle: string; const ANotes: TGittanPullNotes);
@@ -415,6 +422,9 @@ type
     {** A line under the header, dimmed: why the summary is shown when
       the user did not ask for it. Empty shows none. }
     property Notice: string read FNotice write SetNotice;
+    {** Keeps the clean state in the header rather than in the middle, and
+      the control as high as its content, for the README under it. }
+    property MakeRoom: boolean read FMakeRoom write SetMakeRoom;
     {** A click on a file's row. }
     property OnSelectFile: TGittanSelectFileEvent read FOnSelectFile write FOnSelectFile;
     {** A click on the pill of a file's row (see SetRepository). }
@@ -833,6 +843,8 @@ begin
   FCommitsTop := FRowsTop + BodyHeight + Px(NoteGap);
   if ShowsCommits then
     FContentHeight := FCommitsTop + Length(FCommits) * Px(RowHeight) + Px(Pad)
+  else if FMakeRoom and (Length(FStats) = 0) then
+    FContentHeight := FRowsTop
   else if CentersClean then
     FContentHeight := FRowsTop + CenterBlockHeight(FMeasure.Canvas) + 2 * Px(Pad)
   else
@@ -849,10 +861,11 @@ begin
     Result := Max(0, (MaxSummaryHeight - FRowsTop - Px(Pad)) div Px(RowHeight) - 1);
 end;
 
-{ A clean tree with nothing else to show: no commits, no conversation. }
+{ A clean tree with nothing else to show: no commits, no conversation,
+  no README under it. }
 function TGittanSummary.CentersClean: boolean;
 begin
-  Result := (Length(FStats) = 0) and not ShowsCommits and (Length(FNotes) = 0) and
+  Result := not FMakeRoom and (Length(FStats) = 0) and not ShowsCommits and (Length(FNotes) = 0) and
     (Length(FReviewPulls) = 0);
 end;
 
@@ -947,6 +960,21 @@ procedure TGittanSummary.FitHeight(AMin: integer);
 begin
   Constraints.MinHeight := AMin;
   Height := Max(FContentHeight, AMin);
+end;
+
+function TGittanSummary.RoomForReadme: boolean;
+begin
+  Result := (Length(FStats) = 0) and (FBase = '') and (FCommit.Hash = '') and
+    (Length(FNotes) = 0);
+end;
+
+procedure TGittanSummary.SetMakeRoom(AValue: boolean);
+begin
+  if FMakeRoom = AValue then
+    Exit;
+  FMakeRoom := AValue;
+  UpdateHeight;
+  Invalidate;
 end;
 
 procedure TGittanSummary.SetNotes(const ATitle: string; const ANotes: TGittanPullNotes);

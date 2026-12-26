@@ -33,7 +33,7 @@ on:
 # develop, only upload artifacts.
 # Every leg also builds and runs the unit tests in tests/ (`make test`).
 #
-# The toolchain is Lazarus 5.0RC1 (Trndi pins 4.8). One thing differs from
+# The toolchain is Lazarus 5.0RC2, as in Trndi. One thing differs from
 # Trndi:
 #   - vendor/ holds the ATSynEdit packages as git submodules. A fresh Lazarus
 #     knows none of them, so every leg registers their .lpk files with
@@ -123,18 +123,17 @@ jobs:
             runner: ubuntu-latest
             deb_arch: amd64
             rpm_arch: x86_64
-            laz_debs: fpc-laz_3.2.2-210709_amd64.deb fpc-src_3.2.2-210709_amd64.deb lazarus-project_5.0.0-0_amd64.deb
+            laz_debs: fpc-laz_3.2.4-261221_amd64.deb fpc-src_3.2.4-261221_amd64.deb lazarus-project_5.0.0-0_amd64.deb
           # Built natively on GitHub's arm runner, for Raspberry Pi OS and
           # other arm64 Linux. 22.04's glibc (2.35) is older than Debian
-          # Bookworm's (2.36), so the executable starts there too. Lazarus
-          # 5.0RC1's arm64 debs come with FPC 3.2.4rc2.
+          # Bookworm's (2.36), so the executable starts there too.
           - name: linux-arm64
             os_target: linux
             runner: ubuntu-22.04-arm
             toolchain: linux-arm64
             deb_arch: arm64
             rpm_arch: aarch64
-            laz_debs: fpc-laz_3.2.4-rc2_arm64.deb fpc-src_3.2.4-rc2_arm64.deb lazarus-project_5.0.0-0_arm64.deb
+            laz_debs: fpc-laz_3.2.4-261221_arm64.deb fpc-src_3.2.4-261221_arm64.deb lazarus-project_5.0.0-0_arm64.deb
           - name: macos-arm64
             os_target: macos
             runner: macos-26
@@ -165,13 +164,13 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/toolchain
-          key: toolchain-${{ matrix.toolchain || matrix.os_target }}-lazarus-5.0RC1
+          key: toolchain-${{ matrix.toolchain || matrix.os_target }}-lazarus-5.0RC2
 
       - name: Install Lazarus/FPC (Linux)
         if: matrix.os_target == 'linux'
         env:
           # The folder on download.lazarus-ide.org and on SourceForge.
-          LAZ_FOLDER: Lazarus%20Linux%20${{ matrix.deb_arch }}%20DEB/Lazarus%205.0RC1
+          LAZ_FOLDER: Lazarus%20Linux%20${{ matrix.deb_arch }}%20DEB/Lazarus%205.0RC2
           LAZ_DEBS: ${{ matrix.laz_debs }}
         run: |
           set -euo pipefail
@@ -224,7 +223,7 @@ jobs:
         # slow SourceForge (300 KB/s) answers and the cache is empty.
         timeout-minutes: 60
         env:
-          LAZ_FOLDER: Lazarus%20macOS%20aarch64/Lazarus%205.0RC1
+          LAZ_FOLDER: Lazarus%20macOS%20aarch64/Lazarus%205.0RC2
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
@@ -235,13 +234,14 @@ jobs:
           CURL_OPTS="--connect-timeout 30 --speed-limit 102400 --speed-time 30"
           DL="$RUNNER_TEMP/toolchain"
           mkdir -p "$DL"
+          # fetch <saved as> <file> <server folder> <SourceForge folder>
           fetch() {
             [ -s "$DL/$1" ] && { echo "$1 from the cache"; return; }
             for TRY in 1 2 3 4 5 6 7 8 9 10; do
               if [ $((TRY % 2)) = 1 ]; then
-                URL="https://download.lazarus-ide.org/$LAZ_FOLDER/$2"
+                URL="$3/$2"
               else
-                URL="https://sourceforge.net/projects/lazarus/files/$LAZ_FOLDER/$2/download"
+                URL="$4/$2/download"
               fi
               if curl -fsSL -C - $CURL_OPTS \
                 -w "$1: %{size_download} bytes at %{speed_download} B/s from %{url_effective}\n" \
@@ -254,8 +254,13 @@ jobs:
             done
             return 1
           }
-          fetch fpc.dmg fpc-3.2.4rc2.intelarm64-macosx.dmg
-          fetch lazarus.zip lazarus-darwin-aarch64-5.0RC1.zip
+          # The 5.0RC2 folder has no FPC, so it comes from Free Pascal.
+          fetch fpc.dmg fpc-3.2.4.intelarm64-macosx.dmg \
+            https://downloads.freepascal.org/fpc/dist/3.2.4/i386-macosx \
+            "https://sourceforge.net/projects/freepascal/files/Mac%20OS%20X/3.2.4"
+          fetch lazarus.zip lazarus-darwin-aarch64-5.0RC2.zip \
+            "https://download.lazarus-ide.org/$LAZ_FOLDER" \
+            "https://sourceforge.net/projects/lazarus/files/$LAZ_FOLDER"
           # What the x86_64 units' cache below is keyed on, so another FPC
           # or Lazarus never meets units the old ones compiled.
           echo "files=$(cat "$DL/fpc.dmg" "$DL/lazarus.zip" | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
@@ -288,7 +293,7 @@ jobs:
           <?xml version="1.0" encoding="UTF-8"?>
           <CONFIG>
             <EnvironmentOptions>
-              <Version Value="112" Lazarus="5.0RC1"/>
+              <Version Value="112" Lazarus="5.0RC2"/>
               <LazarusDirectory Value="/Applications/lazarus/"/>
               <CompilerFilename Value="/usr/local/bin/fpc"/>
               <FPCSourceDirectory Value="\$(LazarusDir)/fpc/\$(FPCVer)/sources/"/>
@@ -313,21 +318,21 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $dl = Join-Path $env:RUNNER_TEMP 'toolchain'
-          $exe = Join-Path $dl 'lazarus-5.0RC1.exe'
+          $exe = Join-Path $dl 'lazarus-5.0RC2.exe'
           New-Item -ItemType Directory -Force -Path $dl | Out-Null
           if (Test-Path $exe) {
-            Write-Host "lazarus-5.0RC1.exe from the cache"
+            Write-Host "lazarus-5.0RC2.exe from the cache"
           } else {
             # As on Linux: the Lazarus server first, SourceForge every other
             # attempt; a crawling transfer is aborted and the next attempt
             # goes on from where it stopped.
-            $folder = 'Lazarus%20Windows%2064%20bits/Lazarus%205.0RC1'
-            $file = 'lazarus-5.0RC1-fpc-3.2.2-win64.exe'
+            $folder = 'Lazarus%20Windows%2064%20bits/Lazarus%205.0RC2'
+            $file = 'lazarus-5.0RC2-fpc-3.2.4-win64.exe'
             $done = $false
             for ($try = 1; $try -le 10 -and -not $done; $try++) {
               if ($try % 2 -eq 1) { $url = "https://download.lazarus-ide.org/$folder/$file" }
               else { $url = "https://sourceforge.net/projects/lazarus/files/$folder/$file/download" }
-              curl.exe -sSL --fail -C - --connect-timeout 30 --speed-limit 102400 --speed-time 30 -w "lazarus-5.0RC1.exe: %{size_download} bytes at %{speed_download} B/s from %{url_effective}\n" -o "$exe.part" $url
+              curl.exe -sSL --fail -C - --connect-timeout 30 --speed-limit 102400 --speed-time 30 -w "lazarus-5.0RC2.exe: %{size_download} bytes at %{speed_download} B/s from %{url_effective}\n" -o "$exe.part" $url
               if ($LASTEXITCODE -eq 0) { $done = $true } else { Write-Host "Attempt $try stopped"; Start-Sleep 5 }
             }
             if (-not $done) { throw "Downloading Lazarus failed" }
@@ -340,7 +345,7 @@ jobs:
           $fs.Close()
           if (($mz[0] -ne 0x4D) -or ($mz[1] -ne 0x5A)) {
             Remove-Item $exe
-            throw "lazarus-5.0RC1.exe is not a Windows executable; the mirror likely returned a web page."
+            throw "lazarus-5.0RC2.exe is not a Windows executable; the mirror likely returned a web page."
           }
           Start-Process $exe -ArgumentList '/VERYSILENT','/SP-','/NORESTART','/DIR=C:\Lazarus' -Wait
           Add-Content $env:GITHUB_PATH 'C:\Lazarus'
@@ -565,7 +570,7 @@ jobs:
   # with the workspace synced both ways, so the package comes back to the
   # runner for the artifact step. HaikuPorts' fpc is 3.2.2 and its
   # lazarus_bin 4.0, which lacks ThemeServices.IsDarkTheme, so Lazarus
-  # 5.0RC1 is built from its source tarball inside the VM and kept in the
+  # 5.0RC2 is built from its source zip inside the VM and kept in the
   # Actions cache (lazarus-haiku/, a folder of the workspace so it is
   # synced into the VM).
   build-extra:
@@ -599,7 +604,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: lazarus-haiku
-          key: toolchain-haiku-${{ matrix.widgetset }}-lazarus-5.0RC1-gl-threadid
+          key: toolchain-haiku-${{ matrix.widgetset }}-lazarus-5.0RC2-gl-threadid
 
       - name: Restore the FPC build
         id: fpc-cache
@@ -630,7 +635,7 @@ jobs:
           set -euo pipefail
           # A download now and then breaks off ("Interrupted system call").
           for TRY in 1 2 3; do
-            pkgman install -y fpc fpc_source git libqt6pas devel:libiconv && break
+            pkgman install -y fpc fpc_source git libqt6pas devel:libiconv cmd:unzip && break
             [ $TRY = 3 ] && exit 1
             echo "::warning::pkgman stopped (try $TRY of 3)"
             sleep 10
@@ -701,18 +706,20 @@ jobs:
       # The steps in the VM get their values in the script itself: the action
       # forwards environment variables over ssh (SendEnv), which the Haiku
       # image's sshd does not accept (no AcceptEnv), so they arrive unset.
-      - name: Build Lazarus 5.0RC1
+      - name: Build Lazarus 5.0RC2
         shell: cpa.sh {0}
         run: |
           set -euo pipefail
           WIDGETSET='${{ matrix.widgetset }}'
           if [ -x lazarus-haiku/lazbuild ]; then echo "lazbuild from the cache"; exit 0; fi
           export PATH="$PWD/fpc-haiku/bin:$PATH"
-          mkdir -p lazarus-haiku
-          curl -fsSL --connect-timeout 30 -o lazarus.tar.gz \
-            "https://download.lazarus-ide.org/Lazarus%20Zip%20_%20GZip/Lazarus%205.0RC1/lazarus-5.0RC1-0.tar.gz"
-          tar xzf lazarus.tar.gz -C lazarus-haiku --strip-components=1
-          rm lazarus.tar.gz
+          curl -fsSL --connect-timeout 30 -o lazarus.zip \
+            "https://download.lazarus-ide.org/Lazarus%20Zip%20_%20GZip/Lazarus%205.0RC2/lazarus-5.0RC2.zip"
+          # The zip holds one folder, lazarus/.
+          unzip -q lazarus.zip -d lazarus-unzip
+          rm -rf lazarus-haiku
+          mv lazarus-unzip/lazarus lazarus-haiku
+          rm -r lazarus.zip lazarus-unzip
           # -gl: line info, so a crash of lazbuild gives a readable backtrace.
           (cd lazarus-haiku && make lazbuild LCL_PLATFORM="$WIDGETSET" OPT="-gl")
           RC=0
@@ -973,7 +980,7 @@ jobs:
   # 15.1, since the committed x86_64-freebsd QuickJS libraries were built
   # there and an older FreeBSD may refuse them. FreeBSD's fpc package
   # (3.2.3 on 15.1, FPC's 3.2 branch) is used as it is; its Lazarus is
-  # older than 5.0RC1, which is built from its tarball as on Haiku and
+  # older than 5.0RC2, which is built from its source zip as on Haiku and
   # kept in the cache
   # (lazarus-freebsd/, a folder of the workspace so it is synced into the
   # VM). gtk3, as on Linux. No arm64: FreeBSD's fpc package is amd64 only.
@@ -1000,7 +1007,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: lazarus-freebsd
-          key: toolchain-freebsd-gtk3-lazarus-5.0RC1-fpc3.2
+          key: toolchain-freebsd-gtk3-lazarus-5.0RC2-fpc3.2
 
       - name: Stamp the build number
         if: env.GITTAN_BUILD != ''
@@ -1036,10 +1043,11 @@ jobs:
               echo "lazbuild from the cache"
             else
               mkdir -p lazarus-freebsd
-              curl -fsSL --connect-timeout 30 --retry 3 -o lazarus.tar.gz \
-                "https://download.lazarus-ide.org/Lazarus%20Zip%20_%20GZip/Lazarus%205.0RC1/lazarus-5.0RC1-0.tar.gz"
-              tar xzf lazarus.tar.gz -C lazarus-freebsd --strip-components=1
-              rm lazarus.tar.gz
+              curl -fsSL --connect-timeout 30 --retry 3 -o lazarus.zip \
+                "https://download.lazarus-ide.org/Lazarus%20Zip%20_%20GZip/Lazarus%205.0RC2/lazarus-5.0RC2.zip"
+              # FreeBSD's tar reads zip files too.
+              tar xf lazarus.zip -C lazarus-freebsd --strip-components=1
+              rm lazarus.zip
               (cd lazarus-freebsd && gmake lazbuild LCL_PLATFORM=gtk3)
             fi
             # lazbuild does not find its own folder here ("Invalid Lazarus
@@ -1124,7 +1132,7 @@ jobs:
 
   # Windows on Arm: GitHub's windows-11-arm runner. No Lazarus release has
   # an aarch64-win64 compiler, which needs FPC 3.3.1 (trunk): a native
-  # build of it comes from frostney/fpc-toolchain. Lazarus 5.0RC1's x64
+  # build of it comes from frostney/fpc-toolchain. Lazarus 5.0RC2's x64
   # installer gives lazbuild, which runs emulated, and the LCL's sources,
   # which it compiles with that compiler. FPC assembles for this target
   # with clang and links itself. The tests run natively.
@@ -1148,25 +1156,25 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/toolchain
-          key: toolchain-windows-lazarus-5.0RC1
+          key: toolchain-windows-lazarus-5.0RC2
 
       - name: Install Lazarus
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $dl = Join-Path $env:RUNNER_TEMP 'toolchain'
-          $exe = Join-Path $dl 'lazarus-5.0RC1.exe'
+          $exe = Join-Path $dl 'lazarus-5.0RC2.exe'
           New-Item -ItemType Directory -Force -Path $dl | Out-Null
           if (Test-Path $exe) {
-            Write-Host "lazarus-5.0RC1.exe from the cache"
+            Write-Host "lazarus-5.0RC2.exe from the cache"
           } else {
-            $folder = 'Lazarus%20Windows%2064%20bits/Lazarus%205.0RC1'
-            $file = 'lazarus-5.0RC1-fpc-3.2.2-win64.exe'
+            $folder = 'Lazarus%20Windows%2064%20bits/Lazarus%205.0RC2'
+            $file = 'lazarus-5.0RC2-fpc-3.2.4-win64.exe'
             $done = $false
             for ($try = 1; $try -le 10 -and -not $done; $try++) {
               if ($try % 2 -eq 1) { $url = "https://download.lazarus-ide.org/$folder/$file" }
               else { $url = "https://sourceforge.net/projects/lazarus/files/$folder/$file/download" }
-              curl.exe -sSL --fail -C - --connect-timeout 30 --speed-limit 102400 --speed-time 30 -w "lazarus-5.0RC1.exe: %{size_download} bytes at %{speed_download} B/s from %{url_effective}\n" -o "$exe.part" $url
+              curl.exe -sSL --fail -C - --connect-timeout 30 --speed-limit 102400 --speed-time 30 -w "lazarus-5.0RC2.exe: %{size_download} bytes at %{speed_download} B/s from %{url_effective}\n" -o "$exe.part" $url
               if ($LASTEXITCODE -eq 0) { $done = $true } else { Write-Host "Attempt $try stopped"; Start-Sleep 5 }
             }
             if (-not $done) { throw "Downloading Lazarus failed" }

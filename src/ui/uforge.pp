@@ -210,6 +210,7 @@ type
     procedure DeleteProgress(Sender: TObject);
     procedure DeleteDone(Sender: TObject);
     procedure PagePick(Sender: TObject; const APull: TGittanForgePull);
+    procedure ComparePick(const APull: TGittanForgePull; ASince: boolean);
     procedure PageContext(Sender: TObject; const APull: TGittanForgePull;
       const AScreenPos: TPoint);
     procedure CardMenuClick(Sender: TObject);
@@ -1680,13 +1681,18 @@ end;
   a remote for its repository, else in its clone when it is still there;
   when neither, the pull request opens on the forge. }
 procedure TForgeView.PagePick(Sender: TObject; const APull: TGittanForgePull);
+begin
+  ComparePick(APull, False);
+end;
+
+procedure TForgeView.ComparePick(const APull: TGittanForgePull; ASince: boolean);
 var
   Clone: string;
 begin
   Clone := APull.Clone;
   if (Clone <> '') and not DirectoryExists(Clone) then
     Clone := '';
-  if not FWindow.ComparePullRequest(PullRequestOf(APull), Clone) and (APull.Url <> '') then
+  if not FWindow.ComparePullRequest(PullRequestOf(APull), Clone, ASince) and (APull.Url <> '') then
     OpenURL(APull.Url);
 end;
 
@@ -1700,10 +1706,17 @@ end;
   and a failure shows the tool's words. One action runs at a time. }
 procedure TForgeView.PageContext(Sender: TObject; const APull: TGittanForgePull;
   const AScreenPos: TPoint);
+var
+  Offers: TPullOffers;
 begin
   FActionPull := APull;
+  Offers := [];
+  { Where there is a clone to compare in. }
+  if Assigned(FForge) and FForge.KnowsReviewed and
+    ReviewedBy(PullRequestOf(APull), FLogin) and (PageWhere(Sender, APull) <> ptForge) then
+    Include(Offers, pfSince);
   FillPullCardMenu(FCardPopup, PullRequestOf(APull), ForgeName, FLogin, ActsNow,
-    @CardMenuClick);
+    @CardMenuClick, Offers);
   FCardPopup.PopUp(AScreenPos.X, AScreenPos.Y);
 end;
 
@@ -1734,6 +1747,7 @@ var
 begin
   case (Sender as TMenuItem).Tag of
     pcCompare: PagePick(Sender, FActionPull);
+    pcSince: ComparePick(FActionPull, True);
     pcOpen: if FActionPull.Url <> '' then
         OpenURL(FActionPull.Url);
     pcCopy: Clipboard.AsText := FActionPull.Url;
@@ -1750,12 +1764,18 @@ end;
 
 procedure TForgeView.StartAction(const APull: TGittanForgePull; AAction: TGittanPullAction);
 var
-  Words: string;
+  Words, Root: string;
 begin
+  { The clone's folder has the images the words may show, and the answer
+    whether those of the web are fetched. }
+  Root := APull.Clone;
+  if (Root <> '') and not DirectoryExists(Root) then
+    Root := '';
   if not ActsNow or not PullActionFits(PullRequestOf(APull), AAction, FLogin) or
-    not AskPullAction(PullRequestOf(APull), AAction, Words) then
+    not AskPullAction(PullRequestOf(APull), AAction, Root, Words) then
     Exit;
-  FActionJob := FForge.ActionJob(GetUserDir, APull.Repo, APull.Number, AAction, Words);
+  FActionJob := FForge.ActionJob(GetUserDir, HostedRepo(APull.Repo, APull.Url), APull.Number,
+    AAction, Words);
   if FActionJob = nil then
     Exit;
   FActionJob.OnDone := @ActionDone;
@@ -1778,8 +1798,11 @@ begin
   { In the banner, as a repository's page has it: what was done, or
     the forge's words. }
   if Job.Ok then
+  begin
+    PullActionSent(Job.Repo, Job.Number, Job.Action, Job.Text);
     FBanner.Add(Format(rsPullActionDone, [PullActionDone(Job.Action), Job.Number]), '',
-      bkSuccess, BannerSeconds)
+      bkSuccess, BannerSeconds);
+  end
   else
     FBanner.Add(Format(rsPullActionFailed, [ForgeName]), Job.Error, bkError);
   { The lists as they are now. }
