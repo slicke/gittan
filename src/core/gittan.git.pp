@@ -10236,6 +10236,15 @@ begin
   Result := Trim(Result);
 end;
 
+{ The remote branch AName is set to be pushed to
+  (branch.<name>.pushRemote, else remote.pushDefault), '' for none. }
+function PushRemoteSet(const ARoot, AName: string): string;
+begin
+  Result := ConfigIn(ARoot, 'branch.' + AName + '.pushRemote');
+  if Result = '' then
+    Result := ConfigIn(ARoot, 'remote.pushDefault');
+end;
+
 { The remote a push of branch AName goes to, as git picks it:
   branch.<name>.pushRemote, else remote.pushDefault, else AUpRemote (the
   upstream's remote). ADest is the branch there: the upstream's (AMerge)
@@ -10248,9 +10257,7 @@ function PushTarget(const ARoot, AName, AUpRemote, AMerge: string;
 var
   Mode: string;
 begin
-  Result := ConfigIn(ARoot, 'branch.' + AName + '.pushRemote');
-  if Result = '' then
-    Result := ConfigIn(ARoot, 'remote.pushDefault');
+  Result := PushRemoteSet(ARoot, AName);
   if Result = '' then
     Result := AUpRemote;
   ADest := 'refs/heads/' + AName;
@@ -10297,12 +10304,19 @@ begin
   end
   else
   begin
+    { No upstream: where Push would put it. }
     ARemote := '';
+    if (FRoot <> '') and (AName <> '') then
+      ARemote := PushRemoteSet(FRoot, AName);
+    if ARemote = '.' then
+      ARemote := '';
     ABranch := AName;
   end;
   Result := (ARemote <> '') and HasCommit('refs/remotes/' + ARemote + '/' + ABranch);
-  { Pushed to its upstream, and since then set to be pushed elsewhere. }
-  if not Result and SplitRemoteRef(Upstream(AName), Remote, Tracked) and (Tracked = AName) then
+  { Pushed to its upstream, and since then set to be pushed elsewhere. The
+    upstream stays set when its branch is deleted on the server. }
+  if not Result and SplitRemoteRef(Upstream(AName), Remote, Tracked) and (Tracked = AName) and
+    HasCommit('refs/remotes/' + Remote + '/' + Tracked) then
   begin
     ARemote := Remote;
     ABranch := Tracked;
@@ -10351,9 +10365,7 @@ begin
   begin
     { No upstream yet: where git would push it (branch.<name>.pushRemote,
       remote.pushDefault), else the one remote or origin. }
-    Remote := ConfigIn(FRoot, 'branch.' + Name + '.pushRemote');
-    if Remote = '' then
-      Remote := ConfigIn(FRoot, 'remote.pushDefault');
+    Remote := PushRemoteSet(FRoot, Name);
     if (Remote = '') or (Remote = '.') then
       Remote := RemoteFor('');
     if Remote = '' then

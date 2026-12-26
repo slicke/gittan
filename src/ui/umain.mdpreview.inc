@@ -217,15 +217,16 @@ begin
   if Path <> '' then
   begin
     Path := IncludeTrailingPathDelimiter(FRepo.Root) + SetDirSeparators(Path);
+    if not ReadPlainFileBytes(Path, MaxReadme, Bytes) then
+      Bytes := '';
+    if Copy(Bytes, 1, Length(Bom)) = Bom then
+      Delete(Bytes, 1, Length(Bom));
     { Neither an empty one nor UTF-16. }
-    if not ReadPlainFileBytes(Path, MaxReadme, Bytes) or (Trim(Bytes) = '') or
-      (Pos(#0, Bytes) > 0) then
+    if (Trim(Bytes) = '') or (Pos(#0, Bytes) > 0) then
       Path := '';
   end;
   if Path <> '' then
   begin
-    if Copy(Bytes, 1, Length(Bom)) = Bom then
-      Delete(Bytes, 1, Length(Bom));
     BeforeWebPage(FReadme, Path);
     FReadme.Root := FRepo.Root;
     FReadme.SetFontSize(EditorFontSize(Edit));

@@ -927,6 +927,10 @@ begin
   AbandonPullAction;
   ForgetChecks;
   AbandonReviewedJob;
+  { A pull request's fetch goes on, or waits: no comparison is '', so its
+    end compares with nothing. }
+  FFetchCompare := '';
+  FPendingCompare := '';
   FPullKey := '';
   FHasPull := False;
   FPulls := nil;

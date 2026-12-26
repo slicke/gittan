@@ -26,7 +26,7 @@ implementation
 
 uses
   Classes, SysUtils, Types, Math, fgl, base64, BGRABitmapTypes, BGRASVGShapes, BGRASVGType,
-  gittan.imagediff, gittan.textfile, gittan.webimages;
+  gittan.imagediff, gittan.textfile, gittan.webimages, gittan.imageguard;
 
 const
   { The elements any SVG may draw again through uses and masks, and what
@@ -175,8 +175,10 @@ begin
           if Data <> '' then
             Bytes.ReadBuffer(Data[1], Length(Data));
           Bytes.Position := 0;
-          { An SVG in it has a size, which says nothing of what it draws. }
-          if (DetectFileFormat(Bytes) = ifSvg) or (Pos('<svg', Copy(Data, 1, 4096)) > 0) then
+          { An SVG in it has a size, which says nothing of what it draws;
+            nor does the header of an OpenRaster file, a zip that telling
+            the format unpacks already, or of a LazPaint file. }
+          if IsZipData(Data) or (DetectFileFormat(Bytes) in [ifSvg, ifLazPaint]) or (Pos('<svg', Copy(Data, 1, 4096)) > 0) then
             Exit;
           Bytes.Position := 0;
           Size := GetImageSizeInStream(Bytes);

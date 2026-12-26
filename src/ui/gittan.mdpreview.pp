@@ -994,7 +994,9 @@ begin
       FWebDone.Add(TGittanWebImageJob(FWebJobs[i]));
     end;
     FWebJobs.Clear;
-  end;
+  end
+  else
+    RetryWebImages;
   StartWebJobs;
 end;
 

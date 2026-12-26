@@ -1570,6 +1570,14 @@ begin
   AssertFalse('no upstream', FRepo.PublishedAs('topic', Remote, Name));
   AssertEquals('', Remote);
   AssertEquals('topic', Name);
+  Git(['config', 'remote.pushDefault', 'fork']);
+  AssertFalse('no upstream, but where to push', FRepo.PublishedAs('topic', Remote, Name));
+  AssertEquals('fork', Remote);
+  Git(['config', 'branch.topic.pushRemote', 'origin']);
+  AssertFalse(FRepo.PublishedAs('topic', Remote, Name));
+  AssertEquals('the branch''s own first', 'origin', Remote);
+  Git(['config', '--unset', 'branch.topic.pushRemote']);
+  Git(['config', '--unset', 'remote.pushDefault']);
   { Made from origin/main: a push goes to a branch of its own. }
   Git(['branch', '--set-upstream-to=origin/main', 'topic']);
   AssertFalse('not pushed', FRepo.PublishedAs('topic', Remote, Name));
@@ -1593,6 +1601,12 @@ begin
   Git(['branch', '--set-upstream-to=origin/main', 'topic']);
   AssertTrue(FRepo.PublishedAs('topic', Remote, Name));
   AssertEquals('main', Name);
+  { Deleted on the server, and fetched so: still its upstream. }
+  Git(['branch', '--set-upstream-to=origin/topic', 'topic']);
+  Git(['update-ref', '-d', 'refs/remotes/origin/topic']);
+  AssertFalse('gone', FRepo.PublishedAs('topic', Remote, Name));
+  AssertEquals('origin', Remote);
+  AssertEquals('topic', Name);
 end;
 
 { A bare repository stands in for GitHub: it serves the pull request as
