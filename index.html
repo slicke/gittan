@@ -39,7 +39,7 @@
   })();
 </script>
 <link rel="stylesheet" href="assets/site.css?v=2.0.2">
-<link rel="stylesheet" href="assets/window.css?v=2.0.2">
+<link rel="stylesheet" href="assets/window.css?v=2.0.3">
 <script type="application/ld+json">
 {"@context": "https://schema.org", "@type": "SoftwareApplication", "@id": "https://gittan.app/#app", "name": "Gittan", "alternateName": "Git Tree Analyzer & Navigator", "description": "A free, native git client built around the diff.", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows, Linux, Haiku, FreeBSD", "url": "https://gittan.app/", "downloadUrl": "https://github.com/slicke/gittan/releases/latest", "releaseNotes": "https://github.com/slicke/gittan/blob/main/CHANGELOG.md", "license": "https://www.gnu.org/licenses/gpl-3.0.html", "author": {"@type": "Person", "name": "Björn Lindh", "url": "https://github.com/slicke"}, "image": "https://gittan.app/assets/icon-256.png", "screenshot": ["https://gittan.app/assets/shots/unified-light.png", "https://gittan.app/assets/shots/compose-light.png", "https://gittan.app/assets/shots/history-light.png"], "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}
 </script>
@@ -84,12 +84,12 @@
         <ul class="tree">
           <li style="--d:0"><span class="fold"><svg style="--s:10" aria-hidden="true"><use href="#gw-open"/></svg></span><span class="box some"><svg style="--s:12" aria-hidden="true"><use href="#gw-dash"/></svg></span><span class="kind dir"><svg style="--s:15" aria-hidden="true"><use href="#gw-folder"/></svg><i></i></span><span class="name">src</span></li>
           <li style="--d:1"><span class="fold"><svg style="--s:10" aria-hidden="true"><use href="#gw-open"/></svg></span><span class="box on"><svg style="--s:12" aria-hidden="true"><use href="#gw-check"/></svg></span><span class="kind dir"><svg style="--s:15" aria-hidden="true"><use href="#gw-folder"/></svg><i></i></span><span class="name">utils</span></li>
-          <li style="--d:2"><span class="fold"></span><span class="box on"><svg style="--s:12" aria-hidden="true"><use href="#gw-check"/></svg></span><span class="kind mod"></span><span class="name">distance.test.ts</span><span class="stat"><i>+4</i></span></li>
-          <li style="--d:2"><span class="fold"></span><span class="box on"><svg style="--s:12" aria-hidden="true"><use href="#gw-check"/></svg></span><span class="kind mod"></span><span class="name">distance.ts</span><span class="stat"><i>+3</i> <u>−2</u></span></li>
-          <li style="--d:1" class="cur"><span class="fold"></span><span class="box on"><svg style="--s:12" aria-hidden="true"><use href="#gw-check"/></svg></span><span class="kind mod"></span><span class="name">components/TrailCard.vue</span></li>
-          <li style="--d:1"><span class="fold"></span><span class="box off"></span><span class="kind new"></span><span class="name">composables/useForecast.ts</span></li>
-          <li style="--d:1"><span class="fold"></span><span class="box on"><svg style="--s:12" aria-hidden="true"><use href="#gw-check"/></svg></span><span class="kind mod"></span><span class="name">stores/trails.ts</span><span class="stat"><i>+6</i></span></li>
-          <li style="--d:0"><span class="fold"></span><span class="box on"><svg style="--s:12" aria-hidden="true"><use href="#gw-check"/></svg></span><span class="kind mod"></span><span class="name">README.md</span><span class="stat"><i>+3</i> <u>−1</u></span></li>
+          <li style="--d:2" data-file="src/utils/distance.test.ts"><span class="fold"></span><span class="box on"><svg style="--s:12" aria-hidden="true"><use href="#gw-check"/></svg></span><span class="kind mod"></span><span class="name">distance.test.ts</span><span class="stat"><i>+4</i></span></li>
+          <li style="--d:2" data-file="src/utils/distance.ts"><span class="fold"></span><span class="box on"><svg style="--s:12" aria-hidden="true"><use href="#gw-check"/></svg></span><span class="kind mod"></span><span class="name">distance.ts</span><span class="stat"><i>+3</i> <u>−2</u></span></li>
+          <li style="--d:1" data-file="src/components/TrailCard.vue" class="cur"><span class="fold"></span><span class="box on"><svg style="--s:12" aria-hidden="true"><use href="#gw-check"/></svg></span><span class="kind mod"></span><span class="name">components/TrailCard.vue</span></li>
+          <li style="--d:1" data-file="src/composables/useForecast.ts"><span class="fold"></span><span class="box off"></span><span class="kind new"></span><span class="name">composables/useForecast.ts</span></li>
+          <li style="--d:1" data-file="src/stores/trails.ts"><span class="fold"></span><span class="box on"><svg style="--s:12" aria-hidden="true"><use href="#gw-check"/></svg></span><span class="kind mod"></span><span class="name">stores/trails.ts</span><span class="stat"><i>+6</i></span></li>
+          <li style="--d:0" data-file="README.md"><span class="fold"></span><span class="box on"><svg style="--s:12" aria-hidden="true"><use href="#gw-check"/></svg></span><span class="kind mod"></span><span class="name">README.md</span><span class="stat"><i>+3</i> <u>−1</u></span></li>
         </ul>
         <div class="commit">
           <p class="sec"><svg style="--s:13" aria-hidden="true"><use href="#gw-right"/></svg><b>Config</b><span>2</span></p>
@@ -157,15 +157,32 @@
           <li class="ln" data-n="30" data-c="c1"><span class="no">30</span><span class="who">I</span><code>  <span class="b">&lt;/</span><span class="tag">article</span><span class="b">&gt;</span></code></li>
           <li class="ln" data-n="31" data-c="c1"><span class="no">31</span><span class="who">I</span><code><span class="b">&lt;/</span><span class="tag">template</span><span class="b">&gt;</span></code></li>
           <li class="ln" data-n="32" data-c="c1"><span class="no">32</span><span class="who">I</span><code></code></li>
-          <li class="fold"><span><svg style="--s:9" aria-hidden="true"><use href="#gw-open"/></svg>10 unchanged lines <b>Show</b></span></li>
+          <li class="ln more" data-n="33"><span class="no">33</span><span class="who"></span><code><span class="b">&lt;</span><span class="tag">style</span> scoped<span class="b">&gt;</span></code></li>
+          <li class="ln more" data-n="34"><span class="no">34</span><span class="who"></span><code>.card {</code></li>
+          <li class="ln more" data-n="35"><span class="no">35</span><span class="who"></span><code>  padding: 16px 20px;</code></li>
+          <li class="ln more" data-n="36"><span class="no">36</span><span class="who"></span><code>  border-radius: 10px;</code></li>
+          <li class="ln more" data-n="37"><span class="no">37</span><span class="who"></span><code>  background: var(--card);</code></li>
+          <li class="ln more" data-n="38"><span class="no">38</span><span class="who"></span><code>}</code></li>
+          <li class="ln more" data-n="39"><span class="no">39</span><span class="who"></span><code>.region {</code></li>
+          <li class="ln more" data-n="40"><span class="no">40</span><span class="who"></span><code>  color: var(--muted);</code></li>
+          <li class="ln more" data-n="41"><span class="no">41</span><span class="who"></span><code>}</code></li>
+          <li class="ln more" data-n="42"><span class="no">42</span><span class="who"></span><code><span class="b">&lt;/</span><span class="tag">style</span><span class="b">&gt;</span></code></li>
+          <li class="fold"><span><svg style="--s:9" aria-hidden="true"><use href="#gw-open"/></svg>10 unchanged lines <button type="button" data-gw="more">Show</button></span></li>
         </ol>
         <div class="map" aria-hidden="true"><i style="--w:24;--x:0"></i><i style="--w:30;--x:0"></i><i style="--w:37;--x:0"></i><i class="a" style="--w:44;--x:0"></i><i style="--w:76;--x:0"></i><i class="a" style="--w:56;--x:0"></i><i style="--w:0;--x:0"></i><i style="--w:45;--x:0"></i><i class="a" style="--w:25;--x:0"></i><i class="a" style="--w:70;--x:0"></i><i style="--w:0;--x:0"></i><i style="--w:66;--x:0"></i><i style="--w:47;--x:0"></i><i style="--w:85;--x:0"></i><i class="a" style="--w:0;--x:0"></i><i class="a" style="--w:49;--x:0"></i><i class="a" style="--w:48;--x:0"></i><i style="--w:9;--x:0"></i><i style="--w:0;--x:0"></i><i style="--w:10;--x:0"></i><i style="--w:22;--x:2"></i><i style="--w:25;--x:4"></i><i class="a" style="--w:75;--x:4"></i><i class="a" style="--w:40;--x:6"></i><i class="a" style="--w:9;--x:4"></i><i style="--w:40;--x:4"></i><i class="d" style="--w:71;--x:4"></i><i class="a" style="--w:67;--x:4"></i><i class="a" style="--w:85;--x:4"></i><i class="a" style="--w:64;--x:4"></i><i style="--w:10;--x:2"></i><i style="--w:11;--x:0"></i><i style="--w:0;--x:0"></i></div>
         <span class="gw-tip" aria-hidden="true">Click a line to see how it got there</span>
       </div>
+      <div class="gw-term" id="gw-term" hidden>
+        <div class="tabs"><b aria-hidden="true">Terminal</b><span aria-hidden="true">Git Log</span><span aria-hidden="true">Search</span><button type="button" data-gw="term" aria-label="Close the terminal">×</button></div>
+        <div class="scr">
+          <div class="out" role="log" aria-live="polite"></div>
+          <form class="cmd" autocomplete="off"><label for="gw-cmd" aria-label="trailhead on main"><i>➜</i> <b>trailhead</b> <u>git:(<s>main</s>)</u> <em>✗</em></label><input id="gw-cmd" type="text" aria-label="A command for the demo terminal" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go"></form>
+        </div>
+      </div>
       <div class="gw-status" aria-hidden="true">
         <span class="me">T</span><span class="repo"><b>trailhead</b><span>└<svg style="--s:11" aria-hidden="true"><use href="#gw-branch"/></svg>main<svg style="--s:8" aria-hidden="true"><use href="#gw-down"/></svg></span></span>
         <span class="sync"><span><span class="round"><svg style="--s:15" aria-hidden="true"><use href="#gw-refresh"/></svg></span><b><svg style="--s:14" aria-hidden="true"><use href="#gw-up"/></svg>Push 2</b><span class="round"><svg style="--s:15" aria-hidden="true"><use href="#gw-pull"/></svg></span></span><span>2 ahead of origin/main<svg style="--s:8" aria-hidden="true"><use href="#gw-down"/></svg></span></span>
-        <span class="at"><span><svg style="--s:13" aria-hidden="true"><use href="#gw-file"/></svg>6</span><span class="rule">Ln 4, Col 1</span><span><svg style="--s:14" aria-hidden="true"><use href="#gw-zoom"/></svg>100 %</span><span><svg style="--s:8" aria-hidden="true"><use href="#gw-down"/></svg><svg style="--s:16" aria-hidden="true"><use href="#gw-panel"/></svg></span></span>
+        <span class="at"><span><svg style="--s:13" aria-hidden="true"><use href="#gw-file"/></svg>6</span><span class="rule">Ln 4, Col 1</span><span><svg style="--s:14" aria-hidden="true"><use href="#gw-zoom"/></svg>100 %</span><button type="button" data-gw="term" tabindex="-1"><svg style="--s:8" aria-hidden="true"><use href="#gw-down"/></svg><svg style="--s:16" aria-hidden="true"><use href="#gw-panel"/></svg></button></span>
       </div>
     </div></div>
     <!-- /window -->
@@ -176,8 +193,9 @@
       <img src="assets/shots/unified-light.png" width="1280" height="800" loading="lazy" alt="Gittan with the changes to a Vue component: the changed files in the sidebar over the Commit section, the added lines in green in the diff, and the status bar with the repository, its branch and a Push button">
     </picture></div>
     <div class="try" hidden>
-      <p>This window is drawn in HTML. Click a line of the code, or select a few, and their earlier versions appear under them, one color per commit.</p>
+      <p>This window is drawn in HTML. Click a line of the code, or select a few, and their earlier versions appear under them, one color per commit. The terminal under it answers for the same repository.</p>
       <button type="button" data-gw="script">History of the whole script</button>
+      <button type="button" data-gw="term" aria-controls="gw-term" aria-expanded="false" data-open="Open the terminal" data-close="Close the terminal">Open the terminal</button>
       <button type="button" data-gw="back" hidden>Back to the changes</button>
     </div>
 </div></div>
@@ -336,6 +354,6 @@
   </div>
 </footer>
 <script src="assets/site.js?v=2.0.2"></script>
-<script src="assets/window.js?v=2.0.2"></script>
+<script src="assets/window.js?v=2.0.3"></script>
 </body>
 </html>
