@@ -425,12 +425,15 @@ begin
   AssertTrue(LeadsIntoFolder(Home, Home + PathDelim + 'a.png'));
   AssertFalse(LeadsIntoFolder(Home, FDir + PathDelim + 'out' + PathDelim + 'a.png'));
   AssertFalse(LeadsIntoFolder('', Home + PathDelim + 'a.png'));
+  AssertTrue('the folder itself', LeadsIntoFolder(Home, Home));
+  AssertFalse('the one it is in', LeadsIntoFolder(Home, FDir));
   {$IFDEF UNIX}
   AssertEquals(0, FpSymlink('a.png', PChar(Home + '/b.png')));
   AssertEquals(0, FpSymlink('../out', PChar(Home + '/away')));
   AssertEquals(0, FpSymlink('in', PChar(FDir + '/also')));
   AssertTrue('a link inside', LeadsIntoFolder(Home, Home + '/b.png'));
   AssertFalse('a folder''s link out', LeadsIntoFolder(Home, Home + '/away/a.png'));
+  AssertTrue('a link to the folder', LeadsIntoFolder(Home, FDir + '/also'));
   AssertTrue('the folder a link itself', LeadsIntoFolder(FDir + '/also', FDir + '/also/a.png'));
   {$ENDIF}
 end;

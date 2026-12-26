@@ -268,9 +268,12 @@ end;
   another head or pull request are on their way. }
 procedure TRepoFrame.UpdateRerun;
 begin
+  { The job asks for the head itself, which may be newer than the one the
+    pull requests listed have. }
   if FChecksView <> nil then
     FChecksView.CanRerun := (FRerunJob = nil) and (FChecksJob = nil) and
-      (FChecksKey <> '') and (ChecksKey = FChecksKey);
+      (FChecksKey <> '') and (ChecksKey = FChecksKey) and
+      ((FChecksPull.HeadOid = '') or (FChecksHead = FChecksPull.HeadOid));
 end;
 
 procedure TRepoFrame.ChecksRerun(Sender: TObject);

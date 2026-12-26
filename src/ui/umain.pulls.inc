@@ -535,6 +535,18 @@ begin
   Result := Max(0, FSincePull);
 end;
 
+{ Whether ARemote is pushed to in another repository than it is fetched
+  from (its pushurl, a fork's say): the branches fetched from it then say
+  nothing of what is there. }
+function TRepoFrame.PushesElsewhere(const ARemote: string): boolean;
+var
+  Fetch, Push, Err: string;
+begin
+  Result := RunGitIn(FRepo.Root, ['remote', 'get-url', ARemote], Fetch, Err) and
+    RunGitIn(FRepo.Root, ['remote', 'get-url', '--push', ARemote], Push, Err) and
+    not SameText(RemoteRepoPath(Trim(Fetch)), RemoteRepoPath(Trim(Push)));
+end;
+
 { ABranch is no const here and below: that would be FBranch itself, which
   a refresh behind a dialog may replace. }
 procedure TRepoFrame.CreatePull(ABranch: string);
@@ -554,7 +566,7 @@ begin
     StatusNote(rsUpstreamDetached, True);
     Exit;
   end;
-  if not FRepo.PublishedAs(ABranch, Remote, RemoteBranch) then
+  if not FRepo.PublishedAs(ABranch, Remote, RemoteBranch) or PushesElsewhere(Remote) then
   begin
     { A push of the current branch leaves the upstream it has, as
       origin/main. }

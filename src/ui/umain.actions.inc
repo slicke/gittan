@@ -3639,8 +3639,9 @@ begin
   else if (AJob.Since = psWithBase) and AJob.BaseMoved and GitHasMergeTree then
     BannerInfo(rsSinceBaseMoved, rsSinceBaseMovedDetail)
   else if AJob.Since = psWithBase then
-    BannerInfo(rsSinceWithBase, rsSinceWithBaseDetail)
-  else if Length(AJob.SinceConflicts) > 0 then
+    BannerInfo(rsSinceWithBase, rsSinceWithBaseDetail);
+  { Beside what is said of the base. }
+  if not Asked and (Length(AJob.SinceConflicts) > 0) then
     BannerInfo(rsSinceConflicts, string.Join(LineEnding, AJob.SinceConflicts));
 end;
 

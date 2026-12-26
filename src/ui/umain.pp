@@ -1822,6 +1822,7 @@ type
     function CanCreatePull(const ABranch: string): boolean;
     procedure CreatePull(ABranch: string);
     procedure OpenNewPull(ABranch: string);
+    function PushesElsewhere(const ARemote: string): boolean;
     procedure OpenPushedPull(Data: PtrInt);
     procedure AskNewPull(ABranch, ARemoteBranch, AHeadRepo: string);
     function FillNewPull(var ANew: TGittanNewPull; const ABranch: string; ABases: TStrings): boolean;
@@ -5646,6 +5647,7 @@ begin
   FSummary.OnResize := @SummaryResize;
   { The branch list pops up over the form, under the branch. }
   FWebOffered := TStringList.Create;
+  FWebOffered.CaseSensitive := True;
   FRevertUndo := TStringList.Create;
   FBranchNames := TStringList.Create;
   FBranchRefs := TStringList.Create;
@@ -9313,6 +9315,9 @@ begin
     cards and in the conversation. }
   FReviewSegments.Clear;
   FSummary.RelinkNotes;
+  { And those a check's log names. }
+  FCheckFiles.Clear;
+  FCheckPaths.Clear;
   FStats := ASnap.Stats;
   FStatsOk := ASnap.Ok;
   FBranch := ASnap.Branch;

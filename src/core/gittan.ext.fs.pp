@@ -519,7 +519,7 @@ begin
   Result := (ADir <> '') and (APath <> '') and
     ResolvePath(ADir, True, nil, Dir, Err, Through, Folder) and
     ResolvePath(APath, False, [UncRoot(ADir), UncRoot(Dir)], Path, Err, Through, Folder) and
-    LiesInFolder(Dir, Path);
+    (SameFileName(Dir, Path) or LiesInFolder(Dir, Path));
 end;
 
 { APath with its folders taken to their real path and its last part as

@@ -1184,7 +1184,11 @@ begin
     with WebPHeaderSize(Data) do
       Pixels := 2 * int64(X) * Y
   else
-    Pixels := GifPixels(Data);
+    { The screen its frames are put on, and the picture made of it. }
+    Pixels := 2 * GifPixels(Data);
+  { One that moves keeps the file as well, to read the next frame from. }
+  if (Copy(Data, 1, 3) = 'GIF') or (Copy(Data, 1, 4) = 'RIFF') then
+    Inc(Pixels, Length(Data) div 4);
   Forget(FWebPixels);
   Forget(FWebMoving);
   if (Copy(Data, 1, 3) = 'GIF') or (Copy(Data, 1, 4) = 'RIFF') then
