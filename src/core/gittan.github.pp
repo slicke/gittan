@@ -88,6 +88,15 @@ const
   {** The failing checks whose logs are read, the first ones. }
   MaxCheckLogs = 10;
 
+  {** The one for the jobs and the runs behind the checks of a commit, by
+    GitHub's own ids (ParseCheckJobs): a check's address is what whoever
+    made the check wrote. }
+  CheckJobsQuery =
+    'query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String){' +
+    'repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{' +
+    'statusCheckRollup{contexts(first:100,after:$after){pageInfo{hasNextPage endCursor} ' +
+    'nodes{... on CheckRun{databaseId checkSuite{workflowRun{databaseId}}}}}}}}}}';
+
 type
   {** One page of the answer to ReviewedQuery: Head the commit at the head
     of the pull request, Reviewed that of the viewer's latest review on
@@ -113,6 +122,12 @@ function ParseFailedChecks(const AJson, ARepo: string; out ALogs: TGittanCheckLo
   https://github.com/o/r/actions/runs/1/job/2; false for any other
   address, as another service may have one that looks the same. }
 function GitHubJobOfUrl(const AUrl, ARepo: string; out ARun, AJob: string): boolean;
+{** Adds the jobs in a page of the answer to CheckJobsQuery to AJobs, each
+  as "run/job"; AAfter is the cursor of the next page, '' at the end. }
+function ParseCheckJobs(const AJson: string; var AJobs: TStringArray;
+  out AAfter: string): boolean;
+{** Takes the run and the job off those of ALogs that are not of AJobs. }
+procedure KeepCheckJobs(var ALogs: TGittanCheckLogs; const AJobs: TStringArray);
 {** Reads a page of the answer to ReviewedQuery. A review not sent yet is
   none, and neither is a reply in a thread, which GitHub keeps as a
   review with no words whose every comment answers another: it says
@@ -482,9 +497,9 @@ end;
   and its update notice are off, since nobody could answer the one and
   the other would land in stderr. }
 function RunGh(const AExe, ADir: string; const AArgs: array of string;
-  out AOutput, AError: string): boolean;
+  out AOutput, AError: string; ACancel: TGittanCancelEvent = nil): boolean;
 begin
-  Result := RunCli(AExe, ADir, AArgs, TGittanGitHubForge.CliEnv, AOutput, AError);
+  Result := RunCli(AExe, ADir, AArgs, TGittanGitHubForge.CliEnv, AOutput, AError, '', ACancel);
 end;
 
 { Splits "host/owner/name" (HostedRepo) into the host and "owner/name";
@@ -1460,6 +1475,8 @@ type
   private
     FExe: string;
     procedure ReadLog(var ACheck: TGittanCheckLog);
+    function CheckJobs(const AHead: string; out AJobs: TStringArray;
+      out AError: string): boolean;
   protected
     function Ask(out ALogs: TGittanCheckLogs; out AHead, AError: string): boolean; override;
   public
@@ -1523,7 +1540,7 @@ begin
   APull := Default(TGittanPullRequest);
   { No selector: gh takes the branch checked out in Root and knows where
     it is pushed, which a name alone would not say for a fork. }
-  Result := RunGh(FExe, Root, ['pr', 'view', '--json', PullRequestFields], Output, Err) and
+  Result := RunGh(FExe, Root, ['pr', 'view', '--json', PullRequestFields], Output, Err, @Cancelled) and
     ParsePullRequest(Output, APull);
 end;
 
@@ -1537,7 +1554,7 @@ begin
     lost the rest unsaid, and a branch with a pull request past them was
     offered a second one. }
   Result := RunGh(FExe, Root, ['pr', 'list', '--state', 'open', '--limit', '200', '--json',
-    PullRequestFields], Output, AError);
+    PullRequestFields], Output, AError, @Cancelled);
   if not Result then
     Exit;
   AError := '';
@@ -1554,7 +1571,7 @@ var
 begin
   APulls := nil;
   Result := RunGh(FExe, Root, ['pr', 'list', '--state', 'open', '--limit', '50', '--search',
-    'review-requested:@me', '--json', PullRequestFields], Output, Err) and
+    'review-requested:@me', '--json', PullRequestFields], Output, Err, @Cancelled) and
     ParsePullRequests(Output, APulls);
 end;
 
@@ -1562,7 +1579,7 @@ function TGitHubPullJob.AskLogin(out ALogin: string): boolean;
 var
   Output, Err: string;
 begin
-  Result := RunGh(FExe, Root, ['api', 'user', '--jq', '.login'], Output, Err);
+  Result := RunGh(FExe, Root, ['api', 'user', '--jq', '.login'], Output, Err, @Cancelled);
   ALogin := '';
   if Result then
     ALogin := Trim(Output);
@@ -1594,11 +1611,11 @@ begin
     if Cursor = '' then
       HasNext := RunGh(FExe, Root, ['api', 'graphql', '-f', 'owner=' + Owner,
         '-f', 'name=' + RepoName, '-F', 'number=' + IntToStr(Number),
-        '-f', 'query=' + ReviewThreadsQuery], Output, AError)
+        '-f', 'query=' + ReviewThreadsQuery], Output, AError, @Cancelled)
     else
       HasNext := RunGh(FExe, Root, ['api', 'graphql', '-f', 'owner=' + Owner,
         '-f', 'name=' + RepoName, '-F', 'number=' + IntToStr(Number),
-        '-f', 'after=' + Cursor, '-f', 'query=' + ReviewThreadsQuery], Output, AError);
+        '-f', 'after=' + Cursor, '-f', 'query=' + ReviewThreadsQuery], Output, AError, @Cancelled);
     if Terminated then
       Exit;
     if not HasNext then
@@ -1636,7 +1653,7 @@ begin
   AMine := nil;
   AReview := nil;
   { Any folder does; gh needs none in particular for it. }
-  Result := RunGh(FExe, Root, ['api', 'graphql', '-f', 'query=' + ForgeQuery], Output, AError)
+  Result := RunGh(FExe, Root, ['api', 'graphql', '-f', 'query=' + ForgeQuery], Output, AError, @Cancelled)
     and ParseForgeAnswer(Output, ALogin, Url, AMine, AReview, AError);
   AvatarUrl := Url;
   if Result and ParseForgeLeft(Output, MineMore, ReviewMore) then
@@ -2256,6 +2273,24 @@ begin
   end;
 end;
 
+procedure KeepCheckJobs(var ALogs: TGittanCheckLogs; const AJobs: TStringArray);
+var
+  i, k: integer;
+  Known: boolean;
+begin
+  for i := 0 to High(ALogs) do
+  begin
+    Known := False;
+    for k := 0 to High(AJobs) do
+      Known := Known or (AJobs[k] = ALogs[i].Run + '/' + ALogs[i].Job);
+    if not Known then
+    begin
+      ALogs[i].Run := '';
+      ALogs[i].Job := '';
+    end;
+  end;
+end;
+
 { Whether one of ANodes, the comments of a review, starts a thread. }
 function StartsThread(ANodes: TJSONData): boolean;
 var
@@ -2280,6 +2315,41 @@ begin
   if (Info <> nil) and (Info.JSONType = jtObject) and
     TJSONObject(Info).Get(AMore, False) then
     Result := StrOf(TJSONObject(Info), ACursor);
+end;
+
+function ParseCheckJobs(const AJson: string; var AJobs: TStringArray;
+  out AAfter: string): boolean;
+var
+  Data, Contexts, Nodes, Job, Run: TJSONData;
+  i: integer;
+begin
+  AAfter := '';
+  Result := False;
+  Data := nil;
+  try
+    try
+      Data := GetJSON(AJson);
+    except
+      on E: Exception do
+        Exit;
+    end;
+    Contexts := Dig(Data, ['data', 'repository', 'object', 'statusCheckRollup', 'contexts']);
+    Nodes := Dig(Contexts, ['nodes']);
+    if (Nodes = nil) or (Nodes.JSONType <> jtArray) then
+      Exit;
+    Result := True;
+    for i := 0 to Nodes.Count - 1 do
+    begin
+      Job := Dig(Nodes.Items[i], ['databaseId']);
+      Run := Dig(Nodes.Items[i], ['checkSuite', 'workflowRun', 'databaseId']);
+      if (Job <> nil) and (Run <> nil) and (Job.JSONType = jtNumber) and
+        (Run.JSONType = jtNumber) then
+        AJobs := Concat(AJobs, [Run.AsString + '/' + Job.AsString]);
+    end;
+    AAfter := PageCursor(Contexts, 'hasNextPage', 'endCursor');
+  finally
+    Data.Free;
+  end;
 end;
 
 function ParseReviewed(const AJson: string; const ASkip: array of string;
@@ -2419,14 +2489,14 @@ var
   Got: boolean;
 begin
   Got := RunGh(FExe, Root, ['run', 'view', '--repo', Repo, '--job', ACheck.Job,
-    '--log-failed'], Output, Err) and (Trim(Output) <> '');
+    '--log-failed'], Output, Err, @Cancelled) and (Trim(Output) <> '');
   if not Got and not Terminated then
   begin
     SplitHosted(Repo, Host, Path);
     Path := 'repos/' + Path + '/actions/jobs/' + ACheck.Job + '/logs';
-    Got := RunGh(FExe, Root, ApiArgs(Host, [Path, '--allow-escape-sequences']), Output, Err);
+    Got := RunGh(FExe, Root, ApiArgs(Host, [Path, '--allow-escape-sequences']), Output, Err, @Cancelled);
     if not Got and (Pos('unknown flag', Err) > 0) and not Terminated then
-      Got := RunGh(FExe, Root, ApiArgs(Host, [Path]), Output, Err);
+      Got := RunGh(FExe, Root, ApiArgs(Host, [Path]), Output, Err, @Cancelled);
     Got := Got and (Trim(Output) <> '');
   end;
   if Got then
@@ -2439,16 +2509,50 @@ begin
   end;
 end;
 
+{ The jobs that ran for the commit AHead, as GitHub knows them. }
+function TGitHubChecksJob.CheckJobs(const AHead: string; out AJobs: TStringArray;
+  out AError: string): boolean;
+var
+  Host, Path, Output, After, Next: string;
+  Args: TStringArray;
+  p: integer;
+begin
+  AJobs := nil;
+  AError := '';
+  SplitHosted(Repo, Host, Path);
+  p := Pos('/', Path);
+  After := '';
+  repeat
+    Args := ApiArgs(Host, ['graphql', '-f', 'owner=' + Copy(Path, 1, p - 1),
+      '-f', 'name=' + Copy(Path, p + 1, MaxInt), '-f', 'oid=' + AHead,
+      '-f', 'query=' + CheckJobsQuery]);
+    if After <> '' then
+      Args := Concat(Args, ['-f', 'after=' + After]);
+    Result := RunGh(FExe, Root, Args, Output, AError, @Cancelled) and
+      ParseCheckJobs(Output, AJobs, Next);
+    { A cursor that stands still would go on for good. }
+    if not Result or (Next = After) then
+      Break;
+    After := Next;
+  until (After = '') or Terminated;
+  AError := Trim(AError);
+  if Result then
+    AError := ''
+  else if AError = '' then
+    AError := 'gh could not say which jobs the checks are of.';
+end;
+
 function TGitHubChecksJob.Ask(out ALogs: TGittanCheckLogs; out AHead, AError: string): boolean;
 var
   Output: string;
+  Jobs: TStringArray;
   i, Read: integer;
 begin
   ALogs := nil;
   AHead := '';
   AError := '';
   Result := RunGh(FExe, Root, ['pr', 'view', IntToStr(Number), '--repo', Repo, '--json',
-    'statusCheckRollup,headRefOid'], Output, AError);
+    'statusCheckRollup,headRefOid'], Output, AError, @Cancelled);
   if not Result then
   begin
     AError := Trim(AError);
@@ -2460,6 +2564,13 @@ begin
   Result := ParseFailedChecks(Output, Repo, ALogs, AHead);
   if not Result then
     AError := 'Could not read the checks gh listed.';
+  if Result and (Length(CheckRuns(ALogs)) > 0) and not Terminated then
+  begin
+    Result := CheckJobs(AHead, Jobs, AError);
+    if not Result then
+      Exit;
+    KeepCheckJobs(ALogs, Jobs);
+  end;
   Read := 0;
   for i := 0 to High(ALogs) do
   begin
@@ -2529,7 +2640,7 @@ begin
   SplitHosted(Repo, Host, Path);
   repeat
     Result := RunGh(FExe, Root, ApiArgs(Host, ['graphql', '-f', 'id=' + AId,
-      '-f', 'after=' + After, '-f', 'query=' + ReviewCommentsQuery]), Output, AError) and
+      '-f', 'after=' + After, '-f', 'query=' + ReviewCommentsQuery]), Output, AError, @Cancelled) and
       ParseReviewComments(Output, Starts, After);
     if Result then
       AOnly := not Starts;
@@ -2557,7 +2668,7 @@ begin
     if Before <> '' then
       Args := Concat(Args, ['-f', 'before=' + Before]);
     Skip := nil;
-    Result := RunGh(FExe, Root, Args, Output, AError) and ParseReviewed(Output, Skip, Page);
+    Result := RunGh(FExe, Root, Args, Output, AError, @Cancelled) and ParseReviewed(Output, Skip, Page);
     while Result and (Page.Unsure <> '') and not Terminated do
     begin
       Result := OnlyReplies(Page.Unsure, Page.UnsureAfter, Only, AError);

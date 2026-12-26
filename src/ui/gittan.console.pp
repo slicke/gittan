@@ -309,7 +309,8 @@ end;
 procedure TGittanConsole.SetFollowEnd(AValue: boolean);
 begin
   FFollowEnd := AValue;
-  if AValue then
+  { Not from under a selection being made; Paint goes there after it. }
+  if AValue and not FSelecting then
     FTop := MaxInt;
   Invalidate;
 end;

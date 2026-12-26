@@ -77,11 +77,13 @@ function HttpGet(const AUrl: string; const AHeaders: array of string;
 {** A GET that asks no address AAllow refuses, neither AUrl nor one it is
   redirected to, and gives the request up as soon as the body, unpacked,
   is over AMaxBytes (0 for no limit). ATimeoutSeconds is for all of it,
-  the redirects included. }
+  the redirects included. With APublicOnly each host's name is looked up
+  first, and one that leads to this machine or a private network is not
+  asked (HostNetwork). }
 function HttpGetWithin(const AUrl: string; const AHeaders: array of string;
   AAllow: TGittanHttpAllow; AMaxBytes: int64;
   ATimeoutSeconds: integer = DefaultHttpTimeout;
-  ACancel: TGittanHttpCancel = nil): TGittanHttpResponse;
+  ACancel: TGittanHttpCancel = nil; APublicOnly: boolean = False): TGittanHttpResponse;
 
 {** Whether the server answered with a 2xx status. }
 function HttpOk(const AResponse: TGittanHttpResponse): boolean;
@@ -111,11 +113,11 @@ implementation
 
 uses
 {$IF DEFINED(GITTAN_COCOA)}
-  Math, CocoaAll;
+  Math, CocoaAll, gittan.hostaddr;
 {$ELSEIF DEFINED(GITTAN_WINHTTP)}
-  Windows, Math;
+  Windows, Math, gittan.hostaddr;
 {$ELSE}
-  ctypes, dynlibs, Math;
+  ctypes, dynlibs, Math, gittan.hostaddr;
 {$ENDIF}
 
 type
@@ -1134,11 +1136,14 @@ end;
   address is looked at before it is asked. }
 function HttpGetWithin(const AUrl: string; const AHeaders: array of string;
   AAllow: TGittanHttpAllow; AMaxBytes: int64; ATimeoutSeconds: integer;
-  ACancel: TGittanHttpCancel): TGittanHttpResponse;
+  ACancel: TGittanHttpCancel; APublicOnly: boolean): TGittanHttpResponse;
 var
   Request: TGittanHttpRequest;
   Deadline, Now_: QWord;
-  i, Hops: integer;
+  Host, Path: string;
+  Network: THostNetwork;
+  Secure: boolean;
+  i, Hops, Port: integer;
 begin
   Request := Default(TGittanHttpRequest);
   Request.Method := 'GET';
@@ -1159,7 +1164,22 @@ begin
       Exit;
     end;
     Now_ := GetTickCount64;
-    if Now_ >= Deadline then
+    Network := hnPublic;
+    if APublicOnly and (Now_ < Deadline) and
+      SplitUrl(Request.Url, Secure, Host, Port, Path) then
+      Network := HostNetwork(Host, Deadline - Now_, ACancel);
+    if Network = hnPrivate then
+    begin
+      Result.Error := 'An address of a private network: ' + Request.Url;
+      Exit;
+    end;
+    if GivenUp(Request) then
+    begin
+      Result.Error := HttpGivenUp;
+      Exit;
+    end;
+    Now_ := GetTickCount64;
+    if (Now_ >= Deadline) or (Network = hnNoAnswer) then
     begin
       Result.Error := 'The request timed out.';
       Exit;

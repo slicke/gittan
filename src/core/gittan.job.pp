@@ -44,6 +44,8 @@ type
     {** Drops the handlers. A descendant with more of them drops those
       too. }
     procedure Detach; virtual;
+    {** Whether the job was told to end, for what asks as it runs. }
+    function Cancelled: boolean;
     {** Calls Done when Execute did not, after an exception too. }
     procedure DoTerminate; override;
   public
@@ -109,6 +111,11 @@ begin
   FDoneSent := True;
   if not Terminated then
     Queue(@Notify);
+end;
+
+function TGittanJob.Cancelled: boolean;
+begin
+  Result := Terminated;
 end;
 
 procedure TGittanJob.DoTerminate;

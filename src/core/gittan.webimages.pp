@@ -31,13 +31,12 @@ function GifPixels(const AData: RawByteString): int64;
 
 type
   {** Fetches the image at Url, by redirects MayFetchImage lets through
-    alone. Bytes is empty when it did not come or is over
+    alone and from no host whose name leads into a private network. Bytes is empty when it did not come or is over
     MaxWebImageBytes, where the transfer ends. }
   TGittanWebImageJob = class(TGittanJob)
   private
     FUrl: string;
     FBytes: RawByteString;
-    function Cancelled: boolean;
   protected
     procedure Execute; override;
   public
@@ -160,17 +159,12 @@ begin
   FUrl := AUrl;
 end;
 
-function TGittanWebImageJob.Cancelled: boolean;
-begin
-  Result := Terminated;
-end;
-
 procedure TGittanWebImageJob.Execute;
 var
   Response: TGittanHttpResponse;
 begin
   Response := HttpGetWithin(FUrl, [], @MayFetchImage, MaxWebImageBytes,
-    DefaultHttpTimeout, @Cancelled);
+    DefaultHttpTimeout, @Cancelled, True);
   if HttpOk(Response) then
     FBytes := Response.Body;
   Done;

@@ -1769,9 +1769,11 @@ procedure HoldSpawn(AHold: boolean);
   AEnv ("NAME=value") added to the environment, and answers whether it
   exited with 0, with its standard output in AOutput and, on failure,
   its message in AError (what it printed on both, as git's failures).
-  AInput goes to its standard input. }
+  AInput goes to its standard input. ACancel is asked as it runs; when it
+  answers True the tool is ended and the result is False. }
 function RunCli(const AExe, ADir: string; const AArgs, AEnv: array of string;
-  out AOutput, AError: string; const AInput: string = ''): boolean;
+  out AOutput, AError: string; const AInput: string = '';
+  ACancel: TGittanCancelEvent = nil): boolean;
 
 {** Runs an AI agent's command line tool (AExe: claude, copilot) in ADir
   with AArgs and AInput on its standard input, and answers whether it
@@ -3763,13 +3765,15 @@ begin
 end;
 
 function RunCli(const AExe, ADir: string; const AArgs, AEnv: array of string;
-  out AOutput, AError: string; const AInput: string): boolean;
+  out AOutput, AError: string; const AInput: string;
+  ACancel: TGittanCancelEvent): boolean;
 var
   Status: integer;
 begin
-  if not RunTool(AExe, ADir, AArgs, [], AEnv, AOutput, AError, Status, nil, AInput) then
+  if not RunTool(AExe, ADir, AArgs, [], AEnv, AOutput, AError, Status, nil, AInput,
+    ACancel) then
   begin
-    if AError = '' then
+    if (AError = '') and not (Assigned(ACancel) and ACancel()) then
       AError := 'Could not run ' + AExe;
     Exit(False);
   end;

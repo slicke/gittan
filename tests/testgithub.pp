@@ -43,6 +43,7 @@ type
     procedure TestFailedChecks;
     procedure TestReviewed;
     procedure TestReviewedBy;
+    procedure TestCheckJobs;
   end;
 
 implementation
@@ -785,6 +786,45 @@ begin
   AssertTrue(Starts);
   AssertEquals('', After);
   AssertFalse(ParseReviewComments('{"data":{"node":null}}', Starts, After));
+end;
+
+{ A check's address is its author's word; the ids are GitHub's. }
+procedure TGitHubTest.TestCheckJobs;
+var
+  Logs: TGittanCheckLogs;
+  Jobs: TStringArray;
+  Next: string;
+begin
+  Jobs := nil;
+  AssertTrue(ParseCheckJobs('{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{' +
+    '"pageInfo":{"hasNextPage":true,"endCursor":"C1"},"nodes":[' +
+    '{"databaseId":160705926708,"checkSuite":{"workflowRun":{"databaseId":51977435495}}},' +
+    { Another service's check, and a status. }
+    '{"databaseId":7,"checkSuite":{"workflowRun":null}},{}]}}}}}}', Jobs, Next));
+  AssertEquals('C1', Next);
+  AssertEquals(1, Length(Jobs));
+  AssertEquals('51977435495/160705926708', Jobs[0]);
+  AssertTrue(ParseCheckJobs('{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{' +
+    '"pageInfo":{"hasNextPage":false,"endCursor":"C2"},"nodes":[' +
+    '{"databaseId":3,"checkSuite":{"workflowRun":{"databaseId":1}}}]}}}}}}', Jobs, Next));
+  AssertEquals('', Next);
+  AssertEquals(2, Length(Jobs));
+  AssertFalse(ParseCheckJobs('{"data":{"repository":{"object":null}}}', Jobs, Next));
+  AssertFalse(ParseCheckJobs('no', Jobs, Next));
+  SetLength(Logs, 3);
+  Logs[0].Run := '1';
+  Logs[0].Job := '3';
+  { Another job of the same run, and none. }
+  Logs[1].Run := '1';
+  Logs[1].Job := '4';
+  Logs[1].Url := 'https://github.com/o/r/actions/runs/1/job/4';
+  KeepCheckJobs(Logs, Jobs);
+  AssertEquals('1', Logs[0].Run);
+  AssertEquals('3', Logs[0].Job);
+  AssertEquals('', Logs[1].Run);
+  AssertEquals('', Logs[1].Job);
+  AssertEquals('https://github.com/o/r/actions/runs/1/job/4', Logs[1].Url);
+  AssertEquals('', Logs[2].Run);
 end;
 
 procedure TGitHubTest.TestReviewedBy;

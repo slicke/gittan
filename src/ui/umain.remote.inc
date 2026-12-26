@@ -1495,7 +1495,11 @@ begin
     Exit;
   end;
   if FPendingKind = rkFetchPull then
-    StartPullFetch(FPendingPull, FPendingReviewed, FPendingBaseMoved)
+  begin
+    { Something else was picked to compare with meanwhile. }
+    if FPendingCompare = CompareKey then
+      StartPullFetch(FPendingPull, FPendingReviewed, FPendingBaseMoved);
+  end
   { Its question may have to be asked again, which cannot be done from
     the end of a job's thread. }
   else if (FPendingKind = rkSubmoduleUpdate) and (FPendingSubmodules = '') then

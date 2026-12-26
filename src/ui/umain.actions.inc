@@ -3569,6 +3569,7 @@ begin
     FPendingPull := APull;
     FPendingReviewed := AReviewed;
     FPendingBaseMoved := ABaseMoved;
+    FPendingCompare := CompareKey;
     FStatus.ShowBusy(rsWaitingForFetch, HintFetch);
     Exit;
   end;

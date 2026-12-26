@@ -154,8 +154,8 @@ implementation
 
 uses
   Forms, LCLIntf, URIParser, Math, BGRABitmap, BGRABitmapTypes, BGRASVG, BGRACanvas2D,
-  InkMarkdown, gittan.forge, gittan.imagediff, gittan.richdiff, gittan.theme, gittan.git,
-  gittan.repofiles, gittan.http, gittan.svgguard, gittan.textfile, gittan.reviews;
+  InkMarkdown, InkWebP, gittan.forge, gittan.imagediff, gittan.richdiff, gittan.theme, gittan.git,
+  gittan.repofiles, gittan.ext.fs, gittan.http, gittan.svgguard, gittan.textfile, gittan.reviews;
 
 resourcestring
   rsCannotReadSvg = 'The SVG cannot be read.';
@@ -735,13 +735,15 @@ begin
 end;
 
 { Whether the page may read the file APath: one of the repository's, or
-  in the folder of the page's file. A page of a cloned repository names
-  any path, and on Windows looking one up on //host/share signs in to
-  that host. }
+  in the folder of the page's file, by its name first and then by where
+  its links lead. A page of a cloned repository names any path, a link
+  committed to it leads anywhere, and on Windows looking one up on
+  //host/share signs in to that host. }
 function TGittanMarkdownPreview.MayRead(const APath: string): boolean;
 begin
-  Result := FLocalFiles and (LiesInFolder(FRoot, APath) or
-    LiesInFolder(ExtractFileDir(FFileName), APath));
+  Result := FLocalFiles and (LiesInFolder(FRoot, APath) and LeadsIntoFolder(FRoot, APath) or
+    LiesInFolder(ExtractFileDir(FFileName), APath) and
+    LeadsIntoFolder(ExtractFileDir(FFileName), APath));
 end;
 
 { The SVG file shown, both sides of a changed one, and an SVG image of a
@@ -1060,10 +1062,40 @@ begin
   StartWebJobs;
 end;
 
+{ Whether AData is a WebP that moves and LazInk can draw. }
+function MovingWebP(const AData: RawByteString): boolean;
+var
+  Size: TPoint;
+  Stream: TStringStream;
+  WebP: TInkWebP;
+begin
+  Result := False;
+  if not InkIsWebP(Copy(AData, 1, 12)) then
+    Exit;
+  Size := WebPHeaderSize(AData);
+  if (Size.X < 1) or (Size.Y < 1) or ImageTooLarge(Size.X, Size.Y) then
+    Exit;
+  Stream := TStringStream.Create(AData);
+  try
+    try
+      WebP := TInkWebP.Create(Stream);
+      try
+        Result := WebP.Decoded and WebP.Animated;
+      finally
+        WebP.Free;
+      end;
+    except
+      Result := False;
+    end;
+  finally
+    Stream.Free;
+  end;
+end;
+
 { The image at AShown in ADest, when it has come; else it is asked for,
-  and AUrl, what the page calls it, drawn again as it does. An SVG, and
-  a format whose size is not known before it is decoded, is handed over
-  as a PNG. }
+  and AUrl, what the page calls it, drawn again as it does. An SVG, a
+  still WebP, and a format whose size is not known before it is decoded,
+  is handed over as a PNG. }
 function TGittanMarkdownPreview.ReadWebImage(const AUrl, AShown: string;
   ADest: TStream): boolean;
 var
@@ -1095,6 +1127,8 @@ begin
     Result := not ImageTooLarge(W, H)
   else if GifPixels(Data) > 0 then
     Result := not ImageTooLarge(GifPixels(Data), 1)
+  else if MovingWebP(Data) then
+    Result := True
   else if Pos('<svg', Copy(Data, 1, 4096)) > 0 then
     Exit(RenderSvg(Data, 1, ADest))
   else
@@ -1143,6 +1177,10 @@ begin
     ADest.ReadBuffer(Data[1], Length(Data));
   if PictureSize(Data, W, H) then
     Pixels := int64(W) * H
+  else if InkIsWebP(Copy(Data, 1, 12)) then
+    { Its picture, and the canvas its frames are put on. }
+    with WebPHeaderSize(Data) do
+      Pixels := 2 * int64(X) * Y
   else
     Pixels := GifPixels(Data);
   Forget(FWebPixels);

@@ -431,6 +431,9 @@ begin
   AssertTrue(R.Error, Pos('/missing', R.Error) > 0);
   R := HttpGetWithin(Url('/missing'), [], @NotMissing, 0);
   AssertEquals('nor the first', 0, R.Status);
+  R := HttpGetWithin(Url('/moved'), [], nil, 0, 30, nil, True);
+  AssertEquals('this machine is no public host', 0, R.Status);
+  AssertTrue(R.Error, Pos('private network', R.Error) > 0);
   R := HttpGetWithin(Url('/round'), [], @NotMissing, 0);
   AssertEquals('not for good', 0, R.Status);
   AssertEquals('Too many redirects.', R.Error);

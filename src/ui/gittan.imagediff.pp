@@ -147,6 +147,9 @@ function ImageTooLarge(AWidth, AHeight: double): boolean;
   decode) through BGRABitmap. }
 function DecodeImage(const AData: RawByteString): TBGRABitmap;
 
+{** The size a WebP's header gives; 0 by 0 when it tells none. }
+function WebPHeaderSize(const AData: RawByteString): TPoint;
+
 {** The name of the image format of APath for the file header: the
   extension in upper case and "image" ("PNG image"). }
 function ImageFormatName(const APath: string): string;

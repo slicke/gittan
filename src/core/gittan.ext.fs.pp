@@ -35,6 +35,11 @@ const
   relative path, a NUL or too many links. }
 function ExtRealPath(const APath: string; out AReal, AError: string): boolean;
 
+{** Whether APath, every link on the way followed, is in the folder ADir,
+  or is what ADir itself leads to. No network share is looked at but the
+  one ADir is on. }
+function LeadsIntoFolder(const ADir, APath: string): boolean;
+
 {** Whether the real path AReal is in APatterns (@paths), for writing
   when AWrite: a pattern names a file or a folder and everything in it,
   with * and ? as wildcards (* also across folders); ~ is the home
@@ -133,7 +138,8 @@ uses
   {$IF DEFINED(UNIX) OR DEFINED(HAIKU)}BaseUnix,{$ENDIF}
   {$IFDEF WINDOWS}Windows,{$ENDIF}
   { DateUtils for LocalTimeToUniversal: FPC 3.2.2 has it only there. }
-  DateUtils, Math, StrUtils, fpjson, gittan.ext.folder, gittan.ext.perm, gittan.textfile;
+  DateUtils, Math, StrUtils, fpjson, gittan.ext.folder, gittan.ext.perm, gittan.repofiles,
+  gittan.textfile;
 
 { ---------------------------------------------------------------------------
   Real paths
@@ -503,6 +509,17 @@ var
   Folder: boolean;
 begin
   Result := ResolvePath(APath, True, nil, AReal, AError, Through, Folder);
+end;
+
+function LeadsIntoFolder(const ADir, APath: string): boolean;
+var
+  Dir, Path, Err, Through: string;
+  Folder: boolean;
+begin
+  Result := (ADir <> '') and (APath <> '') and
+    ResolvePath(ADir, True, nil, Dir, Err, Through, Folder) and
+    ResolvePath(APath, False, [UncRoot(ADir), UncRoot(Dir)], Path, Err, Through, Folder) and
+    LiesInFolder(Dir, Path);
 end;
 
 { APath with its folders taken to their real path and its last part as

@@ -1053,12 +1053,19 @@ type
 
 { For each [ of AText, at its place less one, the place of its own ],
   past the pairs in between and what is escaped; 0 for one that nothing
-  closes. Found in one pass, since a line may have any number of them. }
-function LabelEnds(const AText: string): TPlaces;
+  closes. AWithin says of each whether it is in the text of a link: in
+  another pair, or after a [ that a later line may close, unless that is
+  an image's. Found in one pass, since a line may have any number of
+  them. }
+function LabelEnds(const AText: string; out AWithin: TPlaces): TPlaces;
 var
-  Opened: array of integer;
-  i, n: integer;
+  Opened, Around: TPlaces;
+  i, n, Out_: integer;
 begin
+  Around := nil;
+  SetLength(Around, Length(AText));
+  AWithin := nil;
+  SetLength(AWithin, Length(AText));
   Result := nil;
   SetLength(Result, Length(AText));
   Opened := nil;
@@ -1071,6 +1078,8 @@ begin
       '\': Inc(i);
       '[':
         begin
+          if n > 0 then
+            Around[i - 1] := Opened[n - 1];
           Opened[n] := i;
           Inc(n);
         end;
@@ -1083,15 +1092,23 @@ begin
     end;
     Inc(i);
   end;
+  { What is around a [ stands before it, and is known then. }
+  for i := 1 to Length(AText) do
+  begin
+    Out_ := Around[i - 1];
+    if (Out_ > 0) and ((AWithin[Out_ - 1] <> 0) or (Result[Out_ - 1] <> 0) or
+      (Out_ = 1) or (AText[Out_ - 1] <> '!')) then
+      AWithin[i - 1] := 1;
+  end;
 end;
 
 { Whether the ! at AAt of AText begins a Markdown image of the web that
   is in no link, "![alt](https://...)", so that it is a link without the
-  !. AEnds is AText's LabelEnds. ANamed says whether it has an alt text. }
-function WebImageAt(const AText: string; AAt: integer; const AEnds: TPlaces;
+  !. AEnds and AWithin are AText's (LabelEnds). ANamed says whether it has an alt text. }
+function WebImageAt(const AText: string; AAt: integer; const AEnds, AWithin: TPlaces;
   out ANamed: boolean): boolean;
 var
-  i, Close: integer;
+  Close: integer;
   Dest: string;
 begin
   Result := False;
@@ -1106,11 +1123,7 @@ begin
     Delete(Dest, 1, 1);
   if (Copy(Dest, 1, 8) <> 'https://') and (Copy(Dest, 1, 7) <> 'http://') then
     Exit;
-  { A [ before it that nothing closed: a link around the image. }
-  i := AAt - 1;
-  while (i > 0) and not (AText[i] in ['[', ']']) do
-    Dec(i);
-  if (i > 0) and (AText[i] = '[') then
+  if AWithin[AAt] <> 0 then
     Exit;
   ANamed := Trim(Copy(AText, AAt + 2, Close - AAt - 2)) <> '';
   Result := True;
@@ -1129,14 +1142,14 @@ var
   { The parts of the <details> blocks open, innermost last. }
   Open: array of integer;
   { LabelEnds of the line S, once it is asked for. }
-  Ends: TPlaces;
+  Ends, Within: TPlaces;
 
   { Whether an image of the web begins at p. }
   function WebImageIn(out ANamed: boolean): boolean;
   begin
     if Ends = nil then
-      Ends := LabelEnds(S);
-    Result := WebImageAt(S, p, Ends, ANamed);
+      Ends := LabelEnds(S, Within);
+    Result := WebImageAt(S, p, Ends, Within, ANamed);
   end;
 
   { Text that goes to the part being read, or to the summary being

@@ -336,6 +336,11 @@ begin
     CommentMarkdown('[<img alt="CI" src="https://x.y/ci.png">](https://x.y/actions)'));
   AssertEquals('one the line does not end, and one it does',
     '![x \] [a](https://x.y/a)', CommentMarkdown('![x \] ![a](https://x.y/a)'));
+  AssertEquals('in a link with brackets of its own',
+    '[outer [inner] ![shot](https://x.y/i)](https://x.y/page)',
+    CommentMarkdown('[outer [inner] ![shot](https://x.y/i)](https://x.y/page)'));
+  AssertEquals('after brackets', '[x] [shot](https://x.y/i)',
+    CommentMarkdown('[x] ![shot](https://x.y/i)'));
   { Read once, however many begin and none ends. }
   Many := StringReplace(StringOfChar('!', 100000), '!', '![', [rfReplaceAll]);
   Start := GetTickCount64;

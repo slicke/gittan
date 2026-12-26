@@ -30,6 +30,7 @@ type
     procedure TestUnavailable;
     procedure TestRealPath;
     procedure TestRealPathThroughLinks;
+    procedure TestLeadsIntoFolder;
     procedure TestScope;
     procedure TestLinkOutOfScope;
     procedure TestReadWrite;
@@ -414,6 +415,24 @@ begin
   AssertFalse('a NUL', ExtRealPath(P('in') + #0 + 'x', Real, Err));
   AssertTrue('home', ExtRealPath('~', Real, Err));
   AssertTrue('home is a folder', DirectoryExists(Real));
+end;
+
+procedure TExtFsTest.TestLeadsIntoFolder;
+var
+  Home: string;
+begin
+  Home := FDir + PathDelim + 'in';
+  AssertTrue(LeadsIntoFolder(Home, Home + PathDelim + 'a.png'));
+  AssertFalse(LeadsIntoFolder(Home, FDir + PathDelim + 'out' + PathDelim + 'a.png'));
+  AssertFalse(LeadsIntoFolder('', Home + PathDelim + 'a.png'));
+  {$IFDEF UNIX}
+  AssertEquals(0, FpSymlink('a.png', PChar(Home + '/b.png')));
+  AssertEquals(0, FpSymlink('../out', PChar(Home + '/away')));
+  AssertEquals(0, FpSymlink('in', PChar(FDir + '/also')));
+  AssertTrue('a link inside', LeadsIntoFolder(Home, Home + '/b.png'));
+  AssertFalse('a folder''s link out', LeadsIntoFolder(Home, Home + '/away/a.png'));
+  AssertTrue('the folder a link itself', LeadsIntoFolder(FDir + '/also', FDir + '/also/a.png'));
+  {$ENDIF}
 end;
 
 procedure TExtFsTest.TestRealPathThroughLinks;

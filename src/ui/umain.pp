@@ -1464,6 +1464,8 @@ type
     FPendingMode: TGittanPullMode;
     FPendingBaseMoved: boolean;
     FPendingArg, FPendingRemoteName, FPendingReviewed, FPendingHead: string;
+    { What was compared with as a pull request's fetch was asked for. }
+    FPendingCompare: string;
     FPendingPull: TGittanPullRequest;
     FPendingNoVerify: boolean;
     FPendingSubmodules: string;
@@ -1817,10 +1819,10 @@ type
     procedure MenuPullsClick(Sender: TObject);
     procedure ShowPulls;
     function CanCreatePull(const ABranch: string): boolean;
-    procedure CreatePull(const ABranch: string);
-    procedure OpenNewPull(const ABranch: string);
+    procedure CreatePull(ABranch: string);
+    procedure OpenNewPull(ABranch: string);
     procedure OpenPushedPull(Data: PtrInt);
-    procedure AskNewPull(const ABranch, ARemoteBranch, AHeadRepo: string);
+    procedure AskNewPull(ABranch, ARemoteBranch, AHeadRepo: string);
     function FillNewPull(var ANew: TGittanNewPull; const ABranch: string; ABases: TStrings): boolean;
     function PullTemplateAt(const ACommit: string): string;
     procedure StartNewPull(const ANew: TGittanNewPull; const ABranch: string);

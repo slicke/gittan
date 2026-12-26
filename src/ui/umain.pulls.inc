@@ -535,7 +535,9 @@ begin
   Result := Max(0, FSincePull);
 end;
 
-procedure TRepoFrame.CreatePull(const ABranch: string);
+{ ABranch is no const here and below: that would be FBranch itself, which
+  a refresh behind a dialog may replace. }
+procedure TRepoFrame.CreatePull(ABranch: string);
 var
   Remote, RemoteBranch: string;
   Ahead: integer;
@@ -606,7 +608,7 @@ end;
   the remote's push URL holds, which is a fork when it is not the
   forge's own. A remote pushed to on no host of the forge's (the forge
   found by another remote) gives no dialog, but a note. }
-procedure TRepoFrame.OpenNewPull(const ABranch: string);
+procedure TRepoFrame.OpenNewPull(ABranch: string);
 var
   Remote, RemoteBranch, Url, Err: string;
 begin
@@ -755,7 +757,7 @@ end;
 
 { The dialog, and what was picked in it. What was written is kept until
   the pull request is open, unless nothing was changed. }
-procedure TRepoFrame.AskNewPull(const ABranch, ARemoteBranch, AHeadRepo: string);
+procedure TRepoFrame.AskNewPull(ABranch, ARemoteBranch, AHeadRepo: string);
 var
   New, Start: TGittanNewPull;
   Bases: TStringList;

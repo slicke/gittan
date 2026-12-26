@@ -175,6 +175,10 @@ begin
           if Data <> '' then
             Bytes.ReadBuffer(Data[1], Length(Data));
           Bytes.Position := 0;
+          { An SVG in it has a size, which says nothing of what it draws. }
+          if (DetectFileFormat(Bytes) = ifSvg) or (Pos('<svg', Copy(Data, 1, 4096)) > 0) then
+            Exit;
+          Bytes.Position := 0;
           Size := GetImageSizeInStream(Bytes);
           Result := Max(Abs(double(Size.X)) * Abs(double(Size.Y)), GifPixels(Data));
         finally
