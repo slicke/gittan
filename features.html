@@ -19,6 +19,7 @@
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
+<link rel="icon" type="image/svg+xml" href="assets/icon.svg">
 <link rel="apple-touch-icon" href="assets/icon-256.png">
 <link rel="preload" as="font" type="font/woff2" href="assets/familjen-grotesk.woff2" crossorigin>
 <script>
@@ -28,7 +29,10 @@
     if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
   })();
 </script>
-<link rel="stylesheet" href="assets/site.css?v=2.0.1">
+<link rel="stylesheet" href="assets/site.css?v=2.0.2">
+<script type="application/ld+json">
+{"@context": "https://schema.org", "@type": "SoftwareApplication", "@id": "https://gittan.app/#app", "name": "Gittan", "alternateName": "Git Tree Analyzer & Navigator", "description": "A free, native git client built around the diff.", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows, Linux, Haiku, FreeBSD", "softwareVersion": "2.0", "datePublished": "2026-12-23", "url": "https://gittan.app/", "downloadUrl": "https://github.com/slicke/gittan/releases/latest", "releaseNotes": "https://github.com/slicke/gittan/blob/main/CHANGELOG.md", "license": "https://www.gnu.org/licenses/gpl-3.0.html", "author": {"@type": "Person", "name": "Björn Lindh", "url": "https://github.com/slicke"}, "image": "https://gittan.app/assets/icon-256.png", "screenshot": ["https://gittan.app/assets/shots/unified-light.png", "https://gittan.app/assets/shots/compose-light.png", "https://gittan.app/assets/shots/history-light.png"], "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}
+</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to the content</a>
@@ -36,7 +40,7 @@
   <nav class="wrap bar" aria-label="Main">
     <a class="brand" href="./"><img src="assets/name-light-on-amber.svg" alt="Gittan" width="99" height="34"></a>
     <a href="./#new">New in 2</a>
-    <a href="features.html">Features</a>
+    <a href="features.html" aria-current="page">Features</a>
     <a href="./#download">Download</a>
     <a href="https://github.com/slicke/gittan">GitHub</a>
     <button class="theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M10 2a8 8 0 0 1 0 16z" fill="currentColor"/></svg></button>
@@ -160,6 +164,6 @@ cd gittan</pre></li>
     <p class="credit">Gittan, the Git Tree Analyzer &amp; Navigator, is free software under the GPLv3. Made with <a href="https://www.lazarus-ide.org/">Lazarus</a>, <a href="https://github.com/Alexey-T/ATSynEdit">ATSynEdit</a>, the <a href="https://github.com/Alexey-T/CudaText-lexers">CudaText lexers</a>, <a href="https://github.com/zamtmn/metadarkstyle">MetaDarkStyle</a> and <a href="https://github.com/slicke/LazInk">LazInk</a>.</p>
   </div>
 </footer>
-<script src="assets/site.js?v=2.0"></script>
+<script src="assets/site.js?v=2.0.2"></script>
 </body>
 </html>

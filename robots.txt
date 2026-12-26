@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://gittan.app/sitemap.xml

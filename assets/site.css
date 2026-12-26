@@ -53,6 +53,7 @@ kbd { font: inherit; font-weight: 600; white-space: nowrap; }
 .bar .brand img { height: 34px; width: auto; }
 .bar a { text-decoration: none; font-weight: 550; }
 .bar a:not(.brand):hover { text-decoration: underline; }
+.bar a[aria-current] { text-decoration: underline; text-decoration-thickness: 2px; }
 .bar button { appearance: none; border: 0; background: none; color: inherit; width: 40px; height: 40px; margin: -4px -10px -4px 0; padding: 10px; cursor: pointer; border-radius: 50%; }
 .bar button:hover { background: rgba(20, 26, 38, .12); }
 .bar button svg { width: 20px; height: 20px; }
@@ -83,6 +84,8 @@ kbd { font: inherit; font-weight: 600; white-space: nowrap; }
 section { padding: clamp(72px, 10vw, 136px) 0 0; }
 .intro { max-width: 40em; }
 .intro p { margin-top: 18px; font-size: 1.25rem; line-height: 1.45; color: var(--soft); }
+.intro .release { margin-top: 12px; font-size: 1.0625rem; }
+.intro .release b { color: var(--ink); font-weight: 650; }
 .feature { margin-top: clamp(44px, 6vw, 72px); }
 .feature .say { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 10px clamp(24px, 5vw, 72px); margin-bottom: 28px; }
 .feature .say h3 { font-size: clamp(1.5rem, 1.2rem + 1vw, 2rem); line-height: 1.12; letter-spacing: -.022em; }

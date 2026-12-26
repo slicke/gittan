@@ -8,6 +8,8 @@
     var t = root.getAttribute('data-theme');
     var m = t === 'dark' ? 'all' : t === 'light' ? 'not all' : '(prefers-color-scheme: dark)';
     all('source[data-dark]').forEach(function (s) { s.media = m; });
+    var to = (t || (dark.matches ? 'dark' : 'light')) === 'dark' ? 'light' : 'dark';
+    all('.theme').forEach(function (b) { b.setAttribute('aria-label', 'Switch to the ' + to + ' theme'); b.title = b.getAttribute('aria-label'); });
   }
   all('.theme').forEach(function (b) {
     b.addEventListener('click', function () {
@@ -24,6 +26,8 @@
     });
   });
   sync();
+  // With no choice made the page follows the system, and so does the button's name.
+  if (dark.addEventListener) dark.addEventListener('change', sync);
 
   // The reader's system: its row is marked and the button at the top gives its file.
   // Haiku's browser calls itself a Macintosh and FreeBSD says X11, so those two are asked first.

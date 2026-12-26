@@ -19,18 +19,28 @@
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
+<link rel="icon" type="image/svg+xml" href="assets/icon.svg">
 <link rel="apple-touch-icon" href="assets/icon-256.png">
 <link rel="preload" as="font" type="font/woff2" href="assets/familjen-grotesk.woff2" crossorigin>
 <script>
   (function () {
     var t = null;
     try { t = localStorage.getItem('theme'); } catch (e) {}
-    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    if (t !== 'light' && t !== 'dark') return;
+    document.documentElement.setAttribute('data-theme', t);
+    // The screenshots follow the choice as they are parsed, so none is shown in the system's theme first.
+    if (!window.MutationObserver) return;
+    var o = new MutationObserver(function (list) {
+      for (var i = 0; i < list.length; i++) for (var n = list[i].addedNodes, k = 0; k < n.length; k++)
+        if (n[k].nodeName === 'SOURCE' && n[k].hasAttribute('data-dark')) n[k].media = t === 'dark' ? 'all' : 'not all';
+    });
+    o.observe(document.documentElement, { childList: true, subtree: true });
+    document.addEventListener('DOMContentLoaded', function () { o.disconnect(); });
   })();
 </script>
-<link rel="stylesheet" href="assets/site.css?v=2.0.1">
+<link rel="stylesheet" href="assets/site.css?v=2.0.2">
 <script type="application/ld+json">
-{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Gittan", "alternateName": "Git Tree Analyzer & Navigator", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows, Linux, Haiku, FreeBSD", "url": "https://gittan.app/", "downloadUrl": "https://github.com/slicke/gittan/releases/latest", "image": "https://gittan.app/assets/shots/unified-light.png", "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}
+{"@context": "https://schema.org", "@type": "SoftwareApplication", "@id": "https://gittan.app/#app", "name": "Gittan", "alternateName": "Git Tree Analyzer & Navigator", "description": "A free, native git client built around the diff.", "applicationCategory": "DeveloperApplication", "operatingSystem": "macOS, Windows, Linux, Haiku, FreeBSD", "softwareVersion": "2.0", "datePublished": "2026-12-23", "url": "https://gittan.app/", "downloadUrl": "https://github.com/slicke/gittan/releases/latest", "releaseNotes": "https://github.com/slicke/gittan/blob/main/CHANGELOG.md", "license": "https://www.gnu.org/licenses/gpl-3.0.html", "author": {"@type": "Person", "name": "Björn Lindh", "url": "https://github.com/slicke"}, "image": "https://gittan.app/assets/icon-256.png", "screenshot": ["https://gittan.app/assets/shots/unified-light.png", "https://gittan.app/assets/shots/compose-light.png", "https://gittan.app/assets/shots/history-light.png"], "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}}
 </script>
 </head>
 <body>
@@ -181,6 +191,7 @@
     <div class="intro">
       <h2>Download Gittan</h2>
       <p>Free and open source. It needs git 2.30 or later on your PATH, and works with the hooks and signing you have set up.</p>
+      <p class="release"><b><!--release-->Gittan 2.0, build 150, 23 December 2026<!--/release--></b>. <a href="https://github.com/slicke/gittan/blob/main/CHANGELOG.md">What changed</a></p>
     </div>
     <ul class="systems">
       <li data-os="mac"><h3>macOS</h3><p>Apple silicon. On an Intel Mac, take the <a href="https://github.com/slicke/gittan/releases/latest/download/Gittan-macos-intel.dmg">Intel .dmg</a>.</p><a class="button" data-label="For Apple silicon" href="https://github.com/slicke/gittan/releases/latest/download/Gittan-macos-silicon.dmg">Download .dmg</a></li>
@@ -215,6 +226,6 @@
     <p class="credit">Gittan, the Git Tree Analyzer &amp; Navigator, is free software under the GPLv3. Made with <a href="https://www.lazarus-ide.org/">Lazarus</a>, <a href="https://github.com/Alexey-T/ATSynEdit">ATSynEdit</a>, the <a href="https://github.com/Alexey-T/CudaText-lexers">CudaText lexers</a>, <a href="https://github.com/zamtmn/metadarkstyle">MetaDarkStyle</a> and <a href="https://github.com/slicke/LazInk">LazInk</a>.</p>
   </div>
 </footer>
-<script src="assets/site.js?v=2.0"></script>
+<script src="assets/site.js?v=2.0.2"></script>
 </body>
 </html>
