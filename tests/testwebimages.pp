@@ -7,7 +7,8 @@ unit testwebimages;
 interface
 
 uses
-  Classes, SysUtils, fpcunit, testregistry, gittan.webimages, gittan.hostaddr;
+  Classes, SysUtils, fpcunit, testregistry, zipper, zstream, gittan.webimages,
+  gittan.hostaddr, gittan.imageguard;
 
 type
   TWebImagesTest = class(TTestCase)
@@ -16,6 +17,8 @@ type
     procedure TestMayNotFetch;
     procedure TestPrivateAddress;
     procedure TestHostNetwork;
+    procedure TestMergedImage;
+    procedure TestLazPaintPixels;
   end;
 
 implementation
@@ -89,6 +92,11 @@ begin
   AssertTrue(V4(192, 168, 1, 1));
   AssertTrue('the cloud''s own', V4(169, 254, 169, 254));
   AssertTrue('a VPN', V4(100, 100, 1, 1));
+  AssertTrue('measuring', V4(198, 18, 0, 1));
+  AssertTrue('measuring', V4(198, 19, 255, 1));
+  AssertFalse(V4(198, 17, 255, 1));
+  AssertFalse(V4(198, 20, 0, 1));
+  AssertTrue('::ffff:198.18.0.1', V6(0, QWord($0000FFFFC6120001)));
   AssertTrue('multicast', V4(224, 0, 0, 251));
   AssertFalse('GitHub''s', V6(QWord($2606500080010000), $154));
   AssertTrue('::', V6(0, 0));
@@ -109,6 +117,95 @@ begin
   AssertTrue('this machine', HostNetwork('localhost', 20000) = hnPrivate);
   AssertTrue('an address', HostNetwork('127.0.0.1', 20000) = hnPrivate);
   AssertTrue('a public one', HostNetwork('140.82.121.4', 20000) = hnPublic);
+end;
+
+procedure TWebImagesTest.TestMergedImage;
+const
+  Png = #$89'PNG'#13#10#26#10;
+
+  function ZipOf(const AName: string; const AData: RawByteString): RawByteString;
+  var
+    Zip: TZipper;
+    Input: TStringStream;
+    Output: TMemoryStream;
+  begin
+    Zip := TZipper.Create;
+    Input := TStringStream.Create(AData);
+    Output := TMemoryStream.Create;
+    try
+      Zip.Entries.AddFileEntry(Input, AName);
+      Zip.SaveToStream(Output);
+      SetLength(Result, Output.Size);
+      Move(Output.Memory^, Result[1], Output.Size);
+    finally
+      Zip.Free;
+      Input.Free;
+      Output.Free;
+    end;
+  end;
+
+var
+  Long: RawByteString;
+begin
+  AssertEquals(Png + 'x', MergedImageOf(ZipOf('mergedimage.png', Png + 'x'), 100));
+  AssertEquals('no PNG', '', MergedImageOf(ZipOf('mergedimage.png', 'PK'#3#4), 100));
+  AssertEquals('another file', '', MergedImageOf(ZipOf('data/a.png', Png), 100));
+  AssertEquals('no zip', '', MergedImageOf(Png, 100));
+  AssertEquals('cut off', '', MergedImageOf('PK'#3#4'x', 100));
+  Long := Png + StringOfChar(#0, 1000000);
+  AssertEquals(Length(Long), Length(MergedImageOf(ZipOf('mergedimage.png', Long), Length(Long))));
+  AssertEquals('too much', '', MergedImageOf(ZipOf('mergedimage.png', Long), Length(Long) - 1));
+end;
+
+procedure TWebImagesTest.TestLazPaintPixels;
+
+  function D(AValue: longword): RawByteString;
+  begin
+    SetLength(Result, 4);
+    AValue := NtoLE(AValue);
+    Move(AValue, Result[1], 4);
+  end;
+
+  { A file whose header says 1 by 1. }
+  function Headed(AMode: longword; const APicture: RawByteString): RawByteString;
+  begin
+    Result := 'LazPaint' + D(0) + D(48) + D(1) + D(1) + D(1) + D(48) + D(0) + D(AMode) +
+      D(0) + D(0) + APicture;
+  end;
+
+  { A packed picture that says it unpacks to ASays bytes. }
+  function Packed_(W, H, ARight, ASays: longword): RawByteString;
+  var
+    Output: TStringStream;
+    Stream: TCompressionStream;
+    Text: RawByteString;
+  begin
+    Output := TStringStream.Create('');
+    try
+      Stream := TCompressionStream.Create(cldefault, Output, True);
+      Text := D(ASays) + 'data';
+      Stream.WriteBuffer(Text[1], Length(Text));
+      Stream.Free;
+      Text := Output.DataString;
+    finally
+      Output.Free;
+    end;
+    Result := D(W) + D(H) + D(2) + 'ab' + D(0) + D(0) + D(ARight) + D(H) + D(0) + D(1) +
+      D(Length(Text)) + Text;
+  end;
+
+begin
+  AssertEquals('the picture''s own size', 9e8,
+    LazPaintPixels(Headed(2, D(30000) + D(30000) + D(0))), 0);
+  AssertEquals('no overflow', 65536.0 * 65536,
+    LazPaintPixels(Headed(2, D(65536) + D(65536) + D(0))), 0);
+  AssertEquals('a name past the end', -1, LazPaintPixels(Headed(2, D(2) + D(2) + D(999))), 0);
+  AssertEquals('packed', 6, LazPaintPixels(Headed(1, Packed_(2, 3, 2, 24))), 0);
+  AssertEquals('without a header', 6, LazPaintPixels(Packed_(2, 3, 2, 24)), 0);
+  AssertEquals('unpacks to more', -1, LazPaintPixels(Packed_(2, 3, 2, 25)), 0);
+  AssertEquals('unpacks to all there is', -1, LazPaintPixels(Packed_(2, 3, 2, 0)), 0);
+  AssertEquals('wider than itself', -1, LazPaintPixels(Packed_(2, 3, 3, 24)), 0);
+  AssertEquals('cut off', -1, LazPaintPixels('LazPaint'), 0);
 end;
 
 initialization

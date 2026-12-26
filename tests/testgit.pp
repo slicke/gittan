@@ -78,6 +78,7 @@ type
     procedure TestPublishedAs;
     procedure TestPullSince;
     procedure TestPullSinceRewrittenBase;
+    procedure TestPullSinceMergeDriver;
     procedure TestFetchReviewed;
     procedure TestDefaultBranchAndMergeBase;
     procedure TestAheadBehind;
@@ -1645,6 +1646,41 @@ end;
 { What came since a review: the new commits, the same after an amend,
   only the pull request's own part after a rebase, and nothing when a
   rebase is all there was. }
+{ What a merge driver prints stands before the merged tree's id. }
+procedure TGitRepoTest.TestPullSinceMergeDriver;
+var
+  Main, Reviewed, Range: string;
+  Conflicts: TStringArray;
+begin
+  if not GitHasMergeTree then
+    Exit;
+  MakeHistory;
+  Git(['config', 'user.name', 'Gittan Test']);
+  Git(['config', 'user.email', 'test@example.invalid']);
+  Git(['config', 'merge.loud.driver', 'echo driver-ran']);
+  AssertTrue(FRepo.Open(FDir));
+  Main := FRepo.Branch;
+  WriteFile('.gitattributes', 'd.txt merge=loud'#10);
+  WriteFile('d.txt', 'one'#10);
+  Commit('d');
+  Git(['checkout', '-q', '-b', 'side']);
+  WriteFile('d.txt', 'side'#10);
+  Commit('side');
+  Reviewed := Trim(Git(['rev-parse', 'HEAD']));
+  Git(['checkout', '-q', Main]);
+  WriteFile('d.txt', 'main'#10);
+  Commit('main');
+  Git(['checkout', '-q', '-B', 'side', Main]);
+  WriteFile('d.txt', 'both'#10);
+  Commit('side again');
+  AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts) = psRange);
+  AssertEquals(0, Length(Conflicts));
+  Git(['config', 'merge.loud.driver', 'echo driver-ran; false']);
+  AssertTrue(FRepo.PullSince(Main, 'side', Reviewed, Range, Conflicts) = psRange);
+  AssertEquals(1, Length(Conflicts));
+  AssertEquals('d.txt', Conflicts[0]);
+end;
+
 procedure TGitRepoTest.TestPullSince;
 var
   Main, Reviewed, Amended, Range, Tree: string;

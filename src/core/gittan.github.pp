@@ -128,6 +128,9 @@ function ParseCheckJobs(const AJson: string; var AJobs: TStringArray;
   out AAfter: string): boolean;
 {** Takes the run and the job off those of ALogs that are not of AJobs. }
 procedure KeepCheckJobs(var ALogs: TGittanCheckLogs; const AJobs: TStringArray);
+{** Takes them off all of ALogs, as GitHub could not be asked which jobs
+  there are; AWhy is then why such a check has no log. }
+procedure DropCheckJobs(var ALogs: TGittanCheckLogs; const AWhy: string);
 {** Reads a page of the answer to ReviewedQuery. A review not sent yet is
   none, and neither is a reply in a thread, which GitHub keeps as a
   review with no words whose every comment answers another: it says
@@ -219,6 +222,15 @@ function GitHubPullActionArgs(const ARepo: string; ANumber: integer;
   -), so it may be empty and of any length. A value goes in one argument
   with its flag, so one that starts with a dash is no flag. }
 function GitHubNewPullArgs(const ANew: TGittanNewPull): TStringArray;
+
+{** Whether ANew comes from another repository than it goes into. }
+function IsForkPull(const ANew: TGittanNewPull): boolean;
+
+{** The arguments of gh api that open ANew from a fork an organization
+  owns, which gh pr create cannot (it takes no organization in
+  --head); the text comes on the standard input here too. They print the
+  pull request's address. }
+function GitHubOrgPullArgs(const ANew: TGittanNewPull): TStringArray;
 
 {** The pull request's address in what gh pr create printed, the last
   line that is one, and its number; false when there is none. }
@@ -2110,14 +2122,43 @@ begin
   Result := TGitHubPullActionJob.Create(Cli, ARoot, ARepo, ANumber, AAction, AText);
 end;
 
+function IsForkPull(const ANew: TGittanNewPull): boolean;
+begin
+  Result := (Pos('/', ANew.HeadRepo) > 1) and
+    not SameText(ANew.HeadRepo, RemoteRepoPath(ANew.RepoUrl));
+end;
+
+{ "owner" of "owner/name". }
+function RepoOwner(const ARepo: string): string;
+begin
+  Result := Copy(ARepo, 1, Pos('/', ARepo) - 1);
+end;
+
+function GitHubOrgPullArgs(const ANew: TGittanNewPull): TStringArray;
+var
+  Base: string;
+begin
+  Base := RemoteRepoPath(ANew.RepoUrl);
+  Result := ApiArgs(RemoteHost(ANew.RepoUrl), ['--method', 'POST', 'repos/' + Base + '/pulls',
+    '-f', 'title=' + ANew.Title, '-f', 'base=' + ANew.BaseBranch,
+    '-f', 'head=' + RepoOwner(ANew.HeadRepo) + ':' + ANew.HeadBranch, '-F', 'body=@-',
+    '--jq', '.html_url']);
+  { With both in one organization the owner does not tell them apart. }
+  if SameText(RepoOwner(ANew.HeadRepo), RepoOwner(Base)) then
+    Result := Concat(Result, ['-f', 'head_repo=' +
+      Copy(ANew.HeadRepo, Pos('/', ANew.HeadRepo) + 1, MaxInt)]);
+  if ANew.IsDraft then
+    Result := Concat(Result, ['-F', 'draft=true']);
+end;
+
 function GitHubNewPullArgs(const ANew: TGittanNewPull): TStringArray;
 var
   Base, Head: string;
 begin
   Base := RemoteRepoPath(ANew.RepoUrl);
   Head := ANew.HeadBranch;
-  if (Pos('/', ANew.HeadRepo) > 1) and not SameText(ANew.HeadRepo, Base) then
-    Head := Copy(ANew.HeadRepo, 1, Pos('/', ANew.HeadRepo) - 1) + ':' + Head;
+  if IsForkPull(ANew) then
+    Head := RepoOwner(ANew.HeadRepo) + ':' + Head;
   Result := ['pr', 'create', '--repo=' + RemoteHost(ANew.RepoUrl) + '/' + Base,
     '--base=' + ANew.BaseBranch, '--head=' + Head, '--title=' + ANew.Title,
     '--body-file=-'];
@@ -2156,9 +2197,15 @@ end;
 function TGitHubNewPullJob.Ask(out ANumber: integer; out AUrl, AError: string): boolean;
 var
   Output: string;
+  Args: TStringArray;
 begin
-  Result := RunCli(FExe, Root, GitHubNewPullArgs(New), TGittanGitHubForge.CliEnv, Output,
-    AError, New.Body);
+  Args := GitHubNewPullArgs(New);
+  { Without an answer it is gh's to say no to an organization. }
+  if IsForkPull(New) and RunGh(FExe, Root, ApiArgs(RemoteHost(New.RepoUrl),
+    ['users/' + RepoOwner(New.HeadRepo), '--jq', '.type']), Output, AError) and
+    (Trim(Output) = 'Organization') then
+    Args := GitHubOrgPullArgs(New);
+  Result := RunCli(FExe, Root, Args, TGittanGitHubForge.CliEnv, Output, AError, New.Body);
   GitHubPullOfOutput(Output, ANumber, AUrl);
   AError := Trim(AError);
   if not Result and (AError = '') then
@@ -2289,6 +2336,19 @@ begin
       ALogs[i].Job := '';
     end;
   end;
+end;
+
+procedure DropCheckJobs(var ALogs: TGittanCheckLogs; const AWhy: string);
+var
+  i: integer;
+begin
+  for i := 0 to High(ALogs) do
+    if ALogs[i].Job <> '' then
+    begin
+      ALogs[i].Run := '';
+      ALogs[i].Job := '';
+      ALogs[i].Error := AWhy;
+    end;
 end;
 
 { Whether one of ANodes, the comments of a review, starts a thread. }
@@ -2544,7 +2604,7 @@ end;
 
 function TGitHubChecksJob.Ask(out ALogs: TGittanCheckLogs; out AHead, AError: string): boolean;
 var
-  Output: string;
+  Output, Why: string;
   Jobs: TStringArray;
   i, Read: integer;
 begin
@@ -2566,10 +2626,13 @@ begin
     AError := 'Could not read the checks gh listed.';
   if Result and (Length(CheckRuns(ALogs)) > 0) and not Terminated then
   begin
-    Result := CheckJobs(AHead, Jobs, AError);
-    if not Result then
-      Exit;
-    KeepCheckJobs(ALogs, Jobs);
+    if CheckJobs(AHead, Jobs, Why) then
+      KeepCheckJobs(ALogs, Jobs)
+    else if Terminated then
+      Exit
+    else
+      { The names and the pages of the checks are here all the same. }
+      DropCheckJobs(ALogs, Why);
   end;
   Read := 0;
   for i := 0 to High(ALogs) do

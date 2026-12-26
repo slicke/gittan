@@ -1464,8 +1464,9 @@ type
     FPendingMode: TGittanPullMode;
     FPendingBaseMoved: boolean;
     FPendingArg, FPendingRemoteName, FPendingReviewed, FPendingHead: string;
-    { What was compared with as a pull request's fetch was asked for. }
-    FPendingCompare: string;
+    { What was compared with as a pull request's fetch was asked for, and
+      as the one that runs was started. }
+    FPendingCompare, FFetchCompare: string;
     FPendingPull: TGittanPullRequest;
     FPendingNoVerify: boolean;
     FPendingSubmodules: string;
@@ -2462,7 +2463,8 @@ type
     function WebScope(const APath: string): string;
     procedure BeforeWebPage(APage: TGittanMarkdownPreview; const APath: string);
     procedure AfterWebPage(APage: TGittanMarkdownPreview; const APath: string);
-    procedure AnswerWeb(const AScope: string; AAnswer: TGittanWebAnswer);
+    procedure AnswerWeb(AScope: string; AAnswer: TGittanWebAnswer);
+    procedure WebAnswered(const AScope: string);
     procedure WebAllowClick(Sender: TObject);
     procedure WebDenyClick(Sender: TObject);
     procedure MenuWebContentClick(Sender: TObject);

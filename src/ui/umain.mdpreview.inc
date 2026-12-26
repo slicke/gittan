@@ -319,21 +319,33 @@ begin
   FBanner.AddChoice(Title, Names, rsWebAllow, @WebAllowClick, rsWebDeny, @WebDenyClick);
 end;
 
-{ Keeps the answer, and draws what is shown with the images or without. }
-procedure TRepoFrame.AnswerWeb(const AScope: string; AAnswer: TGittanWebAnswer);
+{ Keeps the answer, which is every tab's: another may show a file of the
+  same folder. AScope is no const, as FWebAsked, which it may be, is
+  emptied on the way. }
+procedure TRepoFrame.AnswerWeb(AScope: string; AAnswer: TGittanWebAnswer);
+var
+  i: integer;
 begin
   if AScope = '' then
     Exit;
   App.Settings.SetWebContent(AScope, AAnswer);
   App.Settings.Save;
+  for i := 0 to FWindow.FrameCount - 1 do
+    FWindow.FrameAt(i).WebAnswered(AScope);
+end;
+
+{ Draws the pages the answer for AScope is about with the images or
+  without, also hidden ones, which would go on fetching. }
+procedure TRepoFrame.WebAnswered(const AScope: string);
+begin
   if AScope = FWebAsked then
   begin
     FBanner.CloseAction(@WebAllowClick);
     FWebAsked := '';
   end;
-  if FReadme.FileName <> '' then
+  if (FReadme.FileName <> '') and (WebScope(FReadme.FileName) = AScope) then
     AfterWebPage(FReadme, FReadme.FileName);
-  if FMdPreview.FileName <> '' then
+  if (FMdPreview.FileName <> '') and (WebScope(FMdPreview.FileName) = AScope) then
     AfterWebPage(FMdPreview, FMdPreview.FileName);
   UpdateWebItem;
 end;

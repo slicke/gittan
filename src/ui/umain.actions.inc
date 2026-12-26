@@ -3577,6 +3577,7 @@ begin
   FRemoteHead := '';
   FRemoteAhead := FAhead;
   FComparedPull := APull;
+  FFetchCompare := CompareKey;
   FRemoteJob := TGittanRemoteJob.Create(FRepo.Root, rkFetchPull, pmAuto,
     IntToStr(APull.Number), FRepo.RemoteFor(APull.Repo));
   FRemoteJob.Branch := APull.BaseRef;
@@ -3605,6 +3606,9 @@ begin
     ShowRemoteFailure(AJob, False);
     Exit;
   end;
+  { Something else was picked to compare with while it ran. }
+  if FFetchCompare <> CompareKey then
+    Exit;
   if (AJob.Reviewed <> '') and (AJob.Since = psNothing) then
   begin
     BannerInfo(Format(rsSinceNothing, [StrToIntDef(AJob.Arg, 0)]), rsSinceNothingDetail);

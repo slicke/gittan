@@ -91,6 +91,8 @@ function PrivateAddress(const ABytes: array of byte): boolean;
       (a = 169) and (b = 254) or
       (a = 172) and (b and $F0 = 16) or
       (a = 192) and (b = 168) or
+      { Where networks are measured. }
+      (a = 198) and (b and $FE = 18) or
       (a = 192) and (b = 0) and (c = 0);
   end;
 

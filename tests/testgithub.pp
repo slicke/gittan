@@ -522,6 +522,17 @@ begin
     '--body-file=-|--draft', string.Join('|', GitHubNewPullArgs(New)));
   New.HeadRepo := 'maja/r';
   AssertEquals('a fork', '--head=maja:feature/x', GitHubNewPullArgs(New)[4]);
+  AssertTrue(IsForkPull(New));
+  AssertEquals('an organization''s fork', 'api|--hostname|github.com|--method|POST|' +
+    'repos/o/r/pulls|-f|title=--web|-f|base=main|-f|head=maja:feature/x|-F|body=@-|' +
+    '--jq|.html_url|-F|draft=true', string.Join('|', GitHubOrgPullArgs(New)));
+  New.HeadRepo := 'o/r-fork';
+  New.IsDraft := False;
+  AssertEquals('both in one organization', 'api|--hostname|github.com|--method|POST|' +
+    'repos/o/r/pulls|-f|title=--web|-f|base=main|-f|head=o:feature/x|-F|body=@-|' +
+    '--jq|.html_url|-f|head_repo=r-fork', string.Join('|', GitHubOrgPullArgs(New)));
+  New.HeadRepo := 'O/r';
+  AssertFalse(IsForkPull(New));
   AssertTrue(TGittanGitHubForge.CanOpenPulls);
 end;
 
@@ -825,6 +836,11 @@ begin
   AssertEquals('', Logs[1].Job);
   AssertEquals('https://github.com/o/r/actions/runs/1/job/4', Logs[1].Url);
   AssertEquals('', Logs[2].Run);
+  DropCheckJobs(Logs, 'No answer');
+  AssertEquals('', Logs[0].Run);
+  AssertEquals('', Logs[0].Job);
+  AssertEquals('No answer', Logs[0].Error);
+  AssertEquals('another service''s has none to miss', '', Logs[1].Error);
 end;
 
 procedure TGitHubTest.TestReviewedBy;

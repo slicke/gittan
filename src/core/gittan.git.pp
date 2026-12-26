@@ -13237,9 +13237,28 @@ end;
   merged tree's id, a NUL, then each conflicted path and a NUL
   (--name-only names a path once, --no-messages leaves out the
   messages). A real failure starts with git's message, never with an id
-  and a NUL. }
+  and a NUL. What a merge driver of the user's prints comes before the
+  id. }
 function TGittanRepo.MergeTree(const AOurs, ATheirs: string; out ATree: string;
   out APaths: TStringArray; out AError: string; ACancel: TGittanCancelEvent): integer;
+
+  { The id AText ends with, '' for none. }
+  function IdAtEnd(const AText: string): string;
+  var
+    Count: integer;
+  begin
+    Count := 0;
+    while (Count < Length(AText)) and (AText[Length(AText) - Count] in ['0'..'9', 'a'..'f']) do
+      Inc(Count);
+    if Count >= 64 then
+      Count := 64
+    else if Count >= 40 then
+      Count := 40
+    else
+      Exit('');
+    Result := Copy(AText, Length(AText) - Count + 1, Count);
+  end;
+
 var
   Output, Err: string;
   Fields: TStringArray;
@@ -13253,16 +13272,16 @@ begin
   if RunGitEnv(FRoot, ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z',
     AOurs, ATheirs], [], Output, Err, '', nil, ACancel) then
   begin
-    ATree := Trim(Output.Split([#0])[0]);
-    Exit(0);
+    ATree := IdAtEnd(Output.TrimRight([#0, #10, #13]));
+    if ATree <> '' then
+      Exit(0);
+    AError := 'git merge-tree gave no tree.';
+    Exit(-1);
   end;
   Fields := Err.Split([#0]);
   AError := Trim(Err);
-  if (Length(Fields) < 2) or not (Length(Fields[0]) in [40, 64]) then
+  if (Length(Fields) < 2) or (IdAtEnd(Fields[0]) = '') then
     Exit(-1);
-  for i := 1 to Length(Fields[0]) do
-    if not (Fields[0][i] in ['0'..'9', 'a'..'f']) then
-      Exit(-1);
   AError := '';
   { Each entry ends with a NUL, so what follows the last one is not a
     path: nothing, or a line break and what git wrote on stderr, which
@@ -13273,7 +13292,7 @@ begin
       SetLength(APaths, Length(APaths) + 1);
       APaths[High(APaths)] := Fields[i];
     end;
-  ATree := Fields[0];
+  ATree := IdAtEnd(Fields[0]);
   Result := Length(APaths);
   if Result = 0 then
     Result := -1;

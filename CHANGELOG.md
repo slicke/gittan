@@ -19,6 +19,7 @@
 ### Fixed
 
 - A triple click in the terminal selects the line.
+- An OpenRaster or LazPaint image that says it is small but holds a huge picture is no longer opened, which could take all of the memory.
 
 ## 2.0 (build-150, 2026-12-23)
 

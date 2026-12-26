@@ -248,6 +248,11 @@ begin
   AssertEquals(0, fpSymlink('docs/README.md',
     PChar(IncludeTrailingPathDelimiter(FDir) + 'README.md')));
   AssertEquals('no link', 'readme.markdown', FindReadme(FDir));
+  DeleteFile(IncludeTrailingPathDelimiter(FDir) + 'readme.markdown');
+  DeleteFile(IncludeTrailingPathDelimiter(FDir) + '.github/README.md');
+  RemoveDir(IncludeTrailingPathDelimiter(FDir) + '.github');
+  AssertEquals(0, fpSymlink('src', PChar(IncludeTrailingPathDelimiter(FDir) + '.github')));
+  AssertEquals('no folder that is a link', 'docs/README.md', FindReadme(FDir));
   {$ENDIF}
 end;
 

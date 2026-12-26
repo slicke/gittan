@@ -169,6 +169,11 @@ begin
     Exit;
   for i := 0 to High(Folders) do
   begin
+    { Listing a link's folder would reach where it leads, which on Windows
+      may be another machine. }
+    if (Folders[i] <> '') and
+      not ReachedWithoutLink(ARoot, ExcludeTrailingPathDelimiter(Folders[i])) then
+      Continue;
     Best := MaxInt;
     Base := IncludeTrailingPathDelimiter(ARoot) + SetDirSeparators(Folders[i]);
     if FindFirst(Base + '*', faAnyFile, Info) = 0 then

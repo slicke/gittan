@@ -694,7 +694,9 @@ begin
   if not Assigned(FOnLink) then
     Exit;
   Row := CurrentTop + Y div LineHeight;
-  Found := (X >= 0) and (Y >= 0) and (X < TextRight) and (Row < RowCount);
+  { Not in the strip under the last whole row, which shows none. }
+  Found := (X >= 0) and (Y >= 0) and (X < TextRight) and
+    (Row < Min(RowCount, CurrentTop + Shown));
   if Found then
   begin
     P := PointAt(X, Y, False);
@@ -814,6 +816,8 @@ begin
 end;
 
 procedure TGittanConsole.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: integer);
+var
+  A, B: TTextPoint;
 begin
   inherited MouseUp(Button, Shift, X, Y);
   if (Button = mbLeft) and FLinkDown then
@@ -834,6 +838,15 @@ begin
   if (Button <> mbLeft) or not FSelecting then
     Exit;
   FSelecting := False;
+  { The words or lines as they are now: one that more is written on
+    would grow. }
+  if (FSelWords or FSelLines) and Selected(A, B) then
+  begin
+    FSelA := A;
+    FSelB := B;
+  end;
+  FSelWords := False;
+  FSelLines := False;
   if SelectedText = '' then
     FHasSel := False;
   Invalidate;

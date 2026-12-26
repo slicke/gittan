@@ -141,7 +141,8 @@ const
 function ImageTooLarge(AWidth, AHeight: double): boolean;
 
 {** AData, the bytes of an image file, decoded; nil when it cannot be,
-  or when its header gives a size over MaxImagePixels.
+  or when its header gives a size over MaxImagePixels. An OpenRaster
+  file is shown by the picture of the whole it has to hold.
   The format is told from the bytes. A WebP goes through LazInk's
   decoder, which needs no library, the rest (and a WebP it cannot
   decode) through BGRABitmap. }
@@ -195,7 +196,8 @@ resourcestring
 implementation
 
 uses
-  Math, LibAvif, BGRAOpenRaster, BGRAPhoxo, InkWebP, gittan.git, gittan.theme, gittan.webimages;
+  Math, LibAvif, BGRAOpenRaster, BGRAPhoxo, InkWebP, gittan.git, gittan.theme, gittan.webimages,
+  gittan.imageguard;
 
 resourcestring
   rsCannotRead = 'Cannot read this image';
@@ -290,7 +292,12 @@ begin
 end;
 
 function DecodeImage(const AData: RawByteString): TBGRABitmap;
+const
+  { The PNG in an OpenRaster file, unpacked. }
+  MaxMergedBytes = 100 * 1024 * 1024;
 var
+  Kind: TBGRAImageFormat;
+  Pixels: double;
   Stream: TStringStream;
   WebP: TInkWebP;
   Size: TPoint;
@@ -299,13 +306,27 @@ begin
   Stream := TStringStream.Create(AData);
   try
     try
+      { An OpenRaster file is a zip: the picture of the whole in it is what
+        is shown, and its own header tells its size. Before BGRABitmap
+        sees the file, as it unpacks it to tell the format. }
+      if IsZipData(AData) then
+        Exit(DecodeImage(MergedImageOf(AData, MaxMergedBytes)));
+      Kind := DetectFileFormat(Stream);
+      { A Paint.NET image has none its reader could tell, so nothing
+        would bound what it decodes to. }
+      if Kind = ifPaintDotNet then
+        Exit;
+      { The picture in a LazPaint file has a size of its own. }
+      if Kind = ifLazPaint then
+      begin
+        Pixels := LazPaintPixels(AData);
+        if (Pixels < 0) or ImageTooLarge(Pixels, 1) then
+          Exit;
+      end;
+      Stream.Position := 0;
       { The size from the header, before anything is decoded. A format
         whose reader cannot tell it gives 0 × 0 or raises, and is decoded
         as before. }
-      { A Paint.NET image has none its reader could tell, so nothing
-        would bound what it decodes to. }
-      if DetectFileFormat(Stream) = ifPaintDotNet then
-        Exit;
       if InkIsWebP(Copy(AData, 1, 12)) then
         Size := WebPHeaderSize(AData)
       else
